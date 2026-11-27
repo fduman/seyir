@@ -190,3 +190,25 @@ public sealed class PostgresStoreSetTests(PostgresFixture fixture) : StoreSetCon
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Lane sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresLaneStoreTests(PostgresFixture fixture) : LaneStoreContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<ILaneStore> CreateStoreAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new PostgresLaneStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

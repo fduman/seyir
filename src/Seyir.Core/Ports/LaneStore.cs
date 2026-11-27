@@ -1,0 +1,37 @@
+namespace Seyir.Core.Ports;
+
+/// <summary>Lane türü (Temporal: task queue type).</summary>
+public enum LaneKind : byte
+{
+    /// <summary>Workflow task'ları.</summary>
+    Turn = 1,
+
+    /// <summary>Activity task'ları.</summary>
+    Step = 2,
+}
+
+/// <summary>Bir lane (Temporal: task queue partition). Faz 1'de her task queue tek bölümdür.</summary>
+public readonly record struct LaneKey(RealmId Realm, string Name, LaneKind Kind);
+
+/// <summary>Lane backlog'undaki bir iş. <see cref="TaskNo"/> lane içinde artandır: (epoch &lt;&lt; 32) + sıra.</summary>
+public readonly record struct LaneTask(long TaskNo, Blob Payload);
+
+/// <summary>
+/// Temporal: matching'in task store'u. Senkron eşleşmeyen işler (bekleyen poller yoksa) burada kalıcı olarak bekler;
+/// dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan sonra silinir (iş kaybolmaz).
+/// Lane'in sahibi epoch ile fence'lenir: kirayı kaybeden düğümün yazısı ve silmesi reddedilir.
+/// </summary>
+public interface ILaneStore
+{
+    /// <summary>Lane'i devralır: kayıttaki epoch bir artırılır (kayıt yoksa 1 ile oluşturulur) ve yeni epoch döner.</summary>
+    ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct);
+
+    /// <summary>İşleri ekler. Lane'in epoch'u <paramref name="epoch"/> değilse hiçbir şey yazmaz ve false döner.</summary>
+    ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct);
+
+    /// <summary><paramref name="afterTaskNo"/>'dan büyük en fazla <paramref name="limit"/> iş, task_no sırasıyla.</summary>
+    ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct);
+
+    /// <summary>Teslim edilen (ya da bayat) işi siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
+    ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct);
+}

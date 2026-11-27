@@ -1,0 +1,198 @@
+using Google.Protobuf.WellKnownTypes;
+using Seyir.Core;
+using Seyir.Core.Cells;
+using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Persistence;
+using Seyir.Persistence.Sqlite;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
+using Temporalio.Api.Enums.V1;
+
+namespace Seyir.Engine.Tests;
+
+/// <summary>
+/// Eşleşme uçtan uca: motor -> dispatch kuyruğu -> lane (senkron eşleşme ya da kalıcı backlog) -> poll ->
+/// motorda başlatma. Gerçek SQLite store'larıyla.
+/// </summary>
+public sealed class LaneTests : IAsyncLifetime
+{
+    private static readonly CellId Cell = new(1);
+    private static readonly RealmId Realm = new(Guid.Parse("0f1e2d3c-4b5a-4968-8776-655443322110"));
+    private static readonly TimeSpan ShortPoll = TimeSpan.FromMilliseconds(200);
+    private static readonly TimeSpan LongPoll = TimeSpan.FromSeconds(10);
+
+    private SqliteDatabase _db = null!;
+    private SqliteLaneStore _laneStore = null!;
+    private SqliteCellQueueStore _queue = null!;
+    private CellContext _cell = null!;
+    private FlowEngine _engine = null!;
+    private LaneRegistry _lanes = null!;
+    private CancellationTokenSource _stop = null!;
+    private Task _dispatchLoop = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=lanes-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        _laneStore = new SqliteLaneStore(_db);
+        _queue = new SqliteCellQueueStore(_db);
+        _cell = (await CellContext.AcquireAsync(Cell, new SqliteCellLeaseStore(_db), () => FlowCodec.Encode(new CellState()), null, Ct))!;
+        _engine = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db));
+        _lanes = NewRegistry();
+
+        var dispatch = new DispatchProcessor(_cell, _queue, new LaneDispatchSink(_lanes),
+            new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.FromMilliseconds(20) });
+        _engine.AfterCommit = dispatch.Notify;
+        _stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        _dispatchLoop = dispatch.RunAsync(_stop.Token);
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _stop.CancelAsync();
+        await _dispatchLoop;
+        _stop.Dispose();
+        _lanes.Dispose();
+        await _cell.DisposeAsync();
+        await _db.DisposeAsync();
+    }
+
+    private LaneRegistry NewRegistry() => new(_laneStore, new FlowTaskStarter(_ => _engine));
+
+    private static LaneKey Turns(string queue = "orders") => new(Realm, queue, LaneKind.Turn);
+
+    private static FlowStartRequest Request(string flowId = "order-1") =>
+        new(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
+
+    private static PollRequest Poll(string id = "poll-1") => new("worker-1", id);
+
+    private async Task WaitForAsync(Func<Task<bool>> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!await condition() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+        Assert.True(await condition(), "condition not reached in time");
+    }
+
+    private async Task<int> BacklogInStoreAsync(LaneKey lane) => (await _laneStore.ReadAsync(lane, 0, 100, Ct)).Count;
+
+    private async Task<int> DispatchQueueLengthAsync() =>
+        (await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks.Count;
+
+    [Fact]
+    public async Task Waiting_poller_receives_the_first_turn_without_touching_the_backlog()
+    {
+        var poll = _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(_lanes.Get(Turns()).WaitingPollers == 1));
+
+        var run = await _engine.StartAsync(Request(), Ct);
+        var started = Assert.IsType<StartedTurn>(await poll);
+
+        Assert.Equal(run.RunId, started.Flow.RunId);
+        Assert.Equal(2, started.ScheduledEventId);
+        Assert.Equal(3, started.StartedEventId);
+        Assert.Equal(
+            new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted },
+            started.History.Select(e => e.EventType));
+        Assert.Equal(0, await BacklogInStoreAsync(Turns()));
+    }
+
+    [Fact]
+    public async Task Without_a_poller_the_turn_waits_durably_in_the_backlog()
+    {
+        await _engine.StartAsync(Request(), Ct);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1 && await DispatchQueueLengthAsync() == 0);
+
+        var started = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
+        Assert.Equal(2, started.ScheduledEventId);
+        Assert.Equal(0, await BacklogInStoreAsync(Turns()));
+    }
+
+    [Fact]
+    public async Task A_cold_registry_finds_the_backlog_left_by_the_previous_one()
+    {
+        await _engine.StartAsync(Request(), Ct);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+
+        using var cold = NewRegistry(); // yeniden başlatılmış düğüm gibi: bellekte hiçbir şey yok
+        var started = await cold.Get(Turns()).PollAsync(Poll(), LongPoll, Ct);
+        Assert.IsType<StartedTurn>(started);
+    }
+
+    [Fact]
+    public async Task Duplicate_dispatch_of_a_started_turn_is_dropped()
+    {
+        var run = await _engine.StartAsync(Request(), Ct);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+        var lane = _lanes.Get(Turns());
+        Assert.IsType<StartedTurn>(await lane.PollAsync(Poll("p1"), LongPoll, Ct));
+
+        // En az bir kez teslim: aynı dispatch kaydı ikinci kez gelir (ör. silinmeden önce çöken işleyici).
+        var duplicate = new DispatchRecord
+        {
+            RealmId = Realm.ToString(), FlowId = "order-1", RunId = run.RunId.ToString(), TaskQueue = "orders",
+            Turn = new TurnDispatch { ScheduledEventId = 2, Attempt = 1 },
+        };
+        await lane.OfferAsync(duplicate, Ct);
+        Assert.Null(await lane.PollAsync(Poll("p2"), ShortPoll, Ct)); // bayat: atıldı, poll süresi doldu
+        Assert.Equal(0, await BacklogInStoreAsync(Turns()));
+    }
+
+    [Fact]
+    public async Task Poll_with_nothing_to_do_times_out_empty()
+    {
+        var lane = _lanes.Get(Turns("idle"));
+        Assert.Null(await lane.PollAsync(Poll(), ShortPoll, Ct));
+        Assert.Equal(0, lane.WaitingPollers);
+    }
+
+    [Fact]
+    public async Task Canceled_poll_leaves_no_waiter_behind()
+    {
+        var lane = _lanes.Get(Turns("idle"));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var poll = lane.PollAsync(Poll(), LongPoll, cancel.Token).AsTask();
+        await WaitForAsync(() => Task.FromResult(lane.WaitingPollers == 1));
+        await cancel.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => poll);
+        Assert.Equal(0, lane.WaitingPollers);
+    }
+
+    [Fact]
+    public async Task Scheduled_activity_reaches_the_activity_lane()
+    {
+        var run = await _engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        var turn = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
+
+        var schedule = new Command
+        {
+            CommandType = CommandType.ScheduleActivityTask,
+            ScheduleActivityTaskCommandAttributes = new ScheduleActivityTaskCommandAttributes
+            {
+                ActivityId = "charge",
+                ActivityType = new ActivityType { Name = "Charge" },
+                StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+                Input = new Payloads(),
+            },
+        };
+        var completed = await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(turn.StartedEventId, new TurnCompletion([schedule], "worker-1"), now), Ct);
+        Assert.Equal(FlowCallStatus.Ok, completed.Status);
+
+        var step = Assert.IsType<StartedStep>(await _lanes.Get(new LaneKey(Realm, "orders", LaneKind.Step)).PollAsync(Poll("a1"), LongPoll, Ct));
+        Assert.Equal("charge", step.Step.ActivityId);
+        Assert.Equal("Charge", step.Step.Scheduled.ActivityType.Name);
+        Assert.NotNull(await _engine.ReadAsync(flow, m => m.Steps[step.Step.ScheduledEventId].StartedTime, Ct));
+    }
+}

@@ -1,0 +1,118 @@
+using Npgsql;
+using Seyir.Core;
+using Seyir.Core.Ports;
+
+namespace Seyir.Persistence.Postgres;
+
+/// <summary>
+/// ILaneStore'un PostgreSQL uygulaması. Yazılar ve silmeler lane satırını aynı transaction'da <c>FOR SHARE</c> ile
+/// okuyup epoch'u doğrular; devralma (epoch artışı) satırı güncellediği için bu yazılarla sıralanır.
+/// </summary>
+public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
+{
+    public async ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct)
+    {
+        await using var upsert = db.CreateCommand(
+            "INSERT INTO lane_state (realm_id, lane_name, lane_kind, epoch) VALUES ($1, $2, $3, 1) " +
+            "ON CONFLICT (realm_id, lane_name, lane_kind) DO UPDATE SET epoch = lane_state.epoch + 1 RETURNING epoch");
+        AddKey(upsert.Parameters, lane);
+        return new Epoch((long)(await upsert.ExecuteScalarAsync(ct))!);
+    }
+
+    public async ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        if (!await HoldsAsync(conn, tx, lane, epoch, ct))
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return false;
+        }
+        await using (var batch = new NpgsqlBatch(conn, tx))
+        {
+            foreach (var task in tasks)
+            {
+                var insert = new NpgsqlBatchCommand(
+                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING");
+                AddKey(insert.Parameters, lane);
+                insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = task.TaskNo });
+                PostgresFlowStore.AddBlob(insert.Parameters, task.Payload);
+                batch.BatchCommands.Add(insert);
+            }
+            if (batch.BatchCommands.Count > 0)
+            {
+                await batch.ExecuteNonQueryAsync(ct);
+            }
+        }
+        await CommitAsync(tx);
+        return true;
+    }
+
+    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var select = db.CreateCommand(
+            "SELECT task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no > $4 ORDER BY task_no LIMIT $5");
+        AddKey(select.Parameters, lane);
+        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = afterTaskNo });
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        var tasks = new List<LaneTask>();
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            tasks.Add(new LaneTask(r.GetInt64(0), PostgresFlowStore.ReadBlob(r, 1)));
+        }
+        return tasks;
+    }
+
+    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct)
+    {
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        if (!await HoldsAsync(conn, tx, lane, epoch, ct))
+        {
+            await tx.RollbackAsync(CancellationToken.None);
+            return false;
+        }
+        await using (var delete = new NpgsqlCommand(
+            "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = $4", conn, tx))
+        {
+            AddKey(delete.Parameters, lane);
+            delete.Parameters.Add(new NpgsqlParameter<long> { TypedValue = taskNo });
+            await delete.ExecuteNonQueryAsync(ct);
+        }
+        await CommitAsync(tx);
+        return true;
+    }
+
+    private static async ValueTask<bool> HoldsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)
+    {
+        await using var check = new NpgsqlCommand(
+            "SELECT epoch FROM lane_state WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 FOR SHARE", conn, tx);
+        AddKey(check.Parameters, lane);
+        return await check.ExecuteScalarAsync(ct) is long current && current == epoch.Value;
+    }
+
+    /// <summary>Commit iptal edilemez; bağlantı hatasında sonuç bilinmiyor (çağıran tekrar dener: ekleme ve silme idempotent).</summary>
+    private static async ValueTask CommitAsync(NpgsqlTransaction tx)
+    {
+        try
+        {
+            await tx.CommitAsync(CancellationToken.None);
+        }
+        catch (Exception ex) when (PostgresErrors.IsOutcomeUnknown(ex))
+        {
+            throw new CommitOutcomeUnknownException("PostgreSQL lane commit outcome unknown.", ex);
+        }
+    }
+
+    private static void AddKey(NpgsqlParameterCollection p, LaneKey lane)
+    {
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = lane.Realm.Value });
+        p.Add(new NpgsqlParameter<string> { TypedValue = lane.Name });
+        p.Add(new NpgsqlParameter<short> { TypedValue = (short)lane.Kind });
+    }
+}

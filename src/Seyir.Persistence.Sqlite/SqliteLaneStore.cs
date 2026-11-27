@@ -1,0 +1,90 @@
+using Microsoft.Data.Sqlite;
+using Seyir.Core;
+using Seyir.Core.Ports;
+
+namespace Seyir.Persistence.Sqlite;
+
+/// <summary>ILaneStore'un SQLite uygulaması. Yazılar ve silmeler lane epoch'unu aynı transaction'da doğrular.</summary>
+public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
+{
+    public ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct) =>
+        db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var upsert = Command(conn, tx, lane,
+                "INSERT INTO lane_state (realm_id, lane_name, lane_kind, epoch) VALUES ($realm, $name, $kind, 1) " +
+                "ON CONFLICT (realm_id, lane_name, lane_kind) DO UPDATE SET epoch = epoch + 1 RETURNING epoch;");
+            return new Epoch((long)(await upsert.ExecuteScalarAsync(token))!);
+        }, ct);
+
+    public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            if (!await HoldsAsync(conn, tx, lane, epoch, token))
+            {
+                return false;
+            }
+            foreach (var task in tasks)
+            {
+                await using var insert = Command(conn, tx, lane,
+                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
+                    "VALUES ($realm, $name, $kind, $task, $data, $codec, $ver) ON CONFLICT DO NOTHING;");
+                insert.Parameters.AddWithValue("$task", task.TaskNo);
+                SqliteBlobs.Add(insert, task.Payload);
+                await insert.ExecuteNonQueryAsync(token);
+            }
+            return true;
+        }, ct);
+    }
+
+    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = Command(conn, null, lane,
+            "SELECT task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no > $after ORDER BY task_no LIMIT $limit;");
+        select.Parameters.AddWithValue("$after", afterTaskNo);
+        select.Parameters.AddWithValue("$limit", limit);
+        var tasks = new List<LaneTask>();
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            tasks.Add(new LaneTask(r.GetInt64(0), SqliteBlobs.Read(r, 1)));
+        }
+        return tasks;
+    }
+
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) =>
+        db.WriteAsync(async (conn, tx, token) =>
+        {
+            if (!await HoldsAsync(conn, tx, lane, epoch, token))
+            {
+                return false;
+            }
+            await using var delete = Command(conn, tx, lane,
+                "DELETE FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no = $task;");
+            delete.Parameters.AddWithValue("$task", taskNo);
+            await delete.ExecuteNonQueryAsync(token);
+            return true;
+        }, ct);
+
+    private static async ValueTask<bool> HoldsAsync(SqliteConnection conn, SqliteTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)
+    {
+        await using var check = Command(conn, tx, lane,
+            "SELECT epoch FROM lane_state WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind;");
+        return await check.ExecuteScalarAsync(ct) is long current && current == epoch.Value;
+    }
+
+    private static SqliteCommand Command(SqliteConnection conn, SqliteTransaction? tx, LaneKey lane, string sql)
+    {
+        var c = conn.CreateCommand();
+        c.Transaction = tx;
+        c.CommandText = sql;
+        c.Parameters.AddWithValue("$realm", lane.Realm.Value.ToByteArray());
+        c.Parameters.AddWithValue("$name", lane.Name);
+        c.Parameters.AddWithValue("$kind", (int)lane.Kind);
+        return c;
+    }
+}
