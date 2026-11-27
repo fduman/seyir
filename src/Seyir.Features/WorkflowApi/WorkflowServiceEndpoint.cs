@@ -68,6 +68,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         Require(!string.IsNullOrEmpty(request.WorkflowId), "WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
+        RejectUnsupportedStartOptions(request);
 
         var running = await node.ReadyAsync(context.CancellationToken);
         var start = new FlowStartRequest(
@@ -470,6 +471,29 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
     private static bool IsCloseEvent(EventType type) => type is EventType.WorkflowExecutionCompleted or EventType.WorkflowExecutionFailed
         or EventType.WorkflowExecutionTimedOut or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionTerminated
         or EventType.WorkflowExecutionContinuedAsNew;
+
+    /// <summary>
+    /// Faz 1'de uygulanmayan başlatma seçenekleri sessizce yok sayılmaz (yanlış davranış veri kaybından kötüdür):
+    /// Unimplemented ile reddedilir. Varsayılanlar (AllowDuplicate, Fail) Faz 1 davranışıyla aynıdır.
+    /// </summary>
+    private static void RejectUnsupportedStartOptions(StartWorkflowExecutionRequest request)
+    {
+        string? option =
+            request.WorkflowIdReusePolicy is not (WorkflowIdReusePolicy.Unspecified or WorkflowIdReusePolicy.AllowDuplicate) ? "WorkflowIdReusePolicy"
+            : request.WorkflowIdConflictPolicy is not (WorkflowIdConflictPolicy.Unspecified or WorkflowIdConflictPolicy.Fail) ? "WorkflowIdConflictPolicy"
+            : !string.IsNullOrEmpty(request.CronSchedule) ? "CronSchedule"
+            : request.WorkflowStartDelay is { } delay && (delay.Seconds != 0 || delay.Nanos != 0) ? "WorkflowStartDelay"
+            : request.RetryPolicy is not null ? "RetryPolicy"
+            : request.Memo is { Fields.Count: > 0 } ? "Memo"
+            : request.SearchAttributes is { IndexedFields.Count: > 0 } ? "SearchAttributes"
+            : request.ContinuedFailure is not null || request.LastCompletionResult is not null ? "ContinuedFailure/LastCompletionResult"
+            : request.CompletionCallbacks.Count > 0 ? "CompletionCallbacks"
+            : null;
+        if (option is not null)
+        {
+            throw new RpcException(new Status(StatusCode.Unimplemented, $"{option} is not supported by this Seyir server yet."));
+        }
+    }
 
     private static void Require(bool condition, string message)
     {

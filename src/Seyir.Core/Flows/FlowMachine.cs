@@ -998,8 +998,9 @@ public sealed class FlowMachine
                 return null;
 
             default:
-                // Faz 1 kapsamı dışındaki komutlar: turn başarısız sayılır, runner yeniden dener (Faz 3'te eklenecek).
-                return new(WorkflowTaskFailedCause.UnhandledCommand, $"Command {command.CommandType} is not supported yet.");
+                // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
+                // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez (Faz 3'te eklenecek).
+                return new(WorkflowTaskFailedCause.FeatureDisabled, $"Command {command.CommandType} is not supported by this Seyir server yet.");
         }
     }
 

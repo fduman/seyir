@@ -200,6 +200,21 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
+    public void Unsupported_command_is_rejected_as_feature_disabled_with_a_clear_message()
+    {
+        var m = Started();
+        long started = StartTurn(m);
+        var child = new Command { CommandType = CommandType.StartChildWorkflowExecution };
+
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(child), T0));
+        m.TakeChanges();
+
+        Assert.True(m.IsRunning);
+        Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, m.LastRejection!.Value.Cause);
+        Assert.Contains("StartChildWorkflowExecution", m.LastRejection!.Value.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void Completing_closes_the_run_and_later_operations_report_closed()
     {
         var m = Started();
