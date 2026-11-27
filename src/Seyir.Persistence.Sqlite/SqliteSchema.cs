@@ -1,59 +1,18 @@
-using System.Reflection;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Data.Sqlite;
 
 namespace Seyir.Persistence.Sqlite;
 
-/// <summary>Gömülü .sql dosyalarından (Schema/NNNN_ad.sql) migration adımları üretir.</summary>
+/// <summary>SQLite şema adımları (Schema/*.sql).</summary>
 public static class SqliteSchema
 {
-    public static IReadOnlyList<ISchemaStep> Steps { get; } = LoadSteps();
-
-    private static ISchemaStep[] LoadSteps()
-    {
-        var assembly = typeof(SqliteSchema).Assembly;
-        return assembly.GetManifestResourceNames()
-            .Where(n => n.EndsWith(".sql", StringComparison.Ordinal))
-            .Select(n => (ISchemaStep)new SqlFileStep(assembly, n))
-            .OrderBy(s => s.Version)
-            .ToArray();
-    }
-
-    private sealed class SqlFileStep : ISchemaStep
-    {
-        private readonly string _sql;
-
-        public SqlFileStep(Assembly assembly, string resource)
-        {
-            // Kaynak adı: Seyir.Persistence.Sqlite.Schema.0001_cells_and_queues.sql
-            string file = resource[(resource.IndexOf(".Schema.", StringComparison.Ordinal) + ".Schema.".Length)..];
-            Version = int.Parse(file.AsSpan(0, 4), System.Globalization.CultureInfo.InvariantCulture);
-            Name = file[5..^4];
-
-            using var stream = assembly.GetManifestResourceStream(resource)
-                ?? throw new InvalidOperationException($"Missing schema resource {resource}.");
-            using var reader = new StreamReader(stream);
-            _sql = reader.ReadToEnd();
-            Checksum = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(_sql)));
-        }
-
-        public int Version { get; }
-        public string Name { get; }
-        public string Checksum { get; }
-        public bool Transactional => true; // SQLite'ta DDL transaction içinde çalışır.
-        public MigrationPhase Phase => Name.StartsWith("contract_", StringComparison.Ordinal) ? MigrationPhase.Contract : MigrationPhase.Expand;
-
-        public ValueTask ApplyAsync(ISchemaSession session, CancellationToken ct) =>
-            ((SqliteSchemaSession)session).ExecuteAsync(_sql, ct);
-    }
+    public static IReadOnlyList<ISchemaStep> Steps { get; } = EmbeddedSqlSteps.Load(typeof(SqliteSchema).Assembly);
 }
 
 /// <summary>
 /// SQLite migration oturumu. Kilit = BEGIN IMMEDIATE ile açılan tek yazar transaction'ı.
 /// CommitAsync çağrılmadan kapatılırsa her şey geri alınır; yarım migration kalıcı olmaz.
 /// </summary>
-public sealed class SqliteSchemaSession(SqliteConnection connection) : ISchemaSession
+public sealed class SqliteSchemaSession(SqliteConnection connection) : ISqlSchemaSession
 {
     private SqliteTransaction? _tx;
     private bool _committed;
@@ -104,7 +63,14 @@ public sealed class SqliteSchemaSession(SqliteConnection connection) : ISchemaSe
         }
     }
 
-    internal async ValueTask ExecuteAsync(string sql, CancellationToken ct)
+    public ValueTask ExecuteAsync(SqlStep step, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        // SQLite'ta DDL transaction içinde çalışır; _notx adımları da aynı transaction'da güvenle çalışır.
+        return ExecuteAsync(step.Sql, ct);
+    }
+
+    private async ValueTask ExecuteAsync(string sql, CancellationToken ct)
     {
         await using var command = Command(sql);
         await command.ExecuteNonQueryAsync(ct);

@@ -42,7 +42,7 @@ public sealed class CellContext : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(leases);
         var current = await leases.GetOrCreateAsync(cell, initialState, ct);
         var next = current.Epoch.Next();
-        var result = await leases.UpdateAsync(cell, current.Epoch, next, current.State, ct);
+        var result = await UpdateResolvingUnknownAsync(leases, cell, current.Epoch, next, current.State, ct);
         return result.IsHeld ? new CellContext(cell, leases, next, current.State) : null;
     }
 
@@ -151,7 +151,7 @@ public sealed class CellContext : IAsyncDisposable
             }
 
             var next = Epoch.Next();
-            var result = await _leases.UpdateAsync(Cell, Epoch, next, _state, ct);
+            var result = await UpdateResolvingUnknownAsync(_leases, Cell, Epoch, next, _state, ct);
             if (!result.IsHeld)
             {
                 IsOwned = false;
@@ -165,6 +165,37 @@ public sealed class CellContext : IAsyncDisposable
         {
             _renewal = null;
             renewal.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// Kira yazısının sonucu bilinmiyorsa (timeout, bağlantı kopması) bunu asla "kira kaybı" saymaz:
+    /// kayıttaki epoch okunur. <paramref name="next"/> ise yazı işlemiştir; <paramref name="expected"/> ise
+    /// hiç işlememiştir ve bir kez yeniden denenir; başka bir değerse kira gerçekten başkasına geçmiştir.
+    /// </summary>
+    private static async ValueTask<LeaseResult> UpdateResolvingUnknownAsync(
+        ICellLeaseStore leases, CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct)
+    {
+        const int MaxAttempts = 3;
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await leases.UpdateAsync(cell, expected, next, state, ct);
+            }
+            catch (CommitOutcomeUnknownException) when (attempt < MaxAttempts)
+            {
+                var probe = await leases.AssertLeaseAsync(cell, next, ct);
+                if (probe.IsHeld)
+                {
+                    return probe; // yazı işlemiş
+                }
+                if (probe.Actual != expected)
+                {
+                    return LeaseResult.Lost(probe.Actual); // başka bir düğüm devralmış
+                }
+                // Yazı hiç işlememiş: aynı koşulla tekrar dene.
+            }
         }
     }
 

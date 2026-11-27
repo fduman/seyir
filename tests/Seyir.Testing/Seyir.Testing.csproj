@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Testler arası paylaşılan araçlar: hata enjeksiyonu, sahte saat. Test projesi değil, kütüphane. -->
+  <PropertyGroup><IsPackable>false</IsPackable><IsAotCompatible>false</IsAotCompatible></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/Seyir.Core/Seyir.Core.csproj" /></ItemGroup>
+</Project>

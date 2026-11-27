@@ -1,0 +1,4 @@
+{
+  "_comment": "Sıcak yol allocation bütçeleri (bayt/işlem). Bütçeyi aşan benchmark gece CI'ını kırar.",
+  "CellRouterBenchmarks.Route": 0
+}

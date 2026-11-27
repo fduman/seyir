@@ -1,6 +1,7 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Testing;
 
 namespace Seyir.Core.Tests;
 
@@ -13,7 +14,7 @@ public sealed class CellContextTests
     [Fact]
     public async Task Reader_cannot_pass_an_uncommitted_write()
     {
-        var store = new FakeLeaseStore();
+        var store = new InMemoryCellLeaseStore();
         await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
 
         var slow = (await ctx.BeginWriteAsync(1, default))!.Value;   // küçük ID, henüz commit edilmedi
@@ -30,7 +31,7 @@ public sealed class CellContextTests
     [Fact]
     public async Task Unknown_outcome_bumps_epoch_before_releasing_reader()
     {
-        var store = new FakeLeaseStore();
+        var store = new InMemoryCellLeaseStore();
         await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
         var epochBefore = ctx.Epoch;
 
@@ -44,7 +45,7 @@ public sealed class CellContextTests
     [Fact]
     public async Task Renewal_never_steals_back_from_a_new_owner()
     {
-        var store = new FakeLeaseStore();
+        var store = new InMemoryCellLeaseStore();
         await using var first = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
         await using var second = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
 
@@ -56,46 +57,32 @@ public sealed class CellContextTests
         Assert.Equal(second.Epoch, store.EpochOf(Cell));
     }
 
+    [Theory]
+    [InlineData(Fault.LostBeforeCommit)]
+    [InlineData(Fault.LostAfterCommit)]
+    public async Task Ambiguous_lease_write_is_resolved_not_reported_as_lost(Fault fault)
+    {
+        var store = new FaultInjectingCellLeaseStore(new InMemoryCellLeaseStore());
+        await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        var epochBefore = ctx.Epoch;
+
+        store.InjectNext(fault);
+        var ticket = (await ctx.BeginWriteAsync(1, default))!.Value;
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false, default); // kira yenilemesi tetiklenir
+
+        Assert.True(ctx.IsOwned);
+        Assert.Equal(epochBefore.Next(), ctx.Epoch);
+    }
+
     [Fact]
     public async Task Different_epochs_never_share_task_ids()
     {
-        var store = new FakeLeaseStore();
+        var store = new InMemoryCellLeaseStore();
         await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
         var a = (await ctx.BeginWriteAsync(3, default))!.Value;
         await ctx.CompleteWriteAsync(a, outcomeKnown: false, default); // epoch artar
         var b = (await ctx.BeginWriteAsync(3, default))!.Value;
         Assert.True(b.Start >= a.End);
         Assert.NotEqual(a.Epoch, b.Epoch);
-    }
-
-    private sealed class FakeLeaseStore : ICellLeaseStore
-    {
-        private readonly Dictionary<CellId, CellLease> _rows = [];
-
-        public Epoch EpochOf(CellId cell) => _rows[cell].Epoch;
-
-        public ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct)
-        {
-            if (!_rows.TryGetValue(cell, out var lease))
-            {
-                lease = new CellLease(cell, new Epoch(0), initialState());
-                _rows[cell] = lease;
-            }
-            return ValueTask.FromResult(lease);
-        }
-
-        public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct)
-        {
-            var row = _rows[cell];
-            if (row.Epoch != expected)
-            {
-                return ValueTask.FromResult(LeaseResult.Lost(row.Epoch));
-            }
-            _rows[cell] = row with { Epoch = next, State = state };
-            return ValueTask.FromResult(LeaseResult.Held(next));
-        }
-
-        public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, CancellationToken ct) =>
-            ValueTask.FromResult(_rows[cell].Epoch == expected ? LeaseResult.Held(expected) : LeaseResult.Lost(_rows[cell].Epoch));
     }
 }

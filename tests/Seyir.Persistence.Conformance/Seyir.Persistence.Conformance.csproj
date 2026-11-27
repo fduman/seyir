@@ -4,8 +4,9 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <PackageReference Include="xunit" />
     <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
     <ProjectReference Include="../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
-
-
+    <ProjectReference Include="../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
+    <ProjectReference Include="../Seyir.Testing/Seyir.Testing.csproj" />
   </ItemGroup>
 </Project>

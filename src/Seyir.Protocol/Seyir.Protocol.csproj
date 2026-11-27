@@ -1,10 +1,20 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <!-- Temporal'ın public API proto'ları (MIT): mesajlar + sunucu taban sınıfları tek yerde üretilir.
-       Proto'lar eng/sync-temporal-api.sh <etiket> ile protos/temporal altına çekilir. -->
+  <!-- Temporal'ın public API proto'ları (MIT, sürüm: protos/TEMPORAL_API_VERSION).
+       Mesajlar + sunucu taban sınıfları tek yerde üretilir; başka hiçbir proje proto derlemez.
+       Üretilen kodda XML doc ve analiz uyarıları bizim kurallarımıza tabi değildir. -->
+  <PropertyGroup>
+    <IsAotCompatible>true</IsAotCompatible>
+    <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
+    <AnalysisLevel>none</AnalysisLevel>
+    <NoWarn>$(NoWarn);CS1591;CS0612;CS0618</NoWarn>
+  </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="Google.Protobuf" />
     <PackageReference Include="Grpc.Core.Api" />
     <PackageReference Include="Grpc.Tools" PrivateAssets="all" />
-    <Protobuf Include="../../protos/temporal/**/*.proto" ProtoRoot="../../protos/temporal" GrpcServices="Server" />
+  </ItemGroup>
+  <ItemGroup>
+    <Protobuf Include="../../protos/temporal/temporal/**/*.proto;../../protos/temporal/google/api/*.proto;../../protos/temporal/nexusannotations/**/*.proto"
+              ProtoRoot="../../protos/temporal" GrpcServices="Server" Access="Public" />
   </ItemGroup>
 </Project>

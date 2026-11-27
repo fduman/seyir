@@ -1,0 +1,41 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 2 * * *"   # gece: benchmark'lar
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Seyir.slnx
+      - run: dotnet build Seyir.slnx -c Release --no-restore
+      # Testcontainers ubuntu runner'daki Docker'ı kullanır: SQLite + PostgreSQL her PR'da.
+      - run: dotnet test Seyir.slnx -c Release --no-build --logger "trx" --results-directory TestResults
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-results
+          path: TestResults
+
+  benchmarks:
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - run: dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json
+      - run: eng/check-allocation-budget.sh BenchmarkDotNet.Artifacts/results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: benchmarks
+          path: BenchmarkDotNet.Artifacts

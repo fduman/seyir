@@ -1,8 +1,10 @@
+using Npgsql;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Trace;
 using Seyir.Core.Ports;
 using Seyir.Observability;
 using Seyir.Persistence;
+using Seyir.Persistence.Postgres;
 using Seyir.Persistence.Sqlite;
 
 // Composition root: adapter seçimi, açılışta migration, gRPC ve OTel burada birleşir.
@@ -17,7 +19,10 @@ switch (store)
         builder.Services.AddSingleton<ICellLeaseStore, SqliteCellLeaseStore>();
         break;
     case "postgres":
-        throw new NotSupportedException("PostgreSQL adapter Faz 1'de gelecek.");
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
+            config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.")));
+        builder.Services.AddSingleton<ICellLeaseStore, PostgresCellLeaseStore>();
+        break;
     default:
         throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
 }
@@ -32,13 +37,21 @@ builder.Services.AddOpenTelemetry()
 var app = builder.Build();
 
 // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
+bool contractGateOpen = config.GetValue("Seyir:Migration:ContractGateOpen", false);
 if (store == "sqlite")
 {
     var db = app.Services.GetRequiredService<SqliteDatabase>();
     await using var conn = await db.OpenAsync(CancellationToken.None);
     await using var session = new SqliteSchemaSession(conn);
     var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
-    bool contractGateOpen = config.GetValue("Seyir:Migration:ContractGateOpen", false);
+    await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
+}
+else
+{
+    var db = app.Services.GetRequiredService<NpgsqlDataSource>();
+    await using var conn = await db.OpenConnectionAsync();
+    await using var session = new PostgresSchemaSession(conn);
+    var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
     await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
 }
 
