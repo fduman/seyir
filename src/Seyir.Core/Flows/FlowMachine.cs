@@ -99,7 +99,6 @@ public sealed record FlowMachineLimits
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
 public readonly record struct PendingTask(CellQueueKind Kind, DateTimeOffset FireAt, IMessage Record);
 
-/// <summary>Reddedilen bir turn'ün nedeni.</summary>
 /// <summary>
 /// Bir turn'ün reddedilme nedeni. <see cref="Terminates"/> ise turn yeniden denenmez, çalıştırma sonlandırılır
 /// (Temporal: sınırı aşan payload; aynı komut her denemede aynı sonucu verir, yeniden denemek sonsuz döngü olurdu).
@@ -514,10 +513,16 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
-        // Signal sayısı ve geçmiş sınırı: signal'lar bir çalıştırmayı sonlandırma sınırına itmemeli.
+        // Kalıcı ret (Temporal: ErrSignalsLimitExceeded, InvalidArgument; yeniden denemek işe yaramaz): çalıştırma
+        // başına signal sınırı ve geçmiş payı. Signal + turn (Scheduled, Started, Completed) için yer bırakılır:
+        // signal'lar bir çalıştırmayı sonlandırma sınırının ötesine itmemeli.
         if (Info.SignalCount >= _limits.MaxSignalsPerRun
-            || NextEventId - 1 + _inbox.Count + _newInbox.Count + 1 >= _limits.MaxHistoryEvents
-            || (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals))
+            || NextEventId - 1 + _inbox.Count + _newInbox.Count + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
+        {
+            return FlowOpResult.Invalid;
+        }
+        // Geçici ret (ResourceExhausted, istemci geri çekilip yeniden dener): turn sürerken gelen kutusu dolu.
+        if (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals)
         {
             return FlowOpResult.LimitExceeded;
         }
@@ -795,11 +800,11 @@ public sealed class FlowMachine
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
-            Info.HistorySizeBytes += e.CalculateSize();
             if (previous is { AttributesCase: HistoryEvent.AttributesOneofCase.ActivityTaskStartedEventAttributes })
             {
                 LinkToStarted(e, previous.ActivityTaskStartedEventAttributes.ScheduledEventId, previous.EventId);
             }
+            Info.HistorySizeBytes += e.CalculateSize(); // bağlantıdan sonra: yazılacak boyut
             _newEvents.Add(e);
             previous = e;
         }
@@ -1376,6 +1381,9 @@ public sealed class FlowMachine
         Append(terminated);
         Close(WorkflowExecutionStatus.Terminated, now);
     }
+
+    /// <summary>Kabul edilen bir signal'ın geçmişe en fazla ekleyeceği olay: Signaled + turn'ün Scheduled, Started, Completed'ı.</summary>
+    private const int SignalHistoryHeadroom = 4;
 
     /// <summary>Sunucunun kendi yazdığı olaylardaki kimlik (Temporal: consts.IdentityHistoryService).</summary>
     private const string ServerIdentity = "history-service";

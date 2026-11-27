@@ -10,7 +10,12 @@ public sealed record FlowEngineOptions
     public int MaxCachedFlows { get; init; } = 10_000;
 
     /// <summary>Tek bir journal düğümünün (bir yazının olayları) en büyük boyutu.</summary>
-    public int MaxEventBatchBytes { get; init; } = 2 * 1024 * 1024;
+    /// <summary>
+    /// Tek journal düğümünün en büyük boyutu. Tek bir olay bundan büyükse yazı reddedilir (LimitExceeded), bu yüzden
+    /// payload sınırının (<see cref="FlowMachineLimits.MaxPayloadBytes"/>) bir olaya taşıyabileceğinin (girdi + header,
+    /// yaklaşık iki payload) üstünde olmalıdır: sınırın hemen altındaki payload'lar da kalıcı yazılabilsin.
+    /// </summary>
+    public int MaxEventBatchBytes { get; init; } = 8 * 1024 * 1024;
 
     /// <summary>Durum makinesinin sınırları (tek kaynak: motor bunları makineye verir).</summary>
     public FlowMachineLimits MachineLimits { get; init; } = FlowMachineLimits.Default;

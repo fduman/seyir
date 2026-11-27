@@ -40,16 +40,17 @@ Temporal varsayılanlarıyla aynıdır ve `FlowMachineLimits` ile ayarlanır:
 | Geçmiş olay sayısı / boyutu | 51 200 olay / 50 MB | Çalıştırma sonlandırılır (`WorkflowExecutionTerminated`). |
 | Continue-as-new önerisi | 4 096 olay / 4 MB | `WorkflowTaskStarted.suggest_continue_as_new`. |
 | Tek payload | 2 MB | Başlatma ve signal: `InvalidArgument`. Komut: çalıştırma sonlandırılır. Activity sonucu: yeniden denenmeyen sunucu hatası. |
-| Çalıştırma başına signal | 10 000 | `ResourceExhausted`. |
+| Çalıştırma başına signal | 10 000 | `InvalidArgument` (kalıcı; geçmiş sınırına yaklaşınca da). |
 | Bekleyen activity / timer | 2 000 / 2 000 | Turn başarısız. |
-| Turn sırasında bekleyen olay | 1 000 | Signal `ResourceExhausted`. |
+| Turn sırasında bekleyen olay | 1 000 | Signal `ResourceExhausted` (geçici; istemci yeniden dener). |
+| Journal düğümü | 8 MB | Tek olay sığmazsa yazı reddedilir; payload sınırı bunu önler. |
 
 ## Bilinen eksikler (Faz 1)
 
 - Tek düğüm, tek cell; çok düğüm ve cell dağıtımı Faz 2.
 - Activity ve workflow retry politikası yok: activity hatası doğrudan geçmişe yazılır (Faz 3). Başlatmada
   `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes`, varsayılan dışı ID
-  politikaları `Unimplemented` ile reddedilir.
+  politikaları `Unimplemented` ile reddedilir; `UserMetadata`, `Priority`, `VersioningOverride` yok sayılır.
 - Child workflow, continue-as-new, external signal/cancel, workflow cancel/terminate API'leri, query, update,
   Nexus yok (Faz 3).
 - Sticky yürütme yok: her turn tam geçmişle gelir (SDK baştan replay eder).

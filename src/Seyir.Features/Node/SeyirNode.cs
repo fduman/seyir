@@ -119,7 +119,7 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
                 {
                     _running = null;
                     _ready = NewReady(); // yeniden devralınana kadar istekler bekler
-                    if (!stoppingToken.IsCancellationRequested)
+                    if (!stoppingToken.IsCancellationRequested && !cell.IsOwned)
                     {
                         _events.CellLost(cell.Cell, cell.Epoch);
                     }

@@ -300,13 +300,13 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
-    public void Signals_are_refused_past_the_signal_limit_and_oversized_input_is_invalid()
+    public void Signals_past_the_per_run_limit_or_with_oversized_input_are_invalid()
     {
         var m = StartedWith(new FlowMachineLimits { MaxSignalsPerRun = 2, MaxPayloadBytes = 100 });
         Assert.Equal(FlowOpResult.Invalid, m.Signal("s", PayloadOf(200), null, "client", "r0", T0));
         Assert.Equal(FlowOpResult.Ok, m.Signal("s", null, null, "client", "r1", T0));
         Assert.Equal(FlowOpResult.Ok, m.Signal("s", null, null, "client", "r2", T0));
-        Assert.Equal(FlowOpResult.LimitExceeded, m.Signal("s", null, null, "client", "r3", T0));
+        Assert.Equal(FlowOpResult.Invalid, m.Signal("s", null, null, "client", "r3", T0)); // kalıcı: yeniden deneme yok
         Assert.Equal(2, m.Info.SignalCount);
     }
 

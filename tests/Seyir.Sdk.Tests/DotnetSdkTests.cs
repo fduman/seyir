@@ -269,5 +269,5 @@ public class FailingActivityWorkflow
 public class FailingWorkflow
 {
     [WorkflowRun]
-    public Task<string> RunAsync() => throw new Temporalio.Exceptions.ApplicationFailureException("sipariş geçersiz");
+    public Task<string> RunAsync() => Task.FromException<string>(new Temporalio.Exceptions.ApplicationFailureException("sipariş geçersiz"));
 }

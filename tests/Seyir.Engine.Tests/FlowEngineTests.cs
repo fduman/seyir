@@ -316,6 +316,25 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Signal_just_under_the_payload_limit_is_persisted()
+    {
+        // Fable: payload sınırı journal düğümü sınırına eşitken sınırın hemen altındaki bir signal hiç yazılamıyordu.
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        int limit = FlowMachineLimits.Default.MaxPayloadBytes;
+        var payload = new Temporalio.Api.Common.V1.Payloads();
+        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[limit - 64]) });
+        var header = new Temporalio.Api.Common.V1.Header();
+        header.Fields.Add("big", new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[limit - 64]) });
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("big", payload, header, "c", "r1", now), Ct)).Status);
+
+        var history = await HistoryAsync(NewEngine(), flow);
+        Assert.Contains(history, e => e.WorkflowExecutionSignaledEventAttributes?.SignalName == "big");
+    }
+
+    [Fact]
     public async Task Large_buffered_flush_is_split_into_several_journal_nodes()
     {
         var engine = NewEngine(new FlowEngineOptions { MaxEventBatchBytes = 400 });

@@ -69,7 +69,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         Require(!string.IsNullOrEmpty(request.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
         RejectUnsupportedStartOptions(request);
-        Require((request.Input?.CalculateSize() ?? 0) <= node.Options.Engine.MachineLimits.MaxPayloadBytes, "Input exceeds size limit.");
+        int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
+        Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
+        Require((request.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
 
         var running = await ReadyAsync(context);
         var start = new FlowStartRequest(
@@ -115,8 +117,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         {
             FlowCallStatus.Ok => new SignalWorkflowExecutionResponse(),
             FlowCallStatus.Closed or FlowCallStatus.NotFound => throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed.")),
-            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Signal input or header exceeds size limit.")),
-            FlowCallStatus.LimitExceeded => throw new RpcException(new Status(StatusCode.ResourceExhausted, "Signal limit for this workflow execution reached.")),
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Signal rejected: input or header exceeds size limit, or the execution's signal or history limit was reached.")),
+            FlowCallStatus.LimitExceeded => throw new RpcException(new Status(StatusCode.ResourceExhausted, "Too many pending signals; retry later.")),
             _ => throw Failure(result.Status),
         };
     }
