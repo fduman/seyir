@@ -1,0 +1,152 @@
+// Seyir'in kendi saklama mesajları (Temporal'ın iç persistence proto'larının karşılığı; onların kopyası değil).
+// Kural: alan numaraları asla yeniden kullanılmaz; kaldırılan alan "reserved" olur. Blob format sürümü
+// (BlobFormat.Version) yalnızca geriye uyumsuz değişiklikte artar.
+syntax = "proto3";
+
+package seyir.persistence.v1;
+
+option csharp_namespace = "Seyir.Protocol.Persistence";
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+import "temporal/api/history/v1/message.proto";
+
+// Bir flow çalıştırmasının özet durumu (flow_run.info).
+message FlowInfo {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  string workflow_type = 4;
+  string task_queue = 5;
+  google.protobuf.Duration run_timeout = 6;
+  google.protobuf.Duration turn_timeout = 7;
+  google.protobuf.Timestamp start_time = 8;
+  google.protobuf.Timestamp close_time = 9;
+  // temporal.api.enums.v1.WorkflowExecutionStatus değeri.
+  int32 status = 10;
+  string create_request_id = 11;
+
+  // Journal ağacı ve geçerli zincirin son düğümü (okuma ve sahipsiz düğüm eleme için).
+  bytes journal_tree_id = 12;
+  bytes journal_branch_id = 13;
+  int64 last_journal_node_id = 14;
+  int64 last_journal_txn_id = 15;
+
+  // Bekleyen ya da çalışan turn (workflow task). Yoksa boş.
+  TurnInfo turn = 16;
+
+  // UI'daki "neden takıldı" görünümü: Seyir.Core.Flows.WaitReason bayrakları ve başladığı an.
+  int32 wait_reasons = 17;
+  google.protobuf.Timestamp waiting_since = 18;
+
+  // Son tamamlanan turn'ün started event ID'si (query/sticky ve geç gelen yanıtların reddi için).
+  int64 last_completed_turn_started_id = 19;
+
+  // Çok kümeli replikasyon için (Faz 8): son yazının failover sürümü.
+  int64 last_write_version = 20;
+}
+
+message TurnInfo {
+  int64 scheduled_event_id = 1;
+  // 0: henüz başlamadı.
+  int64 started_event_id = 2;
+  string request_id = 3;
+  int32 attempt = 4;
+  google.protobuf.Timestamp scheduled_time = 5;
+  google.protobuf.Timestamp started_time = 6;
+  google.protobuf.Duration start_to_close_timeout = 7;
+  string task_queue = 8;
+}
+
+// Bekleyen bir step (activity) — flow_part, kind = Step, key = scheduled_event_id.
+message StepInfo {
+  int64 scheduled_event_id = 1;
+  // 0: henüz başlamadı.
+  int64 started_event_id = 2;
+  string activity_id = 3;
+  google.protobuf.Timestamp scheduled_time = 4;
+  google.protobuf.Timestamp started_time = 5;
+  int32 attempt = 6;
+  string request_id = 7;
+  string identity = 8;
+  // Runner'a verilecek görev için zamanlama olayının öznitelikleri (input, timeout'lar, task queue).
+  // Faz 1'de burada tutulur; ileride olay önbelleği + journal okumasıyla değiştirilebilir.
+  temporal.api.history.v1.ActivityTaskScheduledEventAttributes scheduled = 9;
+}
+
+// Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.
+message AlarmInfo {
+  string timer_id = 1;
+  int64 started_event_id = 2;
+  google.protobuf.Timestamp fire_time = 3;
+}
+
+// Dispatch kuyruğu kaydı: matching'e verilecek iş.
+message DispatchRecord {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  string task_queue = 4;
+  oneof work {
+    TurnDispatch turn = 10;
+    StepDispatch step = 11;
+  }
+}
+
+message TurnDispatch {
+  int64 scheduled_event_id = 1;
+  int32 attempt = 2;
+}
+
+message StepDispatch {
+  int64 scheduled_event_id = 1;
+}
+
+// Alarm kuyruğu kaydı: zamanı gelince işlenecek iş.
+message AlarmRecord {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  oneof work {
+    UserTimer timer = 10;
+    TurnTimeout turn_timeout = 11;
+    StepTimeout step_timeout = 12;
+    RunTimeout run_timeout = 13;
+  }
+}
+
+message UserTimer {
+  string timer_id = 1;
+  int64 started_event_id = 2;
+}
+
+message TurnTimeout {
+  int64 scheduled_event_id = 1;
+  int64 started_event_id = 2;
+  int32 attempt = 3;
+  // temporal.api.enums.v1.TimeoutType değeri.
+  int32 timeout_type = 4;
+}
+
+message StepTimeout {
+  int64 scheduled_event_id = 1;
+  int64 started_event_id = 2;
+  int32 attempt = 3;
+  int32 timeout_type = 4;
+}
+
+message RunTimeout {
+}
+
+// Gelen kutusu kaydı: turn çalışırken gelen ve henüz journal'a yazılmamış olaylar (tek yazıda bir ya da birkaç;
+// ID'leri flush sırasında verilir).
+message InboxEntry {
+  repeated temporal.api.history.v1.HistoryEvent events = 1;
+}
+
+// Cell kirasının durumu (cell_lease.state_blob): kuyrukların işlenmiş seviyeleri.
+message CellState {
+  int64 dispatch_ack_task_id = 1;
+  google.protobuf.Timestamp alarm_ack_time = 2;
+  int64 alarm_ack_task_id = 3;
+}

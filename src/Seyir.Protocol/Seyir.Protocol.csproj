@@ -14,6 +14,8 @@
     <PackageReference Include="Grpc.Tools" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
+    <!-- Seyir'in kendi saklama mesajları; Temporal proto'larını import eder. -->
+    <Protobuf Include="../../protos/seyir/**/*.proto" ProtoRoot="../../protos" AdditionalImportDirs="../../protos/temporal" GrpcServices="None" Access="Public" />
     <Protobuf Include="../../protos/temporal/temporal/**/*.proto;../../protos/temporal/google/api/*.proto;../../protos/temporal/nexusannotations/**/*.proto"
               ProtoRoot="../../protos/temporal" GrpcServices="Server" Access="Public" />
   </ItemGroup>
