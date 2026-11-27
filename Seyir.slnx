@@ -14,6 +14,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/Seyir.Architecture.Tests/Seyir.Architecture.Tests.csproj" />
     <Project Path="tests/Seyir.Core.Tests/Seyir.Core.Tests.csproj" />
+    <Project Path="tests/Seyir.Engine.Tests/Seyir.Engine.Tests.csproj" />
     <Project Path="tests/Seyir.Persistence.Conformance/Seyir.Persistence.Conformance.csproj" />
     <Project Path="tests/Seyir.Testing/Seyir.Testing.csproj" />
   </Folder>

@@ -1,0 +1,327 @@
+using Microsoft.Extensions.Time.Testing;
+using Seyir.Core;
+using Seyir.Core.Cells;
+using Seyir.Core.Flows;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Persistence;
+using Seyir.Persistence.Sqlite;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+
+namespace Seyir.Engine.Tests;
+
+/// <summary>
+/// Yazma yolunun uçtan uca testleri: durum makinesi + journal + flow store + cell context, gerçek SQLite store'larıyla.
+/// Her test kendi bellek içi veritabanını kullanır.
+/// </summary>
+public sealed class FlowEngineTests : IAsyncLifetime
+{
+    private static readonly CellId Cell = new(1);
+    private static readonly RealmId Realm = new(Guid.Parse("4d1c8f3e-2b7a-4e55-9c0d-6a1b2c3d4e5f"));
+
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 28, 9, 0, 0, TimeSpan.Zero));
+    private SqliteDatabase _db = null!;
+    private SqliteCellLeaseStore _leases = null!;
+    private SqliteFlowStore _flows = null!;
+    private SqliteJournalStore _journal = null!;
+    private SqliteCellQueueStore _queue = null!;
+    private CellContext _cell = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=engine-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        _leases = new SqliteCellLeaseStore(_db);
+        _flows = new SqliteFlowStore(_db);
+        _journal = new SqliteJournalStore(_db);
+        _queue = new SqliteCellQueueStore(_db);
+        _cell = (await CellContext.AcquireAsync(Cell, _leases, () => FlowCodec.Encode(new CellState()), null, Ct))!;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cell.DisposeAsync();
+        await _db.DisposeAsync();
+    }
+
+    private FlowEngine NewEngine(FlowEngineOptions? options = null) =>
+        new(_cell, _flows, _journal, (options ?? new FlowEngineOptions()) with { Time = _time });
+
+    private static FlowStartRequest Request(string flowId = "order-1", string requestId = "req-1") =>
+        new(Realm, flowId, requestId, "OrderFlow", "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
+
+    private static TurnCompletion Complete() => new(
+        [new Command { CommandType = CommandType.CompleteWorkflowExecution, CompleteWorkflowExecutionCommandAttributes = new() }], "worker");
+
+    private async Task<List<HistoryEvent>> HistoryAsync(FlowEngine engine, FlowRef flow)
+    {
+        var info = (await engine.ReadAsync(flow, m => m.Info.Clone(), Ct))!;
+        var read = new JournalRead(Cell, new Guid(info.JournalTreeId.Span), new Guid(info.JournalBranchId.Span), 1, long.MaxValue, PageSize: 100);
+        var events = new List<HistoryEvent>();
+        while (true)
+        {
+            var page = await _journal.ReadAsync(read, Ct);
+            Assert.NotEqual(JournalPageStatus.Broken, page.Status);
+            foreach (var node in page.Nodes)
+            {
+                events.AddRange(FlowCodec.DecodeEvents(node.Events));
+            }
+            if (page.Next is not { } next)
+            {
+                return events;
+            }
+            read = JournalPaging.NextRead(read, next);
+        }
+    }
+
+    private async Task<long> StartTurnAsync(FlowEngine engine, FlowRef flow, string requestId = "poll-1")
+    {
+        long scheduled = (await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct))!;
+        var result = await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, requestId, "worker", now), Ct);
+        Assert.Equal(FlowCallStatus.Ok, result.Status);
+        return await engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);
+    }
+
+    [Fact]
+    public async Task Start_writes_the_journal_the_run_and_the_first_dispatch()
+    {
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        Assert.Equal(FlowCallStatus.Ok, started.Status);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+
+        var current = await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct);
+        Assert.Equal(started.RunId, current!.RunId);
+        Assert.Equal(FlowRunStatus.Running, current.Status);
+
+        var history = await HistoryAsync(engine, flow);
+        Assert.Equal(new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled }, history.Select(e => e.EventType));
+
+        var dispatch = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
+        var record = FlowCodec.Decode(dispatch.Tasks.Single().Payload, DispatchRecord.Parser);
+        Assert.Equal(2, record.Turn.ScheduledEventId);
+    }
+
+    [Fact]
+    public async Task Start_is_idempotent_per_request_and_exclusive_per_flow_id()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "req-1"), Ct);
+        var again = await engine.StartAsync(Request(requestId: "req-1"), Ct);
+        var other = await engine.StartAsync(Request(requestId: "req-2"), Ct);
+
+        Assert.Equal(first.RunId, again.RunId);
+        Assert.Equal(FlowCallStatus.Ok, again.Status);
+        Assert.Equal(FlowCallStatus.AlreadyRunning, other.Status);
+        Assert.Equal(first.RunId, other.RunId);
+    }
+
+    [Fact]
+    public async Task A_closed_flow_id_can_be_started_again()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "req-1"), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, Complete(), now), Ct)).Status);
+
+        var second = await engine.StartAsync(Request(requestId: "req-2"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, second.Status);
+        Assert.NotEqual(first.RunId, second.RunId);
+        Assert.Equal(second.RunId, (await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct))!.RunId);
+    }
+
+    [Fact]
+    public async Task A_cold_engine_continues_exactly_where_the_previous_one_stopped()
+    {
+        var first = NewEngine();
+        var run = await first.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        long started = await StartTurnAsync(first, flow);
+
+        // Turn çalışırken gelen sinyal kalıcı gelen kutusuna yazılır.
+        Assert.Equal(FlowCallStatus.Ok, (await first.UpdateAsync(flow, (m, now) => m.Signal("pay", null, null, "client", "sig-1", now), Ct)).Status);
+
+        // Yeni motor (soğuk önbellek): durum kayıttan yüklenir, sinyal turn tamamlanınca journal'a geçer.
+        var second = NewEngine();
+        var result = await second.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([], "worker"), now), Ct);
+        Assert.Equal(FlowCallStatus.Ok, result.Status);
+
+        var history = await HistoryAsync(second, flow);
+        Assert.Equal(
+            new[]
+            {
+                EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted,
+                EventType.WorkflowTaskCompleted, EventType.WorkflowExecutionSignaled, EventType.WorkflowTaskScheduled,
+            },
+            history.Select(e => e.EventType));
+        Assert.Equal(Enumerable.Range(1, history.Count).Select(i => (long)i), history.Select(e => e.EventId));
+        Assert.Empty((await _flows.GetAsync(Cell, flow, Ct))!.Inbox);
+    }
+
+    [Fact]
+    public async Task Rejected_turn_is_written_and_reported()
+    {
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        long started = await StartTurnAsync(engine, flow);
+
+        var bad = new TurnCompletion([new Command { CommandType = CommandType.CancelTimer, CancelTimerCommandAttributes = new() { TimerId = "none" } }], "worker");
+        var result = await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, bad, now), Ct);
+
+        Assert.Equal(FlowCallStatus.Rejected, result.Status);
+        var history = await HistoryAsync(NewEngine(), flow);
+        Assert.Contains(history, e => e.EventType == EventType.WorkflowTaskFailed);
+        Assert.Equal(EventType.WorkflowTaskScheduled, history[^1].EventType);
+    }
+
+    [Fact]
+    public async Task Stale_operations_write_nothing()
+    {
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        var before = (await _flows.GetAsync(Cell, flow, Ct))!.Snapshot.StateVersion;
+
+        var result = await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(999, "x", "worker", now), Ct);
+
+        Assert.Equal(FlowCallStatus.Stale, result.Status);
+        Assert.Equal(before, (await _flows.GetAsync(Cell, flow, Ct))!.Snapshot.StateVersion);
+    }
+
+    [Fact]
+    public async Task Unknown_run_is_not_found()
+    {
+        var engine = NewEngine();
+        var result = await engine.UpdateAsync(new FlowRef(Realm, "nope", Guid.NewGuid()), (m, now) => m.Signal("x", null, null, "c", "r", now), Ct);
+        Assert.Equal(FlowCallStatus.NotFound, result.Status);
+        Assert.Equal(0, engine.CachedFlows);
+    }
+
+    [Fact]
+    public async Task Inbox_limit_rejects_further_buffered_events()
+    {
+        var engine = NewEngine(new FlowEngineOptions { MaxInboxEvents = 1 });
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        await StartTurnAsync(engine, flow);
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("a", null, null, "c", "1", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.LimitExceeded, (await engine.UpdateAsync(flow, (m, now) => m.Signal("b", null, null, "c", "2", now), Ct)).Status);
+        Assert.Single((await _flows.GetAsync(Cell, flow, Ct))!.Inbox);
+    }
+
+    [Fact]
+    public async Task Writes_after_another_node_takes_the_cell_report_cell_lost()
+    {
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+
+        await using var thief = await CellContext.AcquireAsync(Cell, _leases, () => FlowCodec.Encode(new CellState()), null, Ct);
+        Assert.NotNull(thief);
+
+        var result = await engine.UpdateAsync(flow, (m, now) => m.Signal("x", null, null, "c", "r", now), Ct);
+        Assert.Equal(FlowCallStatus.CellLost, result.Status);
+    }
+
+    [Fact]
+    public async Task Alarm_processor_fires_due_timers_through_the_engine()
+    {
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+
+        var alarms = new AlarmProcessor(_cell, _queue, new FlowAlarmHandler(engine),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = alarms.RunAsync(stop.Token);
+
+        _time.Advance(TimeSpan.FromMinutes(2));
+        alarms.Notify();
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await engine.ReadAsync(flow, m => m.IsRunning, Ct) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+            alarms.Notify();
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.False(await engine.ReadAsync(flow, m => m.IsRunning, Ct));
+        Assert.Equal((int)WorkflowExecutionStatus.TimedOut, await engine.ReadAsync(flow, m => m.Info.Status, Ct));
+        var remaining = await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 10, Ct);
+        Assert.Empty(remaining.Tasks); // işlenen alarm silindi
+    }
+
+    [Fact]
+    public async Task Dispatch_processor_hands_committed_tasks_to_the_sink_once()
+    {
+        var engine = NewEngine();
+        var sink = new RecordingSink();
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20) });
+        engine.AfterCommit = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = dispatch.RunAsync(stop.Token);
+
+        await engine.StartAsync(Request("a", "r-a"), Ct);
+        await engine.StartAsync(Request("b", "r-b"), Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (sink.Count < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Equal(new[] { "a", "b" }, sink.Records.Select(r => r.FlowId).Order());
+        var remaining = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
+        Assert.Empty(remaining.Tasks);
+    }
+
+    private sealed class RecordingSink : IDispatchSink
+    {
+        private readonly List<DispatchRecord> _records = [];
+        private readonly Lock _lock = new();
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _records.Count;
+                }
+            }
+        }
+
+        public IReadOnlyList<DispatchRecord> Records
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return [.. _records];
+                }
+            }
+        }
+
+        public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
+        {
+            lock (_lock)
+            {
+                _records.Add(record);
+            }
+            return ValueTask.CompletedTask;
+        }
+    }
+}
