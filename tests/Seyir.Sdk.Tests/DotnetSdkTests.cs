@@ -14,45 +14,187 @@ public sealed class DotnetSdkTests
     [Fact(Timeout = 120_000)]
     public async Task Workflow_with_an_activity_and_a_signal_completes()
     {
-        int port = FreePort();
-        string db = Path.Combine(Path.GetTempPath(), $"seyir-sdk-{Guid.NewGuid():N}.db");
-        await using var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}"]);
-        await app.StartAsync(Ct);
-        try
-        {
-            var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{port}"));
-            using var worker = new TemporalWorker(client, new TemporalWorkerOptions("sdk-sample")
-                .AddWorkflow<GreetingWorkflow>()
-                .AddActivity(GreetingActivities.Greet));
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
 
-            string? result = null;
-            await worker.ExecuteAsync(async () =>
-            {
-                var handle = await client.StartWorkflowAsync(
-                    (GreetingWorkflow wf) => wf.RunAsync("Seyir"),
-                    new WorkflowOptions(id: $"greeting-{Guid.NewGuid():N}", taskQueue: "sdk-sample"));
-                await handle.SignalAsync(wf => wf.GoAsync());
-                result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
-            }, Ct);
-
-            Assert.Equal("Merhaba Seyir!", result);
-        }
-        finally
+        string? result = null;
+        await worker.ExecuteAsync(async () =>
         {
-            await app.StopAsync(CancellationToken.None);
-            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
-            foreach (var suffix in new[] { "", "-wal", "-shm" })
-            {
-                File.Delete(db + suffix);
-            }
-        }
+            var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), Options("greeting"));
+            await handle.SignalAsync(wf => wf.GoAsync());
+            result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal("Merhaba Seyir!", result);
     }
 
-    private static int FreePort()
+    [Fact(Timeout = 120_000)]
+    public async Task Durable_timer_fires_and_the_workflow_completes()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), Options("timer"));
+            result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal("uyandı", result);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task Activity_failure_reaches_the_workflow_as_an_activity_failure()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((FailingActivityWorkflow wf) => wf.RunAsync(), Options("activity-failure"));
+            result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal("yakalandı: kart reddedildi", result);
+    }
+
+    [Fact(Timeout = 120_000)]
+    public async Task Failed_workflow_surfaces_as_workflow_failed_to_the_client()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        Exception? error = null;
+        await worker.ExecuteAsync(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((FailingWorkflow wf) => wf.RunAsync(), Options("workflow-failure"));
+            error = await Record.ExceptionAsync(() => handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct));
+        }, Ct);
+
+        var failed = Assert.IsType<Temporalio.Exceptions.WorkflowFailedException>(error);
+        var cause = Assert.IsType<Temporalio.Exceptions.ApplicationFailureException>(failed.InnerException);
+        Assert.Equal("sipariş geçersiz", cause.Message);
+    }
+
+    [Fact(Timeout = 180_000)]
+    public async Task Workflow_survives_a_server_restart_mid_run()
+    {
+        string db = TestServer.NewDatabasePath();
+        int port = TestServer.FreePort();
+        string id = $"restart-{Guid.NewGuid():N}";
+
+        // 1. Sunucu: workflow activity'yi bitirir ve signal beklerken sunucu durur.
+        await using (var first = await TestServer.StartAsync(db, port, deleteOnDispose: false))
+        {
+            var client = await first.ConnectAsync();
+            using var worker = NewWorker(client);
+            await worker.ExecuteAsync(async () =>
+            {
+                var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, TaskQueue));
+                await WaitForActivityCompletedAsync(handle);
+            }, Ct);
+        }
+
+        // 2. Sunucu: aynı veritabanı, soğuk başlangıç. Signal gelir, worker baştan replay edip tamamlar.
+        await using var second = await TestServer.StartAsync(db, port, deleteOnDispose: true);
+        var again = await second.ConnectAsync();
+        using var worker2 = NewWorker(again);
+        string? result = null;
+        await worker2.ExecuteAsync(async () =>
+        {
+            var handle = again.GetWorkflowHandle<GreetingWorkflow>(id);
+            await handle.SignalAsync(wf => wf.GoAsync());
+            result = await handle.GetResultAsync<string>().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal("Merhaba Seyir!", result);
+    }
+
+    private const string TaskQueue = "sdk-sample";
+
+    private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
+
+    private static TemporalWorker NewWorker(TemporalClient client) => new(client, new TemporalWorkerOptions(TaskQueue)
+        .AddWorkflow<GreetingWorkflow>()
+        .AddWorkflow<TimerWorkflow>()
+        .AddWorkflow<FailingActivityWorkflow>()
+        .AddWorkflow<FailingWorkflow>()
+        .AddActivity(GreetingActivities.Greet)
+        .AddActivity(GreetingActivities.Charge));
+
+    private static async Task WaitForActivityCompletedAsync(WorkflowHandle handle)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (DateTime.UtcNow < deadline)
+        {
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                if (e.EventType == Temporalio.Api.Enums.V1.EventType.ActivityTaskCompleted)
+                {
+                    return;
+                }
+            }
+            await Task.Delay(100, Ct);
+        }
+        Assert.Fail("activity did not complete in time");
+    }
+}
+
+/// <summary>Testin kendi Seyir sunucusu: boş port, geçici SQLite dosyası.</summary>
+internal sealed class TestServer : IAsyncDisposable
+{
+    private readonly Microsoft.AspNetCore.Builder.WebApplication _app;
+    private readonly string _db;
+    private readonly bool _deleteOnDispose;
+
+    private TestServer(Microsoft.AspNetCore.Builder.WebApplication app, string db, int port, bool deleteOnDispose)
+    {
+        _app = app;
+        _db = db;
+        Port = port;
+        _deleteOnDispose = deleteOnDispose;
+    }
+
+    public int Port { get; }
+
+    public static Task<TestServer> StartAsync() => StartAsync(NewDatabasePath(), FreePort(), deleteOnDispose: true);
+
+    public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose)
+    {
+        var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}"]);
+        await app.StartAsync(Ct);
+        return new TestServer(app, db, port, deleteOnDispose);
+    }
+
+    public Task<TemporalClient> ConnectAsync() => TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{Port}"));
+
+    public static string NewDatabasePath() => Path.Combine(Path.GetTempPath(), $"seyir-sdk-{Guid.NewGuid():N}.db");
+
+    public static int FreePort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
         return ((IPEndPoint)listener.LocalEndpoint).Port;
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _app.StopAsync(CancellationToken.None);
+        await _app.DisposeAsync();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        if (_deleteOnDispose)
+        {
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                File.Delete(_db + suffix);
+            }
+        }
     }
 }
 
@@ -83,4 +225,45 @@ public static class GreetingActivities
 {
     [Activity]
     public static string Greet(string name) => $"Merhaba {name}";
+
+    [Activity]
+    public static string Charge() =>
+        throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
+}
+
+[Workflow]
+public class TimerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        await Workflow.DelayAsync(TimeSpan.FromSeconds(1));
+        return "uyandı";
+    }
+}
+
+[Workflow]
+public class FailingActivityWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        try
+        {
+            await Workflow.ExecuteActivityAsync(() => GreetingActivities.Charge(),
+                new ActivityOptions { StartToCloseTimeout = TimeSpan.FromSeconds(30) });
+            return "beklenmedik başarı";
+        }
+        catch (Temporalio.Exceptions.ActivityFailureException e) when (e.InnerException is Temporalio.Exceptions.ApplicationFailureException app)
+        {
+            return $"yakalandı: {app.Message}";
+        }
+    }
+}
+
+[Workflow]
+public class FailingWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => throw new Temporalio.Exceptions.ApplicationFailureException("sipariş geçersiz");
 }
