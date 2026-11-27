@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- SDK örnek kapısı: resmî Temporal .NET SDK'sı gerçek bir Seyir sunucusuna bağlanıp workflow çalıştırır.
+       Tel uyumunun asıl kanıtı bu testlerdir (Faz 1 çıkış kriteri). -->
+  <PropertyGroup><IsTestProject>true</IsTestProject><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit.v3" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Temporalio" />
+    <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />
+  </ItemGroup>
+</Project>

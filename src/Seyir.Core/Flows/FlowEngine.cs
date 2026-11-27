@@ -312,6 +312,10 @@ public sealed class FlowEngine
         }
     }
 
+    /// <summary>Flow ID'sinin güncel çalıştırması (yoksa null).</summary>
+    public ValueTask<CurrentRun?> GetCurrentAsync(RealmId realm, string flowId, CancellationToken ct) =>
+        _flows.GetCurrentAsync(_cell.Cell, realm, flowId, ct);
+
     /// <summary>Flow ID'sinin güncel çalıştırmasına işlem uygular (signal gibi run ID'siz istekler).</summary>
     public async ValueTask<FlowCallResult> UpdateCurrentAsync(RealmId realm, string flowId, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct)
     {

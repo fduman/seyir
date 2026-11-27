@@ -1,0 +1,92 @@
+using Microsoft.AspNetCore.Server.Kestrel.Core;
+using Npgsql;
+using OpenTelemetry.Metrics;
+using OpenTelemetry.Trace;
+using Seyir.Core.Ports;
+using Seyir.Features.Node;
+using Seyir.Features.WorkflowApi;
+using Seyir.Observability;
+using Seyir.Persistence;
+using Seyir.Persistence.Postgres;
+using Seyir.Persistence.Sqlite;
+
+namespace Seyir.Server;
+
+/// <summary>
+/// Composition root: adapter seçimi, açılışta migration, düğüm, gRPC ve OTel burada birleşir.
+/// Program ve uçtan uca SDK testleri aynı kurulumu kullanır.
+/// </summary>
+public static class SeyirHost
+{
+    public static async Task<WebApplication> BuildAsync(string[] args)
+    {
+        var builder = WebApplication.CreateBuilder(args);
+        var config = builder.Configuration;
+        string store = config["Seyir:Store"] ?? "sqlite";
+
+        switch (store)
+        {
+            case "sqlite":
+                builder.Services.AddSingleton(_ => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db"));
+                builder.Services.AddSingleton<ICellLeaseStore, SqliteCellLeaseStore>();
+                builder.Services.AddSingleton<IFlowStore, SqliteFlowStore>();
+                builder.Services.AddSingleton<IJournalStore, SqliteJournalStore>();
+                builder.Services.AddSingleton<ICellQueueStore, SqliteCellQueueStore>();
+                builder.Services.AddSingleton<ILaneStore, SqliteLaneStore>();
+                break;
+            case "postgres":
+                builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
+                    config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.")));
+                builder.Services.AddSingleton<ICellLeaseStore, PostgresCellLeaseStore>();
+                builder.Services.AddSingleton<IFlowStore, PostgresFlowStore>();
+                builder.Services.AddSingleton<IJournalStore, PostgresJournalStore>();
+                builder.Services.AddSingleton<ICellQueueStore, PostgresCellQueueStore>();
+                builder.Services.AddSingleton<ILaneStore, PostgresLaneStore>();
+                break;
+            default:
+                throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
+        }
+
+        builder.Services.AddSingleton(TimeProvider.System);
+
+        // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS Faz 2'de.
+        int port = int.TryParse(config["Seyir:Port"], System.Globalization.CultureInfo.InvariantCulture, out int p) ? p : 7233;
+        builder.WebHost.ConfigureKestrel(k => k.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2));
+
+        builder.Services.AddSingleton(new SeyirNodeOptions());
+        builder.Services.AddSingleton<SeyirNode>();
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
+        builder.Services.AddSingleton<SeyirMetrics>();
+        builder.Services.AddGrpc();
+        builder.Services.AddOpenTelemetry()
+            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter())
+            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter());
+
+        var app = builder.Build();
+
+        // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
+        // TODO Faz 2: kapı küme çapında olmalı (üyelik tablosundaki en düşük düğüm sürümü); şimdilik operatör ayarı.
+        // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
+        bool contractGateOpen = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
+        if (store == "sqlite")
+        {
+            var db = app.Services.GetRequiredService<SqliteDatabase>();
+            await using var conn = await db.OpenAsync(CancellationToken.None);
+            await using var session = new SqliteSchemaSession(conn);
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
+        }
+        else
+        {
+            var db = app.Services.GetRequiredService<NpgsqlDataSource>();
+            await using var conn = await db.OpenConnectionAsync();
+            await using var session = new PostgresSchemaSession(conn);
+            var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
+        }
+
+        // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
+        app.MapGrpcService<WorkflowServiceEndpoint>();
+        return app;
+    }
+}

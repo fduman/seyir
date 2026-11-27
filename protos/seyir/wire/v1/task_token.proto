@@ -1,0 +1,20 @@
+// Seyir'in runner'lara verdiği görev jetonu (Temporal: TaskToken; içeriği sunucuya özel, SDK için opak baytlar).
+// Kural: alan numaraları asla yeniden kullanılmaz.
+syntax = "proto3";
+
+package seyir.wire.v1;
+
+option csharp_namespace = "Seyir.Protocol.Wire";
+
+message TaskToken {
+  // Realm adı (Temporal namespace) ve kimliği.
+  string realm_name = 1;
+  string realm_id = 2;
+  string flow_id = 3;
+  string run_id = 4;
+  // 1 = turn (workflow task), 2 = step (activity task).
+  int32 kind = 5;
+  int64 scheduled_event_id = 6;
+  int64 started_event_id = 7;
+  int32 attempt = 8;
+}

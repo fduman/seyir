@@ -1,0 +1,429 @@
+using System.Globalization;
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Seyir.Core;
+using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
+using Seyir.Features.Node;
+using Seyir.Protocol.Wire;
+using Temporalio.Api.Common.V1;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+using Temporalio.Api.Namespace.V1;
+using Temporalio.Api.WorkflowService.V1;
+
+namespace Seyir.Features.WorkflowApi;
+
+/// <summary>
+/// Temporal WorkflowService'in Faz 1 alt kümesi: resmî SDK'ların (Go, Java, .NET, Python, TypeScript) bir workflow'u
+/// başlatıp worker ile çalıştırması, activity yürütmesi, signal göndermesi ve sonucu beklemesi için gerekenler.
+/// Desteklenmeyen RPC'ler taban sınıfın Unimplemented yanıtını döner.
+/// </summary>
+public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.WorkflowServiceBase
+{
+    private const int TurnToken = 1;
+    private const int StepToken = 2;
+    private static readonly TimeSpan HistoryLongPoll = TimeSpan.FromSeconds(20);
+
+    // ------------------------------------------------------------------ küme ve realm
+
+    public override Task<GetSystemInfoResponse> GetSystemInfo(GetSystemInfoRequest request, ServerCallContext context) =>
+        Task.FromResult(new GetSystemInfoResponse
+        {
+            ServerVersion = "1.25.0-seyir.0", // SDK'ların sürüm kontrolleri için Temporal uyumlu bir sürüm
+            Capabilities = new GetSystemInfoResponse.Types.Capabilities
+            {
+                SignalAndQueryHeader = true,
+                InternalErrorDifferentiation = true,
+                EncodedFailureAttributes = true,
+                SdkMetadata = true,
+            },
+        });
+
+    public override Task<DescribeNamespaceResponse> DescribeNamespace(DescribeNamespaceRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string name = string.IsNullOrEmpty(request.Namespace) ? RealmNames.Default : request.Namespace;
+        return Task.FromResult(new DescribeNamespaceResponse
+        {
+            NamespaceInfo = new NamespaceInfo
+            {
+                Name = name,
+                Id = RealmNames.IdOf(name).Value.ToString(),
+                State = NamespaceState.Registered,
+            },
+            Config = new NamespaceConfig { WorkflowExecutionRetentionTtl = Duration.FromTimeSpan(TimeSpan.FromDays(3)) },
+        });
+    }
+
+    // ------------------------------------------------------------------ başlatma ve signal
+
+    public override async Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.WorkflowId), "WorkflowId is required.");
+        Require(!string.IsNullOrEmpty(request.WorkflowType?.Name), "WorkflowType is required.");
+        Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
+
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var start = new FlowStartRequest(
+            RealmNames.IdOf(NamespaceOf(request.Namespace)),
+            request.WorkflowId,
+            string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId,
+            request.WorkflowType!.Name,
+            request.TaskQueue!.Name,
+            request.Input,
+            request.WorkflowRunTimeout?.ToTimeSpan() ?? request.WorkflowExecutionTimeout?.ToTimeSpan(),
+            request.WorkflowTaskTimeout?.ToTimeSpan() ?? TimeSpan.Zero,
+            request.Identity,
+            request.Header);
+        var result = await running.Engine.StartAsync(start, context.CancellationToken);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new StartWorkflowExecutionResponse
+            {
+                RunId = result.RunId.ToString(),
+                Started = true,
+                Status = WorkflowExecutionStatus.Running,
+            },
+            FlowCallStatus.AlreadyRunning => throw new RpcException(new Status(StatusCode.AlreadyExists,
+                $"Workflow execution already started: {request.WorkflowId}/{result.RunId}")),
+            _ => throw Failure(result.Status),
+        };
+    }
+
+    public override async Task<SignalWorkflowExecutionResponse> SignalWorkflowExecution(SignalWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
+            m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now);
+
+        var execution = request.WorkflowExecution!;
+        var result = string.IsNullOrEmpty(execution.RunId)
+            ? await running.Engine.UpdateCurrentAsync(realm, execution.WorkflowId, Op, context.CancellationToken)
+            : await running.Engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Op, context.CancellationToken);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new SignalWorkflowExecutionResponse(),
+            FlowCallStatus.Closed or FlowCallStatus.NotFound => throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed.")),
+            _ => throw Failure(result.Status),
+        };
+    }
+
+    // ------------------------------------------------------------------ workflow task'ları
+
+    public override async Task<PollWorkflowTaskQueueResponse> PollWorkflowTaskQueue(PollWorkflowTaskQueueRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        string ns = NamespaceOf(request.Namespace);
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue?.Name ?? "", LaneKind.Turn));
+        var started = await PollAsync(lane, request.Identity, context);
+        if (started is not StartedTurn turn)
+        {
+            return new PollWorkflowTaskQueueResponse(); // süre doldu: boş yanıt (SDK yeniden poll eder)
+        }
+
+        var history = new History();
+        history.Events.AddRange(turn.History);
+        return new PollWorkflowTaskQueueResponse
+        {
+            TaskToken = Token(ns, turn.Flow, TurnToken, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt),
+            WorkflowExecution = Execution(turn.Flow),
+            WorkflowType = new WorkflowType { Name = turn.WorkflowType },
+            PreviousStartedEventId = turn.PreviousStartedEventId,
+            StartedEventId = turn.StartedEventId,
+            Attempt = turn.Attempt,
+            History = history,
+            WorkflowExecutionTaskQueue = request.TaskQueue,
+            ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
+            StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
+        };
+    }
+
+    public override async Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, TurnToken);
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var completion = new TurnCompletion([.. request.Commands], request.Identity)
+        {
+            SdkMetadata = request.SdkMetadata,
+            MeteringMetadata = request.MeteringMetadata,
+        };
+        var result = await running.Engine.UpdateAsync(FlowOf(token), (m, now) => m.CompleteTurn(token.StartedEventId, completion, now), context.CancellationToken);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse(),
+            // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
+            FlowCallStatus.Rejected => throw new RpcException(new Status(StatusCode.InvalidArgument, result.Rejection?.Message ?? "Workflow task rejected.")),
+            _ => throw TaskFailure(result.Status, "Workflow task"),
+        };
+    }
+
+    public override async Task<RespondWorkflowTaskFailedResponse> RespondWorkflowTaskFailed(RespondWorkflowTaskFailedRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, TurnToken);
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var result = await running.Engine.UpdateAsync(FlowOf(token),
+            (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now), context.CancellationToken);
+        return result.Status == FlowCallStatus.Ok ? new RespondWorkflowTaskFailedResponse() : throw TaskFailure(result.Status, "Workflow task");
+    }
+
+    // ------------------------------------------------------------------ activity task'ları
+
+    public override async Task<PollActivityTaskQueueResponse> PollActivityTaskQueue(PollActivityTaskQueueRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        string ns = NamespaceOf(request.Namespace);
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue?.Name ?? "", LaneKind.Step));
+        if (await PollAsync(lane, request.Identity, context) is not StartedStep step)
+        {
+            return new PollActivityTaskQueueResponse();
+        }
+
+        var scheduled = step.Step.Scheduled;
+        return new PollActivityTaskQueueResponse
+        {
+            TaskToken = Token(ns, step.Flow, StepToken, step.Step.ScheduledEventId, 0, step.Step.Attempt),
+            WorkflowNamespace = ns,
+            WorkflowType = new WorkflowType { Name = step.WorkflowType },
+            WorkflowExecution = Execution(step.Flow),
+            ActivityType = scheduled.ActivityType,
+            ActivityId = step.Step.ActivityId,
+            Header = scheduled.Header,
+            Input = scheduled.Input,
+            ScheduledTime = step.Step.ScheduledTime,
+            CurrentAttemptScheduledTime = step.Step.ScheduledTime,
+            StartedTime = Timestamp.FromDateTimeOffset(step.StartedTime),
+            Attempt = step.Step.Attempt,
+            ScheduleToCloseTimeout = scheduled.ScheduleToCloseTimeout,
+            StartToCloseTimeout = scheduled.StartToCloseTimeout,
+            HeartbeatTimeout = scheduled.HeartbeatTimeout,
+            RetryPolicy = scheduled.RetryPolicy,
+            Priority = scheduled.Priority,
+        };
+    }
+
+    public override async Task<RespondActivityTaskCompletedResponse> RespondActivityTaskCompleted(RespondActivityTaskCompletedRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, StepToken);
+        await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now), context);
+        return new RespondActivityTaskCompletedResponse();
+    }
+
+    public override async Task<RespondActivityTaskFailedResponse> RespondActivityTaskFailed(RespondActivityTaskFailedRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, StepToken);
+        await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId, request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now), context);
+        return new RespondActivityTaskFailedResponse();
+    }
+
+    public override async Task<RespondActivityTaskCanceledResponse> RespondActivityTaskCanceled(RespondActivityTaskCanceledRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, StepToken);
+        await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now), context);
+        return new RespondActivityTaskCanceledResponse();
+    }
+
+    /// <summary>Faz 1: heartbeat zaman aşımı yok; yanıt yalnızca iptal isteğini taşır.</summary>
+    public override async Task<RecordActivityTaskHeartbeatResponse> RecordActivityTaskHeartbeat(RecordActivityTaskHeartbeatRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var token = ReadToken(request.TaskToken, StepToken);
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var state = await running.Engine.ReadAsync(FlowOf(token),
+            m => m.IsRunning && m.Steps.TryGetValue(token.ScheduledEventId, out var s) && s.StartedTime is not null
+                ? (Found: true, CancelRequested: s.CancelRequestedEventId != 0)
+                : (Found: false, CancelRequested: false),
+            context.CancellationToken);
+        if (!state.Found)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "Activity task not found."));
+        }
+        return new RecordActivityTaskHeartbeatResponse { CancelRequested = state.CancelRequested };
+    }
+
+    // ------------------------------------------------------------------ history
+
+    /// <summary>
+    /// Bütün history tek sayfada (Faz 1). <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
+    /// çalıştırma kapanana ya da süre dolana kadar bekler; süre dolarsa boş sayfa ve aynı isteği tekrarlatan bir sayfa
+    /// jetonu döner.
+    /// </summary>
+    public override async Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistory(GetWorkflowExecutionHistoryRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var execution = request.Execution!;
+        Guid runId;
+        if (string.IsNullOrEmpty(execution.RunId))
+        {
+            var current = await running.Engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
+                ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            runId = current.RunId;
+        }
+        else
+        {
+            runId = ParseRunId(execution.RunId);
+        }
+        var flow = new FlowRef(realm, execution.WorkflowId, runId);
+
+        bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
+        if (request.WaitNewEvent && closeOnly)
+        {
+            var deadline = node.Options.Time.GetUtcNow() + HistoryLongPoll;
+            while (await running.Engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
+            {
+                if (node.Options.Time.GetUtcNow() >= deadline)
+                {
+                    return new GetWorkflowExecutionHistoryResponse { History = new History(), NextPageToken = ByteString.CopyFromUtf8("wait") };
+                }
+                await Task.Delay(TimeSpan.FromMilliseconds(100), node.Options.Time, context.CancellationToken);
+            }
+        }
+
+        var events = await running.Engine.ReadHistoryAsync(flow, 1, context.CancellationToken)
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+        var history = new History();
+        if (closeOnly)
+        {
+            if (events.Count > 0 && IsCloseEvent(events[^1].EventType))
+            {
+                history.Events.Add(events[^1]);
+            }
+        }
+        else
+        {
+            history.Events.AddRange(events);
+        }
+        return new GetWorkflowExecutionHistoryResponse { History = history };
+    }
+
+    // ------------------------------------------------------------------ yardımcılar
+
+    private async ValueTask<StartedTask?> PollAsync(Lane lane, string identity, ServerCallContext context)
+    {
+        // Poll isteği başına yeni istek ID'si: aynı turn'ü başka bir poll'a ikinci kez vermez.
+        var poll = new PollRequest(identity, Guid.NewGuid().ToString());
+        var timeout = node.Options.LongPollTimeout;
+        var remaining = context.Deadline == DateTime.MaxValue ? timeout : context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
+        if (remaining < timeout)
+        {
+            timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+        }
+        try
+        {
+            return await lane.PollAsync(poll, timeout, context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            return null; // istemci gitti
+        }
+    }
+
+    private async ValueTask UpdateStepAsync(TaskToken token, Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
+    {
+        var running = await node.ReadyAsync(context.CancellationToken);
+        var result = await running.Engine.UpdateAsync(FlowOf(token), op, context.CancellationToken);
+        if (result.Status != FlowCallStatus.Ok)
+        {
+            throw TaskFailure(result.Status, "Activity task");
+        }
+    }
+
+    private static string NamespaceOf(string ns) => string.IsNullOrEmpty(ns) ? RealmNames.Default : ns;
+
+    private static Guid ParseRunId(string runId) =>
+        Guid.TryParse(runId, CultureInfo.InvariantCulture, out var id)
+            ? id
+            : throw new RpcException(new Status(StatusCode.InvalidArgument, $"Invalid RunId '{runId}'."));
+
+    private static WorkflowExecution Execution(FlowRef flow) => new() { WorkflowId = flow.FlowId, RunId = flow.RunId.ToString() };
+
+    private static ByteString Token(string ns, FlowRef flow, int kind, long scheduledEventId, long startedEventId, int attempt) =>
+        new TaskToken
+        {
+            RealmName = ns,
+            RealmId = flow.Realm.ToString(),
+            FlowId = flow.FlowId,
+            RunId = flow.RunId.ToString(),
+            Kind = kind,
+            ScheduledEventId = scheduledEventId,
+            StartedEventId = startedEventId,
+            Attempt = attempt,
+        }.ToByteString();
+
+    private static TaskToken ReadToken(ByteString bytes, int kind)
+    {
+        TaskToken token;
+        try
+        {
+            token = TaskToken.Parser.ParseFrom(bytes);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid task token."));
+        }
+        if (token.Kind != kind || !Guid.TryParseExact(token.RealmId, "N", out _) || !Guid.TryParse(token.RunId, CultureInfo.InvariantCulture, out _))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid task token."));
+        }
+        return token;
+    }
+
+    private static FlowRef FlowOf(TaskToken token) =>
+        new(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.FlowId, Guid.Parse(token.RunId, CultureInfo.InvariantCulture));
+
+    private static bool IsCloseEvent(EventType type) => type is EventType.WorkflowExecutionCompleted or EventType.WorkflowExecutionFailed
+        or EventType.WorkflowExecutionTimedOut or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionTerminated
+        or EventType.WorkflowExecutionContinuedAsNew;
+
+    private static void Require(bool condition, string message)
+    {
+        if (!condition)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, message));
+        }
+    }
+
+    /// <summary>Görev yanıtı reddedildi: Temporal gibi NotFound (görev artık geçerli değil).</summary>
+    private static RpcException TaskFailure(FlowCallStatus status, string what) => status switch
+    {
+        FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid =>
+            new RpcException(new Status(StatusCode.NotFound, $"{what} not found.")),
+        _ => Failure(status),
+    };
+
+    private static RpcException Failure(FlowCallStatus status) => status switch
+    {
+        FlowCallStatus.CellLost => new RpcException(new Status(StatusCode.Unavailable, "Shard ownership lost; retry.")),
+        FlowCallStatus.LimitExceeded => new RpcException(new Status(StatusCode.ResourceExhausted, "Limit exceeded.")),
+        FlowCallStatus.Conflict => new RpcException(new Status(StatusCode.Aborted, "Concurrent update; retry.")),
+        FlowCallStatus.NotFound => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
+        _ => new RpcException(new Status(StatusCode.Internal, $"Unexpected result: {status}.")),
+    };
+}
