@@ -69,8 +69,9 @@ public sealed record FlowMachineLimits
     public int MaxPendingTimers { get; init; } = 2_000;
 
     /// <summary>
-    /// Turn çalışırken gelen kutusunda birikebilecek en fazla dış olay (signal). İç olaylar (timer, step sonucu,
-    /// zaman aşımı) sınırdan muaftır: onları reddetmek alarmların ya da sonuçların kaybı demek olurdu.
+    /// Turn çalışırken gelen kutusunda en fazla bu kadar olay varken yeni bir signal kabul edilir (sayım bütün
+    /// olayları kapsar). İç olaylar (timer, step sonucu, zaman aşımı) reddedilmez: onları reddetmek alarmların ya da
+    /// sonuçların kaybı demek olurdu. Büyük gelen kutusu journal'a birden çok düğüm olarak yazılır.
     /// </summary>
     public int MaxBufferedSignals { get; init; } = 1_000;
 
@@ -176,7 +177,9 @@ public sealed class FlowMachine
     public static FlowMachine Start(FlowStartRequest request, Guid runId, Guid journalTreeId, DateTimeOffset now, FlowMachineLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var max = (limits ?? FlowMachineLimits.Default).MaxDuration;
         var turnTimeout = request.TurnTimeout > TimeSpan.Zero ? request.TurnTimeout : DefaultTurnTimeout;
+        turnTimeout = turnTimeout < max ? turnTimeout : max; // çok büyük süre zaman hesabını taşırmasın
         var info = new FlowInfo
         {
             RealmId = request.Realm.ToString(),
@@ -191,7 +194,7 @@ public sealed class FlowMachine
             JournalTreeId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
             JournalBranchId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
         };
-        var runTimeout = request.RunTimeout is { } rt && rt > TimeSpan.Zero ? rt : (TimeSpan?)null;
+        var runTimeout = request.RunTimeout is { } rt && rt > TimeSpan.Zero ? (rt < max ? rt : max) : (TimeSpan?)null;
         if (runTimeout is { } limit)
         {
             info.RunTimeout = Duration.FromTimeSpan(limit);
@@ -867,9 +870,10 @@ public sealed class FlowMachine
         return t > TimeSpan.Zero ? t : null;
     }
 
-    private static bool IsNegative(Duration? d) => d is not null && d.ToTimeSpan() < TimeSpan.Zero;
+    // Ham alanlarla: Duration.ToTimeSpan() çok büyük değerlerde kendisi istisna atar.
+    private static bool IsNegative(Duration? d) => d is not null && (d.Seconds < 0 || d.Nanos < 0);
 
-    private bool IsTooLong(Duration? d) => d is not null && d.ToTimeSpan() > _limits.MaxDuration;
+    private bool IsTooLong(Duration? d) => d is not null && d.Seconds > (long)_limits.MaxDuration.TotalSeconds;
 
     private bool IsOutOfRange(Duration? d) => IsNegative(d) || IsTooLong(d);
 
@@ -970,7 +974,7 @@ public sealed class FlowMachine
 
             case CommandType.StartTimer:
                 var t = command.StartTimerCommandAttributes;
-                if (t is null || string.IsNullOrEmpty(t.TimerId) || Positive(t.StartToFireTimeout) is null || IsTooLong(t.StartToFireTimeout))
+                if (t is null || string.IsNullOrEmpty(t.TimerId) || IsOutOfRange(t.StartToFireTimeout) || Positive(t.StartToFireTimeout) is null)
                 {
                     return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout within the maximum duration are required.");
                 }

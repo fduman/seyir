@@ -687,6 +687,26 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
+    public void Events_are_split_into_nodes_within_the_size_limit()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        for (int i = 0; i < 10; i++)
+        {
+            m.Signal($"signal-{i}", null, null, "client", $"r{i}", T0);
+        }
+        m.CompleteTurn(turn, Turn(), T0);
+        var events = m.TakeChanges().Events;
+
+        var nodes = FlowCodec.SplitEvents(events, maxNodeBytes: 200)!;
+        Assert.True(nodes.Count > 1);
+        var decoded = nodes.SelectMany(n => FlowCodec.DecodeEvents(n.Events)).ToList();
+        Assert.Equal(events, decoded);
+        Assert.All(nodes, n => Assert.Equal(n.NodeId, FlowCodec.DecodeEvents(n.Events)[0].EventId));
+        Assert.Null(FlowCodec.SplitEvents(events, maxNodeBytes: 5)); // tek olay bile sığmıyor
+    }
+
+    [Fact]
     public void Unknown_blob_format_is_refused()
     {
         var blob = new Blob(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 99));

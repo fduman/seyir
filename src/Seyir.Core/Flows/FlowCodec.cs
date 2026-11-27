@@ -9,6 +9,9 @@ using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Flows;
 
+/// <summary>Bir journal düğümü: ilk olayın ID'si (düğüm anahtarı) ve Temporal History baytları.</summary>
+public readonly record struct JournalNodeBatch(long NodeId, Blob Events);
+
 /// <summary>Desteklenmeyen (daha yeni ya da bilinmeyen) bir blob formatı okundu.</summary>
 public sealed class UnsupportedBlobFormatException(string message) : Exception(message);
 
@@ -48,12 +51,12 @@ public static class FlowCodec
     public static IReadOnlyList<HistoryEvent> DecodeEvents(Blob blob) => Decode(blob, History.Parser).Events;
 
     /// <summary>
-    /// Bir yazının journal txn ID'si: biletin ilk ID'si. Task ID'leriyle aynı epoch bloğundan geldiği için cell içinde
-    /// artandır; aynı düğümün sonraki bir yeniden yazısı daha yüksek txn alır ve zincirde onu geçer.
+    /// Bir yazının journal txn ID'si: biletin ilk ID'leri (düğüm başına bir). Task ID'leriyle aynı epoch bloğundan
+    /// geldiği için cell içinde artandır; aynı düğümün sonraki bir yeniden yazısı daha yüksek txn alır ve zincirde onu geçer.
     /// </summary>
-    public static long TxnIdOf(WriteTicket ticket) => ticket.Start;
+    public static long TxnIdOf(WriteTicket ticket, int node = 0) => ticket.Start + node;
 
-    /// <summary>Bir yazı için gereken ID sayısı: journal txn'i + her task için bir.</summary>
+    /// <summary>Tek journal düğümlü bir yazı için gereken ID sayısı: txn + her task için bir.</summary>
     public static int IdsNeeded(IReadOnlyCollection<PendingTask> tasks)
     {
         ArgumentNullException.ThrowIfNull(tasks);
@@ -75,11 +78,7 @@ public static class FlowCodec
         return earliest;
     }
 
-    /// <summary>
-    /// Bekleyen task'lara biletin txn'den sonraki ID'lerini verir. Dispatch anahtarı (0, id); alarm anahtarı
-    /// (ateşleme zamanı, id), ateşleme zamanı en az <see cref="WriteTicket.AlarmFloorTicks"/> (okuyucunun geçtiği bir
-    /// zamana yazılan alarm kaybolmasın). Bilet tam olarak <see cref="IdsNeeded"/> kadar ID taşımalı.
-    /// </summary>
+    /// <summary>Tek journal düğümlü yazı: task'lar txn'den sonraki ID'leri alır (bkz. <see cref="AssignKeys(IReadOnlyList{PendingTask}, WriteTicket, long)"/>).</summary>
     public static IReadOnlyList<QueuedTask> AssignKeys(IReadOnlyList<PendingTask> tasks, WriteTicket ticket)
     {
         ArgumentNullException.ThrowIfNull(tasks);
@@ -87,14 +86,63 @@ public static class FlowCodec
         {
             throw new ArgumentException($"Ticket covers {ticket.End - ticket.Start} IDs but {IdsNeeded(tasks)} are needed.", nameof(ticket));
         }
+        return AssignKeys(tasks, ticket, ticket.Start + 1);
+    }
+
+    /// <summary>
+    /// Bekleyen task'lara biletten <paramref name="firstTaskId"/>'den başlayan ID'leri verir. Dispatch anahtarı (0, id);
+    /// alarm anahtarı (ateşleme zamanı, id), ateşleme zamanı en az <see cref="WriteTicket.AlarmFloorTicks"/> (okuyucunun
+    /// geçtiği bir zamana yazılan alarm kaybolmasın).
+    /// </summary>
+    public static IReadOnlyList<QueuedTask> AssignKeys(IReadOnlyList<PendingTask> tasks, WriteTicket ticket, long firstTaskId)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        if (firstTaskId < ticket.Start || firstTaskId + tasks.Count > ticket.End)
+        {
+            throw new ArgumentException($"Task IDs [{firstTaskId}, {firstTaskId + tasks.Count}) are outside the ticket [{ticket.Start}, {ticket.End}).", nameof(firstTaskId));
+        }
         var queued = new QueuedTask[tasks.Count];
         for (int i = 0; i < tasks.Count; i++)
         {
             var t = tasks[i];
             long fireAt = t.Kind == CellQueueKind.Dispatch ? 0 : Math.Max(t.FireAt.UtcTicks, ticket.AlarmFloorTicks);
-            queued[i] = new QueuedTask(t.Kind, new QueueKey(fireAt, ticket.Start + 1 + i), Encode(t.Record));
+            queued[i] = new QueuedTask(t.Kind, new QueueKey(fireAt, firstTaskId + i), Encode(t.Record));
         }
         return queued;
+    }
+
+    /// <summary>
+    /// Yazının olaylarını en fazla <paramref name="maxNodeBytes"/> baytlık journal düğümlerine böler (büyük bir gelen
+    /// kutusu flush'ı tek düğüm sınırını aşmasın). Tek bir olay sınırı aşıyorsa null: gerçek bir sınır ihlali.
+    /// </summary>
+    public static IReadOnlyList<JournalNodeBatch>? SplitEvents(IReadOnlyList<HistoryEvent> events, int maxNodeBytes)
+    {
+        ArgumentNullException.ThrowIfNull(events);
+        var nodes = new List<JournalNodeBatch>();
+        var current = new History();
+        int size = 0;
+        foreach (var e in events)
+        {
+            int eventSize = e.CalculateSize();
+            int framed = eventSize + CodedOutputStream.ComputeLengthSize(eventSize) + 1; // alan etiketi + uzunluk
+            if (framed > maxNodeBytes)
+            {
+                return null;
+            }
+            if (size + framed > maxNodeBytes && current.Events.Count > 0)
+            {
+                nodes.Add(new JournalNodeBatch(current.Events[0].EventId, Encode(current)));
+                current = new History();
+                size = 0;
+            }
+            current.Events.Add(e);
+            size += framed;
+        }
+        if (current.Events.Count > 0)
+        {
+            nodes.Add(new JournalNodeBatch(current.Events[0].EventId, Encode(current)));
+        }
+        return nodes;
     }
 
     public static FlowRef RefOf(FlowInfo info)

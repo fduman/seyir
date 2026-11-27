@@ -28,6 +28,15 @@ public sealed record QueueProcessorOptions
     /// <summary>Hata sonrası bekleme (sonsuz sıcak döngü yok).</summary>
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Aynı task art arda bu kadar kez işlenemezse park edilir (kuyruktan çıkarılır): tek bir zehirli task bütün
+    /// cell'in kuyruğunu durdurmasın. Faz 1: park edilen task silinir; ölü mektup kuyruğu ve UI görünümü sonra.
+    /// </summary>
+    public int MaxTaskAttempts { get; init; } = 10;
+
+    /// <summary>Park edilen task bildirimi (gözlemlenebilirlik ve testler için).</summary>
+    public Action<CellQueueKind, QueuedTask, Exception>? OnParked { get; init; }
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
@@ -67,10 +76,24 @@ public sealed class WakeSignal
 /// <see cref="CellContext.DispatchReadLimit"/>'tir (kural 1): commit'i bekleyen bir yazının task'ı atlanmaz.
 /// İşlenen aralık silinir; yeniden başlatmada kuyruğun başından okunur (silinmemiş = işlenmemiş).
 /// </summary>
-public sealed class DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
+public sealed class DispatchProcessor
 {
-    private readonly QueueProcessorOptions _options = options ?? new QueueProcessorOptions();
+    private readonly CellContext _cell;
+    private readonly ICellQueueStore _queue;
+    private readonly IDispatchSink _sink;
+    private readonly QueueProcessorOptions _options;
+    private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
+
+    public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        _cell = cell;
+        _queue = queue;
+        _sink = sink;
+        _options = options ?? new QueueProcessorOptions();
+        _pages = new PageProcessor(cell.Cell, queue, CellQueueKind.Dispatch, _options);
+    }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
     public void Notify() => _wake.Set();
@@ -78,24 +101,21 @@ public sealed class DispatchProcessor(CellContext cell, ICellQueueStore queue, I
     public async Task RunAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
-        while (!ct.IsCancellationRequested && cell.IsOwned)
+        while (!ct.IsCancellationRequested && _cell.IsOwned)
         {
             try
             {
-                var limit = cell.DispatchReadLimit;
+                var limit = _cell.DispatchReadLimit;
                 if (limit > from)
                 {
-                    var page = await queue.ReadAsync(cell.Cell, CellQueueKind.Dispatch, from, limit, _options.BatchSize, ct);
+                    var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Dispatch, from, limit, _options.BatchSize, ct);
                     if (page.Tasks.Count > 0)
                     {
-                        foreach (var task in page.Tasks)
+                        (from, _) = await _pages.ProcessAsync(page.Tasks, from, async task =>
                         {
-                            await sink.DispatchAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), ct);
-                        }
-                        var last = page.Tasks[^1].Key;
-                        var next = new QueueKey(last.FireAtTicks, last.TaskId + 1);
-                        await queue.RangeCompleteAsync(cell.Cell, CellQueueKind.Dispatch, from, next, ct);
-                        from = next;
+                            await _sink.DispatchAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), ct);
+                            return true;
+                        }, ct);
                         continue; // sayfa dolu olabilir: beklemeden devam
                     }
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
@@ -123,10 +143,24 @@ public sealed class DispatchProcessor(CellContext cell, ICellQueueStore queue, I
 /// <see cref="CellContext.AdvanceAlarmReadLimitAsync"/>'ten gelir (kural 2): zamanı gelmiş ve commit'i bekleyen yazıların
 /// en erken alarmını geçmeyen sınır. Bir sonraki alarmın zamanına kadar (ya da bildirime kadar) uyur.
 /// </summary>
-public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAlarmHandler handler, QueueProcessorOptions? options = null)
+public sealed class AlarmProcessor
 {
-    private readonly QueueProcessorOptions _options = options ?? new QueueProcessorOptions();
+    private readonly CellContext _cell;
+    private readonly ICellQueueStore _queue;
+    private readonly IAlarmHandler _handler;
+    private readonly QueueProcessorOptions _options;
+    private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
+
+    public AlarmProcessor(CellContext cell, ICellQueueStore queue, IAlarmHandler handler, QueueProcessorOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        _cell = cell;
+        _queue = queue;
+        _handler = handler;
+        _options = options ?? new QueueProcessorOptions();
+        _pages = new PageProcessor(cell.Cell, queue, CellQueueKind.Alarm, _options);
+    }
 
     /// <summary>Yeni bir yazı commit edildi (yeni ve belki daha erken bir alarm).</summary>
     public void Notify() => _wake.Set();
@@ -134,31 +168,26 @@ public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAla
     public async Task RunAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
-        while (!ct.IsCancellationRequested && cell.IsOwned)
+        while (!ct.IsCancellationRequested && _cell.IsOwned)
         {
             try
             {
                 var now = _options.Time.GetUtcNow();
-                if (await cell.AdvanceAlarmReadLimitAsync(now, ct) is not { } limit)
+                if (await _cell.AdvanceAlarmReadLimitAsync(now, ct) is not { } limit)
                 {
                     break; // cell bırakıldı
                 }
                 if (limit > from)
                 {
-                    var page = await queue.ReadAsync(cell.Cell, CellQueueKind.Alarm, from, limit, _options.BatchSize, ct);
+                    var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, limit, _options.BatchSize, ct);
                     if (page.Tasks.Count > 0)
                     {
-                        foreach (var task in page.Tasks)
+                        (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from,
+                            task => _handler.HandleAsync(FlowCodec.Decode(task.Payload, AlarmRecord.Parser), ct), ct);
+                        if (!keepGoing)
                         {
-                            if (!await handler.HandleAsync(FlowCodec.Decode(task.Payload, AlarmRecord.Parser), ct))
-                            {
-                                return; // cell kaybedildi
-                            }
+                            return; // cell kaybedildi
                         }
-                        var last = page.Tasks[^1].Key;
-                        var next = new QueueKey(last.FireAtTicks, last.TaskId + 1);
-                        await queue.RangeCompleteAsync(cell.Cell, CellQueueKind.Alarm, from, next, ct);
-                        from = next;
                         continue;
                     }
                     from = limit;
@@ -182,7 +211,7 @@ public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAla
     /// <summary>Kuyruktaki bir sonraki alarma kalan süre; en fazla <see cref="QueueProcessorOptions.IdleDelay"/>.</summary>
     private async ValueTask<TimeSpan> UntilNextAlarmAsync(QueueKey from, DateTimeOffset now, CancellationToken ct)
     {
-        var peek = await queue.ReadAsync(cell.Cell, CellQueueKind.Alarm, from, QueueKey.Max, 1, ct);
+        var peek = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, QueueKey.Max, 1, ct);
         if (peek.Tasks.Count == 0)
         {
             return _options.IdleDelay;
@@ -198,6 +227,88 @@ public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAla
         }
         return due < _options.IdleDelay ? due : _options.IdleDelay;
     }
+}
+
+/// <summary>
+/// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Bir task hata verirse önceki task'lar silinir ve
+/// hata yeniden atılır (aralık daha sonra yeniden denenir); aynı task <see cref="QueueProcessorOptions.MaxTaskAttempts"/>
+/// kez üst üste başarısız olursa park edilir ve işleme devam edilir.
+/// </summary>
+internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions options)
+{
+    private QueueKey? _failingKey;
+    private int _failures;
+
+    /// <returns>Yeni başlangıç ve devam edilip edilmeyeceği (false: işleyici cell'i kaybettiğini bildirdi).</returns>
+    public async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
+        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct)
+    {
+        var done = from;
+        foreach (var task in tasks)
+        {
+            bool keepGoing;
+            try
+            {
+                keepGoing = await handle(task);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                await CompleteAsync(from, done, ct); // işlenen önek
+                if (!RecordFailure(task.Key))
+                {
+                    throw;
+                }
+                options.OnParked?.Invoke(kind, task, ex);
+                var parked = After(task.Key);
+                await CompleteAsync(task.Key, parked, ct);
+                return (parked, true);
+            }
+            if (!keepGoing)
+            {
+                await CompleteAsync(from, done, ct);
+                return (done, false);
+            }
+            done = After(task.Key);
+            if (_failingKey == task.Key)
+            {
+                _failingKey = null;
+                _failures = 0;
+            }
+        }
+        await CompleteAsync(from, done, ct);
+        return (done, true);
+    }
+
+    /// <summary>true: task park edilmeli.</summary>
+    private bool RecordFailure(QueueKey key)
+    {
+        if (_failingKey == key)
+        {
+            _failures++;
+        }
+        else
+        {
+            _failingKey = key;
+            _failures = 1;
+        }
+        if (_failures < options.MaxTaskAttempts)
+        {
+            return false;
+        }
+        _failingKey = null;
+        _failures = 0;
+        return true;
+    }
+
+    private async ValueTask CompleteAsync(QueueKey from, QueueKey to, CancellationToken ct)
+    {
+        if (to > from)
+        {
+            await queue.RangeCompleteAsync(cell, kind, from, to, ct);
+        }
+    }
+
+    private static QueueKey After(QueueKey key) => new(key.FireAtTicks, key.TaskId + 1);
 }
 
 internal static class QueueProcessorDelay

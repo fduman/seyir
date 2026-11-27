@@ -69,7 +69,14 @@ public sealed class CellContext : IAsyncDisposable
     /// <summary>Bu sahipliğin jetonu; her devralma ve yenilemede yeniden üretilir.</summary>
     public Guid Owner { get; private set; }
 
-    public bool IsOwned { get; private set; } = true;
+    private volatile bool _owned = true;
+
+    /// <summary>İşleyiciler bunu kilitsiz okuyup durur; bu yüzden volatile.</summary>
+    public bool IsOwned
+    {
+        get => _owned;
+        private set => _owned = value;
+    }
 
     /// <summary>
     /// Dispatch okuyucusunun okuyabileceği üst sınır (hariç). Kapı altında hesaplanıp yayımlanır; okuyucu
@@ -377,16 +384,19 @@ public sealed class CellContext : IAsyncDisposable
     /// Store bu düğümün epoch'unu reddetti ve bu kendi yenilememiz değil: kira başkasına geçmiş. Cell bırakılır;
     /// okuma sınırları donar, işleyiciler durur (eski sahip yeni sahibin task'larını işleyip silmesin).
     /// </summary>
-    public async ValueTask MarkLostAsync(WriteTicket rejected)
+    /// <returns>false: araya kendi yenilememiz girmiş (bilet artık eski epoch'lu); çağıran yeniden denemeli.</returns>
+    public async ValueTask<bool> MarkLostAsync(WriteTicket rejected)
     {
         await _gate.WaitAsync(CancellationToken.None);
         try
         {
-            if (rejected.Epoch == Epoch)
+            if (rejected.Epoch != Epoch && IsOwned)
             {
-                ReleaseCell();
-                Signal();
+                return false;
             }
+            ReleaseCell();
+            Signal();
+            return true;
         }
         finally
         {

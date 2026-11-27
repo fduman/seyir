@@ -18,6 +18,12 @@ public sealed record FlowEngineOptions
     /// <summary>Koşul hatasında (önbellek bayat) yeniden yükleyip deneme sayısı.</summary>
     public int MaxConditionRetries { get; init; } = 3;
 
+    /// <summary>
+    /// Bilet alındıktan sonraki journal ve flow yazılarının süre sınırı. Bu yazılar çağıranın iptaline bağlı değildir:
+    /// gönderilmiş bir yazının iptali sonucu belirsiz bırakır ve cell kirasının yenilenmesini (drain) gerektirirdi.
+    /// </summary>
+    public TimeSpan WriteTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
@@ -88,6 +94,19 @@ public sealed class FlowEngine
         _flows = flows;
         _journal = journal;
         _options = options ?? new FlowEngineOptions();
+    }
+
+    public CellId Cell => _cell.Cell;
+
+    /// <summary>Bir çalıştırmanın commit edilmiş journal'ı: [<paramref name="fromEventId"/>, <c>NextEventId</c>).</summary>
+    public async ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, CancellationToken ct)
+    {
+        var position = await ReadAsync(flow, m => (Tree: new Guid(m.Info.JournalTreeId.Span), Branch: new Guid(m.Info.JournalBranchId.Span), Next: m.NextEventId), ct);
+        if (position.Next == 0)
+        {
+            return null;
+        }
+        return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, fromEventId, position.Next, ct);
     }
 
     /// <summary>Bir yazı commit edildikten sonra çağrılır (kuyruk işleyicilerini uyandırmak için). Hızlı ve atmayan olmalı.</summary>
@@ -169,8 +188,12 @@ public sealed class FlowEngine
     {
         var machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
         var changes = machine.TakeChanges();
+        if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes)
+        {
+            return new CreateResult(CreateStatus.LimitExceeded);
+        }
 
-        var ticket = await _cell.BeginWriteAsync(FlowCodec.IdsNeeded(changes.Tasks), FlowCodec.EarliestAlarm(changes.Tasks), ct);
+        var ticket = await _cell.BeginWriteAsync(Math.Max(1, nodes.Count + changes.Tasks.Count), FlowCodec.EarliestAlarm(changes.Tasks), ct);
         if (ticket is not { } t)
         {
             return new CreateResult(CreateStatus.CellLost);
@@ -180,14 +203,12 @@ public sealed class FlowEngine
         bool outcomeKnown = true;
         try
         {
-            if (!await TryAppendJournalAsync(machine, changes.Events, t, ct))
-            {
-                return new CreateResult(CreateStatus.LimitExceeded);
-            }
-            var snapshot = FlowCodec.ToSnapshot(machine, FlowCodec.AssignKeys(changes.Tasks, t));
+            using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
+            await AppendJournalAsync(machine, nodes, t, write.Token);
+            var snapshot = FlowCodec.ToSnapshot(machine, FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count));
             try
             {
-                created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), ct);
+                created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), write.Token);
             }
             catch (Exception ex) when (ex is not StateTooLargeException)
             {
@@ -214,8 +235,7 @@ public sealed class FlowEngine
             case FlowWriteOutcome.LeaseLost when _cell.IsFencedByOwnRenewal(t):
                 return new CreateResult(CreateStatus.Retry);
             case FlowWriteOutcome.LeaseLost:
-                await _cell.MarkLostAsync(t);
-                return new CreateResult(CreateStatus.CellLost);
+                return await _cell.MarkLostAsync(t) ? new CreateResult(CreateStatus.CellLost) : new CreateResult(CreateStatus.Retry);
             default:
                 return new CreateResult(CreateStatus.ConditionFailed, Existing: created.Existing);
         }
@@ -343,7 +363,12 @@ public sealed class FlowEngine
     /// <summary>Çağıran, herhangi bir istisnada önbelleği atar.</summary>
     private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, CancellationToken ct)
     {
-        var ticket = await _cell.BeginWriteAsync(FlowCodec.IdsNeeded(changes.Tasks), FlowCodec.EarliestAlarm(changes.Tasks), ct);
+        if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes)
+        {
+            entry.Forget();
+            return WriteResult.LimitExceeded;
+        }
+        var ticket = await _cell.BeginWriteAsync(Math.Max(1, nodes.Count + changes.Tasks.Count), FlowCodec.EarliestAlarm(changes.Tasks), ct);
         if (ticket is not { } t)
         {
             entry.Forget();
@@ -354,15 +379,12 @@ public sealed class FlowEngine
         bool outcomeKnown = true;
         try
         {
-            if (!await TryAppendJournalAsync(machine, changes.Events, t, ct))
-            {
-                entry.Forget();
-                return WriteResult.LimitExceeded;
-            }
-            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, FlowCodec.AssignKeys(changes.Tasks, t));
+            using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
+            await AppendJournalAsync(machine, nodes, t, write.Token);
+            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count));
             try
             {
-                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation), ct);
+                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation), write.Token);
             }
             catch (Exception ex) when (ex is not StateTooLargeException)
             {
@@ -387,37 +409,32 @@ public sealed class FlowEngine
                 return WriteResult.Committed;
             case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                 entry.Forget();
-                await _cell.MarkLostAsync(t);
-                return WriteResult.CellLost;
+                return await _cell.MarkLostAsync(t) ? WriteResult.CellLost : WriteResult.Retry;
             default:
                 return WriteResult.Retry;
         }
     }
 
     /// <summary>
-    /// Olayları tek bir journal düğümü olarak yazar ve flow bilgisindeki zincir ucunu ilerletir.
-    /// Olaylar sınırı aşıyorsa hiçbir şey yazmaz ve false döner.
+    /// Düğümleri sırayla yazar (her biri biletten kendi txn'ini alır ve bir öncekine bağlanır) ve flow bilgisindeki
+    /// zincir ucunu ilerletir.
     /// </summary>
-    private async ValueTask<bool> TryAppendJournalAsync(FlowMachine machine, IReadOnlyList<HistoryEvent> events, WriteTicket ticket, CancellationToken ct)
+    private async ValueTask AppendJournalAsync(FlowMachine machine, IReadOnlyList<JournalNodeBatch> nodes, WriteTicket ticket, CancellationToken ct)
     {
-        if (events.Count == 0)
+        if (nodes.Count == 0)
         {
-            return true;
+            return;
         }
         var info = machine.Info;
-        var blob = FlowCodec.EncodeEvents(events);
-        if (blob.Data.Length > _options.MaxEventBatchBytes)
-        {
-            return false;
-        }
-        long txn = FlowCodec.TxnIdOf(ticket);
-        long node = events[0].EventId;
         var tree = new Guid(info.JournalTreeId.Span);
         var branch = new Guid(info.JournalBranchId.Span);
-        await _journal.AppendAsync(new JournalAppend(_cell.Cell, tree, branch, node, txn, info.LastJournalTxnId, info.LastWriteVersion, blob), ct);
-        info.LastJournalNodeId = node;
-        info.LastJournalTxnId = txn;
-        return true;
+        for (int i = 0; i < nodes.Count; i++)
+        {
+            long txn = FlowCodec.TxnIdOf(ticket, i);
+            await _journal.AppendAsync(new JournalAppend(_cell.Cell, tree, branch, nodes[i].NodeId, txn, info.LastJournalTxnId, info.LastWriteVersion, nodes[i].Events), ct);
+            info.LastJournalNodeId = nodes[i].NodeId;
+            info.LastJournalTxnId = txn;
+        }
     }
 
     private static FlowCallStatus Map(FlowOpResult result) => result switch

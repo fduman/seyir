@@ -179,6 +179,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var result = await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, bad, now), Ct);
 
         Assert.Equal(FlowCallStatus.Rejected, result.Status);
+        Assert.Equal(WorkflowTaskFailedCause.BadCancelTimerAttributes, result.Rejection!.Value.Cause);
         var history = await HistoryAsync(NewEngine(), flow);
         Assert.Contains(history, e => e.EventType == EventType.WorkflowTaskFailed);
         Assert.Equal(EventType.WorkflowTaskScheduled, history[^1].EventType);
@@ -232,6 +233,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         var result = await engine.UpdateAsync(flow, (m, now) => m.Signal("x", null, null, "c", "r", now), Ct);
         Assert.Equal(FlowCallStatus.CellLost, result.Status);
+        Assert.False(_cell.IsOwned); // işleyiciler durur: eski sahip yeni sahibin task'larını silmesin
     }
 
     [Fact]
@@ -312,6 +314,66 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var history = await HistoryAsync(NewEngine(), flow);
         Assert.Equal(Enumerable.Range(1, history.Count).Select(i => (long)i), history.Select(e => e.EventId));
         Assert.DoesNotContain(history, e => e.WorkflowExecutionSignaledEventAttributes?.SignalName == "lost");
+    }
+
+    [Fact]
+    public async Task Large_buffered_flush_is_split_into_several_journal_nodes()
+    {
+        var engine = NewEngine(new FlowEngineOptions { MaxEventBatchBytes = 400 });
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        var payload = new Temporalio.Api.Common.V1.Payloads();
+        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[150]) });
+        for (int i = 0; i < 6; i++)
+        {
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal($"s{i}", payload, null, "c", $"r{i}", now), Ct)).Status);
+        }
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([], "worker"), now), Ct)).Status);
+
+        var history = await HistoryAsync(NewEngine(), flow);
+        Assert.Equal(6, history.Count(e => e.EventType == EventType.WorkflowExecutionSignaled));
+        Assert.Equal(Enumerable.Range(1, history.Count).Select(i => (long)i), history.Select(e => e.EventId));
+    }
+
+    [Fact]
+    public async Task A_poisoned_alarm_is_parked_instead_of_blocking_the_cell()
+    {
+        // Fable: tek bir işlenemeyen alarm bütün cell'in alarm kuyruğunu durdurmamalı.
+        var engine = NewEngine();
+        await engine.StartAsync(Request("a", "r-a") with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct);
+        await engine.StartAsync(Request("b", "r-b") with { RunTimeout = TimeSpan.FromMinutes(2) }, Ct);
+
+        var handler = new PoisonedHandler(new FlowAlarmHandler(engine), poisonFlowId: "a");
+        var parked = new List<QueuedTask>();
+        var alarms = new AlarmProcessor(_cell, _queue, handler, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.Zero, MaxTaskAttempts = 3,
+            OnParked = (_, task, _) => { lock (parked) { parked.Add(task); } },
+        });
+        _time.Advance(TimeSpan.FromMinutes(3));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = alarms.RunAsync(stop.Token);
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await QueueLengthAsync(CellQueueKind.Alarm) > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+            alarms.Notify();
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Single(parked);
+        var current = await _flows.GetCurrentAsync(Cell, Realm, "b", Ct);
+        Assert.Equal((int)WorkflowExecutionStatus.TimedOut, current!.ExecutionStatus); // zehirlinin arkasındaki alarm işlendi
+    }
+
+    private sealed class PoisonedHandler(IAlarmHandler inner, string poisonFlowId) : IAlarmHandler
+    {
+        public ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct) =>
+            record.FlowId == poisonFlowId ? throw new InvalidOperationException("poison") : inner.HandleAsync(record, ct);
     }
 
     private sealed class RecordingSink : IDispatchSink
