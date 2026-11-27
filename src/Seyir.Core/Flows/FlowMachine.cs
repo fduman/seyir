@@ -77,13 +77,34 @@ public sealed record FlowMachineLimits
 
     /// <summary>Kabul edilen en uzun süre (Temporal: 100 yıl); daha uzunu zaman hesabını taşırır.</summary>
     public TimeSpan MaxDuration { get; init; } = TimeSpan.FromDays(36_500);
+
+    /// <summary>
+    /// Geçmiş bu kadar olayı ya da baytı aşınca çalıştırma sonlandırılır (Temporal: HistoryCountLimitError 51200,
+    /// HistorySizeLimitError 50 MB). Sınırsız büyüyen geçmiş her turn'de baştan replay edilir ve belleği tüketir.
+    /// </summary>
+    public int MaxHistoryEvents { get; init; } = 51_200;
+    public long MaxHistoryBytes { get; init; } = 50L * 1024 * 1024;
+
+    /// <summary>Bu eşiklerin üstünde WorkflowTaskStarted runner'a continue-as-new önerir (Temporal: 4096 olay, 4 MB).</summary>
+    public int SuggestContinueAsNewEvents { get; init; } = 4_096;
+    public long SuggestContinueAsNewBytes { get; init; } = 4L * 1024 * 1024;
+
+    /// <summary>Tek bir payload alanının (girdi, sonuç, hata) en büyük boyutu (Temporal: BlobSizeLimitError 2 MB).</summary>
+    public int MaxPayloadBytes { get; init; } = 2 * 1024 * 1024;
+
+    /// <summary>Bir çalıştırmanın kabul ettiği en çok signal (Temporal: MaximumSignalsPerExecution 10000).</summary>
+    public int MaxSignalsPerRun { get; init; } = 10_000;
 }
 
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
 public readonly record struct PendingTask(CellQueueKind Kind, DateTimeOffset FireAt, IMessage Record);
 
 /// <summary>Reddedilen bir turn'ün nedeni.</summary>
-public readonly record struct TurnRejection(WorkflowTaskFailedCause Cause, string Message);
+/// <summary>
+/// Bir turn'ün reddedilme nedeni. <see cref="Terminates"/> ise turn yeniden denenmez, çalıştırma sonlandırılır
+/// (Temporal: sınırı aşan payload; aynı komut her denemede aynı sonucu verir, yeniden denemek sonsuz döngü olurdu).
+/// </summary>
+public readonly record struct TurnRejection(WorkflowTaskFailedCause Cause, string Message, bool Terminates = false);
 
 /// <summary>
 /// Son kayıttan bu yana birikmiş değişiklikler. Motor bunu tek bir journal yazısına ve tek bir flow yazısına çevirir.
@@ -266,7 +287,18 @@ public sealed class FlowMachine
             ScheduledEventId = scheduledEventId,
             Identity = identity,
             RequestId = requestId,
+            HistorySizeBytes = Info.HistorySizeBytes,
         };
+        if (NextEventId > _limits.SuggestContinueAsNewEvents)
+        {
+            started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNew = true;
+            started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNewReasons.Add(SuggestContinueAsNewReason.TooManyHistoryEvents);
+        }
+        if (Info.HistorySizeBytes > _limits.SuggestContinueAsNewBytes)
+        {
+            started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNew = true;
+            started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNewReasons.Add(SuggestContinueAsNewReason.HistorySizeTooLarge);
+        }
         Append(started);
         turn.StartedEventId = started.EventId;
         turn.RequestId = requestId;
@@ -304,6 +336,12 @@ public sealed class FlowMachine
         var commands = completion.Commands;
         if (ValidateCommands(commands, out int canceledBufferedTimers) is { } error)
         {
+            if (error.Terminates)
+            {
+                Terminate(error.Message, now, (turn, error.Cause, completion.Identity));
+                LastRejection = error;
+                return FlowOpResult.Rejected;
+            }
             return Reject(turn, error, completion.Identity, now);
         }
 
@@ -397,6 +435,11 @@ public sealed class FlowMachine
         {
             return rejection;
         }
+        if (TooLarge(result))
+        {
+            // Temporal gibi: sınırı aşan sonuç kaydedilmez, step yeniden denenmeyen bir sunucu hatasıyla başarısız olur.
+            return FailStep(scheduledEventId, ServerFailure("Complete result exceeds size limit."), identity, now);
+        }
         var completed = NewEvent(EventType.ActivityTaskCompleted, now);
         completed.ActivityTaskCompletedEventAttributes = new ActivityTaskCompletedEventAttributes
         {
@@ -414,6 +457,10 @@ public sealed class FlowMachine
         if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
         {
             return rejection;
+        }
+        if (TooLarge(failure))
+        {
+            failure = ServerFailure("Failure exceeds size limit.");
         }
         var failed = NewEvent(EventType.ActivityTaskFailed, now);
         failed.ActivityTaskFailedEventAttributes = new ActivityTaskFailedEventAttributes
@@ -438,6 +485,10 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
+        if (TooLarge(details))
+        {
+            details = null; // iptal yine de kaydedilir; ayrıntı sınırı aşıyorsa atılır
+        }
         var canceled = NewEvent(EventType.ActivityTaskCanceled, now);
         canceled.ActivityTaskCanceledEventAttributes = new ActivityTaskCanceledEventAttributes
         {
@@ -459,10 +510,18 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Closed;
         }
-        if (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals)
+        if (TooLarge(input) || TooLarge(header))
+        {
+            return FlowOpResult.Invalid;
+        }
+        // Signal sayısı ve geçmiş sınırı: signal'lar bir çalıştırmayı sonlandırma sınırına itmemeli.
+        if (Info.SignalCount >= _limits.MaxSignalsPerRun
+            || NextEventId - 1 + _inbox.Count + _newInbox.Count + 1 >= _limits.MaxHistoryEvents
+            || (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals))
         {
             return FlowOpResult.LimitExceeded;
         }
+        Info.SignalCount++;
         var signaled = NewEvent(EventType.WorkflowExecutionSignaled, now);
         signaled.WorkflowExecutionSignaledEventAttributes = new WorkflowExecutionSignaledEventAttributes
         {
@@ -507,6 +566,7 @@ public sealed class FlowMachine
     /// </summary>
     public FlowChanges TakeChanges()
     {
+        EnforceHistoryLimit();
         if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
             && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _tasks.Count == 0)
         {
@@ -735,6 +795,7 @@ public sealed class FlowMachine
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
+            Info.HistorySizeBytes += e.CalculateSize();
             if (previous is { AttributesCase: HistoryEvent.AttributesOneofCase.ActivityTaskStartedEventAttributes })
             {
                 LinkToStarted(e, previous.ActivityTaskStartedEventAttributes.ScheduledEventId, previous.EventId);
@@ -951,6 +1012,10 @@ public sealed class FlowMachine
                 {
                     return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "StartToClose or ScheduleToClose timeout is required.");
                 }
+                if (TooLarge(a.Input) || TooLarge(a.Header))
+                {
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ScheduleActivityTaskCommandAttributes.Input exceeds size limit.", Terminates: true);
+                }
                 return activities.Add(a.ActivityId)
                     ? null
                     : new(WorkflowTaskFailedCause.ScheduleActivityDuplicateId, $"Activity '{a.ActivityId}' is already pending.");
@@ -989,13 +1054,24 @@ public sealed class FlowMachine
                     : new(WorkflowTaskFailedCause.BadCancelTimerAttributes, "Unknown timer.");
 
             case CommandType.RecordMarker:
-                return string.IsNullOrEmpty(command.RecordMarkerCommandAttributes?.MarkerName)
-                    ? new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName is required.")
+                var marker = command.RecordMarkerCommandAttributes;
+                if (string.IsNullOrEmpty(marker?.MarkerName))
+                {
+                    return new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName is required.");
+                }
+                return marker.CalculateSize() > _limits.MaxPayloadBytes
+                    ? new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "RecordMarkerCommandAttributes.Details exceeds size limit.", Terminates: true)
                     : null;
 
             case CommandType.CompleteWorkflowExecution:
+                return TooLarge(command.CompleteWorkflowExecutionCommandAttributes?.Result)
+                    ? new(WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes, "CompleteWorkflowExecutionCommandAttributes.Result exceeds size limit.", Terminates: true)
+                    : null;
+
             case CommandType.FailWorkflowExecution:
-                return null;
+                return TooLarge(command.FailWorkflowExecutionCommandAttributes?.Failure)
+                    ? new(WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes, "FailWorkflowExecutionCommandAttributes.Failure exceeds size limit.", Terminates: true)
+                    : null;
 
             default:
                 // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
@@ -1246,6 +1322,71 @@ public sealed class FlowMachine
         _upsertAlarms.Remove(timerId);
         _deleteAlarms.Add(timerId);
     }
+
+    /// <summary>
+    /// Geçmiş sınırı aşıldıysa çalıştırmayı sonlandırır (Temporal: enforceHistoryCountCheck, yazı öncesi). Zaman,
+    /// bu işlemin son olayınınkidir: sınır ancak yeni olaylarla aşılır.
+    /// </summary>
+    private void EnforceHistoryLimit()
+    {
+        if (!IsRunning || _newEvents.Count == 0)
+        {
+            return;
+        }
+        string? reason = NextEventId - 1 > _limits.MaxHistoryEvents ? "Workflow history count exceeds limit."
+            : Info.HistorySizeBytes > _limits.MaxHistoryBytes ? "Workflow history size exceeds limit."
+            : null;
+        if (reason is not null)
+        {
+            var now = _newEvents[^1].EventTime.ToDateTimeOffset();
+            (TurnInfo, WorkflowTaskFailedCause, string)? failTurn = Info.Turn is { StartedEventId: > 0 } started
+                ? (started, WorkflowTaskFailedCause.ForceCloseCommand, ServerIdentity)
+                : null;
+            Terminate(reason, now, failTurn);
+        }
+    }
+
+    /// <summary>
+    /// Çalıştırmayı sunucu tarafında sonlandırır. Başlamış bir turn varsa önce başarısız yazılır (yeniden zamanlanmaz);
+    /// gelen kutusu journal'a boşaltılır, ardından WorkflowExecutionTerminated gelir (Temporal: TerminateWorkflow).
+    /// </summary>
+    private void Terminate(string reason, DateTimeOffset now, (TurnInfo Turn, WorkflowTaskFailedCause Cause, string Identity)? failTurn)
+    {
+        if (failTurn is { } f)
+        {
+            var failed = NewEvent(EventType.WorkflowTaskFailed, now);
+            failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
+            {
+                ScheduledEventId = f.Turn.ScheduledEventId,
+                StartedEventId = f.Turn.StartedEventId,
+                Cause = f.Cause,
+                Failure = new Failure { Message = reason },
+                Identity = f.Identity,
+            };
+            Append(failed);
+        }
+        Info.Turn = null;
+        FlushInbox();
+        var terminated = NewEvent(EventType.WorkflowExecutionTerminated, now);
+        terminated.WorkflowExecutionTerminatedEventAttributes = new WorkflowExecutionTerminatedEventAttributes
+        {
+            Reason = reason,
+            Identity = ServerIdentity,
+        };
+        Append(terminated);
+        Close(WorkflowExecutionStatus.Terminated, now);
+    }
+
+    /// <summary>Sunucunun kendi yazdığı olaylardaki kimlik (Temporal: consts.IdentityHistoryService).</summary>
+    private const string ServerIdentity = "history-service";
+
+    private bool TooLarge(IMessage? payload) => payload is not null && payload.CalculateSize() > _limits.MaxPayloadBytes;
+
+    private static Failure ServerFailure(string message) => new()
+    {
+        Message = message,
+        ServerFailureInfo = new ServerFailureInfo { NonRetryable = true },
+    };
 
     /// <summary>
     /// Çalıştırmayı kapatır. Gelen kutusundaki olaylar atılır (kapanıştan sonraki olaylar journal'a yazılmaz);

@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
@@ -212,6 +213,101 @@ public sealed class FlowMachineTests
         Assert.True(m.IsRunning);
         Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, m.LastRejection!.Value.Cause);
         Assert.Contains("StartChildWorkflowExecution", m.LastRejection!.Value.Message, StringComparison.Ordinal);
+    }
+
+    private static FlowMachine StartedWith(FlowMachineLimits limits)
+    {
+        var m = FlowMachine.Start(Request(), Guid.NewGuid(), Guid.NewGuid(), T0, limits);
+        m.TakeChanges();
+        return m;
+    }
+
+    private static Payloads PayloadOf(int bytes) => new() { Payloads_ = { new Payload { Data = ByteString.CopyFrom(new byte[bytes]) } } };
+
+    [Fact]
+    public void Exceeding_the_history_event_limit_terminates_the_run()
+    {
+        var m = StartedWith(new FlowMachineLimits { MaxHistoryEvents = 6 });
+        long started = StartTurn(m);                       // 1 Started, 2 Scheduled, 3 TurnStarted
+        m.TakeChanges();
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(StartTimer("t1"), StartTimer("t2"), StartTimer("t3")), T0));
+        var c = m.TakeChanges();                           // 4 Completed, 5-7 TimerStarted: 7 > 6
+
+        Assert.False(m.IsRunning);
+        Assert.Equal((int)WorkflowExecutionStatus.Terminated, m.Info.Status);
+        Assert.Equal(EventType.WorkflowExecutionTerminated, c.Events[^1].EventType);
+        Assert.Equal("Workflow history count exceeds limit.", c.Events[^1].WorkflowExecutionTerminatedEventAttributes.Reason);
+    }
+
+    [Fact]
+    public void Exceeding_the_history_limit_during_a_turn_fails_that_turn_first()
+    {
+        var m = StartedWith(new FlowMachineLimits { MaxHistoryEvents = 2 }); // Started + Scheduled: tam sınırda
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-1", "worker", T0));
+        var c = m.TakeChanges();
+
+        Assert.False(m.IsRunning);
+        Assert.Equal(new[] { EventType.WorkflowTaskStarted, EventType.WorkflowTaskFailed, EventType.WorkflowExecutionTerminated }, Types(c));
+        Assert.Equal(WorkflowTaskFailedCause.ForceCloseCommand, c.Events[1].WorkflowTaskFailedEventAttributes.Cause);
+        Assert.Null(m.Info.Turn);
+    }
+
+    [Fact]
+    public void Turn_started_suggests_continue_as_new_past_the_thresholds()
+    {
+        var m = StartedWith(new FlowMachineLimits { SuggestContinueAsNewEvents = 2 });
+        StartTurn(m);
+        var attrs = m.TakeChanges().Events.Single(e => e.EventType == EventType.WorkflowTaskStarted).WorkflowTaskStartedEventAttributes;
+
+        Assert.True(attrs.SuggestContinueAsNew);
+        Assert.Contains(SuggestContinueAsNewReason.TooManyHistoryEvents, attrs.SuggestContinueAsNewReasons);
+        Assert.True(attrs.HistorySizeBytes > 0);
+    }
+
+    [Fact]
+    public void Oversized_activity_input_terminates_instead_of_retrying_forever()
+    {
+        var m = StartedWith(new FlowMachineLimits { MaxPayloadBytes = 100 });
+        long started = StartTurn(m);
+        m.TakeChanges();
+        var schedule = ScheduleActivity("a1");
+        schedule.ScheduleActivityTaskCommandAttributes.Input = PayloadOf(200);
+
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(schedule), T0));
+        var c = m.TakeChanges();
+
+        Assert.False(m.IsRunning);
+        Assert.True(m.LastRejection!.Value.Terminates);
+        Assert.Equal(new[] { EventType.WorkflowTaskFailed, EventType.WorkflowExecutionTerminated }, Types(c));
+        Assert.Equal(WorkflowTaskFailedCause.BadScheduleActivityAttributes, c.Events[0].WorkflowTaskFailedEventAttributes.Cause);
+        Assert.Empty(m.Steps);
+    }
+
+    [Fact]
+    public void Oversized_activity_result_is_recorded_as_a_non_retryable_failure()
+    {
+        var m = StartedWith(new FlowMachineLimits { MaxPayloadBytes = 100 });
+        long started = StartTurn(m);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(ScheduleActivity("a1")), T0));
+        long scheduled = m.Steps.Keys.Single();
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(scheduled, "p", "worker", T0));
+        m.TakeChanges();
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteStep(scheduled, PayloadOf(200), "worker", T0));
+        var failed = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskFailed).ActivityTaskFailedEventAttributes;
+        Assert.Equal("Complete result exceeds size limit.", failed.Failure.Message);
+        Assert.True(failed.Failure.ServerFailureInfo.NonRetryable);
+    }
+
+    [Fact]
+    public void Signals_are_refused_past_the_signal_limit_and_oversized_input_is_invalid()
+    {
+        var m = StartedWith(new FlowMachineLimits { MaxSignalsPerRun = 2, MaxPayloadBytes = 100 });
+        Assert.Equal(FlowOpResult.Invalid, m.Signal("s", PayloadOf(200), null, "client", "r0", T0));
+        Assert.Equal(FlowOpResult.Ok, m.Signal("s", null, null, "client", "r1", T0));
+        Assert.Equal(FlowOpResult.Ok, m.Signal("s", null, null, "client", "r2", T0));
+        Assert.Equal(FlowOpResult.LimitExceeded, m.Signal("s", null, null, "client", "r3", T0));
+        Assert.Equal(2, m.Info.SignalCount);
     }
 
     [Fact]

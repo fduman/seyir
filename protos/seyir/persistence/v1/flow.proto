@@ -44,6 +44,10 @@ message FlowInfo {
 
   // Çok kümeli replikasyon için (Faz 8): son yazının failover sürümü.
   int64 last_write_version = 20;
+
+  // Journal'a yazılmış olayların toplam (protobuf) boyutu ve kabul edilen signal sayısı: geçmiş ve signal sınırları için.
+  int64 history_size_bytes = 21;
+  int64 signal_count = 22;
 }
 
 message TurnInfo {
