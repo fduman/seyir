@@ -5,6 +5,7 @@ using Seyir.Protocol.Persistence;
 namespace Seyir.Core.Lanes;
 
 /// <summary>Bir poll isteği (Temporal: PollWorkflowTaskQueueRequest / PollActivityTaskQueueRequest'in eşleşme kısmı).</summary>
+/// <param name="RequestId">Sunucunun poll başına ürettiği kimlik; aynı poll'un yeniden denemesi idempotenttir.</param>
 public sealed record PollRequest(string Identity, string RequestId);
 
 /// <summary>Bir runner'a verilen ve motorda başlatılmış iş (yanıt hazırlamak için gereken her şey).</summary>
@@ -14,6 +15,7 @@ public abstract record StartedTask(FlowRef Flow);
 /// Dispatch kaydını motorda başlatır (turn için RecordTurnStarted, step için RecordStepStarted). Eşleşme, işi
 /// runner'a vermeden ÖNCE başlatır: böylece verilen her iş motorda kayıtlıdır (Temporal: matching içinden
 /// RecordWorkflowTaskStarted). null: iş bayat (zaten başladı, bitti ya da flow kapandı); atılır.
+/// Aynı kayıt aynı <see cref="PollRequest"/> ile yeniden denenirse idempotent olmalıdır.
 /// </summary>
 public interface ITaskStarter
 {
@@ -31,6 +33,15 @@ public sealed record LaneOptions
     /// <summary>Store'dan tek seferde okunan backlog işi.</summary>
     public int BacklogReadBatch { get; init; } = 100;
 
+    /// <summary>Başlatma belirsiz sonuçla hata verirse aynı poll kimliğiyle yeniden deneme sayısı.</summary>
+    public int StartAttempts { get; init; } = 2;
+
+    /// <summary>Başlatılmış bir işin backlog'dan silinmesi için süre sınırı (çağıranın iptaline bağlı değildir).</summary>
+    public TimeSpan CompleteTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Kabul edilen en uzun long poll.</summary>
+    public TimeSpan MaxPollTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
@@ -40,7 +51,8 @@ public sealed record LaneOptions
 /// - Backlog: bekleyen poller yoksa iş önce kalıcı olarak yazılır (ancak ondan sonra dispatch kaydı silinir), sonra
 ///   poll'lara sırayla verilir; verilen ya da bayat çıkan iş silinir.
 /// - Long poll: poller iş gelene, süre dolana ya da iptal edilene kadar bekler.
-/// Bütün durum <see cref="_lock"/> altındadır; store erişimi <see cref="_io"/> ile sıralanır.
+/// Bellekteki durum <see cref="_lock"/> altındadır (yalnızca senkron yardımcılarda alınır); store erişimi
+/// <see cref="_io"/> ile sıralanır. Sıra her zaman _io sonra _lock.
 /// </summary>
 public sealed class Lane : IDisposable
 {
@@ -55,6 +67,7 @@ public sealed class Lane : IDisposable
 
     private readonly LinkedList<Waiter> _waiters = new();
     private readonly LinkedList<LaneTask> _backlog = new();
+    private readonly List<long> _pendingDeletes = [];
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
     private Epoch? _epoch;
@@ -107,25 +120,19 @@ public sealed class Lane : IDisposable
     public async ValueTask OfferAsync(DispatchRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
-        Waiter? waiter;
-        lock (_lock)
-        {
-            waiter = TakeWaiterLocked();
-        }
-        if (waiter is not null)
+        if (TakeWaiter() is { } waiter)
         {
             StartedTask? started;
             try
             {
-                started = await _starter.TryStartAsync(record, waiter.Request, ct);
+                started = await StartAsync(record, waiter.Request, ct);
             }
             catch
             {
                 waiter.Complete(null); // poller boş döner ve yeniden poll eder; iş dispatch'te yeniden denenir
                 throw;
             }
-            // Bayat iş atılır; poller boş yanıtla döner (SDK hemen yeniden poll eder).
-            waiter.Complete(started);
+            waiter.Complete(started); // bayatsa (null) poller boş döner; SDK hemen yeniden poll eder
             return;
         }
         await AppendToBacklogAsync(record, ct);
@@ -140,48 +147,49 @@ public sealed class Lane : IDisposable
     {
         ArgumentNullException.ThrowIfNull(poll);
         var time = _options.Time;
+        if (timeout < TimeSpan.Zero || timeout > _options.MaxPollTimeout)
+        {
+            timeout = timeout < TimeSpan.Zero ? TimeSpan.Zero : _options.MaxPollTimeout; // sonsuz (-1) dahil
+        }
         long deadline = time.GetTimestamp() + (long)(timeout.TotalSeconds * time.TimestampFrequency);
 
-        while (true)
+        try
         {
-            await EnsureBacklogLoadedAsync(ct);
-
-            LaneTask? task = null;
-            Waiter? waiter = null;
-            lock (_lock)
+            while (true)
             {
-                if (_backlog.First is { } first)
+                await EnsureBacklogLoadedAsync(ct);
+                var (task, waiter, reload) = TakeTaskOrWait(poll, ct);
+                if (reload)
                 {
-                    task = first.Value;
-                    _backlog.RemoveFirst();
+                    continue; // bellek boş ama store'da iş olabilir: önce yükle
                 }
-                else
-                {
-                    waiter = new Waiter(poll);
-                    _waiters.AddLast(waiter.Node);
-                }
-            }
 
-            if (task is { } t)
-            {
-                if (await TryDeliverFromBacklogAsync(t, poll, ct) is { } delivered)
+                if (task is { } t)
                 {
-                    return delivered;
+                    if (await TryDeliverFromBacklogAsync(t, poll, ct) is { } delivered)
+                    {
+                        return delivered;
+                    }
+                    if (time.GetTimestamp() >= deadline)
+                    {
+                        return null;
+                    }
+                    continue; // bayattı: sıradakine bak
                 }
-                continue; // bayattı: sıradakine bak
-            }
 
-            var remaining = TimeSpan.FromSeconds((double)(deadline - time.GetTimestamp()) / time.TimestampFrequency);
-            var outcome = await waiter!.WaitAsync(remaining, time, ct, this);
-            if (outcome.Kicked)
-            {
-                continue; // backlog'a iş geldi
+                var remaining = TimeSpan.FromSeconds((double)(deadline - time.GetTimestamp()) / time.TimestampFrequency);
+                var outcome = await waiter!.WaitAsync(remaining, time, this, ct);
+                if (outcome.Kicked)
+                {
+                    continue; // backlog'a iş geldi
+                }
+                return outcome.TimedOut ? null : outcome.Started; // null: senkron eşleşen iş bayattı
             }
-            if (outcome.TimedOut)
-            {
-                return null;
-            }
-            return outcome.Started; // null: senkron eşleşen iş bayattı
+        }
+        catch
+        {
+            KickOne(); // bu poll'un üstlendiği uyandırma kaybolmasın
+            throw;
         }
     }
 
@@ -191,18 +199,47 @@ public sealed class Lane : IDisposable
         StartedTask? started;
         try
         {
-            started = await _starter.TryStartAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), poll, ct);
+            started = await StartAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), poll, ct);
         }
         catch
         {
-            lock (_lock)
-            {
-                _backlog.AddFirst(task);
-            }
+            ReturnToBacklog(task);
             throw;
         }
-        await CompleteAsync(task.TaskNo, ct);
+
+        if (started is null)
+        {
+            await CompleteAsync(task.TaskNo, ct); // bayat: silinmesi gerekir; olmazsa yeniden teslimde yine bayat çıkar
+            return null;
+        }
+
+        // Başlatılmış iş ne olursa olsun poller'a verilir; silme hata verirse sonra yeniden denenir.
+        using var timeout = new CancellationTokenSource(_options.CompleteTimeout, _options.Time);
+        try
+        {
+            await CompleteAsync(task.TaskNo, timeout.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            RememberPendingDelete(task.TaskNo);
+        }
         return started;
+    }
+
+    /// <summary>Başlatma belirsiz sonuçla hata verirse aynı poll kimliğiyle yeniden dener (motor bunu idempotent işler).</summary>
+    private async ValueTask<StartedTask?> StartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await _starter.TryStartAsync(record, poll, ct);
+            }
+            catch (Exception ex) when (attempt < _options.StartAttempts && ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            {
+                // aynı PollRequest ile tekrar: yazı işlemişse turn/step "zaten bu poll'a başlatılmış" olarak döner
+            }
+        }
     }
 
     // ------------------------------------------------------------------ store
@@ -212,29 +249,14 @@ public sealed class Lane : IDisposable
         await _io.WaitAsync(ct);
         try
         {
-            var epoch = await EnsureEpochLockedAsync(ct);
+            var epoch = await EnsureEpochIoAsync(ct);
             var task = new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(record));
             if (!await _store.AppendAsync(_key, epoch, [task], ct))
             {
-                ResetLocked();
+                ResetIo();
                 throw new LaneLostException($"Lane {_key} was taken over by another owner.");
             }
-
-            Waiter? kick = null;
-            lock (_lock)
-            {
-                if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
-                {
-                    _backlog.AddLast(task);
-                    _loadedUpTo = task.TaskNo;
-                }
-                else
-                {
-                    _storeMayHaveMore = true; // sırası gelince store'dan okunur (sıra korunur)
-                }
-                kick = TakeWaiterLocked();
-            }
-            kick?.Kick(); // bu arada gelen poller backlog'a baksın
+            AddAppended(task)?.Kick(); // bu arada gelen poller backlog'a baksın
         }
         finally
         {
@@ -244,34 +266,21 @@ public sealed class Lane : IDisposable
 
     private async ValueTask EnsureBacklogLoadedAsync(CancellationToken ct)
     {
-        lock (_lock)
+        if (!NeedsLoad())
         {
-            if (_backlog.Count > 0 || !_storeMayHaveMore)
-            {
-                return;
-            }
+            return;
         }
         await _io.WaitAsync(ct);
         try
         {
-            await EnsureEpochLockedAsync(ct);
-            lock (_lock)
+            await EnsureEpochIoAsync(ct);
+            await FlushPendingDeletesIoAsync(ct);
+            if (!NeedsLoad())
             {
-                if (_backlog.Count > 0 || !_storeMayHaveMore)
-                {
-                    return;
-                }
+                return;
             }
-            var loaded = await _store.ReadAsync(_key, _loadedUpTo, _options.BacklogReadBatch, ct);
-            lock (_lock)
-            {
-                foreach (var task in loaded)
-                {
-                    _backlog.AddLast(task);
-                    _loadedUpTo = task.TaskNo;
-                }
-                _storeMayHaveMore = loaded.Count == _options.BacklogReadBatch;
-            }
+            var loaded = await _store.ReadAsync(_key, LoadedUpTo(), _options.BacklogReadBatch, ct);
+            AddLoaded(loaded);
         }
         finally
         {
@@ -284,12 +293,13 @@ public sealed class Lane : IDisposable
         await _io.WaitAsync(ct);
         try
         {
-            var epoch = await EnsureEpochLockedAsync(ct);
+            var epoch = await EnsureEpochIoAsync(ct);
             if (!await _store.CompleteAsync(_key, epoch, taskNo, ct))
             {
-                ResetLocked();
+                ResetIo();
                 throw new LaneLostException($"Lane {_key} was taken over by another owner.");
             }
+            await FlushPendingDeletesIoAsync(ct);
         }
         finally
         {
@@ -297,8 +307,20 @@ public sealed class Lane : IDisposable
         }
     }
 
+    /// <summary>Daha önce silinemeyen (başlatılmış) işleri siler; <see cref="_io"/> tutulurken çağrılır.</summary>
+    private async ValueTask FlushPendingDeletesIoAsync(CancellationToken ct)
+    {
+        foreach (long taskNo in TakePendingDeletes())
+        {
+            if (_epoch is not { } epoch || !await _store.CompleteAsync(_key, epoch, taskNo, ct))
+            {
+                return; // sahiplik yok: yeni sahip onları bayat bulup atar
+            }
+        }
+    }
+
     /// <summary><see cref="_io"/> tutulurken çağrılır.</summary>
-    private async ValueTask<Epoch> EnsureEpochLockedAsync(CancellationToken ct)
+    private async ValueTask<Epoch> EnsureEpochIoAsync(CancellationToken ct)
     {
         if (_epoch is { } epoch && _nextSeq < (1L << TaskSeqBits))
         {
@@ -310,27 +332,148 @@ public sealed class Lane : IDisposable
         return acquired;
     }
 
-    /// <summary>Sahiplik kaybında: bellekteki backlog atılır, bir sonraki kullanımda store'dan yeniden yüklenir.</summary>
-    private void ResetLocked()
+    // ------------------------------------------------------------------ bellekteki durum (yalnızca senkron, _lock altında)
+
+    private bool NeedsLoad()
+    {
+        lock (_lock)
+        {
+            return _backlog.Count == 0 && _storeMayHaveMore;
+        }
+    }
+
+    private long LoadedUpTo()
+    {
+        lock (_lock)
+        {
+            return _loadedUpTo;
+        }
+    }
+
+    private void AddLoaded(IReadOnlyList<LaneTask> loaded)
+    {
+        lock (_lock)
+        {
+            foreach (var task in loaded)
+            {
+                _backlog.AddLast(task);
+                _loadedUpTo = task.TaskNo;
+            }
+            _storeMayHaveMore = loaded.Count == _options.BacklogReadBatch;
+        }
+    }
+
+    /// <summary>Yeni yazılan işi belleğe alır (yer varsa) ve dürtülecek bir poller döner.</summary>
+    private Waiter? AddAppended(LaneTask task)
+    {
+        lock (_lock)
+        {
+            if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
+            {
+                _backlog.AddLast(task);
+                _loadedUpTo = task.TaskNo;
+            }
+            else
+            {
+                _storeMayHaveMore = true; // sırası gelince store'dan okunur (sıra korunur)
+            }
+            return TakeWaiterLocked();
+        }
+    }
+
+    /// <summary>Backlog'dan bir iş alır; yoksa (ve yüklenecek bir şey yoksa) poller'ı bekleyenlere ekler.</summary>
+    private (LaneTask? Task, Waiter? Waiter, bool Reload) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            if (_backlog.First is { } first)
+            {
+                _backlog.RemoveFirst();
+                return (first.Value, null, false);
+            }
+            if (_storeMayHaveMore)
+            {
+                return (null, null, true);
+            }
+            var waiter = new Waiter(poll, ct);
+            _waiters.AddLast(waiter.Node);
+            return (null, waiter, false);
+        }
+    }
+
+    private void ReturnToBacklog(LaneTask task)
+    {
+        Waiter? kick;
+        lock (_lock)
+        {
+            _backlog.AddFirst(task);
+            kick = TakeWaiterLocked();
+        }
+        kick?.Kick();
+    }
+
+    private void RememberPendingDelete(long taskNo)
+    {
+        lock (_lock)
+        {
+            _pendingDeletes.Add(taskNo);
+        }
+    }
+
+    private long[] TakePendingDeletes()
+    {
+        lock (_lock)
+        {
+            var taken = _pendingDeletes.ToArray();
+            _pendingDeletes.Clear();
+            return taken;
+        }
+    }
+
+    /// <summary>Sahiplik kaybında: bellekteki backlog atılır ve bekleyenler dürtülür (store'dan yeniden yüklenir).</summary>
+    private void ResetIo()
     {
         _epoch = null;
+        List<Waiter> kicked = [];
         lock (_lock)
         {
             _backlog.Clear();
             _storeMayHaveMore = true;
             _loadedUpTo = 0;
+            while (TakeWaiterLocked() is { } w)
+            {
+                kicked.Add(w);
+            }
+        }
+        foreach (var w in kicked)
+        {
+            w.Kick();
         }
     }
 
+    private Waiter? TakeWaiter()
+    {
+        lock (_lock)
+        {
+            return TakeWaiterLocked();
+        }
+    }
+
+    private void KickOne() => TakeWaiter()?.Kick();
+
+    /// <summary>İptal edilmiş poller'ları atlar (onlara iş verilmez; kendi beklemeleri iptalle biter).</summary>
     private Waiter? TakeWaiterLocked()
     {
-        var node = _waiters.First;
-        if (node is null)
+        while (_waiters.First is { } node)
         {
-            return null;
+            _waiters.Remove(node);
+            if (!node.Value.IsCanceled)
+            {
+                return node.Value;
+            }
+            node.Value.Complete(null);
         }
-        _waiters.Remove(node);
-        return node.Value;
+        return null;
     }
 
     /// <summary>Bekleyen poller listede değilse (bir teklif onu aldıysa) false.</summary>
@@ -354,15 +497,18 @@ public sealed class Lane : IDisposable
     private sealed class Waiter
     {
         private readonly TaskCompletionSource<WaitOutcome> _done = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly CancellationToken _ct;
 
-        public Waiter(PollRequest request)
+        public Waiter(PollRequest request, CancellationToken ct)
         {
             Request = request;
+            _ct = ct;
             Node = new LinkedListNode<Waiter>(this);
         }
 
         public PollRequest Request { get; }
         public LinkedListNode<Waiter> Node { get; }
+        public bool IsCanceled => _ct.IsCancellationRequested;
 
         public void Complete(StartedTask? started) => _done.TrySetResult(new WaitOutcome(started, Kicked: false, TimedOut: false));
 
@@ -370,9 +516,9 @@ public sealed class Lane : IDisposable
 
         /// <summary>
         /// Süre dolar ya da iptal edilirse kendini listeden çıkarmayı dener. Çıkaramazsa bir teklif onu almıştır:
-        /// teklifin sonucunu bekler (teklif her yolda Complete çağırır), iş kaybolmaz.
+        /// teklifin sonucunu bekler (teklif her yolda Complete ya da Kick çağırır), iş kaybolmaz.
         /// </summary>
-        public async ValueTask<WaitOutcome> WaitAsync(TimeSpan timeout, TimeProvider time, CancellationToken ct, Lane lane)
+        public async ValueTask<WaitOutcome> WaitAsync(TimeSpan timeout, TimeProvider time, Lane lane, CancellationToken ct)
         {
             try
             {
@@ -392,7 +538,17 @@ public sealed class Lane : IDisposable
                     }
                     return new WaitOutcome(null, Kicked: false, TimedOut: true);
                 }
-                return await _done.Task; // teklif sürüyor: sonucu iptal edilse bile al (başlatılmış iş kaybolmasın)
+                var outcome = await _done.Task; // teklif sürüyor: sonucu iptal edilse bile al (başlatılmış iş kaybolmasın)
+                if (outcome.Kicked)
+                {
+                    lane.KickOne(); // bu poller gidiyor: uyandırmayı bir başkasına devret
+                    if (ex is OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    return new WaitOutcome(null, Kicked: false, TimedOut: true);
+                }
+                return outcome;
             }
         }
     }

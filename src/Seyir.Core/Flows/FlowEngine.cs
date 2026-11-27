@@ -98,15 +98,23 @@ public sealed class FlowEngine
 
     public CellId Cell => _cell.Cell;
 
-    /// <summary>Bir çalıştırmanın commit edilmiş journal'ı: [<paramref name="fromEventId"/>, <c>NextEventId</c>).</summary>
-    public async ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, CancellationToken ct)
+    /// <summary>
+    /// Bir çalıştırmanın commit edilmiş journal'ı: [<paramref name="fromEventId"/>, min(<c>NextEventId</c>,
+    /// <paramref name="exclusiveMaxEventId"/>)). Çalıştırma yoksa null.
+    /// </summary>
+    public ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, CancellationToken ct) =>
+        ReadHistoryAsync(flow, fromEventId, long.MaxValue, ct);
+
+    /// <inheritdoc cref="ReadHistoryAsync(FlowRef, long, CancellationToken)"/>
+    public async ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, long exclusiveMaxEventId, CancellationToken ct)
     {
         var position = await ReadAsync(flow, m => (Tree: new Guid(m.Info.JournalTreeId.Span), Branch: new Guid(m.Info.JournalBranchId.Span), Next: m.NextEventId), ct);
         if (position.Next == 0)
         {
             return null;
         }
-        return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, fromEventId, position.Next, ct);
+        long end = Math.Min(position.Next, exclusiveMaxEventId);
+        return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, fromEventId, end, ct);
     }
 
     /// <summary>Bir yazı commit edildikten sonra çağrılır (kuyruk işleyicilerini uyandırmak için). Hızlı ve atmayan olmalı.</summary>

@@ -16,6 +16,12 @@ public interface ICellQueueStore
 
     /// <summary>Aralık <see cref="QueueRange.Validate"/> ile doğrulanır; sınırsız ya da boş aralık reddedilir, hiçbir şey silinmez.</summary>
     ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct);
+
+    /// <summary>
+    /// Task'ı tek transaction'da <see cref="ParkedQueue.Of"/> türüne taşır (silmez). Task yoksa ya da zaten park
+    /// edildiyse hiçbir şey yapmaz (tekrarı zararsız).
+    /// </summary>
+    ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct);
 }
 
 /// <summary><see cref="NextKey"/>: sayfa doluysa bir sonraki okumanın başlangıcı, değilse null.</summary>

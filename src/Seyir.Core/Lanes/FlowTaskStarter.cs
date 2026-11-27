@@ -64,7 +64,10 @@ public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITas
         {
             return Stale(result.Status);
         }
-        var history = await engine.ReadHistoryAsync(flow, 1, ct) ?? Array.Empty<HistoryEvent>();
+        // Turn motorda başladı: yanıt artık çağıranın iptaline bağlı değil (yarıda kalırsa turn zaman aşımına düşerdi).
+        // Üst sınır WorkflowTaskStarted: araya giren olaylar (zaman aşımı, terminate) bu turn'ün history'sine girmez.
+        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        var history = await engine.ReadHistoryAsync(flow, 1, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
         return started with { History = history };
     }
 

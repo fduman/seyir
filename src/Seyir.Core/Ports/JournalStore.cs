@@ -58,7 +58,10 @@ public sealed record JournalPage(IReadOnlyList<JournalRow> Nodes, JournalPageSta
 /// <summary>
 /// Sahipsiz düğümleri eleyen zincir seçimi. Satırlar node_id artan, aynı node_id içinde txn_id azalan sırada gelir.
 /// Çapa yoksa ilk düğümde en yüksek txn seçilir; sonraki her düğümde prev_txn'i önceki seçilen txn'e eşit olan en yüksek
-/// txn seçilir. Bir düğümde hiçbiri eşleşmiyorsa zincir orada kırılır (sonrası sahipsiz yazılar).
+/// txn seçilir. Bir düğümde eşleşen yazı yoksa o düğüm tümüyle sahipsizdir ve atlanır (Temporal ile aynı): çok düğümlü
+/// başarısız bir yazının düğüm sınırları sonraki geçerli yazınınkiyle örtüşmeyebilir. Olay ID sürekliliği okuyucu
+/// tarafında doğrulanır (<c>JournalReader</c>). Zincir artık kırılmaz: <c>Broken</c> her zaman false döner
+/// (<see cref="JournalPageStatus.Broken"/> geriye uyum için kalır).
 /// </summary>
 public static class JournalChain
 {
@@ -68,16 +71,12 @@ public static class JournalChain
         var selected = new List<JournalRow>();
         long? lastTxn = anchorTxnId;
         long currentNode = long.MinValue;
-        bool chosenForNode = true;
+        bool chosenForNode = false;
 
         foreach (var row in rowsNodeAscTxnDesc)
         {
             if (row.NodeId != currentNode)
             {
-                if (!chosenForNode)
-                {
-                    return (selected, true); // önceki düğüm için geçerli yazı yok
-                }
                 currentNode = row.NodeId;
                 chosenForNode = false;
             }
@@ -88,7 +87,7 @@ public static class JournalChain
                 chosenForNode = true;
             }
         }
-        return (selected, !chosenForNode);
+        return (selected, false);
     }
 }
 

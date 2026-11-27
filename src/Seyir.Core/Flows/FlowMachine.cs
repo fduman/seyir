@@ -871,7 +871,7 @@ public sealed class FlowMachine
     }
 
     // Ham alanlarla: Duration.ToTimeSpan() çok büyük değerlerde kendisi istisna atar.
-    private static bool IsNegative(Duration? d) => d is not null && (d.Seconds < 0 || d.Nanos < 0);
+    private static bool IsNegative(Duration? d) => d is not null && (d.Seconds < 0 || d.Nanos < 0 || d.Nanos > 999_999_999); // normalize olmayan da reddedilir
 
     private bool IsTooLong(Duration? d) => d is not null && d.Seconds > (long)_limits.MaxDuration.TotalSeconds;
 

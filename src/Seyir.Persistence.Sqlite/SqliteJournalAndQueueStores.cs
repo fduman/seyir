@@ -154,4 +154,25 @@ public sealed class SqliteCellQueueStore(SqliteDatabase db) : ICellQueueStore
             return true;
         }, ct);
     }
+
+    public async ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct)
+    {
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var move = conn.CreateCommand();
+            move.Transaction = tx;
+            move.CommandText =
+                "INSERT INTO cell_queue (cell_no, queue_kind, fire_at, task_no, payload, payload_codec, payload_ver) " +
+                "SELECT cell_no, $parked, fire_at, task_no, payload, payload_codec, payload_ver FROM cell_queue " +
+                "WHERE cell_no = $cell AND queue_kind = $kind AND fire_at = $fire AND task_no = $task ON CONFLICT DO NOTHING; " +
+                "DELETE FROM cell_queue WHERE cell_no = $cell AND queue_kind = $kind AND fire_at = $fire AND task_no = $task;";
+            move.Parameters.AddWithValue("$cell", cell.Value);
+            move.Parameters.AddWithValue("$kind", (int)kind);
+            move.Parameters.AddWithValue("$parked", (int)ParkedQueue.Of(kind));
+            move.Parameters.AddWithValue("$fire", key.FireAtTicks);
+            move.Parameters.AddWithValue("$task", key.TaskId);
+            await move.ExecuteNonQueryAsync(token);
+            return true;
+        }, ct);
+    }
 }

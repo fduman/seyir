@@ -25,12 +25,13 @@ public sealed class JournalChainTests
     }
 
     [Fact]
-    public void Chain_breaks_at_the_first_node_without_a_valid_write()
+    public void Node_without_a_linking_write_is_skipped()
     {
-        var rows = new[] { R(1, 10, 0), R(2, 20, 99), R(3, 30, 20) };
+        // Çok düğümlü başarısız yazının sahipsiz düğümü (2) zinciri kırmaz; geçerli zincir 1 -> 3 sürer.
+        var rows = new[] { R(1, 10, 0), R(2, 20, 99), R(3, 30, 10) };
         var (selected, broken) = JournalChain.Select(rows, 0);
-        Assert.Single(selected);
-        Assert.True(broken);
+        Assert.Equal(new long[] { 10, 30 }, selected.Select(r => r.TxnId));
+        Assert.False(broken);
     }
 
     [Fact]
@@ -45,7 +46,7 @@ public sealed class JournalChainTests
     {
         var rows = new[] { R(4, 40, 30), R(5, 50, 40) };
         Assert.Equal(2, JournalChain.Select(rows, anchorTxnId: 30).Selected.Count);
-        Assert.True(JournalChain.Select(rows, anchorTxnId: 7).Broken);
+        Assert.Empty(JournalChain.Select(rows, anchorTxnId: 7).Selected);
     }
 
     [Fact]

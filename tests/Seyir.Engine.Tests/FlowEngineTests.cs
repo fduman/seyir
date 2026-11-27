@@ -69,7 +69,6 @@ public sealed class FlowEngineTests : IAsyncLifetime
         while (true)
         {
             var page = await _journal.ReadAsync(read, Ct);
-            Assert.NotEqual(JournalPageStatus.Broken, page.Status);
             foreach (var node in page.Nodes)
             {
                 events.AddRange(FlowCodec.DecodeEvents(node.Events));
@@ -349,7 +348,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var parked = new List<QueuedTask>();
         var alarms = new AlarmProcessor(_cell, _queue, handler, new QueueProcessorOptions
         {
-            Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.Zero, MaxTaskAttempts = 3,
+            Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.Zero, MaxTaskAttempts = 3, MinParkAge = TimeSpan.Zero,
             OnParked = (_, task, _) => { lock (parked) { parked.Add(task); } },
         });
         _time.Advance(TimeSpan.FromMinutes(3));

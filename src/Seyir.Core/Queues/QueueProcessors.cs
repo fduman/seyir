@@ -29,10 +29,16 @@ public sealed record QueueProcessorOptions
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Aynı task art arda bu kadar kez işlenemezse park edilir (kuyruktan çıkarılır): tek bir zehirli task bütün
-    /// cell'in kuyruğunu durdurmasın. Faz 1: park edilen task silinir; ölü mektup kuyruğu ve UI görünümü sonra.
+    /// Aynı task art arda en az bu kadar kez (ve <see cref="MinParkAge"/> boyunca) işlenemezse ve arkasındaki task'lar
+    /// işlenebiliyorsa park kuyruğuna taşınır: tek bir zehirli task bütün cell'in kuyruğunu durdurmasın.
     /// </summary>
     public int MaxTaskAttempts { get; init; } = 10;
+
+    /// <summary>Park için en kısa başarısızlık süresi (kısa bir kesinti task park ettirmesin).</summary>
+    public TimeSpan MinParkAge { get; init; } = TimeSpan.FromMinutes(10);
+
+    /// <summary>Art arda hatalarda en uzun bekleme (geri çekilme ErrorDelay'den başlayıp ikiye katlanır).</summary>
+    public TimeSpan MaxErrorDelay { get; init; } = TimeSpan.FromMinutes(1);
 
     /// <summary>Park edilen task bildirimi (gözlemlenebilirlik ve testler için).</summary>
     public Action<CellQueueKind, QueuedTask, Exception>? OnParked { get; init; }
@@ -129,7 +135,7 @@ public sealed class DispatchProcessor
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 // Aynı aralık yeniden işlenir (en az bir kez). Gözlemlenebilirlik (metric + log) Faz 1 sonunda.
-                if (!await QueueProcessorDelay.TryWaitAsync(_options.ErrorDelay, _options.Time, ct))
+                if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
                     break;
                 }
@@ -200,7 +206,7 @@ public sealed class AlarmProcessor
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                if (!await QueueProcessorDelay.TryWaitAsync(_options.ErrorDelay, _options.Time, ct))
+                if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
                     break;
                 }
@@ -230,22 +236,27 @@ public sealed class AlarmProcessor
 }
 
 /// <summary>
-/// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Bir task hata verirse önceki task'lar silinir ve
-/// hata yeniden atılır (aralık daha sonra yeniden denenir); aynı task <see cref="QueueProcessorOptions.MaxTaskAttempts"/>
-/// kez üst üste başarısız olursa park edilir ve işleme devam edilir.
+/// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Bir task hata verirse işlenen önek silinir ve hata
+/// yeniden atılır (aralık geri çekilmeyle yeniden denenir). Park kararı sistemik hatalardan ayrılır:
+/// - geçici hatalar (iptal, zaman aşımı, belirsiz commit, sahiplik kaybı) sayılmaz;
+/// - bir task en az <see cref="QueueProcessorOptions.MaxTaskAttempts"/> kez ve <see cref="QueueProcessorOptions.MinParkAge"/>
+///   boyunca başarısız olduysa, arkasındaki task'lar denenir: biri bile başarılıysa sorun o task'tadır ve park edilir
+///   (silinmez, park kuyruğuna taşınır); hepsi başarısızsa sorun sistemiktir, kimse park edilmez.
 /// </summary>
 internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions options)
 {
     private QueueKey? _failingKey;
     private int _failures;
+    private long _firstFailure;
 
     /// <returns>Yeni başlangıç ve devam edilip edilmeyeceği (false: işleyici cell'i kaybettiğini bildirdi).</returns>
     public async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
         Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct)
     {
         var done = from;
-        foreach (var task in tasks)
+        for (int i = 0; i < tasks.Count; i++)
         {
+            var task = tasks[i];
             bool keepGoing;
             try
             {
@@ -254,14 +265,36 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
                 await CompleteAsync(from, done, ct); // işlenen önek
-                if (!RecordFailure(task.Key))
+                if (IsTransient(ex) || !RecordFailure(task.Key))
                 {
                     throw;
                 }
+                // Eşik doldu: sorun bu task'ta mı? Arkasındakileri dene.
+                bool othersWork = false;
+                for (int j = i + 1; j < tasks.Count; j++)
+                {
+                    try
+                    {
+                        if (!await handle(tasks[j]))
+                        {
+                            return (task.Key, false);
+                        }
+                    }
+                    catch (Exception other) when (other is not OperationCanceledException || !ct.IsCancellationRequested)
+                    {
+                        continue;
+                    }
+                    othersWork = true;
+                    await queue.RangeCompleteAsync(cell, kind, tasks[j].Key, After(tasks[j].Key), ct);
+                }
+                if (!othersWork)
+                {
+                    throw; // sistemik: kimseyi park etme
+                }
+                await queue.ParkAsync(cell, kind, task.Key, ct);
                 options.OnParked?.Invoke(kind, task, ex);
-                var parked = After(task.Key);
-                await CompleteAsync(task.Key, parked, ct);
-                return (parked, true);
+                ResetFailure();
+                return (After(task.Key), true); // arkadaki başarısızlar kuyrukta kaldı, yeniden okunur
             }
             if (!keepGoing)
             {
@@ -271,33 +304,37 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
             done = After(task.Key);
             if (_failingKey == task.Key)
             {
-                _failingKey = null;
-                _failures = 0;
+                ResetFailure();
             }
         }
         await CompleteAsync(from, done, ct);
         return (done, true);
     }
 
-    /// <summary>true: task park edilmeli.</summary>
+    /// <summary>Ardışık başarısızlık sayısı (geri çekilme için).</summary>
+    public int ConsecutiveFailures => _failures;
+
+    private static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
+        or CommitOutcomeUnknownException or Lanes.LaneLostException;
+
+    /// <summary>true: eşik doldu (deneme sayısı ve süre).</summary>
     private bool RecordFailure(QueueKey key)
     {
-        if (_failingKey == key)
-        {
-            _failures++;
-        }
-        else
+        long now = options.Time.GetTimestamp();
+        if (_failingKey != key)
         {
             _failingKey = key;
-            _failures = 1;
+            _failures = 0;
+            _firstFailure = now;
         }
-        if (_failures < options.MaxTaskAttempts)
-        {
-            return false;
-        }
+        _failures++;
+        return _failures >= options.MaxTaskAttempts && options.Time.GetElapsedTime(_firstFailure, now) >= options.MinParkAge;
+    }
+
+    private void ResetFailure()
+    {
         _failingKey = null;
         _failures = 0;
-        return true;
     }
 
     private async ValueTask CompleteAsync(QueueKey from, QueueKey to, CancellationToken ct)
@@ -313,6 +350,14 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
 
 internal static class QueueProcessorDelay
 {
+    /// <summary>ErrorDelay, 2x, 4x, ... en fazla MaxErrorDelay.</summary>
+    public static TimeSpan Backoff(QueueProcessorOptions options, int failures)
+    {
+        int exponent = Math.Clamp(failures - 1, 0, 16);
+        var delay = options.ErrorDelay * (1 << exponent);
+        return delay < options.MaxErrorDelay ? delay : options.MaxErrorDelay;
+    }
+
     /// <summary>Hata sonrası bekleme; iptal edilirse false (işleyici temiz çıkar).</summary>
     public static async ValueTask<bool> TryWaitAsync(TimeSpan delay, TimeProvider time, CancellationToken ct)
     {

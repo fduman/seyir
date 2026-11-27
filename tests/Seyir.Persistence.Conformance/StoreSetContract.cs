@@ -251,6 +251,22 @@ public abstract class StoreSetContract : IAsyncLifetime
     // ---------- Kuyruk ----------
 
     [Fact]
+    public async Task Parking_moves_a_task_out_of_its_queue_without_losing_it()
+    {
+        var keep = new QueuedTask(CellQueueKind.Alarm, new QueueKey(500, 11), B(1));
+        var poison = new QueuedTask(CellQueueKind.Alarm, new QueueKey(400, 12), B(7));
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("park", tasks: [keep, poison])), Ct);
+
+        await Stores.Queue.ParkAsync(Cell, CellQueueKind.Alarm, poison.Key, Ct);
+        await Stores.Queue.ParkAsync(Cell, CellQueueKind.Alarm, poison.Key, Ct); // tekrarı zararsız
+
+        Assert.Equal(new[] { keep.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+        var parked = (await ReadQueue(ParkedQueue.Of(CellQueueKind.Alarm))).Tasks.Single();
+        Assert.Equal(poison.Key, parked.Key);
+        Assert.Equal(new byte[] { 7 }, parked.Payload.Data.ToArray());
+    }
+
+    [Fact]
     public async Task Queue_reads_in_key_order_with_paging()
     {
         var tasks = new[] { 30L, 10L, 20L, 40L }.Select(id => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, id), B((byte)id))).ToArray();
@@ -307,15 +323,20 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Journal_stops_where_the_chain_breaks()
+    public async Task Orphan_nodes_of_a_failed_multi_node_write_are_skipped()
     {
+        // Başarısız yazı 2 ve 4'e yazdı; yeniden deneme 2 ve 3'e (farklı sınırlarla). 4 sahipsiz kalır ve atlanır.
         var (tree, branch) = (Guid.NewGuid(), Guid.NewGuid());
         await Append(tree, branch, node: 1, txn: 10, prev: 0, b: 1);
-        await Append(tree, branch, node: 2, txn: 20, prev: 99, b: 2);   // zincire bağlanmıyor
+        await Append(tree, branch, node: 2, txn: 20, prev: 10, b: 9);   // başarısız yazının 1. düğümü
+        await Append(tree, branch, node: 4, txn: 21, prev: 20, b: 9);   // başarısız yazının 2. düğümü
+        await Append(tree, branch, node: 2, txn: 30, prev: 10, b: 2);   // yeniden deneme
+        await Append(tree, branch, node: 3, txn: 31, prev: 30, b: 3);
+        await Append(tree, branch, node: 6, txn: 40, prev: 31, b: 4);   // sonraki yazı
 
         var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), Ct);
-        Assert.Single(page.Nodes);
-        Assert.Equal(JournalPageStatus.Broken, page.Status);
+        Assert.Equal(new long[] { 10, 30, 31, 40 }, page.Nodes.Select(n => n.TxnId));
+        Assert.Equal(JournalPageStatus.Complete, page.Status);
         Assert.Null(page.Next);
     }
 

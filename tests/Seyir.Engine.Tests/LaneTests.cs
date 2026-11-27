@@ -75,7 +75,7 @@ public sealed class LaneTests : IAsyncLifetime
 
     private static PollRequest Poll(string id = "poll-1") => new("worker-1", id);
 
-    private async Task WaitForAsync(Func<Task<bool>> condition)
+    private static async Task WaitForAsync(Func<Task<bool>> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(10);
         while (!await condition() && DateTime.UtcNow < deadline)

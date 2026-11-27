@@ -12,6 +12,17 @@ public enum CellQueueKind : byte
 }
 
 /// <summary>
+/// Park edilmiş (art arda işlenemeyen) task'lar asıl kuyruğun türünü korur: tür = 0x40 | asıl tür. Okuyucular bu
+/// türleri okumaz; UI ve operatör araçları (Faz 5) inceleyip yeniden kuyruğa koyar.
+/// </summary>
+public static class ParkedQueue
+{
+    public const byte Flag = 0x40;
+
+    public static CellQueueKind Of(CellQueueKind kind) => (CellQueueKind)(Flag | (byte)kind);
+}
+
+/// <summary>
 /// Kuyruk anahtarı. Hemen kuyruklarda FireAtTicks = 0'dır.
 /// readonly struct: kuyruk okuyucularında kutulama ve allocation yok.
 /// </summary>

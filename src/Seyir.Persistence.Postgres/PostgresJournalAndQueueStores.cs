@@ -129,6 +129,22 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         await delete.ExecuteNonQueryAsync(ct); // tekrar çalıştırılması zararsız: belirsiz sonuç yeniden denenebilir
     }
 
+    public async ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct)
+    {
+        // Tek ifade: taşıma atomik; tekrar çalıştırılması zararsız.
+        await using var move = db.CreateCommand(
+            "WITH moved AS (DELETE FROM cell_queue WHERE cell_no = $1 AND queue_kind = $2 AND fire_at = $3 AND task_no = $4 " +
+            "RETURNING cell_no, fire_at, task_no, payload, payload_codec, payload_ver) " +
+            "INSERT INTO cell_queue (cell_no, queue_kind, fire_at, task_no, payload, payload_codec, payload_ver) " +
+            "SELECT cell_no, $5, fire_at, task_no, payload, payload_codec, payload_ver FROM moved ON CONFLICT DO NOTHING");
+        move.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)kind });
+        move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.FireAtTicks });
+        move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.TaskId });
+        move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ParkedQueue.Of(kind) });
+        await move.ExecuteNonQueryAsync(ct);
+    }
+
     private static void AddRange(NpgsqlParameterCollection p, CellId cell, CellQueueKind kind, QueueKey min, QueueKey max)
     {
         p.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
