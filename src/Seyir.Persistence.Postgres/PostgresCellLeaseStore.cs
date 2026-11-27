@@ -35,13 +35,13 @@ public sealed class PostgresCellLeaseStore(NpgsqlDataSource db) : ICellLeaseStor
         return await ReadAsync(cell, ct) ?? throw new InvalidOperationException($"Cell {cell} vanished after insert.");
     }
 
-    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct)
     {
         int rows;
         await using (var update = db.CreateCommand(
             "UPDATE cell_lease SET epoch = $1, owner_token = $2, state_blob = $3, state_codec = $4, state_ver = $5 WHERE cell_no = $6 AND epoch = $7"))
         {
-            update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = next.Value });
+            update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = nextEpoch.Value });
             update.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = owner });
             AddBlob(update, state);
             update.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
@@ -51,7 +51,7 @@ public sealed class PostgresCellLeaseStore(NpgsqlDataSource db) : ICellLeaseStor
 
         if (rows == 1)
         {
-            return LeaseResult.Held(next);
+            return LeaseResult.Held(nextEpoch);
         }
         var actual = await ReadAsync(cell, ct);
         return LeaseResult.Lost(actual?.Epoch ?? new Epoch(-1));

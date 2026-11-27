@@ -54,7 +54,7 @@ public interface ICellLeaseStore
     /// <see cref="CommitOutcomeUnknownException"/> atılır; asla <see cref="LeaseOutcome.Lost"/> dönülmez.
     /// Sunucunun reddettiği (kesin olarak işlenmemiş) yazılar kendi istisnalarıyla yayılır.
     /// </remarks>
-    ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct);
+    ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct);
 
     /// <summary>Kayıttaki epoch ve jeton ikisi de beklenen değerse kira bizdedir.</summary>
     ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct);

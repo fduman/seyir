@@ -14,9 +14,9 @@ public sealed class PostgresFixture : IAsyncLifetime
 {
     private readonly PostgreSqlContainer _container = new PostgreSqlBuilder("postgres:17-alpine").Build();
 
-    public async Task InitializeAsync() => await _container.StartAsync();
+    public async ValueTask InitializeAsync() => await _container.StartAsync();
 
-    public async Task DisposeAsync() => await _container.DisposeAsync();
+    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
 
     /// <summary>Boş bir veritabanı oluşturur, migration'ları uygular ve veri kaynağını döndürür.</summary>
     public async Task<NpgsqlDataSource> CreateMigratedDatabaseAsync(int? commandTimeoutSeconds = null)
@@ -25,7 +25,7 @@ public sealed class PostgresFixture : IAsyncLifetime
         await using (var admin = NpgsqlDataSource.Create(_container.GetConnectionString()))
         await using (var create = admin.CreateCommand($"CREATE DATABASE {name}"))
         {
-            await create.ExecuteNonQueryAsync();
+            await create.ExecuteNonQueryAsync(Ct);
         }
 
         var builder = new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = name };
@@ -34,10 +34,10 @@ public sealed class PostgresFixture : IAsyncLifetime
             builder.CommandTimeout = timeout;
         }
         var db = NpgsqlDataSource.Create(builder.ConnectionString);
-        await using var conn = await db.OpenConnectionAsync();
+        await using var conn = await db.OpenConnectionAsync(Ct);
         await using var session = new PostgresSchemaSession(conn);
         var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
-        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         return db;
     }
 }
@@ -59,12 +59,13 @@ public sealed class PostgresCellLeaseStoreTests(PostgresFixture fixture) : CellL
         return new PostgresCellLeaseStore(_db);
     }
 
-    public override async Task DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
             await _db.DisposeAsync();
         }
+        await base.DisposeAsync();
     }
 }
 
@@ -75,10 +76,10 @@ public sealed class PostgresMigrationTests(PostgresFixture fixture)
     public async Task Migrating_twice_is_a_no_op()
     {
         await using var db = await fixture.CreateMigratedDatabaseAsync();
-        await using var conn = await db.OpenConnectionAsync();
+        await using var conn = await db.OpenConnectionAsync(Ct);
         await using var session = new PostgresSchemaSession(conn);
         var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
-        var plan = await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+        var plan = await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         Assert.Empty(plan.Pending);
         Assert.Equal(runner.LatestVersion, plan.CurrentVersion);
     }
@@ -92,15 +93,15 @@ public sealed class PostgresMigrationTests(PostgresFixture fixture)
                 "CREATE INDEX CONCURRENTLY IF NOT EXISTS journal_node_by_version ON journal_node (event_version);"))
             .ToArray();
 
-        await using (var conn = await db.OpenConnectionAsync())
+        await using (var conn = await db.OpenConnectionAsync(Ct))
         await using (var session = new PostgresSchemaSession(conn))
         {
-            var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, steps.Length, true, default);
+            var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, steps.Length, true, Ct);
             Assert.Single(plan.Pending);
         }
 
         await using var check = db.CreateCommand("SELECT count(*) FROM pg_indexes WHERE indexname = 'journal_node_by_version'");
-        Assert.Equal(1L, await check.ExecuteScalarAsync());
+        Assert.Equal(1L, await check.ExecuteScalarAsync(Ct));
     }
 
     [Fact]
@@ -111,20 +112,20 @@ public sealed class PostgresMigrationTests(PostgresFixture fixture)
             .Append(SqlStep.Create(PostgresSchema.Steps.Count + 1, "broken", "CREATE TABLE t_ok (x int); SELECT * FROM no_such_table;"))
             .ToArray();
 
-        await using var conn = await db.OpenConnectionAsync();
+        await using var conn = await db.OpenConnectionAsync(Ct);
         await using (var session = new PostgresSchemaSession(conn))
         {
             await Assert.ThrowsAsync<PostgresException>(
-                () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, steps.Length, true, default).AsTask());
+                () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, steps.Length, true, Ct).AsTask());
         }
 
         // Bağlantı hâlâ açık (havuz sıfırlaması kilidi bırakmış olamaz); kilidi oturumun kendisi bırakmış olmalı.
         await using (var locks = db.CreateCommand("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"))
         {
-            Assert.Equal(0L, await locks.ExecuteScalarAsync());
+            Assert.Equal(0L, await locks.ExecuteScalarAsync(Ct));
         }
         await using var exists = db.CreateCommand("SELECT to_regclass('t_ok') IS NULL");
-        Assert.Equal(true, await exists.ExecuteScalarAsync());       // yarım adım geri alındı
+        Assert.Equal(true, await exists.ExecuteScalarAsync(Ct));       // yarım adım geri alındı
     }
 }
 
@@ -138,18 +139,18 @@ public sealed class PostgresCommitOutcomeTests(PostgresFixture fixture)
         await using var db = await fixture.CreateMigratedDatabaseAsync(commandTimeoutSeconds: 1);
         var store = new PostgresCellLeaseStore(db);
         var empty = new Blob(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 1));
-        await store.GetOrCreateAsync(new CellId(1), () => empty, default);
+        await store.GetOrCreateAsync(new CellId(1), () => empty, Ct);
 
-        await using var holder = await db.OpenConnectionAsync();
-        await using var tx = await holder.BeginTransactionAsync();
+        await using var holder = await db.OpenConnectionAsync(Ct);
+        await using var tx = await holder.BeginTransactionAsync(Ct);
         await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM cell_lease WHERE cell_no = 1 FOR UPDATE", holder, tx))
         {
-            await lockRow.ExecuteNonQueryAsync();
+            await lockRow.ExecuteNonQueryAsync(Ct);
         }
 
         await Assert.ThrowsAsync<CommitOutcomeUnknownException>(
-            () => store.UpdateAsync(new CellId(1), new Epoch(0), new Epoch(1), Guid.NewGuid(), empty, default).AsTask());
-        await tx.RollbackAsync();
+            () => store.UpdateAsync(new CellId(1), new Epoch(0), new Epoch(1), Guid.NewGuid(), empty, Ct).AsTask());
+        await tx.RollbackAsync(Ct);
     }
 }
 
@@ -180,11 +181,12 @@ public sealed class PostgresStoreSetTests(PostgresFixture fixture) : StoreSetCon
         return new StoreSet(new PostgresCellLeaseStore(_db), new PostgresFlowStore(_db), new PostgresJournalStore(_db), new PostgresCellQueueStore(_db));
     }
 
-    public override async Task DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
             await _db.DisposeAsync();
         }
+        await base.DisposeAsync();
     }
 }

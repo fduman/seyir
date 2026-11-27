@@ -3,4 +3,11 @@
   <PropertyGroup Condition="'$(IsAotCompatible)' == '' and '$(IsTestProject)' != 'true' and '$(IsBenchmarkProject)' != 'true'">
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
+  <!-- Test projeleri: xunit v3 test projeleri çalıştırılabilir uygulamadır; Xunit isim alanı her dosyada açık. -->
+  <PropertyGroup Condition="'$(IsTestProject)' == 'true'">
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IsTestProject)' == 'true'">
+    <Using Include="Xunit" />
+  </ItemGroup>
 </Project>

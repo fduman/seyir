@@ -13,7 +13,6 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
-    <!-- Güvenlik bildirimleri görünür kalsın ama yer tutucu sürümler restore'u kırmasın; sürümler güncellenince kaldırılacak. -->
-    <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1901;NU1902;NU1903;NU1904</WarningsNotAsErrors>
+    <!-- Bilinen açığı olan paket (NU1901-NU1904) derlemeyi kırar: TreatWarningsAsErrors bunları da kapsar. -->
   </PropertyGroup>
 </Project>

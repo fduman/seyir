@@ -35,7 +35,7 @@ public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
         }, ct);
     }
 
-    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct)
     {
         return await db.WriteAsync(async (conn, tx, token) =>
         {
@@ -45,13 +45,13 @@ public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
                 "UPDATE cell_lease SET epoch = $next, owner_token = $owner, state_blob = $blob, state_codec = $codec, state_ver = $ver " +
                 "WHERE cell_no = $cell AND epoch = $expected;";
             update.Parameters.AddWithValue("$cell", cell.Value);
-            update.Parameters.AddWithValue("$next", next.Value);
+            update.Parameters.AddWithValue("$next", nextEpoch.Value);
             update.Parameters.AddWithValue("$owner", owner.ToByteArray());
             update.Parameters.AddWithValue("$expected", expected.Value);
             AddBlob(update, state);
             if (await update.ExecuteNonQueryAsync(token) == 1)
             {
-                return LeaseResult.Held(next);
+                return LeaseResult.Held(nextEpoch);
             }
 
             var actual = await ReadAsync(conn, tx, cell, token);

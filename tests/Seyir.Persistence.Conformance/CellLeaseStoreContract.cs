@@ -17,14 +17,14 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
 
     protected abstract Task<ICellLeaseStore> CreateStoreAsync();
 
-    public async Task InitializeAsync() => Store = await CreateStoreAsync();
+    public async ValueTask InitializeAsync() => Store = await CreateStoreAsync();
 
-    public virtual Task DisposeAsync() => Task.CompletedTask;
+    public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     [Fact]
     public async Task New_cell_starts_at_epoch_zero()
     {
-        var lease = await Store.GetOrCreateAsync(new CellId(1), () => Empty, default);
+        var lease = await Store.GetOrCreateAsync(new CellId(1), () => Empty, Ct);
         Assert.Equal(new Epoch(0), lease.Epoch);
     }
 
@@ -32,20 +32,20 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Owner_can_advance_its_own_epoch()
     {
         var cell = new CellId(2);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
-        var result = await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
+        var result = await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
         Assert.True(result.IsHeld);
-        Assert.True((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, default)).IsHeld);
+        Assert.True((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, Ct)).IsHeld);
     }
 
     [Fact]
     public async Task Stale_epoch_write_is_rejected_with_lease_lost()
     {
         var cell = new CellId(3);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
 
-        var stale = await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
+        var stale = await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
         Assert.Equal(LeaseOutcome.Lost, stale.Outcome);
         Assert.Equal(new Epoch(1), stale.Actual);
     }
@@ -54,11 +54,11 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Assert_with_old_epoch_fails_after_takeover()
     {
         var cell = new CellId(4);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
-        await Store.UpdateAsync(cell, new Epoch(1), new Epoch(2), OwnerB, Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
+        await Store.UpdateAsync(cell, new Epoch(1), new Epoch(2), OwnerB, Empty, Ct);
 
-        var result = await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, default);
+        var result = await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, Ct);
         Assert.Equal(LeaseOutcome.Lost, result.Outcome);
         Assert.Equal(new Epoch(2), result.Actual);
     }
@@ -67,12 +67,12 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Stale_write_does_not_change_state()
     {
         var cell = new CellId(6);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
         var junk = new Blob(new byte[] { 9, 9, 9 }, new BlobFormat(BlobFormat.Protobuf, 1));
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(5), OwnerB, junk, default);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(5), OwnerB, junk, Ct);
 
-        var read = await Store.GetOrCreateAsync(cell, () => Empty, default);
+        var read = await Store.GetOrCreateAsync(cell, () => Empty, Ct);
         Assert.Equal(new Epoch(1), read.Epoch);
         Assert.Empty(read.State.Data.ToArray());
     }
@@ -81,17 +81,17 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Assert_requires_matching_owner_not_just_epoch()
     {
         var cell = new CellId(7);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, Empty, Ct);
 
-        Assert.True((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, default)).IsHeld);
-        Assert.False((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerB, default)).IsHeld);
+        Assert.True((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerA, Ct)).IsHeld);
+        Assert.False((await Store.AssertLeaseAsync(cell, new Epoch(1), OwnerB, Ct)).IsHeld);
     }
 
     [Fact]
     public async Task Missing_cell_reports_actual_minus_one()
     {
-        var result = await Store.AssertLeaseAsync(new CellId(9_999), new Epoch(1), OwnerA, default);
+        var result = await Store.AssertLeaseAsync(new CellId(9_999), new Epoch(1), OwnerA, Ct);
         Assert.Equal(LeaseOutcome.Lost, result.Outcome);
         Assert.Equal(new Epoch(-1), result.Actual);
     }
@@ -100,7 +100,7 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Concurrent_get_or_create_returns_one_row()
     {
         var cell = new CellId(8);
-        var leases = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Store.GetOrCreateAsync(cell, () => Empty, default).AsTask()));
+        var leases = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Store.GetOrCreateAsync(cell, () => Empty, Ct).AsTask()));
         Assert.All(leases, l => Assert.Equal(new Epoch(0), l.Epoch));
     }
 
@@ -108,9 +108,9 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task Concurrent_updates_with_same_expected_epoch_have_exactly_one_winner()
     {
         var cell = new CellId(10);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
-            Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), Empty, default).AsTask()));
+            Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), Empty, Ct).AsTask()));
         Assert.Single(results, r => r.IsHeld);
     }
 
@@ -118,11 +118,11 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     public async Task State_round_trips_byte_for_byte()
     {
         var cell = new CellId(5);
-        await Store.GetOrCreateAsync(cell, () => Empty, default);
+        await Store.GetOrCreateAsync(cell, () => Empty, Ct);
         var state = new Blob(new byte[] { 1, 2, 3, 250 }, new BlobFormat(BlobFormat.Protobuf, 7));
-        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, state, default);
+        await Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), OwnerA, state, Ct);
 
-        var read = await Store.GetOrCreateAsync(cell, () => Empty, default);
+        var read = await Store.GetOrCreateAsync(cell, () => Empty, Ct);
         Assert.Equal(state.Data.ToArray(), read.State.Data.ToArray());
         Assert.Equal(state.Format, read.State.Format);
     }

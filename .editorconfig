@@ -6,8 +6,11 @@ dotnet_diagnostic.CA1859.severity = warning # somut tip, sanal çağrı yok
 csharp_style_namespace_declarations = file_scoped:error
 dotnet_diagnostic.IDE0161.severity = error # file-scoped namespace, komut satırı build'inde de
 dotnet_diagnostic.CA1032.severity = none    # domain exception'ları bilinçli olarak tek kurucu
+dotnet_diagnostic.CA1716.severity = none    # VB anahtar kelimeleriyle (Step, Next) çakışma: yalnızca C# tüketicisi var
 
 [{tests,bench}/**.cs]
 dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.CA1707.severity = none    # test adlarında alt çizgi
 dotnet_diagnostic.CA1861.severity = none    # testlerde sabit dizi argümanları okunaklılık için
+dotnet_diagnostic.CA1711.severity = none    # xunit [CollectionDefinition] sınıfları ...Collection adını taşır
+dotnet_diagnostic.CA1816.severity = none    # xunit v3 IAsyncLifetime.DisposeAsync: test sınıflarında finalizer yok

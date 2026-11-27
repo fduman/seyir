@@ -15,21 +15,22 @@ public sealed class SqliteCellLeaseStoreTests : CellLeaseStoreContract
         string cs = $"Data Source=seyir-{Guid.NewGuid():N};Mode=Memory;Cache=Shared";
         _db = new SqliteDatabase(cs);
 
-        await using (var conn = await _db.OpenAsync(default))
+        await using (var conn = await _db.OpenAsync(Ct))
         await using (var session = new SqliteSchemaSession(conn))
         {
             var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
-            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         }
         return new SqliteCellLeaseStore(_db);
     }
 
-    public override async Task DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
             await _db.DisposeAsync();
         }
+        await base.DisposeAsync();
     }
 }
 
@@ -42,16 +43,16 @@ public sealed class SqliteFileCellLeaseStoreTests : CellLeaseStoreContract
     protected override async Task<ICellLeaseStore> CreateStoreAsync()
     {
         _db = new SqliteDatabase($"Data Source={_path}");
-        await using (var conn = await _db.OpenAsync(default))
+        await using (var conn = await _db.OpenAsync(Ct))
         await using (var session = new SqliteSchemaSession(conn))
         {
             var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
-            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         }
         return new SqliteCellLeaseStore(_db);
     }
 
-    public override async Task DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
@@ -62,6 +63,7 @@ public sealed class SqliteFileCellLeaseStoreTests : CellLeaseStoreContract
         {
             File.Delete(_path + suffix);
         }
+        await base.DisposeAsync();
     }
 }
 
@@ -75,9 +77,9 @@ public sealed class SqliteMigrationTests
 
         for (int i = 0; i < 2; i++)
         {
-            await using var conn = await db.OpenAsync(default);
+            await using var conn = await db.OpenAsync(Ct);
             await using var session = new SqliteSchemaSession(conn);
-            var plan = await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+            var plan = await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
             Assert.Equal(i == 0 ? SqliteSchema.Steps.Count : 0, plan.Pending.Count);
         }
     }
@@ -99,16 +101,16 @@ public sealed class SqliteStoreSetTests : StoreSetContract
     protected override async Task<StoreSet> CreateStoresAsync()
     {
         _db = new SqliteDatabase($"Data Source={_path}");
-        await using (var conn = await _db.OpenAsync(default))
+        await using (var conn = await _db.OpenAsync(Ct))
         await using (var session = new SqliteSchemaSession(conn))
         {
             var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
-            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         }
         return new StoreSet(new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db));
     }
 
-    public override async Task DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
@@ -119,5 +121,6 @@ public sealed class SqliteStoreSetTests : StoreSetContract
         {
             File.Delete(_path + suffix);
         }
+        await base.DisposeAsync();
     }
 }

@@ -40,7 +40,7 @@ public sealed class InMemoryCellLeaseStore : ICellLeaseStore
         }
     }
 
-    public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+    public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct)
     {
         lock (_lock)
         {
@@ -52,8 +52,8 @@ public sealed class InMemoryCellLeaseStore : ICellLeaseStore
             {
                 return ValueTask.FromResult(LeaseResult.Lost(row.Epoch));
             }
-            _rows[cell] = row with { Epoch = next, Owner = owner, State = state };
-            return ValueTask.FromResult(LeaseResult.Held(next));
+            _rows[cell] = row with { Epoch = nextEpoch, Owner = owner, State = state };
+            return ValueTask.FromResult(LeaseResult.Held(nextEpoch));
         }
     }
 

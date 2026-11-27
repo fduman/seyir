@@ -38,7 +38,7 @@ public sealed class FaultInjectingCellLeaseStore(ICellLeaseStore inner) : ICellL
     public ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct) =>
         inner.GetOrCreateAsync(cell, initialState, ct);
 
-    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct)
     {
         var fault = _faults.Count > 0 ? _faults.Dequeue() : Fault.None;
         switch (fault)
@@ -47,11 +47,11 @@ public sealed class FaultInjectingCellLeaseStore(ICellLeaseStore inner) : ICellL
                 _faulted = true;
                 throw new CommitOutcomeUnknownException("injected: lost before commit", new TimeoutException());
             case Fault.LostAfterCommit:
-                await inner.UpdateAsync(cell, expected, next, owner, state, ct);
+                await inner.UpdateAsync(cell, expected, nextEpoch, owner, state, ct);
                 _faulted = true;
                 throw new CommitOutcomeUnknownException("injected: lost after commit", new TimeoutException());
             default:
-                return await inner.UpdateAsync(cell, expected, next, owner, state, ct);
+                return await inner.UpdateAsync(cell, expected, nextEpoch, owner, state, ct);
         }
     }
 

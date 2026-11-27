@@ -23,15 +23,15 @@ public abstract class StoreSetContract : IAsyncLifetime
 
     protected abstract Task<StoreSet> CreateStoresAsync();
 
-    public async Task InitializeAsync()
+    public async ValueTask InitializeAsync()
     {
         Stores = await CreateStoresAsync();
-        await Stores.Leases.GetOrCreateAsync(Cell, () => B(), default);
-        await Stores.Leases.UpdateAsync(Cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), B(), default);
+        await Stores.Leases.GetOrCreateAsync(Cell, () => B(), Ct);
+        await Stores.Leases.UpdateAsync(Cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), B(), Ct);
         Epoch = new Epoch(1);
     }
 
-    public virtual Task DisposeAsync() => Task.CompletedTask;
+    public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     // ---------- Flow store ----------
 
@@ -39,9 +39,9 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Create_then_get_round_trips_state_parts_and_current()
     {
         var snap = Snapshot("order-1", steps: new() { [5] = B(5) }, alarms: new() { ["t1"] = B(7) });
-        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default)).Outcome);
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct)).Outcome);
 
-        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, default);
+        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, Ct);
         Assert.NotNull(record);
         Assert.Equal(1, record.Snapshot.StateVersion);
         Assert.Equal(snap.Info.Data.ToArray(), record.Snapshot.Info.Data.ToArray());
@@ -49,7 +49,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         Assert.Equal(new byte[] { 7 }, record.Snapshot.Alarms["t1"].Data.ToArray());
         Assert.Empty(record.Inbox);
 
-        var current = await Stores.Flows.GetCurrentAsync(Cell, Realm, "order-1", default);
+        var current = await Stores.Flows.GetCurrentAsync(Cell, Realm, "order-1", Ct);
         Assert.Equal(snap.Flow.RunId, current!.RunId);
         Assert.Equal("req-order-1", current.CreateRequestId);
         Assert.Equal(FlowRunStatus.Running, current.Status);
@@ -63,11 +63,11 @@ public abstract class StoreSetContract : IAsyncLifetime
         // Fable 1a K1: iki eşzamanlı BrandNew'in ikisi de Committed alıp current'ı ezmemeli.
         var attempts = Enumerable.Range(0, 6).Select(_ => Snapshot("race")).ToArray();
         var results = await Task.WhenAll(attempts.Select(s =>
-            Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, s), default).AsTask()));
+            Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, s), Ct).AsTask()));
 
         var winners = attempts.Where((_, i) => results[i].Outcome == FlowWriteOutcome.Committed).ToArray();
         Assert.Single(winners);
-        Assert.Equal(winners[0].Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "race", default))!.RunId);
+        Assert.Equal(winners[0].Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "race", Ct))!.RunId);
         Assert.All(results.Where(r => r.Outcome != FlowWriteOutcome.Committed), r =>
         {
             Assert.Equal(FlowWriteOutcome.ConditionFailed, r.Outcome);
@@ -78,19 +78,19 @@ public abstract class StoreSetContract : IAsyncLifetime
     [Fact]
     public async Task Create_with_stale_epoch_writes_nothing()
     {
-        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), default);
-        var result = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("stale-create")), default);
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct);
+        var result = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("stale-create")), Ct);
         Assert.Equal(FlowWriteOutcome.LeaseLost, result.Outcome);
-        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "stale-create", default));
+        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "stale-create", Ct));
     }
 
     [Fact]
     public async Task Second_brand_new_create_fails_and_reports_the_existing_run()
     {
         var first = Snapshot("dup");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
 
-        var result = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("dup")), default);
+        var result = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("dup")), Ct);
         Assert.Equal(FlowWriteOutcome.ConditionFailed, result.Outcome);
         Assert.Equal(first.Flow.RunId, result.Existing!.RunId);
         Assert.Equal("req-dup", result.Existing.CreateRequestId);
@@ -100,35 +100,35 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Replace_requires_the_previous_run_to_be_closed()
     {
         var first = Snapshot("reuse");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
 
-        var whileRunning = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, Snapshot("reuse"), first.Flow.RunId), default);
+        var whileRunning = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, Snapshot("reuse"), first.Flow.RunId), Ct);
         Assert.Equal(FlowWriteOutcome.ConditionFailed, whileRunning.Outcome);
 
-        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed)), default);
-        var wrongPrevious = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, Snapshot("reuse"), Guid.NewGuid()), default);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed)), Ct);
+        var wrongPrevious = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, Snapshot("reuse"), Guid.NewGuid()), Ct);
         Assert.Equal(FlowWriteOutcome.ConditionFailed, wrongPrevious.Outcome);
         Assert.Equal(2, wrongPrevious.Existing!.ExecutionStatus);
 
         var second = Snapshot("reuse");
-        var replaced = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, second, first.Flow.RunId), default);
+        var replaced = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, second, first.Flow.RunId), Ct);
         Assert.Equal(FlowWriteOutcome.Committed, replaced.Outcome);
-        Assert.Equal(second.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "reuse", default))!.RunId);
+        Assert.Equal(second.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "reuse", Ct))!.RunId);
     }
 
     [Fact]
     public async Task Stale_epoch_writes_nothing_not_even_tasks()
     {
         var snap = Snapshot("fenced");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
-        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), default); // başka düğüm devraldı
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct); // başka düğüm devraldı
 
         var task = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 1_000), B(1));
         var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
-            Mutation(snap.Flow, 1, upsertSteps: new() { [9] = B(9) }, tasks: [task])), default);
+            Mutation(snap.Flow, 1, upsertSteps: new() { [9] = B(9) }, tasks: [task])), Ct);
 
         Assert.Equal(FlowWriteOutcome.LeaseLost, outcome);
-        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, default);
+        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, Ct);
         Assert.Equal(1, record!.Snapshot.StateVersion);
         Assert.False(record.Snapshot.Steps.ContainsKey(9));
         Assert.Empty((await ReadQueue(CellQueueKind.Dispatch)).Tasks);
@@ -138,13 +138,13 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Wrong_version_writes_nothing()
     {
         var snap = Snapshot("versioned");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
 
         var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
-            Mutation(snap.Flow, 7, upsertSteps: new() { [9] = B(9) })), default);
+            Mutation(snap.Flow, 7, upsertSteps: new() { [9] = B(9) })), Ct);
 
         Assert.Equal(FlowWriteOutcome.ConditionFailed, outcome);
-        Assert.False((await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Snapshot.Steps.ContainsKey(9));
+        Assert.False((await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.Steps.ContainsKey(9));
     }
 
     [Fact]
@@ -152,15 +152,15 @@ public abstract class StoreSetContract : IAsyncLifetime
     {
         // Mongo plugin dersi: iki ekleme iki kayıt bırakmalı, ikincisi birincinin yerine geçmemeli.
         var snap = Snapshot("inbox");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
-        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1, appendInbox: B(1))), default);
-        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2, appendInbox: B(2))), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1, appendInbox: B(1))), Ct);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2, appendInbox: B(2))), Ct);
 
-        var inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Inbox;
+        var inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Inbox;
         Assert.Equal(new byte[][] { [1], [2] }, inbox.Select(b => b.Data.ToArray()));
 
-        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 3, clearInbox: true, appendInbox: B(3))), default);
-        inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Inbox;
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 3, clearInbox: true, appendInbox: B(3))), Ct);
+        inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Inbox;
         Assert.Equal(new byte[][] { [3] }, inbox.Select(b => b.Data.ToArray()));
     }
 
@@ -168,11 +168,11 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Parts_are_written_as_deltas()
     {
         var snap = Snapshot("parts", steps: new() { [1] = B(1), [2] = B(2) });
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
         await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
-            Mutation(snap.Flow, 1, upsertSteps: new() { [2] = B(22), [3] = B(3) }, deleteSteps: [1])), default);
+            Mutation(snap.Flow, 1, upsertSteps: new() { [2] = B(22), [3] = B(3) }, deleteSteps: [1])), Ct);
 
-        var steps = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Snapshot.Steps;
+        var steps = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.Steps;
         Assert.Equal(new long[] { 2, 3 }, steps.Keys.Order());
         Assert.Equal(new byte[] { 22 }, steps[2].Data.ToArray());
     }
@@ -181,9 +181,9 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Update_mode_must_match_whether_the_run_is_current()
     {
         var snap = Snapshot("mode");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
 
-        var bypass = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(snap.Flow, 1)), default);
+        var bypass = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(snap.Flow, 1)), Ct);
         Assert.Equal(FlowWriteOutcome.ConditionFailed, bypass);
     }
 
@@ -191,49 +191,49 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Invalid_new_run_is_rejected_before_writing()
     {
         var first = Snapshot("bad-can");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
 
         // Eski run kapanmamış, ya da yeni run başka bir flow ID taşıyor: argüman hatası, hiçbir şey yazılmaz.
         await Assert.ThrowsAsync<ArgumentException>(() => Stores.Flows.UpdateAsync(
-            new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1), Snapshot("bad-can")), default).AsTask());
+            new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1), Snapshot("bad-can")), Ct).AsTask());
         await Assert.ThrowsAsync<ArgumentException>(() => Stores.Flows.UpdateAsync(
-            new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed), Snapshot("other-flow")), default).AsTask());
-        Assert.Equal(first.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "bad-can", default))!.RunId);
+            new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed), Snapshot("other-flow")), Ct).AsTask());
+        Assert.Equal(first.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "bad-can", Ct))!.RunId);
     }
 
     [Fact]
     public async Task Failed_continue_as_new_writes_neither_run()
     {
         var first = Snapshot("can-fail");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
         var next = Snapshot("can-fail");
 
         var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
-            Mutation(first.Flow, 99, status: FlowRunStatus.Closed), next), default);
+            Mutation(first.Flow, 99, status: FlowRunStatus.Closed), next), Ct);
 
         Assert.Equal(FlowWriteOutcome.ConditionFailed, outcome);
-        Assert.Null(await Stores.Flows.GetAsync(Cell, next.Flow, default));
-        Assert.Equal(first.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can-fail", default))!.RunId);
+        Assert.Null(await Stores.Flows.GetAsync(Cell, next.Flow, Ct));
+        Assert.Equal(first.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can-fail", Ct))!.RunId);
     }
 
     [Fact]
     public async Task Continue_as_new_moves_current_in_the_same_transaction()
     {
         var first = Snapshot("can");
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
         var next = Snapshot("can");
 
         var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
-            Mutation(first.Flow, 1, status: FlowRunStatus.Closed), next), default);
+            Mutation(first.Flow, 1, status: FlowRunStatus.Closed), next), Ct);
 
         Assert.Equal(FlowWriteOutcome.Committed, outcome);
-        Assert.Equal(next.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can", default))!.RunId);
-        Assert.NotNull(await Stores.Flows.GetAsync(Cell, next.Flow, default));
+        Assert.Equal(next.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can", Ct))!.RunId);
+        Assert.NotNull(await Stores.Flows.GetAsync(Cell, next.Flow, Ct));
         // Eski run artık current değil: UpdateCurrent reddedilir, geç bir yazı yalnızca BypassCurrent ile yapılabilir.
         Assert.Equal(FlowWriteOutcome.ConditionFailed,
-            await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 2, status: FlowRunStatus.Closed)), default));
+            await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 2, status: FlowRunStatus.Closed)), Ct));
         Assert.Equal(FlowWriteOutcome.Committed,
-            await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(first.Flow, 2, status: FlowRunStatus.Closed)), default));
+            await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(first.Flow, 2, status: FlowRunStatus.Closed)), Ct));
     }
 
     [Fact]
@@ -242,7 +242,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         var dispatch = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 10), B(1));
         var alarm = new QueuedTask(CellQueueKind.Alarm, new QueueKey(500, 11), B(2));
         var snap = Snapshot("tasks", tasks: [dispatch, alarm]);
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
 
         Assert.Equal(new[] { dispatch.Key }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key));
         Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
@@ -254,13 +254,13 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Queue_reads_in_key_order_with_paging()
     {
         var tasks = new[] { 30L, 10L, 20L, 40L }.Select(id => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, id), B((byte)id))).ToArray();
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("q", tasks: tasks)), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("q", tasks: tasks)), Ct);
 
-        var page1 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 1_000), 2, default);
+        var page1 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 1_000), 2, Ct);
         Assert.Equal(new long[] { 10, 20 }, page1.Tasks.Select(t => t.Key.TaskId));
         Assert.Equal(new QueueKey(0, 30), page1.NextKey);
 
-        var page2 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, page1.NextKey!.Value, new QueueKey(0, 1_000), 2, default);
+        var page2 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, page1.NextKey!.Value, new QueueKey(0, 1_000), 2, Ct);
         Assert.Equal(new long[] { 30, 40 }, page2.Tasks.Select(t => t.Key.TaskId));
         Assert.Null(page2.NextKey);
     }
@@ -270,9 +270,9 @@ public abstract class StoreSetContract : IAsyncLifetime
     {
         var tasks = new[] { new QueueKey(200, 1), new QueueKey(100, 9), new QueueKey(100, 3) }
             .Select(k => new QueuedTask(CellQueueKind.Alarm, k, B(1))).ToArray();
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("alarms", tasks: tasks)), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("alarms", tasks: tasks)), Ct);
 
-        var page = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, new QueueKey(150, 0), 10, default);
+        var page = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, new QueueKey(150, 0), 10, Ct);
         Assert.Equal(new[] { new QueueKey(100, 3), new QueueKey(100, 9) }, page.Tasks.Select(t => t.Key));
     }
 
@@ -280,11 +280,11 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Range_complete_deletes_only_the_range_and_rejects_unbounded()
     {
         var tasks = new[] { 1L, 2L, 3L }.Select(id => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, id), B(1))).ToArray();
-        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("rc", tasks: tasks)), default);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("rc", tasks: tasks)), Ct);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            () => Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, default, default).AsTask());
-        await Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 3), default);
+            () => Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, default, Ct).AsTask());
+        await Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 3), Ct);
 
         Assert.Equal(new long[] { 3 }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key.TaskId));
     }
@@ -301,7 +301,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         await Append(tree, branch, node: 5, txn: 40, prev: 30, b: 4);
         await Append(tree, branch, node: 5, txn: 40, prev: 30, b: 4);   // idempotent tekrar
 
-        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), default);
+        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), Ct);
         Assert.Equal(new long[] { 10, 30, 40 }, page.Nodes.Select(n => n.TxnId));
         Assert.Equal(new byte[] { 4 }, page.Nodes[^1].Events.Data.ToArray());
     }
@@ -313,7 +313,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         await Append(tree, branch, node: 1, txn: 10, prev: 0, b: 1);
         await Append(tree, branch, node: 2, txn: 20, prev: 99, b: 2);   // zincire bağlanmıyor
 
-        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), default);
+        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), Ct);
         Assert.Single(page.Nodes);
         Assert.Equal(JournalPageStatus.Broken, page.Status);
         Assert.Null(page.Next);
@@ -345,7 +345,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         await Append(tree, branch, node: 4, txn: 20, prev: 10, b: 2);
         await Append(tree, branch, node: 6, txn: 30, prev: 20, b: 3);
 
-        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 4, 100, PageSize: 10), default);
+        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 4, 100, PageSize: 10), Ct);
         Assert.Equal(new long[] { 20, 30 }, page.Nodes.Select(n => n.TxnId));
         Assert.Equal(JournalPageStatus.Complete, page.Status);
     }
@@ -371,10 +371,10 @@ public abstract class StoreSetContract : IAsyncLifetime
         }
 
         var read = new JournalRead(Cell, tree, branch, 1, 100, PageSize: 2);
-        var page1 = await Stores.Journal.ReadAsync(read, default);
+        var page1 = await Stores.Journal.ReadAsync(read, Ct);
         Assert.Equal(new long[] { 1, 2 }, page1.Nodes.Select(n => n.NodeId));
         Assert.Equal(JournalPageStatus.More, page1.Status);
-        var page2 = await Stores.Journal.ReadAsync(JournalPaging.NextRead(read, page1.Next!.Value) with { PageSize = 10 }, default);
+        var page2 = await Stores.Journal.ReadAsync(JournalPaging.NextRead(read, page1.Next!.Value) with { PageSize = 10 }, Ct);
         Assert.Equal(new long[] { 3, 4, 5 }, page2.Nodes.Select(n => n.NodeId));
         Assert.Equal(JournalPageStatus.Complete, page2.Status);
     }
@@ -386,7 +386,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         var all = new List<JournalRow>();
         while (true)
         {
-            var page = await Stores.Journal.ReadAsync(read, default);
+            var page = await Stores.Journal.ReadAsync(read, Ct);
             all.AddRange(page.Nodes);
             if (page.Next is not { } next)
             {
@@ -398,10 +398,10 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     private Task<QueuePage> ReadQueue(CellQueueKind kind) =>
-        Stores.Queue.ReadAsync(Cell, kind, QueueKey.Min, new QueueKey(long.MaxValue - 1, 0), 100, default).AsTask();
+        Stores.Queue.ReadAsync(Cell, kind, QueueKey.Min, new QueueKey(long.MaxValue - 1, 0), 100, Ct).AsTask();
 
     private Task Append(Guid tree, Guid branch, long node, long txn, long prev, byte b) =>
-        Stores.Journal.AppendAsync(new JournalAppend(Cell, tree, branch, node, txn, prev, EventVersion: 0, B(b)), default).AsTask();
+        Stores.Journal.AppendAsync(new JournalAppend(Cell, tree, branch, node, txn, prev, EventVersion: 0, B(b)), Ct).AsTask();
 
     protected static Blob B(params byte[] bytes) => new(bytes, Pb);
 

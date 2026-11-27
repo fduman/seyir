@@ -8,7 +8,7 @@ public sealed class MigrationRunnerTests
     {
         var steps = Steps(5);
         var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2") });
-        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 5, contractGateOpen: true, default);
+        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 5, contractGateOpen: true, Ct);
         Assert.Equal(new[] { 3, 4, 5 }, plan.Pending.Select(s => s.Version));
         Assert.True(session.Committed);
     }
@@ -18,7 +18,7 @@ public sealed class MigrationRunnerTests
     {
         var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2"), [3] = new AppliedStep("c3", MigrationPhase.Contract) });
         await Assert.ThrowsAsync<SchemaIncompatibleException>(
-            () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
+            () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, Ct).AsTask());
     }
 
     [Fact]
@@ -26,7 +26,7 @@ public sealed class MigrationRunnerTests
     {
         // Kademeli yükseltme: yeni düğüm 3. adımı (expand) uyguladı; yeniden başlayan eski düğüm (2 adım bilir) açılabilmeli.
         var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2"), [3] = E("from-newer-server") });
-        var plan = await new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default);
+        var plan = await new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, Ct);
         Assert.Empty(plan.Pending);
         Assert.Equal(3, plan.CurrentVersion);
     }
@@ -36,7 +36,7 @@ public sealed class MigrationRunnerTests
     {
         var session = new FakeSession(applied: new() { [1] = E("c1"), [3] = E("c3") });
         await Assert.ThrowsAsync<SchemaIncompatibleException>(
-            () => new MigrationRunner(Steps(3), TimeProvider.System).MigrateAsync(session, 3, true, default).AsTask());
+            () => new MigrationRunner(Steps(3), TimeProvider.System).MigrateAsync(session, 3, true, Ct).AsTask());
     }
 
     [Fact]
@@ -51,14 +51,14 @@ public sealed class MigrationRunnerTests
     {
         var session = new FakeSession(applied: new() { [1] = E("tampered") });
         await Assert.ThrowsAsync<SchemaIncompatibleException>(
-            () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
+            () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, Ct).AsTask());
     }
 
     [Fact]
     public async Task Closed_gate_stops_at_first_contract_step_and_later_steps_wait()
     {
         var steps = new ISchemaStep[] { Step(1), Step(2, MigrationPhase.Contract), Step(3) };
-        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(new FakeSession(), 3, contractGateOpen: false, default);
+        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(new FakeSession(), 3, contractGateOpen: false, Ct);
         Assert.Equal(new[] { 1 }, plan.Pending.Select(s => s.Version));
         Assert.Equal(2, plan.BlockedBy?.Version);
     }
@@ -69,7 +69,7 @@ public sealed class MigrationRunnerTests
         var steps = new ISchemaStep[] { Step(1), new FakeStep(2, MigrationPhase.Expand, fail: true) };
         var session = new FakeSession();
         await Assert.ThrowsAsync<InvalidOperationException>(
-            () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
+            () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 2, true, Ct).AsTask());
         Assert.False(session.Committed);
     }
 

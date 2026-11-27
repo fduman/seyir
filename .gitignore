@@ -8,3 +8,4 @@ obj/
 *.db-wal
 BenchmarkDotNet.Artifacts/
 TestResults/
+.tools/
