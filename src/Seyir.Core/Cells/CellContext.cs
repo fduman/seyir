@@ -373,6 +373,27 @@ public sealed class CellContext : IAsyncDisposable
 
     private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+    /// <summary>
+    /// Store bu düğümün epoch'unu reddetti ve bu kendi yenilememiz değil: kira başkasına geçmiş. Cell bırakılır;
+    /// okuma sınırları donar, işleyiciler durur (eski sahip yeni sahibin task'larını işleyip silmesin).
+    /// </summary>
+    public async ValueTask MarkLostAsync(WriteTicket rejected)
+    {
+        await _gate.WaitAsync(CancellationToken.None);
+        try
+        {
+            if (rejected.Epoch == Epoch)
+            {
+                ReleaseCell();
+                Signal();
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _gate.WaitAsync(CancellationToken.None);

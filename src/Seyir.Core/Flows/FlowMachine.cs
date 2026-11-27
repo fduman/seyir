@@ -55,6 +55,9 @@ public enum FlowOpResult : byte
     /// Ayrıntı <see cref="FlowMachine.LastRejection"/>'da.
     /// </summary>
     Rejected = 5,
+
+    /// <summary>Bir sınır aşıldı (ör. turn çalışırken biriken sinyal sayısı); hiçbir şey değişmedi.</summary>
+    LimitExceeded = 6,
 }
 
 /// <summary>Bekleyen iş sayısı sınırları (kural 6). Aşan turn, Temporal'daki gibi ilgili nedenle başarısız olur.</summary>
@@ -64,6 +67,15 @@ public sealed record FlowMachineLimits
 
     public int MaxPendingSteps { get; init; } = 2_000;
     public int MaxPendingTimers { get; init; } = 2_000;
+
+    /// <summary>
+    /// Turn çalışırken gelen kutusunda birikebilecek en fazla dış olay (signal). İç olaylar (timer, step sonucu,
+    /// zaman aşımı) sınırdan muaftır: onları reddetmek alarmların ya da sonuçların kaybı demek olurdu.
+    /// </summary>
+    public int MaxBufferedSignals { get; init; } = 1_000;
+
+    /// <summary>Kabul edilen en uzun süre (Temporal: 100 yıl); daha uzunu zaman hesabını taşırır.</summary>
+    public TimeSpan MaxDuration { get; init; } = TimeSpan.FromDays(36_500);
 }
 
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
@@ -129,6 +141,7 @@ public sealed class FlowMachine
     private readonly HashSet<string> _deleteAlarms = [];
     private readonly List<PendingTask> _tasks = [];
     private bool _clearInbox;
+    private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
         List<HistoryEvent> inbox, FlowMachineLimits limits)
@@ -286,13 +299,14 @@ public sealed class FlowMachine
         }
 
         var commands = completion.Commands;
-        if (ValidateCommands(commands) is { } error)
+        if (ValidateCommands(commands, out int canceledBufferedTimers) is { } error)
         {
             return Reject(turn, error, completion.Identity, now);
         }
 
         // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
-        if (commands.Any(IsCloseCommand) && HasBufferedEvents)
+        // Aynı turn'ün iptal ettiği ateşlenmiş timer'lar sayılmaz (iptal edildiklerinde olayları atılır).
+        if (commands.Any(IsCloseCommand) && _inbox.Count + _newInbox.Count - canceledBufferedTimers > 0)
         {
             return Reject(turn, new TurnRejection(WorkflowTaskFailedCause.UnhandledCommand, "Flow has unhandled events; it cannot close yet."),
                 completion.Identity, now);
@@ -311,16 +325,18 @@ public sealed class FlowMachine
         Info.LastCompletedTurnStartedId = turn.StartedEventId;
         Info.Turn = null;
 
+        _turnNeededAfterCommands = false;
         foreach (var command in commands)
         {
             ApplyCommand(command, completed.EventId, now);
         }
 
         bool hadBuffered = FlushInbox();
-        if (IsRunning && hadBuffered)
+        if (IsRunning && (hadBuffered || _turnNeededAfterCommands))
         {
             ScheduleTurn(now, attempt: 1);
         }
+        _turnNeededAfterCommands = false;
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -408,12 +424,16 @@ public sealed class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi.</summary>
+    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi. İptal istenmemişse geçersizdir.</summary>
     public FlowOpResult CancelStep(long scheduledEventId, Payloads? details, string identity, DateTimeOffset now)
     {
         if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
         {
             return rejection;
+        }
+        if (step.CancelRequestedEventId == 0)
+        {
+            return FlowOpResult.Invalid;
         }
         var canceled = NewEvent(EventType.ActivityTaskCanceled, now);
         canceled.ActivityTaskCanceledEventAttributes = new ActivityTaskCanceledEventAttributes
@@ -435,6 +455,10 @@ public sealed class FlowMachine
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
+        }
+        if (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals)
+        {
+            return FlowOpResult.LimitExceeded;
         }
         var signaled = NewEvent(EventType.WorkflowExecutionSignaled, now);
         signaled.WorkflowExecutionSignaledEventAttributes = new WorkflowExecutionSignaledEventAttributes
@@ -845,12 +869,17 @@ public sealed class FlowMachine
 
     private static bool IsNegative(Duration? d) => d is not null && d.ToTimeSpan() < TimeSpan.Zero;
 
+    private bool IsTooLong(Duration? d) => d is not null && d.ToTimeSpan() > _limits.MaxDuration;
+
+    private bool IsOutOfRange(Duration? d) => IsNegative(d) || IsTooLong(d);
+
     /// <summary>
     /// Komutları sırayla doğrular: aynı turn içindeki önceki komutların etkisi de hesaba katılır (ör. aynı turn'de kurulan
     /// bir timer'ın iptali geçerlidir, aynı activity ID'sinin iki kez zamanlanması geçersizdir). Kapatma komutu son olmalı.
     /// </summary>
-    private TurnRejection? ValidateCommands(IReadOnlyList<Command> commands)
+    private TurnRejection? ValidateCommands(IReadOnlyList<Command> commands, out int canceledBufferedTimers)
     {
+        canceledBufferedTimers = 0;
         if (commands.Count == 0)
         {
             return null;
@@ -881,10 +910,12 @@ public sealed class FlowMachine
                     : WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes;
                 return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
             }
+            int firedBefore = firedBuffered?.Count ?? 0;
             if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested) is { } error)
             {
                 return error;
             }
+            canceledBufferedTimers += firedBefore - (firedBuffered?.Count ?? 0);
         }
         if (activities.Count > _limits.MaxPendingSteps)
         {
@@ -908,9 +939,9 @@ public sealed class FlowMachine
                 {
                     return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ActivityId and ActivityType are required.");
                 }
-                if (IsNegative(a.ScheduleToCloseTimeout) || IsNegative(a.ScheduleToStartTimeout) || IsNegative(a.StartToCloseTimeout) || IsNegative(a.HeartbeatTimeout))
+                if (IsOutOfRange(a.ScheduleToCloseTimeout) || IsOutOfRange(a.ScheduleToStartTimeout) || IsOutOfRange(a.StartToCloseTimeout) || IsOutOfRange(a.HeartbeatTimeout))
                 {
-                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "Activity timeouts cannot be negative.");
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "Activity timeouts must be between zero and the maximum duration.");
                 }
                 if (Positive(a.StartToCloseTimeout) is null && Positive(a.ScheduleToCloseTimeout) is null)
                 {
@@ -939,9 +970,9 @@ public sealed class FlowMachine
 
             case CommandType.StartTimer:
                 var t = command.StartTimerCommandAttributes;
-                if (t is null || string.IsNullOrEmpty(t.TimerId) || Positive(t.StartToFireTimeout) is null)
+                if (t is null || string.IsNullOrEmpty(t.TimerId) || Positive(t.StartToFireTimeout) is null || IsTooLong(t.StartToFireTimeout))
                 {
-                    return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout are required.");
+                    return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout within the maximum duration are required.");
                 }
                 return timers.Add(t.TimerId)
                     ? null
@@ -1115,10 +1146,8 @@ public sealed class FlowMachine
     /// </summary>
     private void RequestCancelStep(long scheduledEventId, long completedEventId, DateTimeOffset now)
     {
-        if (!_steps.TryGetValue(scheduledEventId, out var step))
-        {
-            return; // sonucu gelen kutusunda: iptal etkisiz
-        }
+        // Komutun karşılığı olan olay her durumda yazılır (SDK replay'de onu bekler). Sonucu gelen kutusundaysa
+        // iptal etkisizdir: sonuç olayı flush'ta istekten sonra gelir (Temporal ile aynı).
         var requested = NewEvent(EventType.ActivityTaskCancelRequested, now);
         requested.ActivityTaskCancelRequestedEventAttributes = new ActivityTaskCancelRequestedEventAttributes
         {
@@ -1126,6 +1155,10 @@ public sealed class FlowMachine
             WorkflowTaskCompletedEventId = completedEventId,
         };
         Append(requested);
+        if (!_steps.TryGetValue(scheduledEventId, out var step))
+        {
+            return;
+        }
 
         if (step.StartedTime is null)
         {
@@ -1140,6 +1173,7 @@ public sealed class FlowMachine
                 ScheduledEventId = scheduledEventId,
             };
             Append(canceled);
+            _turnNeededAfterCommands = true; // workflow iptal sonucunu görmeli (Temporal: yeni workflow task)
         }
         else
         {

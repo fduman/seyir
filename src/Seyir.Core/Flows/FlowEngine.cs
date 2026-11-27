@@ -1,6 +1,5 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
-using Seyir.Protocol.Persistence;
 using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Flows;
@@ -13,12 +12,8 @@ public sealed record FlowEngineOptions
     /// <summary>Tek bir journal düğümünün (bir yazının olayları) en büyük boyutu.</summary>
     public int MaxEventBatchBytes { get; init; } = 2 * 1024 * 1024;
 
-    /// <summary>Gelen kutusunda (turn çalışırken biriken olaylar) en fazla kayıt.</summary>
-    public int MaxInboxEvents { get; init; } = 1_000;
-
-    public int MaxPendingSteps { get; init; } = 2_000;
-
-    public int MaxPendingAlarms { get; init; } = 2_000;
+    /// <summary>Durum makinesinin sınırları (tek kaynak: motor bunları makineye verir).</summary>
+    public FlowMachineLimits MachineLimits { get; init; } = FlowMachineLimits.Default;
 
     /// <summary>Koşul hatasında (önbellek bayat) yeniden yükleyip deneme sayısı.</summary>
     public int MaxConditionRetries { get; init; } = 3;
@@ -53,12 +48,15 @@ public enum FlowCallStatus : byte
     /// <summary>Tekrarlanan koşul hataları; çağıran yeniden denemeli.</summary>
     Conflict = 9,
 
-    /// <summary>Turn'ün komutları reddedildi; başarısızlık yazıldı (bkz. <see cref="FlowMachine.LastRejection"/>).</summary>
+    /// <summary>Turn'ün komutları reddedildi; başarısızlık yazıldı (<see cref="FlowCallResult.Rejection"/>).</summary>
     Rejected = 10,
 }
 
-/// <summary><see cref="RunId"/>: başlatmada yeni ya da (tekrar eden istekte) mevcut çalıştırma.</summary>
-public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId = default)
+/// <summary>
+/// <see cref="RunId"/>: başlatmada yeni ya da (tekrar eden istekte) mevcut çalıştırma.
+/// <see cref="Rejection"/>: <see cref="FlowCallStatus.Rejected"/> sonucunun nedeni (flow kilidi altında alınır).
+/// </summary>
+public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId = default, TurnRejection? Rejection = null)
 {
     public bool IsOk => Status == FlowCallStatus.Ok;
 }
@@ -69,7 +67,8 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 /// 1. durum makinesinde uygulanır (saf, I/O yok),
 /// 2. yeni olaylar journal'a yazılır (kural 4: önce journal; flow yazısı başarısız olursa düğüm sahipsiz kalır ve okumada elenir),
 /// 3. flow durumu + parçalar + gelen kutusu + kuyruk task'ları tek transaction'da, cell epoch'u koşuluyla yazılır.
-/// Herhangi bir hata ya da belirsiz sonuçta bellekteki durum atılır ve bir sonraki istekte kayıttan yüklenir.
+/// İşlem çağrıldıktan sonraki herhangi bir hata, iptal ya da belirsiz sonuçta bellekteki durum atılır ve bir sonraki
+/// istekte kayıttan yüklenir (bellekteki durum asla kayıttan ileride kalmaz).
 /// </summary>
 public sealed class FlowEngine
 {
@@ -109,83 +108,117 @@ public sealed class FlowEngine
 
     /// <summary>
     /// Yeni bir çalıştırma başlatır. Aynı istek ID'siyle tekrar gelirse mevcut çalıştırmayı döner (idempotent).
-    /// Faz 1 ID yeniden kullanım politikası: kapanmış bir çalıştırmanın ID'si yeniden kullanılabilir; çalışan varsa reddedilir.
+    /// Faz 1 ID yeniden kullanım politikası (Temporal varsayılanı AllowDuplicate): kapanmış bir çalıştırmanın ID'si
+    /// yeniden kullanılabilir; çalışan varsa reddedilir. Karar yazmadan önce verilir: tekrar ya da çakışma journal'da
+    /// sahipsiz ağaç bırakmaz.
     /// </summary>
     public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var mode = FlowCreateMode.BrandNew;
-        Guid? previous = null;
+        var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
 
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
         {
-            var now = _options.Time.GetUtcNow();
-            var machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), now);
-            var changes = machine.TakeChanges();
-            if (CheckLimits(machine) is { } limit)
+            var mode = FlowCreateMode.BrandNew;
+            Guid? previous = null;
+            if (current is not null)
             {
-                return limit;
-            }
-
-            var ticket = await _cell.BeginWriteAsync(FlowCodec.IdsNeeded(changes.Tasks), FlowCodec.EarliestAlarm(changes.Tasks), ct);
-            if (ticket is not { } t)
-            {
-                return new FlowCallResult(FlowCallStatus.CellLost);
-            }
-
-            CreateFlowResult created;
-            bool outcomeKnown = true;
-            try
-            {
-                if (!await TryAppendJournalAsync(machine, changes.Events, t, ct))
+                if (current.CreateRequestId == request.RequestId)
                 {
-                    return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                    return new FlowCallResult(FlowCallStatus.Ok, current.RunId); // aynı isteğin tekrarı
                 }
-                var snapshot = FlowCodec.ToSnapshot(machine, FlowCodec.AssignKeys(changes.Tasks, t));
-                try
+                if (current.Status == FlowRunStatus.Running)
                 {
-                    created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), ct);
+                    return new FlowCallResult(FlowCallStatus.AlreadyRunning, current.RunId);
                 }
-                catch (CommitOutcomeUnknownException)
-                {
-                    outcomeKnown = false;
-                    throw;
-                }
-            }
-            finally
-            {
-                await _cell.CompleteWriteAsync(t, outcomeKnown);
+                mode = FlowCreateMode.ReplaceClosed;
+                previous = current.RunId;
             }
 
-            switch (created.Outcome)
+            var created = await TryCreateAsync(request, mode, previous, ct);
+            switch (created.Status)
             {
-                case FlowWriteOutcome.Committed:
-                    var flow = FlowCodec.RefOf(machine.Info);
-                    await RememberAsync(flow, machine, stateVersion: 1, ct);
-                    AfterCommit?.Invoke();
-                    return new FlowCallResult(FlowCallStatus.Ok, flow.RunId);
-
-                case FlowWriteOutcome.LeaseLost when _cell.IsFencedByOwnRenewal(t):
-                    continue; // kendi yenilememiz fence'ledi: yeni epoch'la tekrar
-
-                case FlowWriteOutcome.LeaseLost:
+                case CreateStatus.Committed:
+                    return new FlowCallResult(FlowCallStatus.Ok, created.RunId);
+                case CreateStatus.CellLost:
                     return new FlowCallResult(FlowCallStatus.CellLost);
+                case CreateStatus.LimitExceeded:
+                    return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                case CreateStatus.Retry:
+                    continue; // kendi kira yenilememiz fence'ledi: aynı kararla yeni epoch'ta tekrar
+                default:
+                    current = created.Existing; // araya başka bir başlatma girdi: kararı yeniden ver
+                    continue;
             }
-
-            // Koşul hatası: bu flow ID'sinin bir current'ı var.
-            var existing = created.Existing!;
-            if (existing.CreateRequestId == request.RequestId)
-            {
-                return new FlowCallResult(FlowCallStatus.Ok, existing.RunId); // aynı isteğin tekrarı
-            }
-            if (existing.Status == FlowRunStatus.Running)
-            {
-                return new FlowCallResult(FlowCallStatus.AlreadyRunning, existing.RunId);
-            }
-            mode = FlowCreateMode.ReplaceClosed;
-            previous = existing.RunId;
         }
         return new FlowCallResult(FlowCallStatus.Conflict);
+    }
+
+    private enum CreateStatus : byte
+    {
+        Committed,
+        Retry,
+        ConditionFailed,
+        CellLost,
+        LimitExceeded,
+    }
+
+    private readonly record struct CreateResult(CreateStatus Status, Guid RunId = default, CurrentRun? Existing = null);
+
+    private async ValueTask<CreateResult> TryCreateAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous, CancellationToken ct)
+    {
+        var machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
+        var changes = machine.TakeChanges();
+
+        var ticket = await _cell.BeginWriteAsync(FlowCodec.IdsNeeded(changes.Tasks), FlowCodec.EarliestAlarm(changes.Tasks), ct);
+        if (ticket is not { } t)
+        {
+            return new CreateResult(CreateStatus.CellLost);
+        }
+
+        CreateFlowResult created;
+        bool outcomeKnown = true;
+        try
+        {
+            if (!await TryAppendJournalAsync(machine, changes.Events, t, ct))
+            {
+                return new CreateResult(CreateStatus.LimitExceeded);
+            }
+            var snapshot = FlowCodec.ToSnapshot(machine, FlowCodec.AssignKeys(changes.Tasks, t));
+            try
+            {
+                created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), ct);
+            }
+            catch (Exception ex) when (ex is not StateTooLargeException)
+            {
+                outcomeKnown = false; // sözleşme dışı bir hata da belirsiz sayılır (kural 1 delinmesin)
+                throw;
+            }
+        }
+        catch (StateTooLargeException)
+        {
+            return new CreateResult(CreateStatus.LimitExceeded);
+        }
+        finally
+        {
+            await _cell.CompleteWriteAsync(t, outcomeKnown);
+        }
+
+        switch (created.Outcome)
+        {
+            case FlowWriteOutcome.Committed:
+                var flow = FlowCodec.RefOf(machine.Info);
+                AfterCommit?.Invoke();
+                await RememberAsync(flow, machine, stateVersion: 1);
+                return new CreateResult(CreateStatus.Committed, flow.RunId);
+            case FlowWriteOutcome.LeaseLost when _cell.IsFencedByOwnRenewal(t):
+                return new CreateResult(CreateStatus.Retry);
+            case FlowWriteOutcome.LeaseLost:
+                await _cell.MarkLostAsync(t);
+                return new CreateResult(CreateStatus.CellLost);
+            default:
+                return new CreateResult(CreateStatus.ConditionFailed, Existing: created.Existing);
+        }
     }
 
     // ------------------------------------------------------------------ güncelleme
@@ -210,36 +243,40 @@ public sealed class FlowEngine
                         return new FlowCallResult(FlowCallStatus.NotFound);
                     }
                     var machine = entry.Machine!;
-                    var result = operation(machine, _options.Time.GetUtcNow());
-                    var changes = machine.TakeChanges();
-                    bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
-                    if (!writes || changes.IsEmpty)
+                    try
                     {
-                        if (!changes.IsEmpty)
+                        var result = operation(machine, _options.Time.GetUtcNow());
+                        var changes = machine.TakeChanges();
+                        bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
+                        if (!writes || changes.IsEmpty)
                         {
-                            entry.Forget(); // reddedilen işlem durumu değiştirmemeli; değiştirdiyse güvenme
-                        }
-                        return new FlowCallResult(Map(result), flow.RunId);
-                    }
-                    if (CheckLimits(machine) is { } limit)
-                    {
-                        entry.Forget();
-                        return limit;
-                    }
-
-                    var outcome = await WriteAsync(entry, machine, changes, ct);
-                    switch (outcome)
-                    {
-                        case WriteResult.Committed:
-                            AfterCommit?.Invoke();
+                            if (!changes.IsEmpty)
+                            {
+                                entry.Forget(); // yazılmayan sonuç durumu değiştirmemeli; değiştirdiyse güvenme
+                            }
                             return new FlowCallResult(Map(result), flow.RunId);
-                        case WriteResult.CellLost:
-                            return new FlowCallResult(FlowCallStatus.CellLost);
-                        case WriteResult.LimitExceeded:
-                            return new FlowCallResult(FlowCallStatus.LimitExceeded);
-                        default:
-                            entry.Forget(); // bayat önbellek ya da kendi kira yenilememiz: yeniden yükle, tekrar dene
-                            continue;
+                        }
+
+                        var rejection = result == FlowOpResult.Rejected ? machine.LastRejection : null;
+                        switch (await WriteAsync(entry, machine, changes, ct))
+                        {
+                            case WriteResult.Committed:
+                                AfterCommit?.Invoke();
+                                return new FlowCallResult(Map(result), flow.RunId, rejection);
+                            case WriteResult.CellLost:
+                                return new FlowCallResult(FlowCallStatus.CellLost);
+                            case WriteResult.LimitExceeded:
+                                return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                            default:
+                                entry.Forget(); // bayat önbellek ya da kendi kira yenilememiz: yeniden yükle, tekrar dene
+                                continue;
+                        }
+                    }
+                    catch
+                    {
+                        // İşlem ya da yazı yarıda kaldı (iptal dahil): bellekteki durum kayıttan ileride olabilir.
+                        entry.Forget();
+                        throw;
                     }
                 }
                 return new FlowCallResult(FlowCallStatus.Conflict);
@@ -303,6 +340,7 @@ public sealed class FlowEngine
         LimitExceeded,
     }
 
+    /// <summary>Çağıran, herhangi bir istisnada önbelleği atar.</summary>
     private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, CancellationToken ct)
     {
         var ticket = await _cell.BeginWriteAsync(FlowCodec.IdsNeeded(changes.Tasks), FlowCodec.EarliestAlarm(changes.Tasks), ct);
@@ -326,9 +364,9 @@ public sealed class FlowEngine
             {
                 outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation), ct);
             }
-            catch (CommitOutcomeUnknownException)
+            catch (Exception ex) when (ex is not StateTooLargeException)
             {
-                outcomeKnown = false;
+                outcomeKnown = false; // sözleşme dışı bir hata da belirsiz sayılır (kural 1 delinmesin)
                 throw;
             }
         }
@@ -336,11 +374,6 @@ public sealed class FlowEngine
         {
             entry.Forget();
             return WriteResult.LimitExceeded;
-        }
-        catch
-        {
-            entry.Forget(); // bellekteki durum kayıttan ayrışmış olabilir
-            throw;
         }
         finally
         {
@@ -354,6 +387,7 @@ public sealed class FlowEngine
                 return WriteResult.Committed;
             case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                 entry.Forget();
+                await _cell.MarkLostAsync(t);
                 return WriteResult.CellLost;
             default:
                 return WriteResult.Retry;
@@ -386,20 +420,13 @@ public sealed class FlowEngine
         return true;
     }
 
-    private FlowCallResult? CheckLimits(FlowMachine machine)
-    {
-        bool exceeded = machine.Steps.Count > _options.MaxPendingSteps
-            || machine.Alarms.Count > _options.MaxPendingAlarms
-            || machine.Inbox.Count > _options.MaxInboxEvents; // TakeChanges eklenenleri zaten kalıcı gelen kutusuna taşıdı
-        return exceeded ? new FlowCallResult(FlowCallStatus.LimitExceeded) : null;
-    }
-
     private static FlowCallStatus Map(FlowOpResult result) => result switch
     {
         FlowOpResult.Ok => FlowCallStatus.Ok,
         FlowOpResult.Stale => FlowCallStatus.Stale,
         FlowOpResult.Closed => FlowCallStatus.Closed,
         FlowOpResult.Rejected => FlowCallStatus.Rejected,
+        FlowOpResult.LimitExceeded => FlowCallStatus.LimitExceeded,
         _ => FlowCallStatus.Invalid,
     };
 
@@ -412,17 +439,18 @@ public sealed class FlowEngine
         {
             return false;
         }
-        entry.Machine = FlowCodec.Load(record);
+        entry.Machine = FlowCodec.Load(record, _options.MachineLimits);
         entry.StateVersion = record.Snapshot.StateVersion;
         return true;
     }
 
-    private async ValueTask RememberAsync(FlowRef flow, FlowMachine machine, long stateVersion, CancellationToken ct)
+    /// <summary>Commit edilmiş yeni çalıştırmayı önbelleğe koyar; iptal edilemez (commit zaten oldu).</summary>
+    private async ValueTask RememberAsync(FlowRef flow, FlowMachine machine, long stateVersion)
     {
         var entry = Acquire(flow);
         try
         {
-            await entry.Lock.WaitAsync(ct);
+            await entry.Lock.WaitAsync(CancellationToken.None);
             try
             {
                 if (entry.Machine is null)
@@ -508,7 +536,7 @@ public sealed class FlowEngine
         public FlowMachine? Machine { get; set; }
         public long StateVersion { get; set; }
 
-        /// <summary>Yalnızca o kayıtla <see cref="Users"/> kilidi altında değişir.</summary>
+        /// <summary>Yalnızca sözlük kilidi altında değişir.</summary>
         public int Users { get; set; }
 
         public void Forget()

@@ -108,8 +108,11 @@ public sealed class DispatchProcessor(CellContext cell, ICellQueueStore queue, I
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Aynı aralık yeniden işlenir (en az bir kez). Faz 1b-2: gözlemlenebilirlik eklenecek (metric + log).
-                await Task.Delay(_options.ErrorDelay, _options.Time, ct).ConfigureAwait(false);
+                // Aynı aralık yeniden işlenir (en az bir kez). Gözlemlenebilirlik (metric + log) Faz 1 sonunda.
+                if (!await QueueProcessorDelay.TryWaitAsync(_options.ErrorDelay, _options.Time, ct))
+                {
+                    break;
+                }
             }
         }
     }
@@ -168,7 +171,10 @@ public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAla
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                await Task.Delay(_options.ErrorDelay, _options.Time, ct).ConfigureAwait(false);
+                if (!await QueueProcessorDelay.TryWaitAsync(_options.ErrorDelay, _options.Time, ct))
+                {
+                    break;
+                }
             }
         }
     }
@@ -186,9 +192,33 @@ public sealed class AlarmProcessor(CellContext cell, ICellQueueStore queue, IAla
         {
             return TimeSpan.FromMilliseconds(10); // zamanı geldi ama bekleyen bir yazı tutuyor: kısa süre sonra tekrar
         }
+        if (due < TimeSpan.FromMilliseconds(1))
+        {
+            return TimeSpan.FromMilliseconds(1); // 0'a yuvarlanıp anında dönen bekleme sıcak döngü yapmasın
+        }
         return due < _options.IdleDelay ? due : _options.IdleDelay;
     }
 }
+
+internal static class QueueProcessorDelay
+{
+    /// <summary>Hata sonrası bekleme; iptal edilirse false (işleyici temiz çıkar).</summary>
+    public static async ValueTask<bool> TryWaitAsync(TimeSpan delay, TimeProvider time, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, time, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>Alarm işlenemedi; aralık silinmez, daha sonra yeniden denenir.</summary>
+public sealed class AlarmNotHandledException(string message) : Exception(message);
 
 /// <summary>Alarmları motora iletir: kayıt kendi çalıştırmasını adresler.</summary>
 public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
@@ -198,6 +228,13 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
         ArgumentNullException.ThrowIfNull(record);
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
-        return result.Status != FlowCallStatus.CellLost;
+        return result.Status switch
+        {
+            // İşlendi ya da artık geçersiz: alarm silinebilir.
+            FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => true,
+            FlowCallStatus.CellLost => false,
+            // Conflict, LimitExceeded vb.: silinirse timer ya da timeout kaybolur; aralık yeniden işlensin.
+            _ => throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} was not handled: {result.Status}."),
+        };
     }
 }

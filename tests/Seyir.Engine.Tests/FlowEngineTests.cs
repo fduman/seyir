@@ -82,7 +82,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         }
     }
 
-    private async Task<long> StartTurnAsync(FlowEngine engine, FlowRef flow, string requestId = "poll-1")
+    private static async Task<long> StartTurnAsync(FlowEngine engine, FlowRef flow, string requestId = "poll-1")
     {
         long scheduled = (await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct))!;
         var result = await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, requestId, "worker", now), Ct);
@@ -210,7 +210,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
     [Fact]
     public async Task Inbox_limit_rejects_further_buffered_events()
     {
-        var engine = NewEngine(new FlowEngineOptions { MaxInboxEvents = 1 });
+        var engine = NewEngine(new FlowEngineOptions { MachineLimits = new FlowMachineLimits { MaxBufferedSignals = 1 } });
         var run = await engine.StartAsync(Request(), Ct);
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         await StartTurnAsync(engine, flow);
@@ -249,7 +249,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         _time.Advance(TimeSpan.FromMinutes(2));
         alarms.Notify();
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (await engine.ReadAsync(flow, m => m.IsRunning, Ct) && DateTime.UtcNow < deadline)
+        while ((await engine.ReadAsync(flow, m => m.IsRunning, Ct) || await QueueLengthAsync(CellQueueKind.Alarm) > 0) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20, Ct);
             alarms.Notify();
@@ -276,7 +276,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         await engine.StartAsync(Request("a", "r-a"), Ct);
         await engine.StartAsync(Request("b", "r-b"), Ct);
         var deadline = DateTime.UtcNow.AddSeconds(10);
-        while (sink.Count < 2 && DateTime.UtcNow < deadline)
+        while ((sink.Count < 2 || await QueueLengthAsync(CellQueueKind.Dispatch) > 0) && DateTime.UtcNow < deadline)
         {
             await Task.Delay(20, Ct);
         }
@@ -286,6 +286,32 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(new[] { "a", "b" }, sink.Records.Select(r => r.FlowId).Order());
         var remaining = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
         Assert.Empty(remaining.Tasks);
+    }
+
+    private async Task<int> QueueLengthAsync(CellQueueKind kind) =>
+        (await _queue.ReadAsync(Cell, kind, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks.Count;
+
+    [Fact]
+    public async Task Canceled_operation_does_not_leave_a_phantom_state_in_the_cache()
+    {
+        // Fable K-1: değişiklikler alındıktan sonra iptal edilen bir istek bellekte kayıttan ileride durum bırakmamalı.
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+
+        using var canceled = new CancellationTokenSource();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+            await engine.UpdateAsync(flow, (m, now) =>
+            {
+                var r = m.Signal("lost", null, null, "c", "1", now);
+                canceled.Cancel(); // değişiklikler alınacak, yazı iptal edilecek
+                return r;
+            }, canceled.Token));
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("kept", null, null, "c", "2", now), Ct)).Status);
+        var history = await HistoryAsync(NewEngine(), flow);
+        Assert.Equal(Enumerable.Range(1, history.Count).Select(i => (long)i), history.Select(e => e.EventId));
+        Assert.DoesNotContain(history, e => e.WorkflowExecutionSignaledEventAttributes?.SignalName == "lost");
     }
 
     private sealed class RecordingSink : IDispatchSink

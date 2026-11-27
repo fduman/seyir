@@ -451,7 +451,7 @@ public sealed class FlowMachineTests
         var c = m.TakeChanges();
         Assert.Equal(FlowMachine.TurnBackoffFromAttempt, m.Info.Turn.Attempt);
         Assert.Equal((int)WaitReason.RetryBackoff, m.Info.WaitReasons);
-        var retry = c.Tasks.Last();
+        var retry = c.Tasks[^1];
         Assert.Equal(CellQueueKind.Alarm, retry.Kind);
         Assert.Equal(T0 + FlowMachine.TurnBackoff(FlowMachine.TurnBackoffFromAttempt), retry.FireAt);
 
@@ -497,7 +497,8 @@ public sealed class FlowMachineTests
 
         Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelActivity(id)), T0));
         var c = m.TakeChanges();
-        Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskCancelRequested, EventType.ActivityTaskCanceled }, Types(c));
+        // Workflow iptal sonucunu görmeli: yeni turn (Temporal ile aynı).
+        Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskCancelRequested, EventType.ActivityTaskCanceled, EventType.WorkflowTaskScheduled }, Types(c));
         Assert.Equal(c.Events[1].EventId, c.Events[2].ActivityTaskCanceledEventAttributes.LatestCancelRequestedEventId);
         Assert.Empty(m.Steps);
     }
@@ -522,6 +523,71 @@ public sealed class FlowMachineTests
         Assert.Equal(new[] { EventType.ActivityTaskStarted, EventType.ActivityTaskCanceled, EventType.WorkflowTaskScheduled }, Types(c));
         Assert.Equal(c.Events[0].EventId, c.Events[1].ActivityTaskCanceledEventAttributes.StartedEventId);
         Assert.Equal(requested.EventId, c.Events[1].ActivityTaskCanceledEventAttributes.LatestCancelRequestedEventId);
+    }
+
+    [Fact]
+    public void Canceling_a_step_whose_result_is_buffered_still_records_the_request()
+    {
+        // Fable Y-2: komutun karşılığı olan olay her durumda yazılır; sonuç ondan sonra gelir.
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
+        long id = m.Steps.Keys.Single();
+        m.RecordStepStarted(id, "p", "worker", T0);
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.CompleteStep(id, null, "worker", T0); // turn çalışırken: gelen kutusunda
+        m.TakeChanges();
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelActivity(id)), T0));
+        Assert.Equal(
+            new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskCancelRequested, EventType.ActivityTaskStarted, EventType.ActivityTaskCompleted, EventType.WorkflowTaskScheduled },
+            Types(m.TakeChanges()));
+    }
+
+    [Fact]
+    public void Canceling_a_buffered_timer_does_not_block_closing()
+    {
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(StartTimer("t1")), T0);
+        var alarm = (AlarmRecord)m.TakeChanges().Tasks.Single(t => (t.Record as AlarmRecord)?.Timer is not null).Record;
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.FireAlarm(alarm, T0.AddSeconds(30));
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelTimer("t1"), Complete()), T0.AddSeconds(31)));
+        Assert.False(m.IsRunning);
+    }
+
+    [Fact]
+    public void Signals_beyond_the_buffer_limit_are_refused_while_a_turn_runs()
+    {
+        var m = FlowMachine.Start(Request(), Guid.NewGuid(), Guid.NewGuid(), T0, new FlowMachineLimits { MaxBufferedSignals = 1 });
+        m.TakeChanges();
+        StartTurn(m);
+        Assert.Equal(FlowOpResult.Ok, m.Signal("a", null, null, "c", "1", T0));
+        Assert.Equal(FlowOpResult.LimitExceeded, m.Signal("b", null, null, "c", "2", T0));
+    }
+
+    [Fact]
+    public void Durations_beyond_the_maximum_are_rejected()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        var timer = StartTimer("t1");
+        timer.StartTimerCommandAttributes.StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.FromDays(40_000));
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(turn, Turn(timer), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadStartTimerAttributes, m.LastRejection!.Value.Cause);
+    }
+
+    [Fact]
+    public void Runner_cannot_report_cancellation_that_was_not_requested()
+    {
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
+        long id = m.Steps.Keys.Single();
+        m.RecordStepStarted(id, "p", "worker", T0);
+        Assert.Equal(FlowOpResult.Invalid, m.CancelStep(id, null, "worker", T0));
     }
 
     [Fact]

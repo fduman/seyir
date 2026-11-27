@@ -167,7 +167,7 @@ public static class FlowCodec
     }
 
     /// <summary>Okunan kayıttan makineyi kurar.</summary>
-    public static FlowMachine Load(FlowRecord record)
+    public static FlowMachine Load(FlowRecord record, FlowMachineLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(record);
         var s = record.Snapshot;
@@ -178,7 +178,8 @@ public static class FlowCodec
             s.NextEntryId,
             s.Steps.Values.Select(b => Decode(b, StepInfo.Parser)),
             s.Alarms.Values.Select(b => Decode(b, AlarmInfo.Parser)),
-            inbox);
+            inbox,
+            limits);
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>
