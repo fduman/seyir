@@ -261,7 +261,7 @@ public abstract class StoreSetContract : IAsyncLifetime
         await Stores.Queue.ParkAsync(Cell, CellQueueKind.Alarm, poison.Key, Ct); // tekrarı zararsız
 
         Assert.Equal(new[] { keep.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
-        var parked = (await ReadQueue(ParkedQueue.Of(CellQueueKind.Alarm))).Tasks.Single();
+        var parked = (await ReadQueue(ParkedQueueKind.Of(CellQueueKind.Alarm))).Tasks.Single();
         Assert.Equal(poison.Key, parked.Key);
         Assert.Equal(new byte[] { 7 }, parked.Payload.Data.ToArray());
     }

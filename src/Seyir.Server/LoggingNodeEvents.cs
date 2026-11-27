@@ -10,32 +10,41 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 {
     public void CellAcquired(CellId cell, Epoch epoch)
     {
-        metrics.RecordCellOwnership(cell.Value, "acquired");
-        LogCellAcquired(cell.Value, epoch.Value);
+        int id = cell.Value;
+        long value = epoch.Value;
+        metrics.RecordCellOwnership(id, "acquired");
+        LogCellAcquired(id, value);
     }
 
     public void CellLost(CellId cell, Epoch epoch)
     {
-        metrics.RecordCellOwnership(cell.Value, "lost");
-        LogCellLost(cell.Value, epoch.Value);
+        int id = cell.Value;
+        long value = epoch.Value;
+        metrics.RecordCellOwnership(id, "lost");
+        LogCellLost(id, value);
     }
 
     public void CellAcquireFailed(CellId cell, Exception error)
     {
-        metrics.RecordCellOwnership(cell.Value, "acquire_failed");
-        LogCellAcquireFailed(error, cell.Value);
+        int id = cell.Value;
+        metrics.RecordCellOwnership(id, "acquire_failed");
+        LogCellAcquireFailed(error, id);
     }
 
     public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error)
     {
-        metrics.RecordProcessorError(cell.Value, QueueName(kind));
-        LogProcessorFailed(error, cell.Value, QueueName(kind), consecutiveFailures);
+        string queue = QueueName(kind);
+        int id = cell.Value;
+        metrics.RecordProcessorError(id, queue);
+        LogProcessorFailed(error, id, queue, consecutiveFailures);
     }
 
     public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error)
     {
-        metrics.RecordParkedTask(cell.Value, QueueName(kind));
-        LogTaskParked(error, cell.Value, QueueName(kind), key.FireAtTicks, key.TaskId);
+        string queue = QueueName(kind);
+        int id = cell.Value;
+        metrics.RecordParkedTask(id, queue);
+        LogTaskParked(error, id, queue, key.FireAtTicks, key.TaskId);
     }
 
     private static string QueueName(CellQueueKind kind) => kind switch

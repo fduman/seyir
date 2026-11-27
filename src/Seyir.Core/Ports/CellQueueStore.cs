@@ -18,7 +18,7 @@ public interface ICellQueueStore
     ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct);
 
     /// <summary>
-    /// Task'ı tek transaction'da <see cref="ParkedQueue.Of"/> türüne taşır (silmez). Task yoksa ya da zaten park
+    /// Task'ı tek transaction'da <see cref="ParkedQueueKind.Of"/> türüne taşır (silmez). Task yoksa ya da zaten park
     /// edildiyse hiçbir şey yapmaz (tekrarı zararsız).
     /// </summary>
     ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct);

@@ -135,7 +135,8 @@ public sealed class DotnetSdkTests
         {
             await foreach (var e in handle.FetchHistoryEventsAsync())
             {
-                if (e.EventType == Temporalio.Api.Enums.V1.EventType.ActivityTaskCompleted)
+                // Tip adı yazılmaz: Temporalio.Api.* hem SDK'da hem Seyir.Protocol'de var (CS0433).
+                if (e.ActivityTaskCompletedEventAttributes is not null)
                 {
                     return;
                 }
@@ -232,6 +233,7 @@ public static class GreetingActivities
 }
 
 [Workflow]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class TimerWorkflow
 {
     [WorkflowRun]
@@ -243,6 +245,7 @@ public class TimerWorkflow
 }
 
 [Workflow]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class FailingActivityWorkflow
 {
     [WorkflowRun]
@@ -262,6 +265,7 @@ public class FailingActivityWorkflow
 }
 
 [Workflow]
+[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class FailingWorkflow
 {
     [WorkflowRun]

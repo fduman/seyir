@@ -395,7 +395,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error) => Interlocked.Increment(ref _parked);
     }
 
-    private sealed class PoisonedHandler(IAlarmHandler inner, string poisonFlowId) : IAlarmHandler
+    private sealed class PoisonedHandler(FlowAlarmHandler inner, string poisonFlowId) : IAlarmHandler
     {
         public ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct) =>
             record.FlowId == poisonFlowId ? throw new InvalidOperationException("poison") : inner.HandleAsync(record, ct);

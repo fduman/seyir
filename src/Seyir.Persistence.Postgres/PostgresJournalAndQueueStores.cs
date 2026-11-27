@@ -141,7 +141,7 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)kind });
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.FireAtTicks });
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.TaskId });
-        move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ParkedQueue.Of(kind) });
+        move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ParkedQueueKind.Of(kind) });
         await move.ExecuteNonQueryAsync(ct);
     }
 

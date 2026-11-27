@@ -168,7 +168,7 @@ public sealed class SqliteCellQueueStore(SqliteDatabase db) : ICellQueueStore
                 "DELETE FROM cell_queue WHERE cell_no = $cell AND queue_kind = $kind AND fire_at = $fire AND task_no = $task;";
             move.Parameters.AddWithValue("$cell", cell.Value);
             move.Parameters.AddWithValue("$kind", (int)kind);
-            move.Parameters.AddWithValue("$parked", (int)ParkedQueue.Of(kind));
+            move.Parameters.AddWithValue("$parked", (int)ParkedQueueKind.Of(kind));
             move.Parameters.AddWithValue("$fire", key.FireAtTicks);
             move.Parameters.AddWithValue("$task", key.TaskId);
             await move.ExecuteNonQueryAsync(token);

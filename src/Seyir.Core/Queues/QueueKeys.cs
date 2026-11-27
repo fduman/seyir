@@ -15,7 +15,7 @@ public enum CellQueueKind : byte
 /// Park edilmiş (art arda işlenemeyen) task'lar asıl kuyruğun türünü korur: tür = 0x40 | asıl tür. Okuyucular bu
 /// türleri okumaz; UI ve operatör araçları (Faz 5) inceleyip yeniden kuyruğa koyar.
 /// </summary>
-public static class ParkedQueue
+public static class ParkedQueueKind
 {
     public const byte Flag = 0x40;
 
