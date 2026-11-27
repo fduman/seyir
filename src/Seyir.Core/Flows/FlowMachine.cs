@@ -7,6 +7,7 @@ using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.Failure.V1;
 using Temporalio.Api.History.V1;
+using Temporalio.Api.Sdk.V1;
 using Temporalio.Api.TaskQueue.V1;
 
 namespace Seyir.Core.Flows;
@@ -21,7 +22,18 @@ public sealed record FlowStartRequest(
     Payloads? Input,
     TimeSpan? RunTimeout,
     TimeSpan TurnTimeout,
-    string Identity);
+    string Identity,
+    Header? Header = null);
+
+/// <summary>
+/// Runner'ın turn sonucu (Temporal: RespondWorkflowTaskCompletedRequest'in motorun kullandığı kısmı).
+/// <see cref="SdkMetadata"/> SDK'ların replay'de davranış seçmek için okuduğu bayrakları taşır; olaya aynen yazılmalı.
+/// </summary>
+public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Identity)
+{
+    public WorkflowTaskCompletedMetadata? SdkMetadata { get; init; }
+    public MeteringMetadata? MeteringMetadata { get; init; }
+}
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
 public enum FlowOpResult : byte
@@ -34,12 +46,31 @@ public enum FlowOpResult : byte
     /// <summary>Flow kapanmış.</summary>
     Closed = 3,
 
-    /// <summary>İstek geçersiz (ör. aynı activity ID ikinci kez).</summary>
+    /// <summary>İstek geçersiz (ör. bilinmeyen bir alarm türü).</summary>
     Invalid = 4,
+
+    /// <summary>
+    /// Turn'ün komutları reddedildi: WorkflowTaskFailed yazıldı ve yeni bir deneme zamanlandı (değişiklikler yazılmalı).
+    /// Runner'a hata dönülmeli (Temporal: InvalidArgument), aksi halde SDK komutlarının kabul edildiğini sanar.
+    /// Ayrıntı <see cref="FlowMachine.LastRejection"/>'da.
+    /// </summary>
+    Rejected = 5,
+}
+
+/// <summary>Bekleyen iş sayısı sınırları (kural 6). Aşan turn, Temporal'daki gibi ilgili nedenle başarısız olur.</summary>
+public sealed record FlowMachineLimits
+{
+    public static readonly FlowMachineLimits Default = new();
+
+    public int MaxPendingSteps { get; init; } = 2_000;
+    public int MaxPendingTimers { get; init; } = 2_000;
 }
 
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
 public readonly record struct PendingTask(CellQueueKind Kind, DateTimeOffset FireAt, IMessage Record);
+
+/// <summary>Reddedilen bir turn'ün nedeni.</summary>
+public readonly record struct TurnRejection(WorkflowTaskFailedCause Cause, string Message);
 
 /// <summary>
 /// Son kayıttan bu yana birikmiş değişiklikler. Motor bunu tek bir journal yazısına ve tek bir flow yazısına çevirir.
@@ -56,6 +87,8 @@ public sealed record FlowChanges(
     IReadOnlyCollection<string> DeleteAlarms,
     IReadOnlyList<PendingTask> Tasks)
 {
+    public static readonly FlowChanges None = new([], [], false, [], [], [], [], []);
+
     public bool IsEmpty => Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
         && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && Tasks.Count == 0;
 }
@@ -63,18 +96,30 @@ public sealed record FlowChanges(
 /// <summary>
 /// Bir flow çalıştırmasının saf durum makinesi (Temporal: mutable state + task generator + command handler'ın Faz 1 kısmı).
 /// I/O yapmaz, saat dışarıdan verilir; aynı girdiler aynı olayları üretir. Tek yazar tarafından kullanılır.
+/// Değişiklikler <see cref="TakeChanges"/> ile alınır; yazı başarısız olursa makine atılıp kayıttan yeniden
+/// yüklenmelidir (bellekteki durum geri alınmaz).
 ///
 /// Olay kuralları:
 /// - Turn (workflow task) çalışırken gelen olaylar (signal, step sonucu, timer) journal'a değil gelen kutusuna gider;
-///   turn tamamlanınca komut olaylarından sonra sırayla journal'a eklenir (Temporal: buffered events).
+///   turn bitince (tamamlanma, başarısızlık, zaman aşımı) komut olaylarından sonra sırayla journal'a eklenir
+///   (Temporal: buffered events).
 /// - Step başladığında olay yazılmaz; ActivityTaskStarted, sonuç olayıyla birlikte yazılır (Temporal'ın retry'lı
 ///   activity davranışı). Böylece gelen kutusundaki olayların ID'leri flush sırasında tutarlı verilir.
+/// - Süreler (Duration) sıfır ya da yoksa "ayarlanmamış" sayılır (SDK'lar ayarsız süreyi 0 gönderir).
 /// </summary>
 public sealed class FlowMachine
 {
+    /// <summary>Bu denemeden itibaren başarısız turn'ler geri çekilmeyle yeniden dağıtılır (sonsuz sıcak döngü yok).</summary>
+    public const int TurnBackoffFromAttempt = 3;
+
+    private static readonly TimeSpan MaxTurnBackoff = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan DefaultTurnTimeout = TimeSpan.FromSeconds(10);
+
     private readonly Dictionary<long, StepInfo> _steps;
     private readonly Dictionary<string, AlarmInfo> _alarms;
     private readonly List<HistoryEvent> _inbox;
+    private readonly FlowMachineLimits _limits;
+    private int _unstartedSteps;
 
     private readonly List<HistoryEvent> _newEvents = [];
     private readonly List<HistoryEvent> _newInbox = [];
@@ -85,20 +130,28 @@ public sealed class FlowMachine
     private readonly List<PendingTask> _tasks = [];
     private bool _clearInbox;
 
-    private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms, List<HistoryEvent> inbox)
+    private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
+        List<HistoryEvent> inbox, FlowMachineLimits limits)
     {
         Info = info;
         NextEventId = nextEventId;
         _steps = steps;
         _alarms = alarms;
         _inbox = inbox;
+        _limits = limits;
+        _unstartedSteps = steps.Values.Count(s => s.StartedTime is null);
     }
 
     public FlowInfo Info { get; }
     public long NextEventId { get; private set; }
     public IReadOnlyDictionary<long, StepInfo> Steps => _steps;
     public IReadOnlyDictionary<string, AlarmInfo> Alarms => _alarms;
+
+    /// <summary>Kalıcı gelen kutusu (yazılmış ama henüz journal'a geçmemiş olaylar).</summary>
     public IReadOnlyList<HistoryEvent> Inbox => _inbox;
+
+    /// <summary>Son <see cref="FlowOpResult.Rejected"/> sonucunun nedeni.</summary>
+    public TurnRejection? LastRejection { get; private set; }
 
     public bool IsRunning => Info.Status == (int)WorkflowExecutionStatus.Running;
     private bool TurnInFlight => Info.Turn is { StartedEventId: > 0 };
@@ -107,9 +160,10 @@ public sealed class FlowMachine
     // ------------------------------------------------------------------ oluşturma
 
     /// <summary>Yeni bir çalıştırma: WorkflowExecutionStarted + ilk turn.</summary>
-    public static FlowMachine Start(FlowStartRequest request, Guid runId, Guid journalTreeId, DateTimeOffset now)
+    public static FlowMachine Start(FlowStartRequest request, Guid runId, Guid journalTreeId, DateTimeOffset now, FlowMachineLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var turnTimeout = request.TurnTimeout > TimeSpan.Zero ? request.TurnTimeout : DefaultTurnTimeout;
         var info = new FlowInfo
         {
             RealmId = request.Realm.ToString(),
@@ -117,19 +171,20 @@ public sealed class FlowMachine
             RunId = runId.ToString(),
             WorkflowType = request.WorkflowType,
             TaskQueue = request.TaskQueue,
-            TurnTimeout = Duration.FromTimeSpan(request.TurnTimeout),
+            TurnTimeout = Duration.FromTimeSpan(turnTimeout),
             StartTime = Timestamp.FromDateTimeOffset(now),
             Status = (int)WorkflowExecutionStatus.Running,
             CreateRequestId = request.RequestId,
             JournalTreeId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
             JournalBranchId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
         };
-        if (request.RunTimeout is { } runTimeout)
+        var runTimeout = request.RunTimeout is { } rt && rt > TimeSpan.Zero ? rt : (TimeSpan?)null;
+        if (runTimeout is { } limit)
         {
-            info.RunTimeout = Duration.FromTimeSpan(runTimeout);
+            info.RunTimeout = Duration.FromTimeSpan(limit);
         }
 
-        var machine = new FlowMachine(info, nextEventId: 1, [], [], []);
+        var machine = new FlowMachine(info, nextEventId: 1, [], [], [], limits ?? FlowMachineLimits.Default);
         var started = machine.NewEvent(EventType.WorkflowExecutionStarted, now);
         started.WorkflowExecutionStartedEventAttributes = new WorkflowExecutionStartedEventAttributes
         {
@@ -143,9 +198,10 @@ public sealed class FlowMachine
             Identity = request.Identity,
             Attempt = 1,
             WorkflowId = request.FlowId,
+            Header = request.Header,
         };
         machine.Append(started);
-        if (request.RunTimeout is { } timeout)
+        if (runTimeout is { } timeout)
         {
             machine.AddAlarmTask(now + timeout, machine.NewAlarmRecord(r => r.RunTimeout = new RunTimeout()));
         }
@@ -155,13 +211,18 @@ public sealed class FlowMachine
     }
 
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
-    public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms, IEnumerable<HistoryEvent> inbox)
+    public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms,
+        IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(steps);
+        ArgumentNullException.ThrowIfNull(alarms);
+        ArgumentNullException.ThrowIfNull(inbox);
         return new FlowMachine(info, nextEventId,
             steps.ToDictionary(s => s.ScheduledEventId),
-            alarms.ToDictionary(a => a.TimerId),
-            inbox.ToList());
+            alarms.ToDictionary(a => a.TimerId, StringComparer.Ordinal),
+            inbox.ToList(),
+            limits ?? FlowMachineLimits.Default);
     }
 
     // ------------------------------------------------------------------ turn (workflow task)
@@ -174,7 +235,7 @@ public sealed class FlowMachine
             return FlowOpResult.Closed;
         }
         var turn = Info.Turn;
-        if (turn is null || turn.ScheduledEventId != scheduledEventId)
+        if (turn is null || turn.ScheduledEventId != scheduledEventId || turn.RetryAt is not null)
         {
             return FlowOpResult.Stale;
         }
@@ -206,12 +267,14 @@ public sealed class FlowMachine
     }
 
     /// <summary>
-    /// Runner turn'ü tamamladı ve direktifler (komutlar) gönderdi. Komutlar sırayla uygulanır; ardından gelen kutusu
-    /// journal'a boşaltılır ve gerekiyorsa yeni bir turn zamanlanır.
+    /// Runner turn'ü tamamladı ve komutlar gönderdi. Komutlar önce bütünüyle doğrulanır; geçersizse hiçbiri uygulanmaz,
+    /// turn başarısız sayılır (<see cref="FlowOpResult.Rejected"/>). Geçerliyse sırayla uygulanır, ardından gelen
+    /// kutusu journal'a boşaltılır ve gerekiyorsa yeni bir turn zamanlanır.
     /// </summary>
-    public FlowOpResult CompleteTurn(long startedEventId, IReadOnlyList<Command> commands, string identity, DateTimeOffset now)
+    public FlowOpResult CompleteTurn(long startedEventId, TurnCompletion completion, DateTimeOffset now)
     {
-        ArgumentNullException.ThrowIfNull(commands);
+        ArgumentNullException.ThrowIfNull(completion);
+        LastRejection = null;
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
@@ -222,18 +285,17 @@ public sealed class FlowMachine
             return FlowOpResult.Stale;
         }
 
-        // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
-        bool closes = commands.Any(c => c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution);
-        if (closes && (_inbox.Count > 0 || _newInbox.Count > 0))
-        {
-            FailTurn(turn, WorkflowTaskFailedCause.UnhandledCommand, "Flow has unhandled events; it cannot close yet.", identity, now);
-            return FlowOpResult.Ok;
-        }
-
+        var commands = completion.Commands;
         if (ValidateCommands(commands) is { } error)
         {
-            FailTurn(turn, error.Cause, error.Message, identity, now);
-            return FlowOpResult.Ok;
+            return Reject(turn, error, completion.Identity, now);
+        }
+
+        // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
+        if (commands.Any(IsCloseCommand) && HasBufferedEvents)
+        {
+            return Reject(turn, new TurnRejection(WorkflowTaskFailedCause.UnhandledCommand, "Flow has unhandled events; it cannot close yet."),
+                completion.Identity, now);
         }
 
         var completed = NewEvent(EventType.WorkflowTaskCompleted, now);
@@ -241,7 +303,9 @@ public sealed class FlowMachine
         {
             ScheduledEventId = turn.ScheduledEventId,
             StartedEventId = turn.StartedEventId,
-            Identity = identity,
+            Identity = completion.Identity,
+            SdkMetadata = completion.SdkMetadata,
+            MeteringMetadata = completion.MeteringMetadata,
         };
         Append(completed);
         Info.LastCompletedTurnStartedId = turn.StartedEventId;
@@ -250,10 +314,6 @@ public sealed class FlowMachine
         foreach (var command in commands)
         {
             ApplyCommand(command, completed.EventId, now);
-            if (!IsRunning)
-            {
-                break; // kapatma komutundan sonrakiler uygulanmaz
-            }
         }
 
         bool hadBuffered = FlushInbox();
@@ -277,7 +337,7 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Stale;
         }
-        FailTurn(turn, cause, failure?.Message ?? "Workflow task failed.", identity, now, failure);
+        FailTurn(turn, cause, failure ?? new Failure { Message = "Workflow task failed." }, identity, now);
         return FlowOpResult.Ok;
     }
 
@@ -302,15 +362,11 @@ public sealed class FlowMachine
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
         step.RequestId = requestId;
         step.Identity = identity;
+        _unstartedSteps--;
         _upsertSteps.Add(scheduledEventId);
-        if (step.Scheduled.StartToCloseTimeout is { } startToClose)
+        if (Positive(step.Scheduled.StartToCloseTimeout) is { } startToClose)
         {
-            AddAlarmTask(now + startToClose.ToTimeSpan(), NewAlarmRecord(r => r.StepTimeout = new StepTimeout
-            {
-                ScheduledEventId = scheduledEventId,
-                Attempt = step.Attempt,
-                TimeoutType = (int)TimeoutType.StartToClose,
-            }));
+            AddStepTimeout(step, TimeoutType.StartToClose, now + startToClose);
         }
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
@@ -352,6 +408,25 @@ public sealed class FlowMachine
         return FlowOpResult.Ok;
     }
 
+    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi.</summary>
+    public FlowOpResult CancelStep(long scheduledEventId, Payloads? details, string identity, DateTimeOffset now)
+    {
+        if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
+        {
+            return rejection;
+        }
+        var canceled = NewEvent(EventType.ActivityTaskCanceled, now);
+        canceled.ActivityTaskCanceledEventAttributes = new ActivityTaskCanceledEventAttributes
+        {
+            Details = details,
+            LatestCancelRequestedEventId = step.CancelRequestedEventId,
+            ScheduledEventId = scheduledEventId,
+            Identity = identity,
+        };
+        FinishStep(step, canceled, now);
+        return FlowOpResult.Ok;
+    }
+
     // ------------------------------------------------------------------ dış olaylar ve alarmlar
 
     /// <summary>Signal: turn çalışıyorsa gelen kutusuna, değilse journal'a; gerekiyorsa turn zamanlanır.</summary>
@@ -378,6 +453,10 @@ public sealed class FlowMachine
     public FlowOpResult FireAlarm(AlarmRecord record, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(record);
+        if (!string.IsNullOrEmpty(record.RunId) && record.RunId != Info.RunId)
+        {
+            return FlowOpResult.Stale; // başka bir çalıştırmanın alarmı (savunma)
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
@@ -388,18 +467,28 @@ public sealed class FlowMachine
             AlarmRecord.WorkOneofCase.TurnTimeout => TimeOutTurn(record.TurnTimeout, now),
             AlarmRecord.WorkOneofCase.StepTimeout => TimeOutStep(record.StepTimeout, now),
             AlarmRecord.WorkOneofCase.RunTimeout => TimeOutRun(now),
-            _ => FlowOpResult.Stale,
+            AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
+            _ => FlowOpResult.Invalid,
         };
     }
 
     // ------------------------------------------------------------------ değişiklikleri alma
 
-    /// <summary>Birikmiş değişiklikleri verir ve sıfırlar. Motor bunları tek bir yazıya çevirir.</summary>
+    /// <summary>
+    /// Birikmiş değişiklikleri verir ve sıfırlar. Bu işlemde gelen kutusuna eklenen olaylar bundan sonra kalıcı
+    /// gelen kutusunun parçası sayılır (yazı başarısız olursa makine zaten atılır).
+    /// </summary>
     public FlowChanges TakeChanges()
     {
+        if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
+            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _tasks.Count == 0)
+        {
+            return FlowChanges.None;
+        }
         var changes = new FlowChanges(
             [.. _newEvents], [.. _newInbox], _clearInbox,
             [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _tasks]);
+        _inbox.AddRange(_newInbox);
         _newEvents.Clear();
         _newInbox.Clear();
         _clearInbox = false;
@@ -411,7 +500,7 @@ public sealed class FlowMachine
         return changes;
     }
 
-    // ------------------------------------------------------------------ iç işler
+    // ------------------------------------------------------------------ iç işler: alarmlar
 
     private FlowOpResult FireUserTimer(UserTimer timer, DateTimeOffset now)
     {
@@ -419,9 +508,7 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Stale; // iptal edilmiş ya da aynı ID ile yeniden kurulmuş
         }
-        _alarms.Remove(timer.TimerId);
-        _deleteAlarms.Add(timer.TimerId);
-        _upsertAlarms.Remove(timer.TimerId);
+        RemoveAlarm(timer.TimerId);
 
         var fired = NewEvent(EventType.TimerFired, now);
         fired.TimerFiredEventAttributes = new TimerFiredEventAttributes { TimerId = timer.TimerId, StartedEventId = timer.StartedEventId };
@@ -444,10 +531,19 @@ public sealed class FlowMachine
             TimeoutType = (TimeoutType)timeout.TimeoutType,
         };
         Append(timedOut);
-        int attempt = turn.Attempt + 1;
-        Info.Turn = null;
-        FlushInbox();
-        ScheduleTurn(now, attempt);
+        RescheduleAfterFailure(turn, now);
+        return FlowOpResult.Ok;
+    }
+
+    private FlowOpResult RetryTurn(TurnRetry retry, DateTimeOffset now)
+    {
+        var turn = Info.Turn;
+        if (turn is null || turn.ScheduledEventId != retry.ScheduledEventId || turn.Attempt != retry.Attempt || turn.RetryAt is null)
+        {
+            return FlowOpResult.Stale;
+        }
+        turn.RetryAt = null;
+        AddTurnDispatch(turn, now);
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -489,6 +585,8 @@ public sealed class FlowMachine
         return FlowOpResult.Ok;
     }
 
+    // ------------------------------------------------------------------ iç işler: steps
+
     private bool TryGetStartedStep(long scheduledEventId, out StepInfo step, out FlowOpResult rejection)
     {
         rejection = FlowOpResult.Ok;
@@ -528,9 +626,14 @@ public sealed class FlowMachine
         }
         else
         {
+            _unstartedSteps--;
             AddExternal(now, outcome);
         }
     }
+
+    // ------------------------------------------------------------------ iç işler: gelen kutusu ve olaylar
+
+    private bool HasBufferedEvents => _inbox.Count > 0 || _newInbox.Count > 0;
 
     /// <summary>Dış kaynaklı olaylar: turn çalışıyorsa gelen kutusuna; değilse journal'a ve gerekiyorsa turn zamanlanır.</summary>
     private void AddExternal(DateTimeOffset now, params HistoryEvent[] events)
@@ -550,10 +653,10 @@ public sealed class FlowMachine
         UpdateWaitReasons(now);
     }
 
-    /// <summary>Gelen kutusunu (kayıtlı + bu işlemde eklenen) journal'a boşaltır. Boşaltılacak bir şey varsa true.</summary>
+    /// <summary>Gelen kutusunu (kalıcı + bu işlemde eklenen) journal'a boşaltır. Boşaltılacak bir şey varsa true.</summary>
     private bool FlushInbox()
     {
-        if (_inbox.Count == 0 && _newInbox.Count == 0)
+        if (!HasBufferedEvents)
         {
             return false;
         }
@@ -561,45 +664,88 @@ public sealed class FlowMachine
         {
             _clearInbox = true;
         }
-        var buffered = _inbox.Concat(_newInbox).ToArray();
+        var buffered = new HistoryEvent[_inbox.Count + _newInbox.Count];
+        _inbox.CopyTo(buffered, 0);
+        _newInbox.CopyTo(buffered, _inbox.Count);
         _inbox.Clear();
         _newInbox.Clear();
         Append(buffered);
         return true;
     }
 
+    /// <summary>Gelen kutusundaki bir TimerFired olayını çıkarır (turn'ün iptal ettiği, turn sırasında ateşlenmiş timer).</summary>
+    private HistoryEvent? TakeBufferedTimerFired(string timerId)
+    {
+        static int Find(List<HistoryEvent> list, string id) =>
+            list.FindIndex(e => e.AttributesCase == HistoryEvent.AttributesOneofCase.TimerFiredEventAttributes
+                && e.TimerFiredEventAttributes.TimerId == id);
+
+        int i = Find(_newInbox, timerId);
+        if (i >= 0)
+        {
+            var e = _newInbox[i];
+            _newInbox.RemoveAt(i);
+            return e;
+        }
+        i = Find(_inbox, timerId);
+        if (i >= 0)
+        {
+            var e = _inbox[i];
+            _inbox.RemoveAt(i);
+            _clearInbox = true; // kalıcı gelen kutusu yeniden yazılmalı
+            return e;
+        }
+        return null;
+    }
+
     /// <summary>
-    /// Olaylara sıradaki ID'leri verir ve journal listesine ekler. Step sonuç olaylarının StartedEventId'si, aynı
-    /// grupta hemen önlerindeki ActivityTaskStarted olayının ID'siyle doldurulur.
+    /// Olaylara sıradaki ID'leri verir ve journal listesine ekler. Step sonuç olaylarının StartedEventId'si, hemen
+    /// önlerindeki aynı step'in ActivityTaskStarted olayının ID'siyle doldurulur (ikisi her zaman birlikte eklenir).
     /// </summary>
     private void Append(params HistoryEvent[] events)
     {
-        var startedByScheduled = new Dictionary<long, long>();
+        HistoryEvent? previous = null;
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
-            switch (e.AttributesCase)
+            if (previous is { AttributesCase: HistoryEvent.AttributesOneofCase.ActivityTaskStartedEventAttributes })
             {
-                case HistoryEvent.AttributesOneofCase.ActivityTaskStartedEventAttributes:
-                    startedByScheduled[e.ActivityTaskStartedEventAttributes.ScheduledEventId] = e.EventId;
-                    break;
-                case HistoryEvent.AttributesOneofCase.ActivityTaskCompletedEventAttributes:
-                    e.ActivityTaskCompletedEventAttributes.StartedEventId =
-                        startedByScheduled.GetValueOrDefault(e.ActivityTaskCompletedEventAttributes.ScheduledEventId);
-                    break;
-                case HistoryEvent.AttributesOneofCase.ActivityTaskFailedEventAttributes:
-                    e.ActivityTaskFailedEventAttributes.StartedEventId =
-                        startedByScheduled.GetValueOrDefault(e.ActivityTaskFailedEventAttributes.ScheduledEventId);
-                    break;
-                case HistoryEvent.AttributesOneofCase.ActivityTaskTimedOutEventAttributes:
-                    e.ActivityTaskTimedOutEventAttributes.StartedEventId =
-                        startedByScheduled.GetValueOrDefault(e.ActivityTaskTimedOutEventAttributes.ScheduledEventId);
-                    break;
+                LinkToStarted(e, previous.ActivityTaskStartedEventAttributes.ScheduledEventId, previous.EventId);
             }
             _newEvents.Add(e);
+            previous = e;
         }
     }
 
+    private static void LinkToStarted(HistoryEvent e, long scheduledEventId, long startedEventId)
+    {
+        switch (e.AttributesCase)
+        {
+            case HistoryEvent.AttributesOneofCase.ActivityTaskCompletedEventAttributes
+                when e.ActivityTaskCompletedEventAttributes.ScheduledEventId == scheduledEventId:
+                e.ActivityTaskCompletedEventAttributes.StartedEventId = startedEventId;
+                break;
+            case HistoryEvent.AttributesOneofCase.ActivityTaskFailedEventAttributes
+                when e.ActivityTaskFailedEventAttributes.ScheduledEventId == scheduledEventId:
+                e.ActivityTaskFailedEventAttributes.StartedEventId = startedEventId;
+                break;
+            case HistoryEvent.AttributesOneofCase.ActivityTaskTimedOutEventAttributes
+                when e.ActivityTaskTimedOutEventAttributes.ScheduledEventId == scheduledEventId:
+                e.ActivityTaskTimedOutEventAttributes.StartedEventId = startedEventId;
+                break;
+            case HistoryEvent.AttributesOneofCase.ActivityTaskCanceledEventAttributes
+                when e.ActivityTaskCanceledEventAttributes.ScheduledEventId == scheduledEventId:
+                e.ActivityTaskCanceledEventAttributes.StartedEventId = startedEventId;
+                break;
+        }
+    }
+
+    // ------------------------------------------------------------------ iç işler: turn
+
+    /// <summary>
+    /// Yeni turn. Tekrarlanan başarısızlıklardan sonra (<see cref="TurnBackoffFromAttempt"/>) hemen dağıtılmaz; geri
+    /// çekilme alarmı kurulur ve süre dolunca dağıtılır (bozuk bir worker'ın sıcak döngüsü ve sınırsız journal büyümesi yok).
+    /// </summary>
     private void ScheduleTurn(DateTimeOffset now, int attempt)
     {
         var scheduled = NewEvent(EventType.WorkflowTaskScheduled, now);
@@ -610,7 +756,7 @@ public sealed class FlowMachine
             Attempt = attempt,
         };
         Append(scheduled);
-        Info.Turn = new TurnInfo
+        var turn = new TurnInfo
         {
             ScheduledEventId = scheduled.EventId,
             Attempt = attempt,
@@ -618,17 +764,45 @@ public sealed class FlowMachine
             StartToCloseTimeout = Info.TurnTimeout,
             TaskQueue = Info.TaskQueue,
         };
-        AddDispatchTask(now, new DispatchRecord
+        Info.Turn = turn;
+
+        if (attempt >= TurnBackoffFromAttempt)
         {
-            RealmId = Info.RealmId,
-            FlowId = Info.FlowId,
-            RunId = Info.RunId,
-            TaskQueue = Info.TaskQueue,
-            Turn = new TurnDispatch { ScheduledEventId = scheduled.EventId, Attempt = attempt },
-        });
+            var retryAt = now + TurnBackoff(attempt);
+            turn.RetryAt = Timestamp.FromDateTimeOffset(retryAt);
+            AddAlarmTask(retryAt, NewAlarmRecord(r => r.TurnRetry = new TurnRetry { ScheduledEventId = turn.ScheduledEventId, Attempt = attempt }));
+        }
+        else
+        {
+            AddTurnDispatch(turn, now);
+        }
     }
 
-    private void FailTurn(TurnInfo turn, WorkflowTaskFailedCause cause, string message, string identity, DateTimeOffset now, Failure? failure = null)
+    /// <summary>1 sn, 2 sn, 4 sn, ... en fazla 10 dk.</summary>
+    public static TimeSpan TurnBackoff(int attempt)
+    {
+        int exponent = Math.Clamp(attempt - TurnBackoffFromAttempt, 0, 20);
+        var backoff = TimeSpan.FromSeconds(1L << exponent);
+        return backoff < MaxTurnBackoff ? backoff : MaxTurnBackoff;
+    }
+
+    private void AddTurnDispatch(TurnInfo turn, DateTimeOffset now) => AddDispatchTask(now, new DispatchRecord
+    {
+        RealmId = Info.RealmId,
+        FlowId = Info.FlowId,
+        RunId = Info.RunId,
+        TaskQueue = Info.TaskQueue,
+        Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+    });
+
+    private FlowOpResult Reject(TurnInfo turn, TurnRejection rejection, string identity, DateTimeOffset now)
+    {
+        FailTurn(turn, rejection.Cause, new Failure { Message = rejection.Message }, identity, now);
+        LastRejection = rejection;
+        return FlowOpResult.Rejected;
+    }
+
+    private void FailTurn(TurnInfo turn, WorkflowTaskFailedCause cause, Failure failure, string identity, DateTimeOffset now)
     {
         var failed = NewEvent(EventType.WorkflowTaskFailed, now);
         failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
@@ -636,10 +810,16 @@ public sealed class FlowMachine
             ScheduledEventId = turn.ScheduledEventId,
             StartedEventId = turn.StartedEventId,
             Cause = cause,
-            Failure = failure ?? new Failure { Message = message },
+            Failure = failure,
             Identity = identity,
         };
         Append(failed);
+        RescheduleAfterFailure(turn, now);
+    }
+
+    /// <summary>Başarısız ya da zaman aşımına uğramış turn'den sonra: gelen kutusu boşaltılır, yeni deneme zamanlanır.</summary>
+    private void RescheduleAfterFailure(TurnInfo turn, DateTimeOffset now)
+    {
         int attempt = turn.Attempt + 1;
         Info.Turn = null;
         FlushInbox();
@@ -647,25 +827,78 @@ public sealed class FlowMachine
         UpdateWaitReasons(now);
     }
 
+    // ------------------------------------------------------------------ iç işler: komutlar
+
+    private static bool IsCloseCommand(Command c) =>
+        c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution;
+
+    /// <summary>Sıfır ya da negatif süre "ayarlanmamış" sayılır (SDK'lar ayarsız süreyi 0 gönderir).</summary>
+    private static TimeSpan? Positive(Duration? d)
+    {
+        if (d is null)
+        {
+            return null;
+        }
+        var t = d.ToTimeSpan();
+        return t > TimeSpan.Zero ? t : null;
+    }
+
+    private static bool IsNegative(Duration? d) => d is not null && d.ToTimeSpan() < TimeSpan.Zero;
+
     /// <summary>
     /// Komutları sırayla doğrular: aynı turn içindeki önceki komutların etkisi de hesaba katılır (ör. aynı turn'de kurulan
-    /// bir timer'ın iptali geçerlidir, aynı activity ID'sinin iki kez zamanlanması geçersizdir).
+    /// bir timer'ın iptali geçerlidir, aynı activity ID'sinin iki kez zamanlanması geçersizdir). Kapatma komutu son olmalı.
     /// </summary>
-    private (WorkflowTaskFailedCause Cause, string Message)? ValidateCommands(IReadOnlyList<Command> commands)
+    private TurnRejection? ValidateCommands(IReadOnlyList<Command> commands)
     {
-        var activities = new HashSet<string>(_steps.Values.Select(s => s.ActivityId), StringComparer.Ordinal);
-        var timers = new HashSet<string>(_alarms.Keys, StringComparer.Ordinal);
-        foreach (var command in commands)
+        if (commands.Count == 0)
         {
-            if (ValidateCommand(command, activities, timers) is { } error)
+            return null;
+        }
+        var activities = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var s in _steps.Values)
+        {
+            activities.Add(s.ActivityId);
+        }
+        var timers = new HashSet<string>(_alarms.Keys, StringComparer.Ordinal);
+        HashSet<string>? firedBuffered = null;
+        foreach (var e in _inbox.Concat(_newInbox))
+        {
+            if (e.AttributesCase == HistoryEvent.AttributesOneofCase.TimerFiredEventAttributes)
+            {
+                (firedBuffered ??= new(StringComparer.Ordinal)).Add(e.TimerFiredEventAttributes.TimerId);
+            }
+        }
+        var cancelRequested = new HashSet<long>();
+
+        for (int i = 0; i < commands.Count; i++)
+        {
+            var command = commands[i];
+            if (IsCloseCommand(command) && i != commands.Count - 1)
+            {
+                var cause = command.CommandType == CommandType.CompleteWorkflowExecution
+                    ? WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes
+                    : WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes;
+                return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
+            }
+            if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested) is { } error)
             {
                 return error;
             }
         }
+        if (activities.Count > _limits.MaxPendingSteps)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.PendingActivitiesLimitExceeded, $"More than {_limits.MaxPendingSteps} pending activities.");
+        }
+        if (timers.Count > _limits.MaxPendingTimers)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.BadStartTimerAttributes, $"More than {_limits.MaxPendingTimers} pending timers.");
+        }
         return null;
     }
 
-    private static (WorkflowTaskFailedCause Cause, string Message)? ValidateCommand(Command command, HashSet<string> activities, HashSet<string> timers)
+    private TurnRejection? ValidateCommand(Command command, HashSet<string> activities, HashSet<string> timers,
+        HashSet<string>? firedBuffered, HashSet<long> cancelRequested)
     {
         switch (command.CommandType)
         {
@@ -673,36 +906,86 @@ public sealed class FlowMachine
                 var a = command.ScheduleActivityTaskCommandAttributes;
                 if (a is null || string.IsNullOrEmpty(a.ActivityId) || a.ActivityType is null || string.IsNullOrEmpty(a.ActivityType.Name))
                 {
-                    return (WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ActivityId and ActivityType are required.");
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ActivityId and ActivityType are required.");
                 }
-                if (a.StartToCloseTimeout is null && a.ScheduleToCloseTimeout is null)
+                if (IsNegative(a.ScheduleToCloseTimeout) || IsNegative(a.ScheduleToStartTimeout) || IsNegative(a.StartToCloseTimeout) || IsNegative(a.HeartbeatTimeout))
                 {
-                    return (WorkflowTaskFailedCause.BadScheduleActivityAttributes, "StartToClose or ScheduleToClose timeout is required.");
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "Activity timeouts cannot be negative.");
+                }
+                if (Positive(a.StartToCloseTimeout) is null && Positive(a.ScheduleToCloseTimeout) is null)
+                {
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "StartToClose or ScheduleToClose timeout is required.");
                 }
                 return activities.Add(a.ActivityId)
                     ? null
-                    : (WorkflowTaskFailedCause.BadScheduleActivityAttributes, $"Activity '{a.ActivityId}' is already pending.");
+                    : new(WorkflowTaskFailedCause.ScheduleActivityDuplicateId, $"Activity '{a.ActivityId}' is already pending.");
+
+            case CommandType.RequestCancelActivityTask:
+                var r = command.RequestCancelActivityTaskCommandAttributes;
+                if (r is null)
+                {
+                    return new(WorkflowTaskFailedCause.BadRequestCancelActivityAttributes, "Attributes are required.");
+                }
+                if (!_steps.TryGetValue(r.ScheduledEventId, out var target))
+                {
+                    // Sonucu gelen kutusunda bekleyen bir step: iptal etkisiz (sonuç olayı turn'den sonra yazılır).
+                    return HasBufferedResult(r.ScheduledEventId)
+                        ? null
+                        : new(WorkflowTaskFailedCause.BadRequestCancelActivityAttributes, $"Activity {r.ScheduledEventId} is not pending.");
+                }
+                return target.CancelRequestedEventId == 0 && cancelRequested.Add(r.ScheduledEventId)
+                    ? null
+                    : new(WorkflowTaskFailedCause.BadRequestCancelActivityAttributes, $"Cancel of activity {r.ScheduledEventId} is already requested.");
+
             case CommandType.StartTimer:
                 var t = command.StartTimerCommandAttributes;
-                if (t is null || string.IsNullOrEmpty(t.TimerId) || t.StartToFireTimeout is null || t.StartToFireTimeout.ToTimeSpan() <= TimeSpan.Zero)
+                if (t is null || string.IsNullOrEmpty(t.TimerId) || Positive(t.StartToFireTimeout) is null)
                 {
-                    return (WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout are required.");
+                    return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout are required.");
                 }
                 return timers.Add(t.TimerId)
                     ? null
-                    : (WorkflowTaskFailedCause.StartTimerDuplicateId, $"Timer '{t.TimerId}' is already pending.");
+                    : new(WorkflowTaskFailedCause.StartTimerDuplicateId, $"Timer '{t.TimerId}' is already pending.");
+
             case CommandType.CancelTimer:
                 var c = command.CancelTimerCommandAttributes;
-                return c is not null && timers.Remove(c.TimerId)
+                return c is not null && (timers.Remove(c.TimerId) || (firedBuffered?.Remove(c.TimerId) ?? false))
                     ? null
-                    : (WorkflowTaskFailedCause.BadCancelTimerAttributes, "Unknown timer.");
+                    : new(WorkflowTaskFailedCause.BadCancelTimerAttributes, "Unknown timer.");
+
+            case CommandType.RecordMarker:
+                return string.IsNullOrEmpty(command.RecordMarkerCommandAttributes?.MarkerName)
+                    ? new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName is required.")
+                    : null;
+
             case CommandType.CompleteWorkflowExecution:
             case CommandType.FailWorkflowExecution:
                 return null;
+
             default:
                 // Faz 1 kapsamı dışındaki komutlar: turn başarısız sayılır, runner yeniden dener (Faz 3'te eklenecek).
-                return (WorkflowTaskFailedCause.UnhandledCommand, $"Command {command.CommandType} is not supported yet.");
+                return new(WorkflowTaskFailedCause.UnhandledCommand, $"Command {command.CommandType} is not supported yet.");
         }
+    }
+
+    private bool HasBufferedResult(long scheduledEventId)
+    {
+        foreach (var e in _inbox.Concat(_newInbox))
+        {
+            long id = e.AttributesCase switch
+            {
+                HistoryEvent.AttributesOneofCase.ActivityTaskCompletedEventAttributes => e.ActivityTaskCompletedEventAttributes.ScheduledEventId,
+                HistoryEvent.AttributesOneofCase.ActivityTaskFailedEventAttributes => e.ActivityTaskFailedEventAttributes.ScheduledEventId,
+                HistoryEvent.AttributesOneofCase.ActivityTaskTimedOutEventAttributes => e.ActivityTaskTimedOutEventAttributes.ScheduledEventId,
+                HistoryEvent.AttributesOneofCase.ActivityTaskCanceledEventAttributes => e.ActivityTaskCanceledEventAttributes.ScheduledEventId,
+                _ => -1,
+            };
+            if (id == scheduledEventId)
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void ApplyCommand(Command command, long completedEventId, DateTimeOffset now)
@@ -712,11 +995,27 @@ public sealed class FlowMachine
             case CommandType.ScheduleActivityTask:
                 ScheduleStep(command.ScheduleActivityTaskCommandAttributes, completedEventId, now);
                 break;
+            case CommandType.RequestCancelActivityTask:
+                RequestCancelStep(command.RequestCancelActivityTaskCommandAttributes.ScheduledEventId, completedEventId, now);
+                break;
             case CommandType.StartTimer:
                 StartTimer(command.StartTimerCommandAttributes, completedEventId, now);
                 break;
             case CommandType.CancelTimer:
                 CancelTimer(command.CancelTimerCommandAttributes.TimerId, completedEventId, now);
+                break;
+            case CommandType.RecordMarker:
+                var m = command.RecordMarkerCommandAttributes;
+                var marker = NewEvent(EventType.MarkerRecorded, now);
+                marker.MarkerRecordedEventAttributes = new MarkerRecordedEventAttributes
+                {
+                    MarkerName = m.MarkerName,
+                    Header = m.Header,
+                    Failure = m.Failure,
+                    WorkflowTaskCompletedEventId = completedEventId,
+                };
+                marker.MarkerRecordedEventAttributes.Details.Add(m.Details);
+                Append(marker);
                 break;
             case CommandType.CompleteWorkflowExecution:
                 var done = NewEvent(EventType.WorkflowExecutionCompleted, now);
@@ -742,8 +1041,22 @@ public sealed class FlowMachine
         }
     }
 
+    /// <summary>
+    /// Zaman aşımları Temporal gibi normalize edilir ve olaya normalize hâliyle yazılır (poll yanıtındaki süreler oradan
+    /// üretilir): StartToClose ve ScheduleToStart yoksa ScheduleToClose'a eşitlenir ve onu aşamaz; ayarlanmamış süreler
+    /// olayda yer almaz.
+    /// </summary>
     private void ScheduleStep(ScheduleActivityTaskCommandAttributes a, long completedEventId, DateTimeOffset now)
     {
+        var scheduleToClose = Positive(a.ScheduleToCloseTimeout);
+        var startToClose = Positive(a.StartToCloseTimeout) ?? scheduleToClose;
+        var scheduleToStart = Positive(a.ScheduleToStartTimeout) ?? scheduleToClose;
+        if (scheduleToClose is { } total)
+        {
+            startToClose = startToClose is { } s && s < total ? s : total;
+            scheduleToStart = scheduleToStart is { } q && q < total ? q : total;
+        }
+
         string taskQueue = string.IsNullOrEmpty(a.TaskQueue?.Name) ? Info.TaskQueue : a.TaskQueue.Name;
         var attrs = new ActivityTaskScheduledEventAttributes
         {
@@ -752,10 +1065,10 @@ public sealed class FlowMachine
             TaskQueue = new TaskQueue { Name = taskQueue, Kind = TaskQueueKind.Normal },
             Header = a.Header,
             Input = a.Input,
-            ScheduleToCloseTimeout = a.ScheduleToCloseTimeout,
-            ScheduleToStartTimeout = a.ScheduleToStartTimeout,
-            StartToCloseTimeout = a.StartToCloseTimeout,
-            HeartbeatTimeout = a.HeartbeatTimeout,
+            ScheduleToCloseTimeout = ToDuration(scheduleToClose),
+            ScheduleToStartTimeout = ToDuration(scheduleToStart),
+            StartToCloseTimeout = ToDuration(startToClose),
+            HeartbeatTimeout = ToDuration(Positive(a.HeartbeatTimeout)),
             WorkflowTaskCompletedEventId = completedEventId,
             RetryPolicy = a.RetryPolicy,
             Priority = a.Priority,
@@ -773,6 +1086,7 @@ public sealed class FlowMachine
             Scheduled = attrs,
         };
         _steps[step.ScheduledEventId] = step;
+        _unstartedSteps++;
         _upsertSteps.Add(step.ScheduledEventId);
 
         AddDispatchTask(now, new DispatchRecord
@@ -783,13 +1097,54 @@ public sealed class FlowMachine
             TaskQueue = taskQueue,
             Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId },
         });
-        if (a.ScheduleToStartTimeout is { } toStart && toStart.ToTimeSpan() > TimeSpan.Zero)
+        if (scheduleToStart is { } toStart)
         {
-            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart.ToTimeSpan());
+            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
         }
-        if (a.ScheduleToCloseTimeout is { } toClose && toClose.ToTimeSpan() > TimeSpan.Zero)
+        if (scheduleToClose is { } toClose)
         {
-            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose.ToTimeSpan());
+            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose);
+        }
+    }
+
+    private static Duration? ToDuration(TimeSpan? t) => t is { } v ? Duration.FromTimeSpan(v) : null;
+
+    /// <summary>
+    /// Başlamamış step hemen iptal edilir (CancelRequested + Canceled). Başlamış step'e yalnızca istek yazılır; runner
+    /// heartbeat'te öğrenir ve <see cref="CancelStep"/> ile bildirir.
+    /// </summary>
+    private void RequestCancelStep(long scheduledEventId, long completedEventId, DateTimeOffset now)
+    {
+        if (!_steps.TryGetValue(scheduledEventId, out var step))
+        {
+            return; // sonucu gelen kutusunda: iptal etkisiz
+        }
+        var requested = NewEvent(EventType.ActivityTaskCancelRequested, now);
+        requested.ActivityTaskCancelRequestedEventAttributes = new ActivityTaskCancelRequestedEventAttributes
+        {
+            ScheduledEventId = scheduledEventId,
+            WorkflowTaskCompletedEventId = completedEventId,
+        };
+        Append(requested);
+
+        if (step.StartedTime is null)
+        {
+            _steps.Remove(scheduledEventId);
+            _upsertSteps.Remove(scheduledEventId);
+            _deleteSteps.Add(scheduledEventId);
+            _unstartedSteps--;
+            var canceled = NewEvent(EventType.ActivityTaskCanceled, now);
+            canceled.ActivityTaskCanceledEventAttributes = new ActivityTaskCanceledEventAttributes
+            {
+                LatestCancelRequestedEventId = requested.EventId,
+                ScheduledEventId = scheduledEventId,
+            };
+            Append(canceled);
+        }
+        else
+        {
+            step.CancelRequestedEventId = requested.EventId;
+            _upsertSteps.Add(scheduledEventId);
         }
     }
 
@@ -818,28 +1173,56 @@ public sealed class FlowMachine
         AddAlarmTask(fireAt, NewAlarmRecord(r => r.Timer = new UserTimer { TimerId = t.TimerId, StartedEventId = started.EventId }));
     }
 
+    /// <summary>
+    /// Timer iptali. Timer turn çalışırken ateşlendiyse (TimerFired gelen kutusunda) Temporal gibi ateşleme olayı
+    /// atılır ve iptal yazılır; SDK'nın gördüğü sıra (iptal) korunur.
+    /// </summary>
     private void CancelTimer(string timerId, long completedEventId, DateTimeOffset now)
     {
-        var alarm = _alarms[timerId];
-        _alarms.Remove(timerId);
-        _upsertAlarms.Remove(timerId);
-        _deleteAlarms.Add(timerId);
+        long startedEventId;
+        if (_alarms.TryGetValue(timerId, out var alarm))
+        {
+            startedEventId = alarm.StartedEventId;
+            RemoveAlarm(timerId);
+            // Kuyruktaki alarm kaydı kalır; ateşlendiğinde StartedEventId tutmayacağı için yok sayılır.
+        }
+        else
+        {
+            var fired = TakeBufferedTimerFired(timerId)!; // doğrulama varlığını garanti eder
+            startedEventId = fired.TimerFiredEventAttributes.StartedEventId;
+        }
         var canceled = NewEvent(EventType.TimerCanceled, now);
         canceled.TimerCanceledEventAttributes = new TimerCanceledEventAttributes
         {
             TimerId = timerId,
-            StartedEventId = alarm.StartedEventId,
+            StartedEventId = startedEventId,
             WorkflowTaskCompletedEventId = completedEventId,
         };
         Append(canceled);
-        // Kuyruktaki alarm kaydı kalır; ateşlendiğinde StartedEventId tutmayacağı için yok sayılır.
     }
 
+    private void RemoveAlarm(string timerId)
+    {
+        _alarms.Remove(timerId);
+        _upsertAlarms.Remove(timerId);
+        _deleteAlarms.Add(timerId);
+    }
+
+    /// <summary>
+    /// Çalıştırmayı kapatır. Gelen kutusundaki olaylar atılır (kapanıştan sonraki olaylar journal'a yazılmaz);
+    /// bekleyen step ve timer kayıtları kalır, alarmları ateşlendiğinde <see cref="FlowOpResult.Closed"/> alır.
+    /// </summary>
     private void Close(WorkflowExecutionStatus status, DateTimeOffset now)
     {
         Info.Status = (int)status;
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;
+        if (_inbox.Count > 0)
+        {
+            _clearInbox = true;
+        }
+        _inbox.Clear();
+        _newInbox.Clear();
         UpdateWaitReasons(now);
     }
 
@@ -848,11 +1231,11 @@ public sealed class FlowMachine
         var reasons = WaitReason.None;
         if (IsRunning)
         {
-            if (Info.Turn is { StartedEventId: 0 })
+            if (Info.Turn is { StartedEventId: 0 } turn)
             {
-                reasons |= WaitReason.WorkflowTaskInLane;
+                reasons |= turn.RetryAt is null ? WaitReason.WorkflowTaskInLane : WaitReason.RetryBackoff;
             }
-            if (_steps.Values.Any(s => s.StartedTime is null))
+            if (_unstartedSteps > 0)
             {
                 reasons |= WaitReason.ActivityInLane;
             }

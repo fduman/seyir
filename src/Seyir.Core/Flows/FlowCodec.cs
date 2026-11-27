@@ -48,22 +48,51 @@ public static class FlowCodec
     public static IReadOnlyList<HistoryEvent> DecodeEvents(Blob blob) => Decode(blob, History.Parser).Events;
 
     /// <summary>
-    /// Bekleyen task'lara bilet aralığından ID verir. Dispatch anahtarı (0, id); alarm anahtarı (ateşleme zamanı, id).
-    /// Bilet tam olarak task sayısı kadar ID taşımalı.
+    /// Bir yazının journal txn ID'si: biletin ilk ID'si. Task ID'leriyle aynı epoch bloğundan geldiği için cell içinde
+    /// artandır; aynı düğümün sonraki bir yeniden yazısı daha yüksek txn alır ve zincirde onu geçer.
+    /// </summary>
+    public static long TxnIdOf(WriteTicket ticket) => ticket.Start;
+
+    /// <summary>Bir yazı için gereken ID sayısı: journal txn'i + her task için bir.</summary>
+    public static int IdsNeeded(IReadOnlyCollection<PendingTask> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        return tasks.Count + 1;
+    }
+
+    /// <summary>Yazının en erken alarmı (bilet istenirken CellContext'e verilir; kural 2).</summary>
+    public static DateTimeOffset? EarliestAlarm(IEnumerable<PendingTask> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        DateTimeOffset? earliest = null;
+        foreach (var t in tasks)
+        {
+            if (t.Kind == CellQueueKind.Alarm && (earliest is null || t.FireAt < earliest))
+            {
+                earliest = t.FireAt;
+            }
+        }
+        return earliest;
+    }
+
+    /// <summary>
+    /// Bekleyen task'lara biletin txn'den sonraki ID'lerini verir. Dispatch anahtarı (0, id); alarm anahtarı
+    /// (ateşleme zamanı, id), ateşleme zamanı en az <see cref="WriteTicket.AlarmFloorTicks"/> (okuyucunun geçtiği bir
+    /// zamana yazılan alarm kaybolmasın). Bilet tam olarak <see cref="IdsNeeded"/> kadar ID taşımalı.
     /// </summary>
     public static IReadOnlyList<QueuedTask> AssignKeys(IReadOnlyList<PendingTask> tasks, WriteTicket ticket)
     {
         ArgumentNullException.ThrowIfNull(tasks);
-        if (ticket.End - ticket.Start != tasks.Count)
+        if (ticket.End - ticket.Start != IdsNeeded(tasks))
         {
-            throw new ArgumentException($"Ticket covers {ticket.End - ticket.Start} task IDs but {tasks.Count} tasks are pending.", nameof(ticket));
+            throw new ArgumentException($"Ticket covers {ticket.End - ticket.Start} IDs but {IdsNeeded(tasks)} are needed.", nameof(ticket));
         }
         var queued = new QueuedTask[tasks.Count];
         for (int i = 0; i < tasks.Count; i++)
         {
             var t = tasks[i];
-            long fireAt = t.Kind == CellQueueKind.Dispatch ? 0 : t.FireAt.UtcTicks;
-            queued[i] = new QueuedTask(t.Kind, new QueueKey(fireAt, ticket.Start + i), Encode(t.Record));
+            long fireAt = t.Kind == CellQueueKind.Dispatch ? 0 : Math.Max(t.FireAt.UtcTicks, ticket.AlarmFloorTicks);
+            queued[i] = new QueuedTask(t.Kind, new QueueKey(fireAt, ticket.Start + 1 + i), Encode(t.Record));
         }
         return queued;
     }

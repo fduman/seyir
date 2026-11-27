@@ -58,11 +58,19 @@ public sealed class FlowMachineTests
         CancelTimerCommandAttributes = new CancelTimerCommandAttributes { TimerId = id },
     };
 
+    private static Command CancelActivity(long scheduledEventId) => new()
+    {
+        CommandType = CommandType.RequestCancelActivityTask,
+        RequestCancelActivityTaskCommandAttributes = new RequestCancelActivityTaskCommandAttributes { ScheduledEventId = scheduledEventId },
+    };
+
     private static Command Complete() => new()
     {
         CommandType = CommandType.CompleteWorkflowExecution,
         CompleteWorkflowExecutionCommandAttributes = new CompleteWorkflowExecutionCommandAttributes(),
     };
+
+    private static TurnCompletion Turn(params Command[] commands) => new(commands, "worker");
 
     private static EventType[] Types(FlowChanges c) => [.. c.Events.Select(e => e.EventType)];
 
@@ -107,7 +115,7 @@ public sealed class FlowMachineTests
         long started = StartTurn(m);
         m.TakeChanges();
 
-        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, [ScheduleActivity("a1"), StartTimer("t1")], "worker", T0));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(ScheduleActivity("a1"), StartTimer("t1")), T0));
         var c = m.TakeChanges();
 
         Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskScheduled, EventType.TimerStarted }, Types(c));
@@ -136,7 +144,7 @@ public sealed class FlowMachineTests
 
         // Kayıttan yeniden yüklenmiş gibi: gelen kutusu artık kalıcı kayıtta.
         var reloaded = FlowMachine.Load(m.Info, m.NextEventId, m.Steps.Values, m.Alarms.Values, buffered.InboxAppend);
-        Assert.Equal(FlowOpResult.Ok, reloaded.CompleteTurn(started, [StartTimer("t1")], "worker", T0));
+        Assert.Equal(FlowOpResult.Ok, reloaded.CompleteTurn(started, Turn(StartTimer("t1")), T0));
         var c = reloaded.TakeChanges();
 
         Assert.Equal(
@@ -152,7 +160,7 @@ public sealed class FlowMachineTests
     {
         var m = Started();
         long turn = StartTurn(m);
-        m.CompleteTurn(turn, [ScheduleActivity("a1")], "worker", T0);
+        m.CompleteTurn(turn, Turn(ScheduleActivity("a1")), T0);
         m.TakeChanges();
         long scheduled = m.Steps.Keys.Single();
 
@@ -180,10 +188,11 @@ public sealed class FlowMachineTests
         long started = StartTurn(m);
         m.Signal("late", null, null, "client", "sig-1", T0);
 
-        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, [Complete()], "worker", T0));
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(Complete()), T0));
         var c = m.TakeChanges();
 
         Assert.True(m.IsRunning);
+        Assert.Equal(WorkflowTaskFailedCause.UnhandledCommand, m.LastRejection!.Value.Cause);
         Assert.Contains(c.Events, e => e.EventType == EventType.WorkflowTaskFailed
             && e.WorkflowTaskFailedEventAttributes.Cause == WorkflowTaskFailedCause.UnhandledCommand);
         Assert.Contains(c.Events, e => e.EventType == EventType.WorkflowExecutionSignaled);
@@ -196,15 +205,25 @@ public sealed class FlowMachineTests
         var m = Started();
         long started = StartTurn(m);
 
-        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, [Complete(), StartTimer("ignored")], "worker", T0));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(Complete()), T0));
         var c = m.TakeChanges();
 
         Assert.Equal(new[] { EventType.WorkflowTaskStarted, EventType.WorkflowTaskCompleted, EventType.WorkflowExecutionCompleted }, Types(c));
         Assert.False(m.IsRunning);
         Assert.Equal((int)WorkflowExecutionStatus.Completed, m.Info.Status);
-        Assert.Empty(m.Alarms); // kapatmadan sonraki komut uygulanmadı
         Assert.Equal(FlowOpResult.Closed, m.Signal("x", null, null, "client", "sig", T0));
         Assert.Equal(0, m.Info.WaitReasons);
+    }
+
+    [Fact]
+    public void Close_must_be_the_last_command()
+    {
+        var m = Started();
+        long started = StartTurn(m);
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(Complete(), StartTimer("t1")), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes, m.LastRejection!.Value.Cause);
+        Assert.True(m.IsRunning);
+        Assert.Empty(m.Alarms);
     }
 
     [Fact]
@@ -215,7 +234,7 @@ public sealed class FlowMachineTests
         m.TakeChanges();
 
         // Aynı turn'de kurulan bir timer'ın iptali geçerli.
-        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, [StartTimer("t1"), CancelTimer("t1")], "worker", T0));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(StartTimer("t1"), CancelTimer("t1")), T0));
         var ok = m.TakeChanges();
         Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.TimerStarted, EventType.TimerCanceled }, Types(ok));
         Assert.Empty(m.Alarms);
@@ -235,14 +254,15 @@ public sealed class FlowMachineTests
 
         Command[] commands = scenario switch
         {
-            "duplicate-activity" => [ScheduleActivity("a1"), ScheduleActivity("a1")],
+            "duplicate-activity" => [ScheduleActivity("a1"), ScheduleActivity("a1")], // ScheduleActivityDuplicateId
             "duplicate-timer" => [StartTimer("t1"), StartTimer("t1")],
             _ => [CancelTimer("nope")],
         };
-        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, commands, "worker", T0));
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, new TurnCompletion(commands, "worker"), T0));
         var c = m.TakeChanges();
 
         Assert.Equal(new[] { EventType.WorkflowTaskFailed, EventType.WorkflowTaskScheduled }, Types(c));
+        Assert.Equal(c.Events[0].WorkflowTaskFailedEventAttributes.Cause, m.LastRejection!.Value.Cause);
         Assert.Empty(m.Steps);
         Assert.Empty(m.Alarms);
         Assert.Equal(2, m.Info.Turn.Attempt);
@@ -253,12 +273,12 @@ public sealed class FlowMachineTests
     {
         var m = Started();
         long started = StartTurn(m);
-        m.CompleteTurn(started, [StartTimer("t1")], "worker", T0);
+        m.CompleteTurn(started, Turn(StartTimer("t1")), T0);
         var scheduled = m.TakeChanges();
         var alarm = (AlarmRecord)scheduled.Tasks.Single(t => t.Kind == CellQueueKind.Alarm && ((AlarmRecord)t.Record).Timer is not null).Record;
 
         long next = StartTurn(m.Info.Turn is null ? ScheduleBySignal(m) : m);
-        m.CompleteTurn(next, [CancelTimer("t1")], "worker", T0);
+        m.CompleteTurn(next, Turn(CancelTimer("t1")), T0);
         m.TakeChanges();
 
         Assert.Equal(FlowOpResult.Stale, m.FireAlarm(alarm, T0.AddSeconds(30)));
@@ -270,7 +290,7 @@ public sealed class FlowMachineTests
     {
         var m = Started();
         long started = StartTurn(m);
-        m.CompleteTurn(started, [StartTimer("t1")], "worker", T0);
+        m.CompleteTurn(started, Turn(StartTimer("t1")), T0);
         var alarm = (AlarmRecord)m.TakeChanges().Tasks.Single(t => ((AlarmRecord?)(t.Record as AlarmRecord))?.Timer is not null).Record;
 
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(30)));
@@ -320,6 +340,214 @@ public sealed class FlowMachineTests
         Assert.Equal(FlowOpResult.Stale, m.FailTurnByRunner(started, WorkflowTaskFailedCause.Unspecified, null, "worker", T0));
     }
 
+    [Fact]
+    public void Buffered_events_survive_take_changes_in_a_cached_machine()
+    {
+        // Fable 1b-1 K1: önbellekteki makine, kaydedilmiş gelen kutusunu unutmamalı.
+        var m = Started();
+        long started = StartTurn(m);
+        m.Signal("pay", null, null, "client", "sig-1", T0);
+        m.TakeChanges(); // kaydedildi
+        Assert.Single(m.Inbox);
+
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(Complete()), T0)); // işlenmemiş olay var
+        var c = m.TakeChanges();
+        Assert.True(c.ClearInbox);
+        Assert.Contains(c.Events, e => e.EventType == EventType.WorkflowExecutionSignaled);
+        Assert.Empty(m.Inbox);
+    }
+
+    [Fact]
+    public void Two_steps_finishing_during_a_turn_keep_their_started_links()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        m.CompleteTurn(turn, Turn(ScheduleActivity("a1"), ScheduleActivity("a2")), T0);
+        var ids = m.Steps.Keys.Order().ToArray();
+        foreach (var id in ids)
+        {
+            m.RecordStepStarted(id, $"poll-{id}", "worker", T0);
+        }
+        long second = StartTurn(m.Info.Turn is null ? ScheduleBySignal(m) : m, "poll-t2");
+        m.TakeChanges();
+
+        m.CompleteStep(ids[0], null, "worker", T0);
+        m.FailStep(ids[1], new Failure { Message = "x" }, "worker", T0);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(), T0));
+        var c = m.TakeChanges();
+
+        var byType = c.Events.ToLookup(e => e.EventType);
+        var started = byType[EventType.ActivityTaskStarted].ToArray();
+        Assert.Equal(2, started.Length);
+        Assert.Equal(started[0].EventId, byType[EventType.ActivityTaskCompleted].Single().ActivityTaskCompletedEventAttributes.StartedEventId);
+        Assert.Equal(started[1].EventId, byType[EventType.ActivityTaskFailed].Single().ActivityTaskFailedEventAttributes.StartedEventId);
+    }
+
+    [Fact]
+    public void Zero_durations_are_treated_as_unset_and_normalized()
+    {
+        // Fable 1b-1 K2: Go SDK ayarsız süreyi 0 gönderir; 0 saniyelik StartToClose anında timeout demek değildir.
+        var m = Started(TimeSpan.Zero);
+        Assert.Null(m.Info.RunTimeout);
+        long turn = StartTurn(m);
+        m.TakeChanges();
+
+        var command = ScheduleActivity("a1");
+        command.ScheduleActivityTaskCommandAttributes.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.Zero);
+        command.ScheduleActivityTaskCommandAttributes.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(5));
+        command.ScheduleActivityTaskCommandAttributes.ScheduleToStartTimeout = Duration.FromTimeSpan(TimeSpan.Zero);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(turn, Turn(command), T0));
+        var scheduled = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskScheduled).ActivityTaskScheduledEventAttributes;
+        Assert.Equal(TimeSpan.FromMinutes(5), scheduled.StartToCloseTimeout.ToTimeSpan());
+        Assert.Equal(TimeSpan.FromMinutes(5), scheduled.ScheduleToStartTimeout.ToTimeSpan());
+
+        long id = m.Steps.Keys.Single();
+        m.RecordStepStarted(id, "p", "worker", T0.AddSeconds(1));
+        var alarm = m.TakeChanges().Tasks.Single();
+        Assert.Equal(T0.AddSeconds(1).AddMinutes(5), alarm.FireAt);
+    }
+
+    [Fact]
+    public void Activity_without_any_close_timeout_is_rejected()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        var command = ScheduleActivity("a1");
+        command.ScheduleActivityTaskCommandAttributes.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.Zero);
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(turn, Turn(command), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadScheduleActivityAttributes, m.LastRejection!.Value.Cause);
+    }
+
+    [Fact]
+    public void Timer_that_fired_during_the_turn_can_still_be_canceled_by_it()
+    {
+        // Fable 1b-1 Y3: timer ile koşul yarışı; ateşleme olayı atılır, iptal yazılır.
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(StartTimer("t1")), T0);
+        var alarm = (AlarmRecord)m.TakeChanges().Tasks.Single(t => (t.Record as AlarmRecord)?.Timer is not null).Record;
+
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.FireAlarm(alarm, T0.AddSeconds(30)); // turn çalışırken ateşlendi: gelen kutusunda
+        m.TakeChanges();                       // kalıcı gelen kutusuna yazıldı
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelTimer("t1")), T0.AddSeconds(31)));
+        var c = m.TakeChanges();
+        Assert.Contains(c.Events, e => e.EventType == EventType.TimerCanceled && e.TimerCanceledEventAttributes.TimerId == "t1");
+        Assert.DoesNotContain(c.Events, e => e.EventType == EventType.TimerFired);
+        Assert.True(c.ClearInbox);
+    }
+
+    [Fact]
+    public void Repeated_turn_failures_back_off_instead_of_dispatching_immediately()
+    {
+        // Fable 1b-1 Y4: bozuk bir worker sıcak döngüye girmemeli.
+        var m = Started();
+        for (int attempt = 1; attempt < FlowMachine.TurnBackoffFromAttempt; attempt++)
+        {
+            long started = StartTurn(m, $"poll-{attempt}");
+            m.FailTurnByRunner(started, WorkflowTaskFailedCause.NonDeterministicError, null, "worker", T0);
+        }
+        var c = m.TakeChanges();
+        Assert.Equal(FlowMachine.TurnBackoffFromAttempt, m.Info.Turn.Attempt);
+        Assert.Equal((int)WaitReason.RetryBackoff, m.Info.WaitReasons);
+        var retry = c.Tasks.Last();
+        Assert.Equal(CellQueueKind.Alarm, retry.Kind);
+        Assert.Equal(T0 + FlowMachine.TurnBackoff(FlowMachine.TurnBackoffFromAttempt), retry.FireAt);
+
+        Assert.Equal(FlowOpResult.Stale, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "early", "worker", T0)); // süre dolmadı
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm((AlarmRecord)retry.Record, retry.FireAt));
+        var dispatch = m.TakeChanges().Tasks.Single();
+        Assert.Equal(CellQueueKind.Dispatch, dispatch.Kind);
+        Assert.Equal((int)WaitReason.WorkflowTaskInLane, m.Info.WaitReasons);
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "late", "worker", retry.FireAt));
+    }
+
+    [Fact]
+    public void Markers_and_sdk_metadata_are_recorded()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        var marker = new Command
+        {
+            CommandType = CommandType.RecordMarker,
+            RecordMarkerCommandAttributes = new RecordMarkerCommandAttributes { MarkerName = "SideEffect" },
+        };
+        marker.RecordMarkerCommandAttributes.Details.Add("data", new Payloads());
+        var completion = new TurnCompletion([marker], "worker") { SdkMetadata = new() { LangUsedFlags = { 1, 3 } } };
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(turn, completion, T0));
+        var c = m.TakeChanges();
+        var completed = c.Events.Single(e => e.EventType == EventType.WorkflowTaskCompleted).WorkflowTaskCompletedEventAttributes;
+        Assert.Equal(new uint[] { 1, 3 }, completed.SdkMetadata.LangUsedFlags);
+        var recorded = c.Events.Single(e => e.EventType == EventType.MarkerRecorded).MarkerRecordedEventAttributes;
+        Assert.Equal("SideEffect", recorded.MarkerName);
+        Assert.True(recorded.Details.ContainsKey("data"));
+    }
+
+    [Fact]
+    public void Canceling_an_unstarted_step_cancels_it_immediately()
+    {
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
+        long id = m.Steps.Keys.Single();
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.TakeChanges();
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelActivity(id)), T0));
+        var c = m.TakeChanges();
+        Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskCancelRequested, EventType.ActivityTaskCanceled }, Types(c));
+        Assert.Equal(c.Events[1].EventId, c.Events[2].ActivityTaskCanceledEventAttributes.LatestCancelRequestedEventId);
+        Assert.Empty(m.Steps);
+    }
+
+    [Fact]
+    public void Canceling_a_started_step_waits_for_the_runner()
+    {
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
+        long id = m.Steps.Keys.Single();
+        m.RecordStepStarted(id, "p", "worker", T0);
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.TakeChanges();
+
+        m.CompleteTurn(second, Turn(CancelActivity(id)), T0);
+        var requested = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskCancelRequested);
+        Assert.Equal(requested.EventId, m.Steps[id].CancelRequestedEventId);
+
+        Assert.Equal(FlowOpResult.Ok, m.CancelStep(id, null, "worker", T0));
+        var c = m.TakeChanges();
+        Assert.Equal(new[] { EventType.ActivityTaskStarted, EventType.ActivityTaskCanceled, EventType.WorkflowTaskScheduled }, Types(c));
+        Assert.Equal(c.Events[0].EventId, c.Events[1].ActivityTaskCanceledEventAttributes.StartedEventId);
+        Assert.Equal(requested.EventId, c.Events[1].ActivityTaskCanceledEventAttributes.LatestCancelRequestedEventId);
+    }
+
+    [Fact]
+    public void Run_timeout_during_a_turn_drops_the_buffered_events()
+    {
+        var m = Started(TimeSpan.FromMinutes(1));
+        StartTurn(m);
+        m.Signal("late", null, null, "client", "sig", T0);
+        m.TakeChanges();
+
+        m.FireAlarm(new AlarmRecord { RunTimeout = new RunTimeout() }, T0.AddMinutes(1));
+        var c = m.TakeChanges();
+        Assert.True(c.ClearInbox);
+        Assert.Equal(new[] { EventType.WorkflowExecutionTimedOut }, Types(c));
+        Assert.Empty(m.Inbox);
+    }
+
+    [Fact]
+    public void Alarm_of_another_run_is_stale()
+    {
+        var m = Started();
+        var record = new AlarmRecord { RunId = Guid.NewGuid().ToString(), RunTimeout = new RunTimeout() };
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(record, T0));
+        Assert.True(m.IsRunning);
+    }
+
     // ------------------------------------------------------------------ codec
 
     [Fact]
@@ -327,7 +555,7 @@ public sealed class FlowMachineTests
     {
         var m = Started(TimeSpan.FromHours(1));
         long started = StartTurn(m);
-        m.CompleteTurn(started, [ScheduleActivity("a1"), StartTimer("t1")], "worker", T0);
+        m.CompleteTurn(started, Turn(ScheduleActivity("a1"), StartTimer("t1")), T0);
         m.TakeChanges();
 
         var snapshot = FlowCodec.ToSnapshot(m, []);
@@ -364,18 +592,32 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
-    public void Task_keys_come_from_the_ticket_and_alarms_are_ordered_by_fire_time()
+    public void Task_keys_come_from_the_ticket_after_the_journal_txn()
     {
         var m = FlowMachine.Start(Request(TimeSpan.FromHours(1)), Guid.NewGuid(), Guid.NewGuid(), T0);
         var pending = m.TakeChanges().Tasks;
-        var ticket = new WriteTicket(new Epoch(1), Start: 100, End: 100 + pending.Count, new QueueKey(0, 100));
+        var ticket = new WriteTicket(new Epoch(1), Start: 100, End: 100 + FlowCodec.IdsNeeded(pending), new QueueKey(0, 100));
 
         var queued = FlowCodec.AssignKeys(pending, ticket);
-        Assert.Equal(Enumerable.Range(100, pending.Count).Select(i => (long)i), queued.Select(q => q.Key.TaskId));
+        Assert.Equal(100, FlowCodec.TxnIdOf(ticket));
+        Assert.Equal(Enumerable.Range(101, pending.Count).Select(i => (long)i), queued.Select(q => q.Key.TaskId));
         Assert.All(queued.Where(q => q.Kind == CellQueueKind.Dispatch), q => Assert.Equal(0, q.Key.FireAtTicks));
         Assert.All(queued.Where(q => q.Kind == CellQueueKind.Alarm), q => Assert.Equal(T0.AddHours(1).UtcTicks, q.Key.FireAtTicks));
+        Assert.Equal(T0.AddHours(1), FlowCodec.EarliestAlarm(pending));
 
         Assert.Throws<ArgumentException>(() => FlowCodec.AssignKeys(pending, ticket with { End = ticket.Start + 1 }));
+    }
+
+    [Fact]
+    public void Alarms_behind_the_reader_are_moved_to_the_floor()
+    {
+        var m = FlowMachine.Start(Request(TimeSpan.FromHours(1)), Guid.NewGuid(), Guid.NewGuid(), T0);
+        var pending = m.TakeChanges().Tasks;
+        long floor = T0.AddHours(2).UtcTicks; // okuyucu run timeout zamanını çoktan geçmiş
+        var ticket = new WriteTicket(new Epoch(1), 100, 100 + FlowCodec.IdsNeeded(pending), new QueueKey(0, 100), floor);
+
+        var alarm = FlowCodec.AssignKeys(pending, ticket).Single(q => q.Kind == CellQueueKind.Alarm);
+        Assert.Equal(floor, alarm.Key.FireAtTicks);
     }
 
     [Fact]

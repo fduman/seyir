@@ -290,6 +290,47 @@ public sealed class CellContextTests
         Assert.NotEqual(a.Epoch, b.Epoch);
     }
 
+    [Fact]
+    public async Task Alarm_reader_cannot_pass_an_uncommitted_alarm()
+    {
+        // Doğruluk kuralı 2: commit'i bekleyen yazının alarmı, zamanı geçmiş olsa da okuyucuyu tutar.
+        var now = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
+        var ticket = (await ctx.BeginWriteAsync(2, now.AddMinutes(-5), Ct))!.Value;
+
+        var held = await ctx.AdvanceAlarmReadLimitAsync(now, Ct);
+        Assert.Equal(new QueueKey(now.AddMinutes(-5).UtcTicks, 0), held);
+
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: true);
+        Assert.Equal(new QueueKey(now.UtcTicks + 1, 0), await ctx.AdvanceAlarmReadLimitAsync(now, Ct));
+    }
+
+    [Fact]
+    public async Task Alarm_written_behind_the_reader_is_moved_forward()
+    {
+        var now = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
+        var limit = (await ctx.AdvanceAlarmReadLimitAsync(now, Ct))!.Value;
+
+        var ticket = (await ctx.BeginWriteAsync(2, now.AddHours(-1), Ct))!.Value;
+        Assert.Equal(limit.FireAtTicks, ticket.AlarmFloorTicks);
+        Assert.Equal(new QueueKey(limit.FireAtTicks, 0), ticket.AlarmMinKey);
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: true);
+    }
+
+    [Fact]
+    public async Task Alarm_read_limit_never_moves_back()
+    {
+        var now = new DateTimeOffset(2026, 11, 28, 12, 0, 0, TimeSpan.Zero);
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
+        var first = await ctx.AdvanceAlarmReadLimitAsync(now, Ct);
+        Assert.Equal(first, await ctx.AdvanceAlarmReadLimitAsync(now.AddMinutes(-10), Ct)); // saat geri gitti
+        var ticket = (await ctx.BeginWriteAsync(1, Ct))!.Value; // alarmsız yazı alarm okuyucusunu tutmaz
+        Assert.Null(ticket.AlarmMinKey);
+        Assert.Equal(new QueueKey(now.AddSeconds(1).UtcTicks + 1, 0), await ctx.AdvanceAlarmReadLimitAsync(now.AddSeconds(1), Ct));
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: true);
+    }
+
     /// <summary>Bir sonraki kira yazısını, test serbest bırakana kadar bekleten store.</summary>
     private sealed class BlockingLeaseStore(ICellLeaseStore inner) : ICellLeaseStore
     {

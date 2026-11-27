@@ -56,13 +56,15 @@ message TurnInfo {
   google.protobuf.Timestamp started_time = 6;
   google.protobuf.Duration start_to_close_timeout = 7;
   string task_queue = 8;
+  // Tekrarlanan başarısızlıklardan sonra turn bu zamana kadar bekletilir (geri çekilme); boşsa hemen dağıtılır.
+  google.protobuf.Timestamp retry_at = 9;
 }
 
 // Bekleyen bir step (activity) — flow_part, kind = Step, key = scheduled_event_id.
 message StepInfo {
   int64 scheduled_event_id = 1;
-  // 0: henüz başlamadı.
-  int64 started_event_id = 2;
+  // Kullanılmıyor: started olayı sonuçla birlikte yazılır, ID'si o zaman verilir.
+  reserved 2;
   string activity_id = 3;
   google.protobuf.Timestamp scheduled_time = 4;
   google.protobuf.Timestamp started_time = 5;
@@ -72,6 +74,8 @@ message StepInfo {
   // Runner'a verilecek görev için zamanlama olayının öznitelikleri (input, timeout'lar, task queue).
   // Faz 1'de burada tutulur; ileride olay önbelleği + journal okumasıyla değiştirilebilir.
   temporal.api.history.v1.ActivityTaskScheduledEventAttributes scheduled = 9;
+  // İptal istendiyse ActivityTaskCancelRequested olayının ID'si (0: istenmedi).
+  int64 cancel_requested_event_id = 10;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.
@@ -112,7 +116,14 @@ message AlarmRecord {
     TurnTimeout turn_timeout = 11;
     StepTimeout step_timeout = 12;
     RunTimeout run_timeout = 13;
+    TurnRetry turn_retry = 14;
   }
+}
+
+// Geri çekilme süresi dolan turn'ün dağıtılması.
+message TurnRetry {
+  int64 scheduled_event_id = 1;
+  int32 attempt = 2;
 }
 
 message UserTimer {
@@ -130,7 +141,7 @@ message TurnTimeout {
 
 message StepTimeout {
   int64 scheduled_event_id = 1;
-  int64 started_event_id = 2;
+  reserved 2;
   int32 attempt = 3;
   int32 timeout_type = 4;
 }

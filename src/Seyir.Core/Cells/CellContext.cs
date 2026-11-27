@@ -42,6 +42,8 @@ public sealed class CellContext : IAsyncDisposable
     private readonly CellContextOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly PendingWriteTracker _pending = new();
+    private readonly PendingWriteTracker _pendingAlarms = new();
+    private long _alarmFloorTicks;
     private TaskCompletionSource _changed = NewSignal();
     private TaskIdBlock _taskIds;
     private readonly Blob _state;
@@ -95,7 +97,14 @@ public sealed class CellContext : IAsyncDisposable
     /// Bir yazı için ardışık task ID'leri ayırır ve yazıyı bekleyenlere ekler. Dönen bilet için
     /// <see cref="CompleteWriteAsync"/> mutlaka çağrılmalı. Cell bırakıldıysa null döner.
     /// </summary>
-    public async ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, CancellationToken ct)
+    public ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, CancellationToken ct) => BeginWriteAsync(taskCount, earliestAlarm: null, ct);
+
+    /// <summary>
+    /// <paramref name="earliestAlarm"/>: yazının alarm kuyruğuna ekleyeceği en erken ateşleme zamanı (yoksa null).
+    /// Doğruluk kuralı 2: alarm okuyucusu bu yazı commit edilene kadar o zamanı geçmez; okuyucu zaten daha ileri
+    /// okuduysa yazı, alarmlarını <see cref="WriteTicket.AlarmFloorTicks"/>'e öteler (geçmişe yazılan alarm kaybolmaz).
+    /// </summary>
+    public async ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, DateTimeOffset? earliestAlarm, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(taskCount, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(taskCount, 1 << _options.TaskIdBlockBits);
@@ -118,8 +127,15 @@ public sealed class CellContext : IAsyncDisposable
                 {
                     var minKey = new QueueKey(0, start);
                     _pending.Begin(minKey);
+                    QueueKey? alarmKey = null;
+                    if (earliestAlarm is { } alarm)
+                    {
+                        // (zaman, 0): aynı zamanlı bütün alarm anahtarlarından küçük ya da eşit; okuyucu bunu geçemez.
+                        alarmKey = new QueueKey(Math.Max(alarm.UtcTicks, _alarmFloorTicks), 0);
+                        _pendingAlarms.Begin(alarmKey.Value);
+                    }
                     PublishDispatchLimit();
-                    return new WriteTicket(Epoch, start, start + taskCount, minKey);
+                    return new WriteTicket(Epoch, start, start + taskCount, minKey, _alarmFloorTicks, alarmKey);
                 }
                 if (!await RenewLockedAsync(ct))
                 {
@@ -151,8 +167,40 @@ public sealed class CellContext : IAsyncDisposable
 
             // Sonuç belli, ya da epoch ilerledi (geciken yazı fence'e takılır), ya da cell bırakıldı (sınır donmuş).
             _pending.Complete(ticket.MinKey);
+            if (ticket.AlarmMinKey is { } alarmKey)
+            {
+                _pendingAlarms.Complete(alarmKey);
+            }
             PublishDispatchLimit();
             Signal();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Alarm okuyucusunun bu turda okuyabileceği üst sınırı (hariç) hesaplar ve yayımlar: zamanı gelmiş
+    /// (<paramref name="now"/> dahil) alarmlar, commit'i bekleyen yazıların en erken alarmını geçmeden.
+    /// Sınır hiç geri gitmez; bundan sonra başlayan yazılar alarmlarını en az bu zamana öteler.
+    /// Cell bırakıldıysa null döner (okuyucu durmalı).
+    /// </summary>
+    public async ValueTask<QueueKey?> AdvanceAlarmReadLimitAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            if (!IsOwned)
+            {
+                return null;
+            }
+            var limit = _pendingAlarms.ExclusiveReadLimit(new QueueKey(now.UtcTicks + 1, 0));
+            if (limit.FireAtTicks > _alarmFloorTicks)
+            {
+                _alarmFloorTicks = limit.FireAtTicks;
+            }
+            return new QueueKey(_alarmFloorTicks, 0);
         }
         finally
         {
@@ -340,5 +388,9 @@ public sealed class CellContext : IAsyncDisposable
     }
 }
 
-/// <summary>Bir yazı için ayrılan task ID aralığı [Start, End) ve yazının taşıyacağı epoch koşulu.</summary>
-public readonly record struct WriteTicket(Epoch Epoch, long Start, long End, QueueKey MinKey);
+/// <summary>
+/// Bir yazı için ayrılan task ID aralığı [Start, End) ve yazının taşıyacağı epoch koşulu.
+/// <see cref="AlarmFloorTicks"/>: bu yazının alarmları en erken bu zamana yazılır (kural 2);
+/// <see cref="AlarmMinKey"/>: yazının alarm okuyucusunu tuttuğu anahtar (alarm yoksa null).
+/// </summary>
+public readonly record struct WriteTicket(Epoch Epoch, long Start, long End, QueueKey MinKey, long AlarmFloorTicks = 0, QueueKey? AlarmMinKey = null);
