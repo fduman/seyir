@@ -1,0 +1,12 @@
+bin/
+obj/
+.vs/
+.idea/
+*.user
+*.db
+*.db-shm
+*.db-wal
+BenchmarkDotNet.Artifacts/
+TestResults/
+# eng/sync-temporal-api.sh ile çekilir
+protos/temporal/

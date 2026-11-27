@@ -1,0 +1,22 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Seyir.Cluster/Seyir.Cluster.csproj" />
+    <Project Path="src/Seyir.Core/Seyir.Core.csproj" />
+    <Project Path="src/Seyir.Features/Seyir.Features.csproj" />
+    <Project Path="src/Seyir.Observability/Seyir.Observability.csproj" />
+    <Project Path="src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
+    <Project Path="src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
+    <Project Path="src/Seyir.Persistence/Seyir.Persistence.csproj" />
+    <Project Path="src/Seyir.Protocol/Seyir.Protocol.csproj" />
+    <Project Path="src/Seyir.Server/Seyir.Server.csproj" />
+    <Project Path="src/Seyir.Ui/Seyir.Ui.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Seyir.Architecture.Tests/Seyir.Architecture.Tests.csproj" />
+    <Project Path="tests/Seyir.Core.Tests/Seyir.Core.Tests.csproj" />
+    <Project Path="tests/Seyir.Persistence.Conformance/Seyir.Persistence.Conformance.csproj" />
+  </Folder>
+  <Folder Name="/bench/">
+    <Project Path="bench/Seyir.Benchmarks/Seyir.Benchmarks.csproj" />
+  </Folder>
+</Solution>

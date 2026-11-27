@@ -1,0 +1,19 @@
+namespace Seyir.Core.Flows;
+
+/// <summary>
+/// Flow'un neyi beklediği; UI'daki "neden takıldı" görünümünün kaynağı. Bir flow aynı anda birden çok şey
+/// bekleyebilir (ör. bir activity lane'de ve bir timer), bu yüzden bayrak kümesidir.
+/// FlowState'te tutulur, catalog'da index alanı olarak yazılır.
+/// </summary>
+[Flags]
+public enum WaitReason : ushort
+{
+    None = 0,
+    WorkflowTaskInLane = 1 << 0,
+    ActivityInLane = 1 << 1,
+    Timer = 1 << 2,
+    Signal = 1 << 3,
+    ChildWorkflow = 1 << 4,
+    RetryBackoff = 1 << 5,
+    Update = 1 << 6,
+}

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Üyelik (veritabanı heartbeat'i), consistent hashing, cell denetleyici, düğümler arası yönlendirme. -->
+  <ItemGroup>
+    <ProjectReference Include="../Seyir.Core/Seyir.Core.csproj" />
+    <PackageReference Include="System.IO.Hashing" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../Seyir.Persistence/Seyir.Persistence.csproj" />
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+  <ItemGroup><EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Postgres.Schema.%(Filename)%(Extension)" /></ItemGroup>
+</Project>

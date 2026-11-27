@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Saf çekirdek: durum makinesi, kuyruk ve alarm mantığı, cell context, store portları.
+       Altyapı paketi yok (veritabanı, gRPC sunucusu, host); mimari testle zorlanır. -->
+  <ItemGroup><ProjectReference Include="../Seyir.Protocol/Seyir.Protocol.csproj" /></ItemGroup>
+</Project>

@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <!-- Blazor UI (Faz 5). Yalnızca sunucunun API'lerini kullanır; domain'e doğrudan bağlı değildir. -->
+  <PropertyGroup><IsAotCompatible>false</IsAotCompatible></PropertyGroup>
+</Project>

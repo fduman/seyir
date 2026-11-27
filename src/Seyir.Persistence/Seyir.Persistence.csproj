@@ -1,0 +1,4 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Adapter'lar arası ortak parçalar: migration çatısı. -->
+  <ItemGroup><ProjectReference Include="../Seyir.Core/Seyir.Core.csproj" /></ItemGroup>
+</Project>
