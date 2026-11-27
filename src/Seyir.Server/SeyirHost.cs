@@ -51,7 +51,20 @@ public static class SeyirHost
 
         // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS Faz 2'de.
         int port = int.TryParse(config["Seyir:Port"], System.Globalization.CultureInfo.InvariantCulture, out int p) ? p : 7233;
-        builder.WebHost.ConfigureKestrel(k => k.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2));
+        builder.WebHost.ConfigureKestrel(k =>
+        {
+            // Bir worker bütün long poll'larını tek bağlantıdan açar; varsayılan 100 akış sınırı yanıtları poll'ların
+            // arkasına düşürürdü.
+            k.Limits.Http2.MaxStreamsPerConnection = 10_000;
+            if (config["Seyir:Bind"] == "loopback")
+            {
+                k.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2);
+            }
+            else
+            {
+                k.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2);
+            }
+        });
 
         builder.Services.AddSingleton(new SeyirNodeOptions());
         builder.Services.AddSingleton<SeyirNode>();

@@ -72,6 +72,7 @@ public sealed class Lane : IDisposable
     private long _loadedUpTo;
     private Epoch? _epoch;
     private long _nextSeq;
+    private bool _disposed;
 
     public Lane(LaneKey key, ILaneStore store, ITaskStarter starter, LaneOptions? options = null)
     {
@@ -85,7 +86,27 @@ public sealed class Lane : IDisposable
 
     public LaneKey Key => _key;
 
-    public void Dispose() => _io.Dispose();
+    /// <summary>
+    /// Lane kapanırken (cell kaybı, düğüm kapanışı) bekleyen poller'lar boş yanıtla bırakılır; sonraki poll'lar hemen
+    /// boş döner. Semafor, devam eden bir store işlemi bitmeden atılmasın diye bırakılır (GC toplar).
+    /// </summary>
+    public void Dispose()
+    {
+        List<Waiter> released = [];
+        lock (_lock)
+        {
+            _disposed = true;
+            while (_waiters.First is { } node)
+            {
+                _waiters.Remove(node);
+                released.Add(node.Value);
+            }
+        }
+        foreach (var w in released)
+        {
+            w.Complete(null);
+        }
+    }
 
     /// <summary>Gözlem: bekleyen poller sayısı (UI "lane'de kimse yok" görünümü).</summary>
     public int WaitingPollers
@@ -177,8 +198,12 @@ public sealed class Lane : IDisposable
                     continue; // bayattı: sıradakine bak
                 }
 
+                if (waiter is null)
+                {
+                    return null; // lane kapandı
+                }
                 var remaining = TimeSpan.FromSeconds((double)(deadline - time.GetTimestamp()) / time.TimestampFrequency);
-                var outcome = await waiter!.WaitAsync(remaining, time, this, ct);
+                var outcome = await waiter.WaitAsync(remaining, time, this, ct);
                 if (outcome.Kicked)
                 {
                     continue; // backlog'a iş geldi
@@ -390,6 +415,10 @@ public sealed class Lane : IDisposable
             {
                 _backlog.RemoveFirst();
                 return (first.Value, null, false);
+            }
+            if (_disposed)
+            {
+                return (null, null, false); // kapandı: boş dön
             }
             if (_storeMayHaveMore)
             {

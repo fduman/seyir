@@ -11,12 +11,12 @@ namespace Seyir.Sdk.Tests;
 /// <summary>Resmî Temporal .NET SDK'sı ile uçtan uca: start, activity, signal, sonuç.</summary>
 public sealed class DotnetSdkTests
 {
-    [Fact]
+    [Fact(Timeout = 120_000)]
     public async Task Workflow_with_an_activity_and_a_signal_completes()
     {
         int port = FreePort();
         string db = Path.Combine(Path.GetTempPath(), $"seyir-sdk-{Guid.NewGuid():N}.db");
-        await using var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", $"--Seyir:Sqlite:ConnectionString=Data Source={db}"]);
+        await using var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}"]);
         await app.StartAsync(Ct);
         try
         {
@@ -40,6 +40,11 @@ public sealed class DotnetSdkTests
         finally
         {
             await app.StopAsync(CancellationToken.None);
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                File.Delete(db + suffix);
+            }
         }
     }
 

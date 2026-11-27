@@ -32,7 +32,7 @@ public sealed record SeyirNodeOptions
 public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournalStore journal, ICellQueueStore queue, ILaneStore laneStore,
     SeyirNodeOptions options) : BackgroundService
 {
-    private readonly TaskCompletionSource<Running> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile TaskCompletionSource<Running> _ready = NewReady();
     private volatile Running? _running;
 
     public SeyirNodeOptions Options => options;
@@ -40,20 +40,56 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
     /// <summary>Çalışan düğüm bileşenleri.</summary>
     public sealed record Running(CellContext Cell, FlowEngine Engine, LaneRegistry Lanes);
 
-    /// <summary>Düğüm hazır olunca (cell devralınınca) döner.</summary>
-    public async ValueTask<Running> ReadyAsync(CancellationToken ct) => _running ?? await _ready.Task.WaitAsync(ct);
+    /// <summary>
+    /// Düğüm hazır olunca (cell devralınınca) döner. Cell kaybedilip yeniden devralınırken bekler; düğüm duruyorsa
+    /// Unavailable fırlatır (istemci yeniden dener).
+    /// </summary>
+    public async ValueTask<Running> ReadyAsync(CancellationToken ct)
+    {
+        if (_running is { } running && running.Cell.IsOwned)
+        {
+            return running;
+        }
+        return await _ready.Task.WaitAsync(ct);
+    }
+
+    private static TaskCompletionSource<Running> NewReady() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        try
+        {
+            await RunAsync(stoppingToken);
+        }
+        finally
+        {
+            _running = null;
+            _ready.TrySetException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "Node is shutting down.")));
+        }
+    }
+
+    private async Task RunAsync(CancellationToken stoppingToken)
+    {
+        var backoff = TimeSpan.FromSeconds(1);
         while (!stoppingToken.IsCancellationRequested)
         {
-            var cell = await CellContext.AcquireAsync(options.Cell, leases, () => FlowCodec.Encode(new CellState()),
-                new CellContextOptions { Time = options.Time }, stoppingToken);
+            CellContext? cell;
+            try
+            {
+                cell = await CellContext.AcquireAsync(options.Cell, leases, () => FlowCodec.Encode(new CellState()),
+                    new CellContextOptions { Time = options.Time }, stoppingToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+            {
+                cell = null; // geçici veritabanı hatası sunucuyu düşürmesin. Faz 1 sonu: log + metric.
+            }
             if (cell is null)
             {
-                await Task.Delay(TimeSpan.FromSeconds(1), options.Time, stoppingToken); // başka biri devraldı: sonra tekrar
+                await Task.Delay(backoff, options.Time, stoppingToken); // başka biri devraldı ya da hata: sonra tekrar
+                backoff = backoff * 2 < TimeSpan.FromSeconds(30) ? backoff * 2 : TimeSpan.FromSeconds(30);
                 continue;
             }
+            backoff = TimeSpan.FromSeconds(1);
 
             await using (cell)
             {
@@ -70,10 +106,16 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
                 var running = new Running(cell, engine, lanes);
                 _running = running;
                 _ready.TrySetResult(running);
-
-                // İkisi de cell bırakılınca (IsOwned = false) ya da durdurulunca döner.
-                await Task.WhenAll(dispatch.RunAsync(stoppingToken), alarms.RunAsync(stoppingToken));
-                _running = null;
+                try
+                {
+                    // İkisi de cell bırakılınca (IsOwned = false) ya da durdurulunca döner.
+                    await Task.WhenAll(dispatch.RunAsync(stoppingToken), alarms.RunAsync(stoppingToken));
+                }
+                finally
+                {
+                    _running = null;
+                    _ready = NewReady(); // yeniden devralınana kadar istekler bekler
+                }
             }
         }
     }

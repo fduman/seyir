@@ -1,0 +1,16 @@
+// google.rpc.Status (Apache 2.0, googleapis). gRPC zengin hata ayrıntıları için (grpc-status-details-bin):
+// Temporal SDK'ları ör. WorkflowExecutionAlreadyStartedFailure'ı buradan okur. C# isim alanı, başka paketlerdeki
+// Google.Rpc.Status ile çakışmasın diye Seyir'e özeldir; tel biçimi aynıdır.
+syntax = "proto3";
+
+package google.rpc;
+
+import "google/protobuf/any.proto";
+
+option csharp_namespace = "Seyir.Protocol.Rpc";
+
+message Status {
+  int32 code = 1;
+  string message = 2;
+  repeated google.protobuf.Any details = 3;
+}

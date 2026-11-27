@@ -10,6 +10,7 @@ using Seyir.Features.Node;
 using Seyir.Protocol.Wire;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.ErrorDetails.V1;
 using Temporalio.Api.History.V1;
 using Temporalio.Api.Namespace.V1;
 using Temporalio.Api.WorkflowService.V1;
@@ -76,8 +77,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             request.WorkflowType!.Name,
             request.TaskQueue!.Name,
             request.Input,
-            request.WorkflowRunTimeout?.ToTimeSpan() ?? request.WorkflowExecutionTimeout?.ToTimeSpan(),
-            request.WorkflowTaskTimeout?.ToTimeSpan() ?? TimeSpan.Zero,
+            ShorterPositive(PositiveOrNull(request.WorkflowRunTimeout), PositiveOrNull(request.WorkflowExecutionTimeout)),
+            PositiveOrNull(request.WorkflowTaskTimeout) ?? TimeSpan.Zero,
             request.Identity,
             request.Header);
         var result = await running.Engine.StartAsync(start, context.CancellationToken);
@@ -89,8 +90,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
                 Started = true,
                 Status = WorkflowExecutionStatus.Running,
             },
-            FlowCallStatus.AlreadyRunning => throw new RpcException(new Status(StatusCode.AlreadyExists,
-                $"Workflow execution already started: {request.WorkflowId}/{result.RunId}")),
+            FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result.RunId),
             _ => throw Failure(result.Status),
         };
     }
@@ -124,8 +124,16 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
+        Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
+        if (request.TaskQueue!.Kind == TaskQueueKind.Sticky)
+        {
+            // Faz 1'de sticky yürütme yok: sticky kuyruk hiç iş almaz. Store'a dokunmadan süre dolunca boş dön
+            // (her worker'ın benzersiz sticky adı için kalıcı lane açılmasın).
+            await IdleAsync(context);
+            return new PollWorkflowTaskQueueResponse();
+        }
         var running = await node.ReadyAsync(context.CancellationToken);
-        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue?.Name ?? "", LaneKind.Turn));
+        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn));
         var started = await PollAsync(lane, request.Identity, context);
         if (started is not StartedTurn turn)
         {
@@ -143,7 +151,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             StartedEventId = turn.StartedEventId,
             Attempt = turn.Attempt,
             History = history,
-            WorkflowExecutionTaskQueue = request.TaskQueue,
+            WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = request.TaskQueue.Name, Kind = TaskQueueKind.Normal },
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
@@ -165,7 +173,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         {
             FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse(),
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
-            FlowCallStatus.Rejected => throw new RpcException(new Status(StatusCode.InvalidArgument, result.Rejection?.Message ?? "Workflow task rejected.")),
+            // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
+            FlowCallStatus.Rejected => throw new RpcException(new Status(StatusCode.InvalidArgument,
+                result.Rejection is { Cause: WorkflowTaskFailedCause.UnhandledCommand } ? "UnhandledCommand" : result.Rejection?.Message ?? "Workflow task rejected.")),
             _ => throw TaskFailure(result.Status, "Workflow task"),
         };
     }
@@ -188,8 +198,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
+        Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
         var running = await node.ReadyAsync(context.CancellationToken);
-        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue?.Name ?? "", LaneKind.Step));
+        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue!.Name, LaneKind.Step));
         if (await PollAsync(lane, request.Identity, context) is not StartedStep step)
         {
             return new PollActivityTaskQueueResponse();
@@ -295,7 +306,12 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
         if (request.WaitNewEvent && closeOnly)
         {
-            var deadline = node.Options.Time.GetUtcNow() + HistoryLongPoll;
+            var wait = HistoryLongPoll;
+            if (context.Deadline != DateTime.MaxValue && context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1) < wait)
+            {
+                wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
+            }
+            var deadline = node.Options.Time.GetUtcNow() + wait;
             while (await running.Engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
             {
                 if (node.Options.Time.GetUtcNow() >= deadline)
@@ -323,7 +339,60 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         return new GetWorkflowExecutionHistoryResponse { History = history };
     }
 
+    /// <summary>Worker kapanışı: Faz 1'de sunucu tarafında tutulan worker durumu yok.</summary>
+    public override Task<ShutdownWorkerResponse> ShutdownWorker(ShutdownWorkerRequest request, ServerCallContext context) =>
+        Task.FromResult(new ShutdownWorkerResponse());
+
     // ------------------------------------------------------------------ yardımcılar
+
+    private async ValueTask IdleAsync(ServerCallContext context)
+    {
+        var wait = node.Options.LongPollTimeout;
+        if (context.Deadline != DateTime.MaxValue && context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(2) < wait)
+        {
+            wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(2);
+        }
+        if (wait <= TimeSpan.Zero)
+        {
+            return;
+        }
+        try
+        {
+            await Task.Delay(wait, node.Options.Time, context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            // istemci gitti
+        }
+    }
+
+    /// <summary>Sıfır ya da yok: ayarlanmamış (Go/Java ayarsız süreyi 0 gönderir). Geçersiz süre InvalidArgument.</summary>
+    private static TimeSpan? PositiveOrNull(Duration? d)
+    {
+        if (d is null)
+        {
+            return null;
+        }
+        if (d.Seconds < 0 || d.Nanos < 0 || d.Nanos > 999_999_999 || d.Seconds > 3_153_600_000L)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid duration."));
+        }
+        var t = d.ToTimeSpan();
+        return t > TimeSpan.Zero ? t : null;
+    }
+
+    private static TimeSpan? ShorterPositive(TimeSpan? a, TimeSpan? b) =>
+        a is { } x && b is { } y ? (x < y ? x : y) : a ?? b;
+
+    /// <summary>SDK'ların WorkflowAlreadyStarted hatası için beklediği zengin ayrıntı (grpc-status-details-bin).</summary>
+    private static RpcException AlreadyStarted(string workflowId, Guid runId)
+    {
+        string message = $"Workflow execution is already running. WorkflowId: {workflowId}, RunId: {runId}.";
+        var details = new Seyir.Protocol.Rpc.Status { Code = (int)StatusCode.AlreadyExists, Message = message };
+        details.Details.Add(Any.Pack(new WorkflowExecutionAlreadyStartedFailure { RunId = runId.ToString() }));
+        var trailers = new Metadata { { "grpc-status-details-bin", details.ToByteArray() } };
+        return new RpcException(new Status(StatusCode.AlreadyExists, message), trailers);
+    }
 
     private async ValueTask<StartedTask?> PollAsync(Lane lane, string identity, ServerCallContext context)
     {
