@@ -29,9 +29,16 @@ public sealed class PostgresSchemaSession(NpgsqlConnection connection, TimeSpan?
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(_lockTimeout);
-        while (!await TryLockAsync(timeout.Token))
+        try
         {
-            await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token);
+            while (!await TryLockAsync(timeout.Token))
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), timeout.Token);
+            }
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Another migration holds the schema lock; gave up after {_lockTimeout}.");
         }
         _locked = true;
         _tx = await connection.BeginTransactionAsync(ct);

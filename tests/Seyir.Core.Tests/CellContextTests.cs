@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Time.Testing;
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
@@ -202,6 +203,73 @@ public sealed class CellContextTests
     }
 
     [Fact]
+    public async Task Ambiguous_completion_wakes_a_renewal_that_is_draining_it()
+    {
+        // Fable N1: yenileme W'yi drain ederken W belirsiz tamamlanır. Yenileme uyanmazsa cell DrainTimeout
+        // boyunca kilitlenir ve sonra gereksiz yere bırakılırdı.
+        var options = TinyBlocks with { DrainTimeout = TimeSpan.FromSeconds(30) };
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), options);
+        var w = (await ctx.BeginWriteAsync(3, default))!.Value;
+        var renewing = ctx.BeginWriteAsync(2, default).AsTask();       // W'yi drain ediyor
+        await Task.Delay(50);
+
+        var fencing = ctx.CompleteWriteAsync(w, outcomeKnown: false).AsTask();
+        await Task.WhenAny(Task.WhenAll(renewing, fencing), Task.Delay(TimeSpan.FromSeconds(5)));
+
+        Assert.True(renewing.IsCompletedSuccessfully && fencing.IsCompletedSuccessfully, "renewal did not wake up");
+        Assert.True(ctx.IsOwned);
+        Assert.True(ctx.IsFencedByOwnRenewal(w));
+    }
+
+    [Fact]
+    public async Task Caller_cancellation_does_not_leak_into_the_lease_write()
+    {
+        // Fable N2: kira yazısı gönderildikten sonra çağıran iptal ederse bellekteki epoch geride kalmamalı.
+        var inner = new InMemoryCellLeaseStore();
+        var store = new BlockingLeaseStore(inner);
+        await using var ctx = await AcquireAsync(store, TinyBlocks);
+        var full = (await ctx.BeginWriteAsync(4, default))!.Value;      // bloğu doldur
+        await ctx.CompleteWriteAsync(full, outcomeKnown: true);
+
+        using var cts = new CancellationTokenSource();
+        store.BlockNextUpdate();
+        var renewing = ctx.BeginWriteAsync(1, cts.Token).AsTask();     // blok bitti: yenileme kira yazısında bekler
+        await store.UpdateStarted;
+        await cts.CancelAsync();
+        store.Release();
+
+        var ticket = await renewing;                                    // yazı iptalden etkilenmedi
+        Assert.NotNull(ticket);
+        Assert.True(ctx.IsOwned);
+        Assert.Equal(inner.Row(Cell).Epoch, ctx.Epoch);
+    }
+
+    [Fact]
+    public async Task Drain_timeout_releases_the_cell()
+    {
+        var time = new FakeTimeProvider();
+        var options = TinyBlocks with { DrainTimeout = TimeSpan.FromSeconds(30), Time = time };
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), options);
+        _ = (await ctx.BeginWriteAsync(3, default))!.Value;             // hiç tamamlanmayan yazı
+
+        var renewing = ctx.BeginWriteAsync(2, default).AsTask();
+        await Task.Delay(50);
+        Assert.False(renewing.IsCompleted);
+
+        time.Advance(TimeSpan.FromSeconds(31));
+        Assert.Null(await renewing);
+        Assert.False(ctx.IsOwned);
+    }
+
+    [Fact]
+    public async Task Acquire_failure_does_not_create_a_context()
+    {
+        var store = new FaultInjectingCellLeaseStore(new InMemoryCellLeaseStore());
+        store.InjectNext(Fault.LostBeforeCommit, Fault.LostBeforeCommit, Fault.LostBeforeCommit);
+        Assert.Null(await CellContext.AcquireAsync(Cell, store, () => Empty, null, default));
+    }
+
+    [Fact]
     public async Task Different_epochs_never_share_task_ids()
     {
         await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
@@ -210,5 +278,36 @@ public sealed class CellContextTests
         var b = (await ctx.BeginWriteAsync(3, default))!.Value;
         Assert.True(b.Start >= a.End);
         Assert.NotEqual(a.Epoch, b.Epoch);
+    }
+
+    /// <summary>Bir sonraki kira yazısını, test serbest bırakana kadar bekleten store.</summary>
+    private sealed class BlockingLeaseStore(ICellLeaseStore inner) : ICellLeaseStore
+    {
+        private TaskCompletionSource _started = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private TaskCompletionSource? _gate;
+
+        public Task UpdateStarted => _started.Task;
+
+        public void BlockNextUpdate() => _gate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Release() => _gate?.TrySetResult();
+
+        public ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct) =>
+            inner.GetOrCreateAsync(cell, initialState, ct);
+
+        public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+        {
+            if (_gate is { } gate)
+            {
+                _gate = null;
+                _started.TrySetResult();
+                await gate.Task;
+                ct.ThrowIfCancellationRequested(); // çağıranın iptali buraya ulaşsaydı yazı düşerdi
+            }
+            return await inner.UpdateAsync(cell, expected, next, owner, state, ct);
+        }
+
+        public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct) =>
+            inner.AssertLeaseAsync(cell, expected, owner, ct);
     }
 }

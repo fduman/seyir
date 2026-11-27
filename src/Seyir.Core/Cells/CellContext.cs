@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 
@@ -14,6 +13,15 @@ public sealed record CellContextOptions
 
     /// <summary>Sonucu belirsiz bir kira yazısı için en fazla deneme sayısı.</summary>
     public int MaxLeaseAttempts { get; init; } = 3;
+
+    /// <summary>
+    /// Tek bir kira yazısı ya da sonuç okuması için süre sınırı. Kira yazısı çağıranın iptaline bağlı değildir:
+    /// gönderildikten sonra iptal edilen bir yazı belirsizlik yaratır, cell'in bellekteki epoch'u geride kalırdı.
+    /// </summary>
+    public TimeSpan LeaseWriteTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Drain süre sınırı için saat; testlerde sahte saat verilir.</summary>
+    public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
 /// <summary>
@@ -79,7 +87,7 @@ public sealed class CellContext : IAsyncDisposable
         var current = await leases.GetOrCreateAsync(cell, initialState, ct);
         var next = current.Epoch.Next();
         var owner = Guid.NewGuid();
-        var result = await UpdateResolvingUnknownAsync(leases, options, cell, current.Epoch, next, owner, current.State, ct);
+        var result = await UpdateResolvingUnknownAsync(leases, options, cell, current.Epoch, next, owner, current.State);
         return result.IsHeld ? new CellContext(cell, leases, options, next, owner, current.State) : null;
     }
 
@@ -161,6 +169,7 @@ public sealed class CellContext : IAsyncDisposable
     private async ValueTask FenceAmbiguousWriteLockedAsync(WriteTicket ticket)
     {
         _ambiguousCount++;
+        Signal(); // drain bekleyen bir yenileme varsa: bu yazı artık beklenmeyecek, koşulu yeniden kontrol etsin
         try
         {
             // Yazı bu epoch'la gönderildiyse onu fence'lemek için epoch artmalı. Başka bir yenileme sürüyorsa onu bekle.
@@ -188,11 +197,15 @@ public sealed class CellContext : IAsyncDisposable
         {
             // Sağlıklı uçuştaki yazılar eski epoch'u koşul olarak taşıyor; önce bitmelerini bekle.
             // Belirsiz yazılar beklenmez: onları fence'lemek yenilemenin amacıdır.
-            long started = Stopwatch.GetTimestamp();
-            while (_pending.Count - _ambiguousCount > 0)
+            long started = _options.Time.GetTimestamp();
+            while (HealthyInFlight > 0)
             {
-                var remaining = _options.DrainTimeout - Stopwatch.GetElapsedTime(started);
-                if (remaining <= TimeSpan.Zero || !await WaitForChangeAsync(ct, remaining))
+                var remaining = _options.DrainTimeout - _options.Time.GetElapsedTime(started);
+                if (remaining > TimeSpan.Zero && await WaitForChangeAsync(ct, remaining))
+                {
+                    continue;
+                }
+                if (HealthyInFlight > 0) // süre doldu ve hâlâ bekleyen var
                 {
                     ReleaseCell();
                     return false;
@@ -204,9 +217,10 @@ public sealed class CellContext : IAsyncDisposable
             LeaseResult result;
             try
             {
-                result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, _state, ct);
+                // Çağıranın iptali buraya taşınmaz (bkz. LeaseWriteTimeout).
+                result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, _state);
             }
-            catch (Exception) when (!ct.IsCancellationRequested)
+            catch (Exception)
             {
                 // Sonuç çözülemedi: kiranın bizde olduğundan emin değiliz, cell'i bırak.
                 ReleaseCell();
@@ -237,17 +251,19 @@ public sealed class CellContext : IAsyncDisposable
     /// Başka bir değerse kira başkasına geçmiştir. Denemeler biterse kayıp sayılır (cell bırakılır).
     /// </summary>
     private static async ValueTask<LeaseResult> UpdateResolvingUnknownAsync(
-        ICellLeaseStore leases, CellContextOptions options, CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
+        ICellLeaseStore leases, CellContextOptions options, CellId cell, Epoch expected, Epoch next, Guid owner, Blob state)
     {
         for (int attempt = 1; attempt <= options.MaxLeaseAttempts; attempt++)
         {
             try
             {
-                return await leases.UpdateAsync(cell, expected, next, owner, state, ct);
+                using var write = new CancellationTokenSource(options.LeaseWriteTimeout, options.Time);
+                return await leases.UpdateAsync(cell, expected, next, owner, state, write.Token);
             }
             catch (CommitOutcomeUnknownException)
             {
-                var probe = await leases.AssertLeaseAsync(cell, next, owner, ct);
+                using var read = new CancellationTokenSource(options.LeaseWriteTimeout, options.Time);
+                var probe = await leases.AssertLeaseAsync(cell, next, owner, read.Token);
                 if (probe.IsHeld)
                 {
                     return probe;
@@ -260,6 +276,9 @@ public sealed class CellContext : IAsyncDisposable
         }
         return LeaseResult.Lost(expected);
     }
+
+    /// <summary>Drain'in beklediği yazılar: belirsiz olanlar hariç uçuştaki yazılar.</summary>
+    private int HealthyInFlight => _pending.Count - _ambiguousCount;
 
     private void ReleaseCell() => IsOwned = false; // okuma sınırı bundan sonra yayımlanmaz, donar
 
@@ -288,7 +307,10 @@ public sealed class CellContext : IAsyncDisposable
         {
             if (timeout is { } t)
             {
-                bool signalled = await Task.WhenAny(changed, Task.Delay(t, ct)) == changed;
+                using var delayCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var delay = Task.Delay(t, _options.Time, delayCts.Token);
+                bool signalled = await Task.WhenAny(changed, delay) == changed;
+                await delayCts.CancelAsync(); // sinyal önce geldiyse zamanlayıcı yaşamaya devam etmesin
                 ct.ThrowIfCancellationRequested(); // iptal, süre dolumu sayılıp cell bırakılmasın
                 return signalled;
             }

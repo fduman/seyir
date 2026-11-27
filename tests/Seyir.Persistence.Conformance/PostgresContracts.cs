@@ -1,4 +1,5 @@
 using Npgsql;
+using Seyir.Core;
 using Seyir.Core.Ports;
 using Seyir.Persistence.Postgres;
 using Testcontainers.PostgreSql;
@@ -18,7 +19,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async Task DisposeAsync() => await _container.DisposeAsync();
 
     /// <summary>Boş bir veritabanı oluşturur, migration'ları uygular ve veri kaynağını döndürür.</summary>
-    public async Task<NpgsqlDataSource> CreateMigratedDatabaseAsync()
+    public async Task<NpgsqlDataSource> CreateMigratedDatabaseAsync(int? commandTimeoutSeconds = null)
     {
         string name = $"seyir_{Guid.NewGuid():N}";
         await using (var admin = NpgsqlDataSource.Create(_container.GetConnectionString()))
@@ -28,6 +29,10 @@ public sealed class PostgresFixture : IAsyncLifetime
         }
 
         var builder = new NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = name };
+        if (commandTimeoutSeconds is { } timeout)
+        {
+            builder.CommandTimeout = timeout;
+        }
         var db = NpgsqlDataSource.Create(builder.ConnectionString);
         await using var conn = await db.OpenConnectionAsync();
         await using var session = new PostgresSchemaSession(conn);
@@ -106,19 +111,45 @@ public sealed class PostgresMigrationTests(PostgresFixture fixture)
             .Append(SqlStep.Create(PostgresSchema.Steps.Count + 1, "broken", "CREATE TABLE t_ok (x int); SELECT * FROM no_such_table;"))
             .ToArray();
 
-        await using (var conn = await db.OpenConnectionAsync())
+        await using var conn = await db.OpenConnectionAsync();
         await using (var session = new PostgresSchemaSession(conn))
         {
             await Assert.ThrowsAsync<PostgresException>(
                 () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, steps.Length, true, default).AsTask());
         }
 
-        await using (var exists = db.CreateCommand("SELECT to_regclass('t_ok') IS NULL"))
+        // Bağlantı hâlâ açık (havuz sıfırlaması kilidi bırakmış olamaz); kilidi oturumun kendisi bırakmış olmalı.
+        await using (var locks = db.CreateCommand("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"))
         {
-            Assert.Equal(true, await exists.ExecuteScalarAsync()); // geri alındı
+            Assert.Equal(0L, await locks.ExecuteScalarAsync());
         }
-        await using var relock = db.CreateCommand("SELECT pg_try_advisory_lock(6009342771593170247)");
-        Assert.Equal(true, await relock.ExecuteScalarAsync());      // kilit bırakılmış
+        await using var exists = db.CreateCommand("SELECT to_regclass('t_ok') IS NULL");
+        Assert.Equal(true, await exists.ExecuteScalarAsync());       // yarım adım geri alındı
+    }
+}
+
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresCommitOutcomeTests(PostgresFixture fixture)
+{
+    [Fact]
+    public async Task Real_timeout_during_lease_write_is_reported_as_unknown_not_lost()
+    {
+        // Satırı başka bir transaction'da kilitle; kira yazısı komut zaman aşımına uğrasın.
+        await using var db = await fixture.CreateMigratedDatabaseAsync(commandTimeoutSeconds: 1);
+        var store = new PostgresCellLeaseStore(db);
+        var empty = new Blob(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 1));
+        await store.GetOrCreateAsync(new CellId(1), () => empty, default);
+
+        await using var holder = await db.OpenConnectionAsync();
+        await using var tx = await holder.BeginTransactionAsync();
+        await using (var lockRow = new NpgsqlCommand("SELECT 1 FROM cell_lease WHERE cell_no = 1 FOR UPDATE", holder, tx))
+        {
+            await lockRow.ExecuteNonQueryAsync();
+        }
+
+        await Assert.ThrowsAsync<CommitOutcomeUnknownException>(
+            () => store.UpdateAsync(new CellId(1), new Epoch(0), new Epoch(1), Guid.NewGuid(), empty, default).AsTask());
+        await tx.RollbackAsync();
     }
 }
 
