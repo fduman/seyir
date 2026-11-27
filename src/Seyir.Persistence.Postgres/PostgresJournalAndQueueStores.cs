@@ -11,27 +11,56 @@ public sealed class PostgresJournalStore(NpgsqlDataSource db) : IJournalStore
     public async ValueTask AppendAsync(JournalAppend append, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(append);
-        await using var insert = db.CreateCommand(
+        int inserted;
+        await using (var insert = db.CreateCommand(
             "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING");
-        insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = append.Cell.Value });
-        insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = append.TreeId });
-        insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = append.BranchId });
-        insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.NodeId });
-        insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.TxnId });
-        insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.PrevTxnId });
-        insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.EventVersion });
-        PostgresFlowStore.AddBlob(insert.Parameters, append.Events);
-        // Journal yazısı idempotenttir: belirsiz bir sonuçtan sonra aynı düğüm tekrar yazılabilir.
-        await PostgresErrors.ExecuteWriteAsync(insert, ct);
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING"))
+        {
+            AddNodeKey(insert.Parameters, append);
+            insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.PrevTxnId });
+            insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.EventVersion });
+            PostgresFlowStore.AddBlob(insert.Parameters, append.Events);
+            // Journal yazısı idempotenttir: belirsiz bir sonuçtan sonra aynı düğüm tekrar yazılabilir.
+            inserted = await PostgresErrors.ExecuteWriteAsync(insert, ct);
+        }
+        if (inserted == 1)
+        {
+            return;
+        }
+
+        // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar, farklıysa mantık hatası.
+        await using var existing = db.CreateCommand(
+            "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $1 AND tree_id = $2 AND branch_id = $3 AND node_no = $4 AND txn_no = $5");
+        AddNodeKey(existing.Parameters, append);
+        await using var r = await existing.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
+        {
+            throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
+        }
     }
 
     public async ValueTask<JournalPage> ReadAsync(JournalRead read, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentOutOfRangeException.ThrowIfLessThan(read.PageSize, 1);
-        long from = Math.Max(read.MinNodeId, read.AfterNodeId + 1);
 
+        int limit = JournalPaging.RawLimit(read);
+        var rows = await ReadRowsAsync(read, read.MinNodeId, read.ExclusiveMaxNodeId, limit, ct);
+        bool full = rows.Count >= limit;
+        if (JournalPaging.NeedsWholeNode(rows, read))
+        {
+            // Ham sayfa tek bir düğümün (çok sayıda sahipsiz) yazısıyla doldu: o düğümün tamamını oku.
+            long node = rows[0].NodeId;
+            var whole = await ReadRowsAsync(read, node, node + 1, int.MaxValue, ct);
+            var rest = await ReadRowsAsync(read, node + 1, read.ExclusiveMaxNodeId, limit, ct);
+            rows = [.. whole, .. rest];
+            full = rest.Count >= limit;
+        }
+        return JournalPaging.Page(rows, full, read);
+    }
+
+    private async ValueTask<List<JournalRow>> ReadRowsAsync(JournalRead read, long from, long to, int limit, CancellationToken ct)
+    {
         await using var select = db.CreateCommand(
             "SELECT node_no, txn_no, prev_txn_no, events, events_codec, events_ver FROM journal_node " +
             "WHERE cell_no = $1 AND tree_id = $2 AND branch_id = $3 AND node_no >= $4 AND node_no < $5 " +
@@ -40,18 +69,25 @@ public sealed class PostgresJournalStore(NpgsqlDataSource db) : IJournalStore
         select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = read.TreeId });
         select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = read.BranchId });
         select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = from });
-        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = read.ExclusiveMaxNodeId });
-        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = read.PageSize * 4 });
+        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = to });
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
 
         var rows = new List<JournalRow>();
-        await using (var r = await select.ExecuteReaderAsync(ct))
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
         {
-            while (await r.ReadAsync(ct))
-            {
-                rows.Add(new JournalRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), PostgresFlowStore.ReadBlob(r, 3)));
-            }
+            rows.Add(new JournalRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), PostgresFlowStore.ReadBlob(r, 3)));
         }
-        return JournalPaging.Page(rows, read);
+        return rows;
+    }
+
+    private static void AddNodeKey(NpgsqlParameterCollection p, JournalAppend append)
+    {
+        p.Add(new NpgsqlParameter<int> { TypedValue = append.Cell.Value });
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = append.TreeId });
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = append.BranchId });
+        p.Add(new NpgsqlParameter<long> { TypedValue = append.NodeId });
+        p.Add(new NpgsqlParameter<long> { TypedValue = append.TxnId });
     }
 }
 

@@ -18,17 +18,27 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
                 "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
                 "VALUES ($cell, $tree, $branch, $node, $txn, $prev, $ev, $data, $codec, $ver) " +
                 "ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING;";
-            insert.Parameters.AddWithValue("$cell", append.Cell.Value);
-            insert.Parameters.AddWithValue("$tree", append.TreeId.ToByteArray());
-            insert.Parameters.AddWithValue("$branch", append.BranchId.ToByteArray());
-            insert.Parameters.AddWithValue("$node", append.NodeId);
-            insert.Parameters.AddWithValue("$txn", append.TxnId);
+            AddNodeKey(insert, append);
             insert.Parameters.AddWithValue("$prev", append.PrevTxnId);
             insert.Parameters.AddWithValue("$ev", append.EventVersion);
-            insert.Parameters.AddWithValue("$data", append.Events.Data.ToArray());
-            insert.Parameters.AddWithValue("$codec", (int)append.Events.Format.Codec);
-            insert.Parameters.AddWithValue("$ver", (int)append.Events.Format.Version);
-            await insert.ExecuteNonQueryAsync(token);
+            SqliteBlobs.Add(insert, append.Events);
+            if (await insert.ExecuteNonQueryAsync(token) == 1)
+            {
+                return true;
+            }
+
+            // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar (belirsiz commit sonrası), farklıysa mantık hatası.
+            await using var existing = conn.CreateCommand();
+            existing.Transaction = tx;
+            existing.CommandText =
+                "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $cell AND tree_id = $tree AND branch_id = $branch AND node_no = $node AND txn_no = $txn;";
+            AddNodeKey(existing, append);
+            await using var r = await existing.ExecuteReaderAsync(token);
+            await r.ReadAsync(token);
+            if (r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
+            {
+                throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
+            }
             return true;
         }, ct);
     }
@@ -37,11 +47,26 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentOutOfRangeException.ThrowIfLessThan(read.PageSize, 1);
-        long from = Math.Max(read.MinNodeId, read.AfterNodeId + 1);
-
         await using var conn = await db.OpenAsync(ct);
+
+        int limit = JournalPaging.RawLimit(read);
+        var rows = await ReadRowsAsync(conn, read, read.MinNodeId, read.ExclusiveMaxNodeId, limit, ct);
+        bool full = rows.Count >= limit;
+        if (JournalPaging.NeedsWholeNode(rows, read))
+        {
+            // Ham sayfa tek bir düğümün (çok sayıda sahipsiz) yazısıyla doldu: o düğümün tamamını oku.
+            long node = rows[0].NodeId;
+            var whole = await ReadRowsAsync(conn, read, node, node + 1, int.MaxValue, ct);
+            var rest = await ReadRowsAsync(conn, read, node + 1, read.ExclusiveMaxNodeId, limit, ct);
+            rows = [.. whole, .. rest];
+            full = rest.Count >= limit;
+        }
+        return JournalPaging.Page(rows, full, read);
+    }
+
+    private static async ValueTask<List<JournalRow>> ReadRowsAsync(Microsoft.Data.Sqlite.SqliteConnection conn, JournalRead read, long from, long to, int limit, CancellationToken ct)
+    {
         await using var select = conn.CreateCommand();
-        // Sayfa boyutundan fazla satır okunur: aynı düğümün sahipsiz txn'leri de gelebilir.
         select.CommandText =
             "SELECT node_no, txn_no, prev_txn_no, events, events_codec, events_ver FROM journal_node " +
             "WHERE cell_no = $cell AND tree_id = $tree AND branch_id = $branch AND node_no >= $from AND node_no < $to " +
@@ -50,19 +75,25 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
         select.Parameters.AddWithValue("$tree", read.TreeId.ToByteArray());
         select.Parameters.AddWithValue("$branch", read.BranchId.ToByteArray());
         select.Parameters.AddWithValue("$from", from);
-        select.Parameters.AddWithValue("$to", read.ExclusiveMaxNodeId);
-        select.Parameters.AddWithValue("$limit", read.PageSize * 4);
+        select.Parameters.AddWithValue("$to", to);
+        select.Parameters.AddWithValue("$limit", limit);
 
         var rows = new List<JournalRow>();
-        await using (var r = await select.ExecuteReaderAsync(ct))
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
         {
-            while (await r.ReadAsync(ct))
-            {
-                var events = SqliteBlobs.Read(r, 3);
-                rows.Add(new JournalRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), events));
-            }
+            rows.Add(new JournalRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), SqliteBlobs.Read(r, 3)));
         }
-        return JournalPaging.Page(rows, read);
+        return rows;
+    }
+
+    private static void AddNodeKey(Microsoft.Data.Sqlite.SqliteCommand c, JournalAppend append)
+    {
+        c.Parameters.AddWithValue("$cell", append.Cell.Value);
+        c.Parameters.AddWithValue("$tree", append.TreeId.ToByteArray());
+        c.Parameters.AddWithValue("$branch", append.BranchId.ToByteArray());
+        c.Parameters.AddWithValue("$node", append.NodeId);
+        c.Parameters.AddWithValue("$txn", append.TxnId);
     }
 }
 

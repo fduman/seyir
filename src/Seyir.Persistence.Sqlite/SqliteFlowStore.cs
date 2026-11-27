@@ -35,7 +35,14 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                 return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, current);
             }
 
-            await WriteCurrentAsync(conn, tx, request.Cell, s, token);
+            if (request.Mode == FlowCreateMode.BrandNew)
+            {
+                await InsertCurrentAsync(conn, tx, request.Cell, s, token);
+            }
+            else
+            {
+                await MoveCurrentAsync(conn, tx, request.Cell, request.PreviousRunId!.Value, s, token);
+            }
             await InsertRunAsync(conn, tx, request.Cell, s, token);
             return CreateFlowResult.Committed;
         }, ct);
@@ -44,10 +51,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
     public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.NewRun is not null && request.Mode != FlowUpdateMode.UpdateCurrent)
-        {
-            throw new ArgumentException("A new run can only be created together with UpdateCurrent.", nameof(request));
-        }
+        request.Validate();
 
         return db.WriteAsync(async (conn, tx, token) =>
         {
@@ -75,13 +79,14 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
 
             // Bütün koşullar tuttu: yaz.
             await ExecAsync(conn, tx,
-                "UPDATE flow_run SET status = $status, state_version = $version, next_entry_id = $next, last_write_version = $lwv, " +
+                "UPDATE flow_run SET status = $status, exec_status = $exec, state_version = $version, next_entry_id = $next, last_write_version = $lwv, " +
                 "info = $data, info_codec = $codec, info_ver = $ver " +
                 "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
                 c =>
                 {
                     AddRunKey(c, request.Cell, f);
                     c.Parameters.AddWithValue("$status", (int)m.Status);
+                    c.Parameters.AddWithValue("$exec", m.ExecutionStatus);
                     c.Parameters.AddWithValue("$version", m.ExpectedStateVersion + 1);
                     c.Parameters.AddWithValue("$next", m.NextEntryId);
                     c.Parameters.AddWithValue("$lwv", m.LastWriteVersion);
@@ -131,16 +136,18 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                 if (request.NewRun is { } next)
                 {
                     await InsertRunAsync(conn, tx, request.Cell, next, token);
-                    await WriteCurrentAsync(conn, tx, request.Cell, next, token);
+                    await MoveCurrentAsync(conn, tx, request.Cell, f.RunId, next, token);
                 }
                 else
                 {
                     await ExecAsync(conn, tx,
-                        "UPDATE flow_current SET status = $status, last_write_version = $lwv WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow;",
+                        "UPDATE flow_current SET status = $status, exec_status = $exec, last_write_version = $lwv " +
+                        "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
                         c =>
                         {
-                            AddFlowKey(c, request.Cell, f.Realm, f.FlowId);
+                            AddRunKey(c, request.Cell, f);
                             c.Parameters.AddWithValue("$status", (int)m.Status);
+                            c.Parameters.AddWithValue("$exec", m.ExecutionStatus);
                             c.Parameters.AddWithValue("$lwv", m.LastWriteVersion);
                         }, token);
                 }
@@ -152,13 +159,17 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
     public async ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct)
     {
         await using var conn = await db.OpenAsync(ct);
+        // Üç okuma tek bir okuma transaction'ında: WAL anlık görüntüsü sayesinde run, parçalar ve gelen kutusu aynı sürümden gelir.
+        await using var tx = conn.BeginTransaction(deferred: true);
 
         string requestId;
         FlowRunStatus status;
+        int execStatus;
+        DateTimeOffset startTime;
         long version, nextEntry, lastWriteVersion;
         Blob info;
-        await using (var select = Command(conn, null,
-            "SELECT create_request_id, status, state_version, next_entry_id, last_write_version, info, info_codec, info_ver " +
+        await using (var select = Command(conn, tx,
+            "SELECT create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver " +
             "FROM flow_run WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;"))
         {
             AddRunKey(select, cell, flow);
@@ -167,14 +178,15 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
             {
                 return null;
             }
-            (requestId, status, version, nextEntry, lastWriteVersion, info) =
-                (r.GetString(0), (FlowRunStatus)r.GetInt32(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), SqliteBlobs.Read(r, 5));
+            (requestId, status, execStatus, startTime) =
+                (r.GetString(0), (FlowRunStatus)r.GetInt32(1), r.GetInt32(2), DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(3)));
+            (version, nextEntry, lastWriteVersion, info) = (r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), SqliteBlobs.Read(r, 7));
         }
 
         var steps = new Dictionary<long, Blob>();
         var alarms = new Dictionary<string, Blob>();
         var subflows = new Dictionary<long, Blob>();
-        await using (var parts = Command(conn, null,
+        await using (var parts = Command(conn, tx,
             "SELECT part_kind, part_key, data, data_codec, data_ver FROM flow_part " +
             "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;"))
         {
@@ -187,7 +199,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         }
 
         var inbox = new List<Blob>();
-        await using (var select = Command(conn, null,
+        await using (var select = Command(conn, tx,
             "SELECT data, data_codec, data_ver FROM flow_inbox " +
             "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run ORDER BY seq;"))
         {
@@ -199,7 +211,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
             }
         }
 
-        var snapshot = new FlowSnapshot(flow, requestId, status, version, nextEntry, lastWriteVersion, info, steps, alarms, subflows, []);
+        var snapshot = new FlowSnapshot(flow, requestId, status, execStatus, startTime, version, nextEntry, lastWriteVersion, info, steps, alarms, subflows, []);
         return new FlowRecord(snapshot, inbox);
     }
 
@@ -219,40 +231,61 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
     private static async ValueTask<CurrentRun?> ReadCurrentAsync(SqliteConnection conn, SqliteTransaction? tx, CellId cell, RealmId realm, string flowId, CancellationToken ct)
     {
         await using var select = Command(conn, tx,
-            "SELECT run_id, create_request_id, status, last_write_version FROM flow_current WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow;");
+            "SELECT run_id, create_request_id, status, exec_status, start_time, last_write_version FROM flow_current " +
+            "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow;");
         AddFlowKey(select, cell, realm, flowId);
         await using var r = await select.ExecuteReaderAsync(ct);
         if (!await r.ReadAsync(ct))
         {
             return null;
         }
-        return new CurrentRun(new Guid(r.GetFieldValue<byte[]>(0)), r.GetString(1), (FlowRunStatus)r.GetInt32(2), r.GetInt64(3));
+        return new CurrentRun(new Guid(r.GetFieldValue<byte[]>(0)), r.GetString(1), (FlowRunStatus)r.GetInt32(2), r.GetInt32(3),
+            DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(4)), r.GetInt64(5));
     }
 
-    private static ValueTask WriteCurrentAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, FlowSnapshot s, CancellationToken ct) =>
+    /// <summary>BrandNew: current yok (koşul transaction içinde kontrol edildi); düz INSERT, çakışırsa istisna.</summary>
+    private static ValueTask InsertCurrentAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, FlowSnapshot s, CancellationToken ct) =>
         ExecAsync(conn, tx,
-            "INSERT INTO flow_current (cell_no, realm_id, flow_id, run_id, create_request_id, status, last_write_version) " +
-            "VALUES ($cell, $realm, $flow, $run, $req, $status, $lwv) " +
-            "ON CONFLICT (cell_no, realm_id, flow_id) DO UPDATE SET run_id = excluded.run_id, create_request_id = excluded.create_request_id, " +
-            "status = excluded.status, last_write_version = excluded.last_write_version;",
-            c =>
-            {
-                AddRunKey(c, cell, s.Flow);
-                c.Parameters.AddWithValue("$req", s.CreateRequestId);
-                c.Parameters.AddWithValue("$status", (int)s.Status);
-                c.Parameters.AddWithValue("$lwv", s.LastWriteVersion);
-            }, ct);
+            "INSERT INTO flow_current (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, last_write_version) " +
+            "VALUES ($cell, $realm, $flow, $run, $req, $status, $exec, $start, $lwv);",
+            c => AddCurrentValues(c, cell, s), ct);
+
+    /// <summary>Current'ı yalnızca hâlâ <paramref name="fromRunId"/>'yi gösteriyorsa yeni run'a taşır; değilse istisna (koşul önceden kontrol edildi).</summary>
+    private static async ValueTask MoveCurrentAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Guid fromRunId, FlowSnapshot s, CancellationToken ct)
+    {
+        await using var c = Command(conn, tx,
+            "UPDATE flow_current SET run_id = $run, create_request_id = $req, status = $status, exec_status = $exec, start_time = $start, last_write_version = $lwv " +
+            "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $from;");
+        AddCurrentValues(c, cell, s);
+        c.Parameters.AddWithValue("$from", fromRunId.ToByteArray());
+        if (await c.ExecuteNonQueryAsync(ct) != 1)
+        {
+            throw new InvalidOperationException("Current run changed inside a write transaction.");
+        }
+    }
+
+    private static void AddCurrentValues(SqliteCommand c, CellId cell, FlowSnapshot s)
+    {
+        AddRunKey(c, cell, s.Flow);
+        c.Parameters.AddWithValue("$req", s.CreateRequestId);
+        c.Parameters.AddWithValue("$status", (int)s.Status);
+        c.Parameters.AddWithValue("$exec", s.ExecutionStatus);
+        c.Parameters.AddWithValue("$start", s.StartTime.ToUnixTimeMilliseconds());
+        c.Parameters.AddWithValue("$lwv", s.LastWriteVersion);
+    }
 
     private static async ValueTask InsertRunAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, FlowSnapshot s, CancellationToken ct)
     {
         await ExecAsync(conn, tx,
-            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
-            "VALUES ($cell, $realm, $flow, $run, $req, $status, $version, $next, $lwv, $data, $codec, $ver);",
+            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
+            "VALUES ($cell, $realm, $flow, $run, $req, $status, $exec, $start, $version, $next, $lwv, $data, $codec, $ver);",
             c =>
             {
                 AddRunKey(c, cell, s.Flow);
                 c.Parameters.AddWithValue("$req", s.CreateRequestId);
                 c.Parameters.AddWithValue("$status", (int)s.Status);
+                c.Parameters.AddWithValue("$exec", s.ExecutionStatus);
+                c.Parameters.AddWithValue("$start", s.StartTime.ToUnixTimeMilliseconds());
                 c.Parameters.AddWithValue("$version", s.StateVersion);
                 c.Parameters.AddWithValue("$next", s.NextEntryId);
                 c.Parameters.AddWithValue("$lwv", s.LastWriteVersion);

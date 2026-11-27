@@ -8,15 +8,21 @@ namespace Seyir.Core.Ports;
 /// </summary>
 public interface IJournalStore
 {
-    /// <summary>Aynı (düğüm, txn) ikinci kez yazılırsa ilk yazı korunur, istisna atılmaz (idempotent).</summary>
+    /// <summary>
+    /// Aynı (düğüm, txn) aynı içerikle ikinci kez yazılırsa sessizce kabul edilir (belirsiz commit sonrası tekrar);
+    /// farklı içerikle yazılırsa <see cref="JournalConflictException"/> atılır.
+    /// </summary>
     ValueTask AppendAsync(JournalAppend append, CancellationToken ct);
 
     /// <summary>
-    /// [<see cref="JournalRead.MinNodeId"/>, <see cref="JournalRead.ExclusiveMaxNodeId"/>) aralığındaki ham satırları
-    /// (node_id artan, txn_id azalan) okur ve <see cref="JournalChain"/> ile geçerli zinciri seçer.
+    /// [<see cref="JournalRead.MinNodeId"/>, <see cref="JournalRead.ExclusiveMaxNodeId"/>) aralığındaki geçerli zinciri
+    /// en fazla <see cref="JournalRead.PageSize"/> düğüm olarak okur. Sonraki sayfa için <see cref="JournalPage.Next"/>.
     /// </summary>
     ValueTask<JournalPage> ReadAsync(JournalRead read, CancellationToken ct);
 }
+
+/// <summary>Aynı (düğüm, txn) için farklı içerikli ikinci yazı: çağıranda mantık hatası (Temporal: ConditionFailedError).</summary>
+public sealed class JournalConflictException(string message) : Exception(message);
 
 /// <summary>
 /// Bir journal düğümü (bir toplu yazıdaki olaylar). <see cref="PrevTxnId"/>: bu düğümden önceki geçerli düğümün txn'i
@@ -24,68 +30,128 @@ public interface IJournalStore
 /// </summary>
 public sealed record JournalAppend(CellId Cell, Guid TreeId, Guid BranchId, long NodeId, long TxnId, long PrevTxnId, long EventVersion, Blob Events);
 
-/// <summary><see cref="AfterNodeId"/>: önceki sayfanın son geçerli düğümü (ilk sayfa için 0), <see cref="AfterTxnId"/> onun txn'i.</summary>
-public sealed record JournalRead(CellId Cell, Guid TreeId, Guid BranchId, long MinNodeId, long ExclusiveMaxNodeId, int PageSize, long AfterNodeId = 0, long AfterTxnId = 0);
+/// <summary>
+/// <see cref="AnchorTxnId"/>: <see cref="MinNodeId"/>'den önceki geçerli düğümün txn'i. Bilinmiyorsa (geçmişin başından
+/// ya da ortasından ilk okuma) null: ilk düğümde en yüksek txn kabul edilir, sonrası zincirle sürer (Temporal ile aynı).
+/// </summary>
+public sealed record JournalRead(CellId Cell, Guid TreeId, Guid BranchId, long MinNodeId, long ExclusiveMaxNodeId, int PageSize, long? AnchorTxnId = null);
 
 public readonly record struct JournalRow(long NodeId, long TxnId, long PrevTxnId, Blob Events);
 
-/// <summary>Geçerli düğümler ve sonraki sayfa için devam noktası (yoksa null).</summary>
-public sealed record JournalPage(IReadOnlyList<JournalRow> Nodes, (long NodeId, long TxnId)? Continuation);
+public enum JournalPageStatus : byte
+{
+    /// <summary>Aralığın sonuna kadar okundu.</summary>
+    Complete = 1,
+
+    /// <summary>Devamı var: <see cref="JournalPage.Next"/> ile oku.</summary>
+    More = 2,
+
+    /// <summary>Bir düğümde zincire bağlanan yazı yok: sonrası sahipsiz yazılardır.</summary>
+    Broken = 3,
+}
+
+/// <summary>Sonraki sayfanın başlangıcı: okumaya bu düğümden, bu çapa txn'iyle devam edilir.</summary>
+public readonly record struct JournalCursor(long NextNodeId, long AnchorTxnId);
+
+public sealed record JournalPage(IReadOnlyList<JournalRow> Nodes, JournalPageStatus Status, JournalCursor? Next);
 
 /// <summary>
-/// Sahipsiz düğümleri eleyen zincir seçimi (Temporal'ın SQL history okumasıyla aynı kural). Satırlar node_id artan,
-/// aynı node_id içinde txn_id azalan sırada gelir. Zincirin ilk düğümünün prev_txn'i 0'dır. Her node_id için,
-/// prev_txn'i önceki seçilen düğümün txn'ine eşit olan EN YÜKSEK txn seçilir (en son başarılı deneme);
-/// hiçbiri eşleşmiyorsa zincir orada biter: o düğüm ve sonrası sahipsiz yazılardır.
+/// Sahipsiz düğümleri eleyen zincir seçimi. Satırlar node_id artan, aynı node_id içinde txn_id azalan sırada gelir.
+/// Çapa yoksa ilk düğümde en yüksek txn seçilir; sonraki her düğümde prev_txn'i önceki seçilen txn'e eşit olan en yüksek
+/// txn seçilir. Bir düğümde hiçbiri eşleşmiyorsa zincir orada kırılır (sonrası sahipsiz yazılar).
 /// </summary>
 public static class JournalChain
 {
-    public static List<JournalRow> Select(IEnumerable<JournalRow> rowsNodeAscTxnDesc, long previousTxnId)
+    public static (List<JournalRow> Selected, bool Broken) Select(IEnumerable<JournalRow> rowsNodeAscTxnDesc, long? anchorTxnId)
     {
         ArgumentNullException.ThrowIfNull(rowsNodeAscTxnDesc);
         var selected = new List<JournalRow>();
-        long lastTxn = previousTxnId;
+        long? lastTxn = anchorTxnId;
         long currentNode = long.MinValue;
-        bool chosenForNode = false;
+        bool chosenForNode = true;
 
         foreach (var row in rowsNodeAscTxnDesc)
         {
             if (row.NodeId != currentNode)
             {
-                if (currentNode != long.MinValue && !chosenForNode)
+                if (!chosenForNode)
                 {
-                    break; // önceki düğüm için geçerli yazı yok: zincir burada biter
+                    return (selected, true); // önceki düğüm için geçerli yazı yok
                 }
                 currentNode = row.NodeId;
                 chosenForNode = false;
             }
-            if (!chosenForNode && row.PrevTxnId == lastTxn)
+            if (!chosenForNode && (lastTxn is null || row.PrevTxnId == lastTxn))
             {
                 selected.Add(row);
                 lastTxn = row.TxnId;
                 chosenForNode = true;
             }
         }
-        return selected;
+        return (selected, !chosenForNode);
     }
 }
 
-/// <summary>Adapter'ların ortak sayfalama mantığı: ham satırlardan geçerli zinciri seçer, sayfayı keser.</summary>
+/// <summary>
+/// Adapter'ların ortak sayfalama mantığı. Adapter [MinNodeId, ExclusiveMaxNodeId) aralığından en fazla <see cref="RawLimit"/>
+/// ham satır okur. Ham sayfa doluysa son düğümün satırları eksik olabilir: o düğüm bu sayfadan çıkarılır ve sonraki sayfa
+/// ondan başlar. Ham sayfa tek bir düğümün satırlarıyla dolmuşsa adapter o düğümün tamamını ayrıca okur
+/// (<see cref="NeedsWholeNode"/>); böylece çok sayıda sahipsiz yazı yanlış "zincir bitti" sonucuna yol açmaz.
+/// </summary>
 public static class JournalPaging
 {
-    public static JournalPage Page(IReadOnlyList<JournalRow> rawRows, JournalRead read)
+    public static int RawLimit(JournalRead read)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        return read.PageSize * 4;
+    }
+
+    public static bool NeedsWholeNode(IReadOnlyList<JournalRow> rawRows, JournalRead read)
+    {
+        ArgumentNullException.ThrowIfNull(rawRows);
+        return rawRows.Count >= RawLimit(read) && rawRows[0].NodeId == rawRows[^1].NodeId;
+    }
+
+    /// <param name="rawRows">Ham satırlar (node asc, txn desc).</param>
+    /// <param name="rawPageFull">Ham okuma limitine ulaştı mı (tek düğüm tamamen okunduysa false).</param>
+    public static JournalPage Page(IReadOnlyList<JournalRow> rawRows, bool rawPageFull, JournalRead read)
     {
         ArgumentNullException.ThrowIfNull(rawRows);
         ArgumentNullException.ThrowIfNull(read);
-        var chain = JournalChain.Select(rawRows, read.AfterTxnId);
-        if (chain.Count > read.PageSize)
+
+        long? resumeNode = null;
+        IEnumerable<JournalRow> rows = rawRows;
+        if (rawPageFull && rawRows.Count > 0)
         {
-            chain.RemoveRange(read.PageSize, chain.Count - read.PageSize);
+            long lastNode = rawRows[^1].NodeId;
+            rows = rawRows.Where(r => r.NodeId != lastNode);
+            resumeNode = lastNode;
         }
-        // Sayfa doluysa ya da ham okuma sınırına takıldıysa devam noktası verilir; okuyucu bir sonraki sayfada
-        // zinciri buradan sürdürür. Zincir erken bittiyse (sahipsiz yazılar) devam yoktur.
-        bool more = chain.Count == read.PageSize || (rawRows.Count >= read.PageSize * 4 && chain.Count > 0);
-        (long, long)? continuation = more && chain.Count > 0 ? (chain[^1].NodeId, chain[^1].TxnId) : null;
-        return new JournalPage(chain, continuation);
+
+        var (selected, broken) = JournalChain.Select(rows, read.AnchorTxnId);
+        if (broken)
+        {
+            return new JournalPage(selected.Take(read.PageSize).ToList(), JournalPageStatus.Broken, null);
+        }
+        if (selected.Count > read.PageSize)
+        {
+            var returned = selected.GetRange(0, read.PageSize);
+            return new JournalPage(returned, JournalPageStatus.More, new JournalCursor(selected[read.PageSize].NodeId, returned[^1].TxnId));
+        }
+        if (resumeNode is { } next)
+        {
+            long anchor = selected.Count > 0 ? selected[^1].TxnId : read.AnchorTxnId ?? 0;
+            // Çapa yokken hiç düğüm seçilmediyse devam eden okuma da çapasız başlamalı.
+            return new JournalPage(selected, JournalPageStatus.More,
+                selected.Count == 0 && read.AnchorTxnId is null ? new JournalCursor(next, long.MinValue) : new JournalCursor(next, anchor));
+        }
+        return new JournalPage(selected, JournalPageStatus.Complete, null);
+    }
+
+    /// <summary>Bir sonraki sayfanın okuma isteği. <see cref="long.MinValue"/> çapası "çapasız" demektir.</summary>
+    public static JournalRead NextRead(JournalRead read, JournalCursor cursor)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        return read with { MinNodeId = cursor.NextNodeId, AnchorTxnId = cursor.AnchorTxnId == long.MinValue ? null : cursor.AnchorTxnId };
     }
 }

@@ -29,6 +29,5 @@ CREATE TABLE IF NOT EXISTS journal_node (
   event_version bigint   NOT NULL,
   events        bytea    NOT NULL,
   events_codec  smallint NOT NULL,
-  events_ver    integer  NOT NULL,
   PRIMARY KEY (cell_no, tree_id, branch_id, node_no, txn_no)
 );

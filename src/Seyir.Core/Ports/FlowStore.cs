@@ -38,8 +38,12 @@ public enum FlowRunStatus : byte
     Closed = 2,
 }
 
-/// <summary>Bir flow ID'sinin güncel çalıştırması. <see cref="CreateRequestId"/>: aynı start isteğinin tekrarını tanımak için.</summary>
-public sealed record CurrentRun(Guid RunId, string CreateRequestId, FlowRunStatus Status, long LastWriteVersion);
+/// <summary>
+/// Bir flow ID'sinin güncel çalıştırması (Temporal: current_executions). <see cref="CreateRequestId"/>: aynı start
+/// isteğinin tekrarını tanımak için; <see cref="ExecutionStatus"/> (temporal.api.enums.v1.WorkflowExecutionStatus) ve
+/// <see cref="StartTime"/>: ID yeniden kullanım ve çakışma politikaları (ör. AllowDuplicateFailedOnly) için.
+/// </summary>
+public sealed record CurrentRun(Guid RunId, string CreateRequestId, FlowRunStatus Status, int ExecutionStatus, DateTimeOffset StartTime, long LastWriteVersion);
 
 public enum FlowCreateMode : byte
 {
@@ -70,15 +74,40 @@ public enum FlowUpdateMode : byte
 
 /// <summary>
 /// <see cref="NewRun"/>: aynı transaction'da doğan yeni çalıştırma (continue-as-new). Yalnızca
-/// <see cref="FlowUpdateMode.UpdateCurrent"/> ile; current yeni run'a taşınır.
+/// <see cref="FlowUpdateMode.UpdateCurrent"/> ile; eski run kapanmış olmalı, yeni run aynı realm ve flow ID'yi taşımalı;
+/// current yeni run'a taşınır.
 /// </summary>
-public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode Mode, FlowMutation Mutation, FlowSnapshot? NewRun = null);
+public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode Mode, FlowMutation Mutation, FlowSnapshot? NewRun = null)
+{
+    /// <summary>Adapter'lar yazmadan önce çağırır.</summary>
+    public void Validate()
+    {
+        if (NewRun is not { } next)
+        {
+            return;
+        }
+        if (Mode != FlowUpdateMode.UpdateCurrent)
+        {
+            throw new ArgumentException("A new run can only be created together with UpdateCurrent.", nameof(NewRun));
+        }
+        if (Mutation.Status != FlowRunStatus.Closed)
+        {
+            throw new ArgumentException("The previous run must be closed when a new run is created.", nameof(NewRun));
+        }
+        if (next.Flow.Realm != Mutation.Flow.Realm || next.Flow.FlowId != Mutation.Flow.FlowId || next.Flow.RunId == Mutation.Flow.RunId)
+        {
+            throw new ArgumentException("The new run must have the same realm and flow ID and a different run ID.", nameof(NewRun));
+        }
+    }
+}
 
 /// <summary>Bir flow çalıştırmasının tam durumu (Temporal: WorkflowSnapshot). Yeni run'ın sürümü 1'dir.</summary>
 public sealed record FlowSnapshot(
     FlowRef Flow,
     string CreateRequestId,
     FlowRunStatus Status,
+    int ExecutionStatus,
+    DateTimeOffset StartTime,
     long StateVersion,
     long NextEntryId,
     long LastWriteVersion,
@@ -98,6 +127,7 @@ public sealed record FlowMutation(
     FlowRef Flow,
     long ExpectedStateVersion,
     FlowRunStatus Status,
+    int ExecutionStatus,
     long NextEntryId,
     long LastWriteVersion,
     Blob Info,

@@ -6,17 +6,16 @@ using Seyir.Core.Ports;
 namespace Seyir.Persistence.Postgres;
 
 /// <summary>
-/// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction'dır:
-/// 1. cell satırı <c>FOR SHARE</c> ile okunur ve epoch kontrol edilir (kural 8: cell satırı her yazıda güncellenmez;
-///    kira değişimi <c>UPDATE</c> ile bu paylaşımlı kilidi bekler, böylece eski sahibin yazısı ya önce biter ya da reddedilir),
-/// 2. run ve current satırları <c>FOR UPDATE</c> ile kilitlenip koşullar kontrol edilir,
-/// 3. bütün yazılar tek bir <see cref="NpgsqlBatch"/> olarak tek gidiş-dönüşte gönderilir.
-/// Commit'in sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>.
+/// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction ve en fazla üç gidiş-dönüştür (kural 8):
+/// 1. koşul okumaları tek batch'te: cell satırı <c>FOR SHARE</c> (her yazıda güncellenmez; kira değişimi bu paylaşımlı
+///    kilidi bekler), run ve current satırları <c>FOR UPDATE</c>,
+/// 2. bütün yazılar tek batch'te,
+/// 3. commit (sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>).
+/// Current işaretçisi asla koşulsuz yazılmaz: BrandNew'de <c>INSERT ... ON CONFLICT DO NOTHING</c> ilk yazıdır ve etkilenen
+/// satır yoksa yarışı başka bir yazı kazanmıştır; taşımada <c>UPDATE ... WHERE run_id = önceki</c> tek satırı değiştirmelidir.
 /// </summary>
 public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
 {
-    private const string UniqueViolation = "23505";
-
     public async ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -24,36 +23,65 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
-        if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, ct))
+        if (request.Mode == FlowCreateMode.BrandNew)
         {
-            return CreateFlowResult.LeaseLost;
+            // Epoch kontrolü ve current'ın şartlı eklenmesi tek gidiş-dönüşte.
+            await using var guard = new NpgsqlBatch(conn, tx);
+            AddEpochCheck(guard, request.Cell);
+            var insertCurrent = AddInsertCurrent(guard, request.Cell, s);
+            long? epoch;
+            await using (var r = await guard.ExecuteReaderAsync(ct))
+            {
+                epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+                while (await r.NextResultAsync(ct))
+                {
+                }
+            }
+            long inserted = insertCurrent.RecordsAffected;
+            if (epoch != request.Epoch.Value)
+            {
+                await RollbackAsync(tx);
+                return CreateFlowResult.LeaseLost;
+            }
+            if (inserted != 1)
+            {
+                await RollbackAsync(tx);
+                return new CreateFlowResult(FlowWriteOutcome.ConditionFailed,
+                    await ReadCurrentAsync(conn, null, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: false, ct));
+            }
         }
-        var current = await ReadCurrentAsync(conn, tx, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: true, ct);
-        bool allowed = request.Mode switch
+        else
         {
-            FlowCreateMode.BrandNew => current is null,
-            FlowCreateMode.ReplaceClosed => current is { Status: FlowRunStatus.Closed } c && c.RunId == request.PreviousRunId,
-            _ => throw new ArgumentOutOfRangeException(nameof(request), request.Mode, "Unknown create mode."),
-        };
-        if (!allowed)
-        {
-            return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, current);
+            await using var check = new NpgsqlBatch(conn, tx);
+            AddEpochCheck(check, request.Cell);
+            AddSelectCurrent(check, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: true);
+            long? epoch;
+            CurrentRun? current;
+            await using (var r = await check.ExecuteReaderAsync(ct))
+            {
+                epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+                await r.NextResultAsync(ct);
+                current = await ReadCurrentRowAsync(r, ct);
+            }
+            if (epoch != request.Epoch.Value)
+            {
+                await RollbackAsync(tx);
+                return CreateFlowResult.LeaseLost;
+            }
+            if (current is not { Status: FlowRunStatus.Closed } || current.RunId != request.PreviousRunId)
+            {
+                await RollbackAsync(tx);
+                return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, current);
+            }
         }
 
-        await using var batch = new NpgsqlBatch(conn, tx);
-        AddWriteCurrent(batch, request.Cell, s);
-        AddInsertRun(batch, request.Cell, s);
-        try
+        await using var writes = new NpgsqlBatch(conn, tx);
+        if (request.Mode == FlowCreateMode.ReplaceClosed)
         {
-            await batch.ExecuteNonQueryAsync(ct);
+            AddMoveCurrent(writes, request.Cell, request.PreviousRunId!.Value, s);
         }
-        catch (PostgresException ex) when (ex.SqlState == UniqueViolation)
-        {
-            // BrandNew yarışı: aynı anda başka bir yazı current'ı oluşturdu (FOR UPDATE yokken satır kilitlenemez).
-            await tx.RollbackAsync(ct);
-            var winner = await ReadCurrentAsync(conn, null, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: false, ct);
-            return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, winner);
-        }
+        AddInsertRun(writes, request.Cell, s);
+        await writes.ExecuteNonQueryAsync(ct);
         await CommitAsync(tx, ct);
         return CreateFlowResult.Committed;
     }
@@ -61,46 +89,51 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     public async ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.NewRun is not null && request.Mode != FlowUpdateMode.UpdateCurrent)
-        {
-            throw new ArgumentException("A new run can only be created together with UpdateCurrent.", nameof(request));
-        }
+        request.Validate();
         var m = request.Mutation;
         var f = m.Flow;
 
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
-        if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, ct))
+        // 1. gidiş-dönüş: epoch (FOR SHARE), run sürümü ve current (FOR UPDATE).
+        long? epoch, version;
+        CurrentRun? current;
+        await using (var check = new NpgsqlBatch(conn, tx))
         {
+            AddEpochCheck(check, request.Cell);
+            var run = Add(check, "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE");
+            AddRunKey(run.Parameters, request.Cell, f);
+            AddSelectCurrent(check, request.Cell, f.Realm, f.FlowId, forUpdate: true);
+
+            await using var r = await check.ExecuteReaderAsync(ct);
+            epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+            await r.NextResultAsync(ct);
+            version = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+            await r.NextResultAsync(ct);
+            current = await ReadCurrentRowAsync(r, ct);
+        }
+
+        if (epoch != request.Epoch.Value)
+        {
+            await RollbackAsync(tx);
             return FlowWriteOutcome.LeaseLost;
         }
-
-        long? version;
-        await using (var select = new NpgsqlCommand(
-            "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE", conn, tx))
-        {
-            AddRunKey(select.Parameters, request.Cell, f);
-            version = await select.ExecuteScalarAsync(ct) as long?;
-        }
-        if (version != m.ExpectedStateVersion)
-        {
-            return FlowWriteOutcome.ConditionFailed;
-        }
-
-        var current = await ReadCurrentAsync(conn, tx, request.Cell, f.Realm, f.FlowId, forUpdate: true, ct);
         bool isCurrent = current is not null && current.RunId == f.RunId;
-        if (isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent))
+        if (version != m.ExpectedStateVersion || isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent))
         {
+            await RollbackAsync(tx);
             return FlowWriteOutcome.ConditionFailed;
         }
 
+        // 2. gidiş-dönüş: bütün yazılar.
         await using var batch = new NpgsqlBatch(conn, tx);
         var update = Add(batch,
-            "UPDATE flow_run SET status = $5, state_version = $6, next_entry_id = $7, last_write_version = $8, info = $9, info_codec = $10, info_ver = $11 " +
+            "UPDATE flow_run SET status = $5, exec_status = $6, state_version = $7, next_entry_id = $8, last_write_version = $9, info = $10, info_codec = $11, info_ver = $12 " +
             "WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
         AddRunKey(update.Parameters, request.Cell, f);
         update.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
+        update.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.ExpectedStateVersion + 1 });
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.NextEntryId });
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
@@ -141,18 +174,21 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             if (request.NewRun is { } next)
             {
                 AddInsertRun(batch, request.Cell, next);
-                AddWriteCurrent(batch, request.Cell, next);
+                AddMoveCurrent(batch, request.Cell, f.RunId, next);
             }
             else
             {
-                var cur = Add(batch, "UPDATE flow_current SET status = $4, last_write_version = $5 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3");
-                AddFlowKey(cur.Parameters, request.Cell, f.Realm, f.FlowId);
+                var cur = Add(batch,
+                    "UPDATE flow_current SET status = $5, exec_status = $6, last_write_version = $7 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
+                AddRunKey(cur.Parameters, request.Cell, f);
                 cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
+                cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
                 cur.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
             }
         }
 
         await batch.ExecuteNonQueryAsync(ct);
+        // 3. gidiş-dönüş: commit.
         await CommitAsync(tx, ct);
         return FlowWriteOutcome.Committed;
     }
@@ -160,10 +196,11 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     public async ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct)
     {
         await using var conn = await db.OpenConnectionAsync(ct);
-        // Tek gidiş-dönüş: run, parçalar ve gelen kutusu bir batch'te.
-        await using var batch = new NpgsqlBatch(conn);
+        // REPEATABLE READ: üç sorgu aynı anlık görüntüyü görür; run, parçalar ve gelen kutusu aynı sürümden gelir.
+        await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
+        await using var batch = new NpgsqlBatch(conn, tx);
         var run = Add(batch,
-            "SELECT create_request_id, status, state_version, next_entry_id, last_write_version, info, info_codec, info_ver " +
+            "SELECT create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver " +
             "FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
         AddRunKey(run.Parameters, cell, flow);
         var parts = Add(batch,
@@ -178,8 +215,9 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         {
             return null;
         }
-        var (requestId, status, version, nextEntry, lastWriteVersion, info) =
-            (r.GetString(0), (FlowRunStatus)r.GetInt16(1), r.GetInt64(2), r.GetInt64(3), r.GetInt64(4), ReadBlob(r, 5));
+        var (requestId, status, execStatus, startTime) =
+            (r.GetString(0), (FlowRunStatus)r.GetInt16(1), (int)r.GetInt16(2), r.GetFieldValue<DateTimeOffset>(3));
+        var (version, nextEntry, lastWriteVersion, info) = (r.GetInt64(4), r.GetInt64(5), r.GetInt64(6), ReadBlob(r, 7));
 
         var steps = new Dictionary<long, Blob>();
         var alarms = new Dictionary<string, Blob>();
@@ -197,7 +235,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             inbox.Add(ReadBlob(r, 0));
         }
 
-        var snapshot = new FlowSnapshot(flow, requestId, status, version, nextEntry, lastWriteVersion, info, steps, alarms, subflows, []);
+        var snapshot = new FlowSnapshot(flow, requestId, status, execStatus, startTime, version, nextEntry, lastWriteVersion, info, steps, alarms, subflows, []);
         return new FlowRecord(snapshot, inbox);
     }
 
@@ -207,25 +245,37 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return await ReadCurrentAsync(conn, null, cell, realm, flowId, forUpdate: false, ct);
     }
 
-    private static async ValueTask<bool> EpochMatchesAsync(NpgsqlConnection conn, NpgsqlTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
+    // ---------------------------------------------------------------- okuma yardımcıları
+
+    private static void AddEpochCheck(NpgsqlBatch batch, CellId cell)
     {
-        await using var select = new NpgsqlCommand("SELECT epoch FROM cell_lease WHERE cell_no = $1 FOR SHARE", conn, tx);
-        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
-        return await select.ExecuteScalarAsync(ct) is long actual && actual == epoch.Value;
+        var c = Add(batch, "SELECT epoch FROM cell_lease WHERE cell_no = $1 FOR SHARE");
+        c.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+    }
+
+    private static void AddSelectCurrent(NpgsqlBatch batch, CellId cell, RealmId realm, string flowId, bool forUpdate)
+    {
+        var c = Add(batch,
+            "SELECT run_id, create_request_id, status, exec_status, start_time, last_write_version FROM flow_current WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3"
+            + (forUpdate ? " FOR UPDATE" : ""));
+        AddFlowKey(c.Parameters, cell, realm, flowId);
     }
 
     private static async ValueTask<CurrentRun?> ReadCurrentAsync(
         NpgsqlConnection conn, NpgsqlTransaction? tx, CellId cell, RealmId realm, string flowId, bool forUpdate, CancellationToken ct)
     {
-        await using var select = new NpgsqlCommand(
-            "SELECT run_id, create_request_id, status, last_write_version FROM flow_current WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3"
-            + (forUpdate ? " FOR UPDATE" : ""), conn, tx);
-        AddFlowKey(select.Parameters, cell, realm, flowId);
-        await using var r = await select.ExecuteReaderAsync(ct);
-        return await r.ReadAsync(ct)
-            ? new CurrentRun(r.GetGuid(0), r.GetString(1), (FlowRunStatus)r.GetInt16(2), r.GetInt64(3))
-            : null;
+        await using var batch = new NpgsqlBatch(conn, tx);
+        AddSelectCurrent(batch, cell, realm, flowId, forUpdate);
+        await using var r = await batch.ExecuteReaderAsync(ct);
+        return await ReadCurrentRowAsync(r, ct);
     }
+
+    private static async ValueTask<CurrentRun?> ReadCurrentRowAsync(NpgsqlDataReader r, CancellationToken ct) =>
+        await r.ReadAsync(ct)
+            ? new CurrentRun(r.GetGuid(0), r.GetString(1), (FlowRunStatus)r.GetInt16(2), r.GetInt16(3), r.GetFieldValue<DateTimeOffset>(4), r.GetInt64(5))
+            : null;
+
+    // ---------------------------------------------------------------- yazma yardımcıları
 
     private static async ValueTask CommitAsync(NpgsqlTransaction tx, CancellationToken ct)
     {
@@ -239,26 +289,47 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         }
     }
 
-    private static void AddWriteCurrent(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
+    private static Task RollbackAsync(NpgsqlTransaction tx) => tx.RollbackAsync(CancellationToken.None);
+
+    private static NpgsqlBatchCommand AddInsertCurrent(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
     {
         var c = Add(batch,
-            "INSERT INTO flow_current (cell_no, realm_id, flow_id, run_id, create_request_id, status, last_write_version) VALUES ($1, $2, $3, $4, $5, $6, $7) " +
-            "ON CONFLICT (cell_no, realm_id, flow_id) DO UPDATE SET run_id = excluded.run_id, create_request_id = excluded.create_request_id, " +
-            "status = excluded.status, last_write_version = excluded.last_write_version");
-        AddRunKey(c.Parameters, cell, s.Flow);
-        c.Parameters.Add(new NpgsqlParameter<string> { TypedValue = s.CreateRequestId });
-        c.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)s.Status });
-        c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.LastWriteVersion });
+            "INSERT INTO flow_current (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, last_write_version) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (cell_no, realm_id, flow_id) DO NOTHING");
+        AddCurrentValues(c.Parameters, cell, s);
+        return c;
+    }
+
+    /// <summary>Current'ı yalnızca hâlâ <paramref name="fromRunId"/>'yi gösteriyorsa taşır (satır FOR UPDATE ile kilitli).</summary>
+    private static void AddMoveCurrent(NpgsqlBatch batch, CellId cell, Guid fromRunId, FlowSnapshot s)
+    {
+        var c = Add(batch,
+            "UPDATE flow_current SET run_id = $4, create_request_id = $5, status = $6, exec_status = $7, start_time = $8, last_write_version = $9 " +
+            "WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $10");
+        AddCurrentValues(c.Parameters, cell, s);
+        c.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = fromRunId });
+    }
+
+    private static void AddCurrentValues(NpgsqlParameterCollection p, CellId cell, FlowSnapshot s)
+    {
+        AddRunKey(p, cell, s.Flow);
+        p.Add(new NpgsqlParameter<string> { TypedValue = s.CreateRequestId });
+        p.Add(new NpgsqlParameter<short> { TypedValue = (short)s.Status });
+        p.Add(new NpgsqlParameter<short> { TypedValue = (short)s.ExecutionStatus });
+        p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = s.StartTime });
+        p.Add(new NpgsqlParameter<long> { TypedValue = s.LastWriteVersion });
     }
 
     private static void AddInsertRun(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
     {
         var c = Add(batch,
-            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)");
+            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)");
         AddRunKey(c.Parameters, cell, s.Flow);
         c.Parameters.Add(new NpgsqlParameter<string> { TypedValue = s.CreateRequestId });
         c.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)s.Status });
+        c.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)s.ExecutionStatus });
+        c.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = s.StartTime });
         c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.StateVersion });
         c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.NextEntryId });
         c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.LastWriteVersion });

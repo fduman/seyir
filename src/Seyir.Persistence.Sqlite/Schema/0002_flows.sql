@@ -8,6 +8,8 @@ CREATE TABLE IF NOT EXISTS flow_current (
   run_id             BLOB    NOT NULL,
   create_request_id  TEXT    NOT NULL,
   status             INTEGER NOT NULL,
+  exec_status        INTEGER NOT NULL,  -- temporal.api.enums.v1.WorkflowExecutionStatus
+  start_time         INTEGER NOT NULL,  -- Unix ms
   last_write_version INTEGER NOT NULL,
   PRIMARY KEY (cell_no, realm_id, flow_id)
 ) STRICT, WITHOUT ROWID;
@@ -20,6 +22,8 @@ CREATE TABLE IF NOT EXISTS flow_run (
   run_id             BLOB    NOT NULL,
   create_request_id  TEXT    NOT NULL,
   status             INTEGER NOT NULL,
+  exec_status        INTEGER NOT NULL,
+  start_time         INTEGER NOT NULL,
   state_version      INTEGER NOT NULL,
   next_entry_id      INTEGER NOT NULL,
   last_write_version INTEGER NOT NULL,
@@ -56,3 +60,6 @@ CREATE TABLE IF NOT EXISTS flow_inbox (
   data_ver   INTEGER NOT NULL,
   PRIMARY KEY (cell_no, realm_id, flow_id, run_id, seq)
 ) STRICT, WITHOUT ROWID;
+
+-- Journal blob'ları da format sürümü taşır (0001'de yoktu; uygulanmış adımlar değiştirilmez).
+ALTER TABLE journal_node ADD COLUMN events_ver INTEGER NOT NULL DEFAULT 1;
