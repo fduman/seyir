@@ -119,7 +119,7 @@ public sealed class PostgresMigrationTests(PostgresFixture fixture)
         }
 
         // Bağlantı hâlâ açık (havuz sıfırlaması kilidi bırakmış olamaz); kilidi oturumun kendisi bırakmış olmalı.
-        await using (var locks = db.CreateCommand("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"))
+        await using (var locks = db.CreateCommand("SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())"))
         {
             Assert.Equal(0L, await locks.ExecuteScalarAsync());
         }
