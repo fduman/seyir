@@ -21,23 +21,23 @@ public sealed class SqliteSchemaSession(SqliteConnection connection) : ISqlSchem
     {
         _tx = connection.BeginTransaction(deferred: false);
         await ExecuteAsync(
-            "CREATE TABLE IF NOT EXISTS schema_history (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, applied_at TEXT NOT NULL, duration_ms INTEGER NOT NULL) STRICT;",
+            "CREATE TABLE IF NOT EXISTS schema_history (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, phase INTEGER NOT NULL, applied_at TEXT NOT NULL, duration_ms INTEGER NOT NULL) STRICT;",
             ct);
     }
 
-    public async ValueTask<IReadOnlyDictionary<int, string>> GetAppliedAsync(CancellationToken ct)
+    public async ValueTask<IReadOnlyDictionary<int, AppliedStep>> GetAppliedAsync(CancellationToken ct)
     {
-        var applied = new Dictionary<int, string>();
+        var applied = new Dictionary<int, AppliedStep>();
         await using var exists = Command("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'schema_history';");
         if (await exists.ExecuteScalarAsync(ct) is null)
         {
             return applied;
         }
-        await using var select = Command("SELECT version, checksum FROM schema_history;");
+        await using var select = Command("SELECT version, checksum, phase FROM schema_history;");
         await using var reader = await select.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
         {
-            applied[reader.GetInt32(0)] = reader.GetString(1);
+            applied[reader.GetInt32(0)] = new AppliedStep(reader.GetString(1), (MigrationPhase)reader.GetInt32(2));
         }
         return applied;
     }
@@ -46,10 +46,11 @@ public sealed class SqliteSchemaSession(SqliteConnection connection) : ISqlSchem
     {
         ArgumentNullException.ThrowIfNull(step);
         await using var insert = Command(
-            "INSERT INTO schema_history (version, name, checksum, applied_at, duration_ms) VALUES ($v, $n, $c, datetime('now'), $d);");
+            "INSERT INTO schema_history (version, name, checksum, phase, applied_at, duration_ms) VALUES ($v, $n, $c, $p, datetime('now'), $d);");
         insert.Parameters.AddWithValue("$v", step.Version);
         insert.Parameters.AddWithValue("$n", step.Name);
         insert.Parameters.AddWithValue("$c", step.Checksum);
+        insert.Parameters.AddWithValue("$p", (int)step.Phase);
         insert.Parameters.AddWithValue("$d", (long)duration.TotalMilliseconds);
         await insert.ExecuteNonQueryAsync(ct);
     }

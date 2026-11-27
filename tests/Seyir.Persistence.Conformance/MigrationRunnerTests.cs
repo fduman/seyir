@@ -7,24 +7,49 @@ public sealed class MigrationRunnerTests
     public async Task Skips_straight_to_latest_from_any_version()
     {
         var steps = Steps(5);
-        var session = new FakeSession(applied: new() { [1] = "c1", [2] = "c2" });
+        var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2") });
         var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 5, contractGateOpen: true, default);
         Assert.Equal(new[] { 3, 4, 5 }, plan.Pending.Select(s => s.Version));
         Assert.True(session.Committed);
     }
 
     [Fact]
-    public async Task Refuses_database_newer_than_server()
+    public async Task Refuses_unknown_contract_step_from_a_newer_server()
     {
-        var session = new FakeSession(applied: new() { [1] = "c1", [2] = "c2", [3] = "c3" });
+        var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2"), [3] = new AppliedStep("c3", MigrationPhase.Contract) });
         await Assert.ThrowsAsync<SchemaIncompatibleException>(
             () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
     }
 
     [Fact]
+    public async Task Tolerates_unknown_expand_steps_from_a_newer_server()
+    {
+        // Kademeli yükseltme: yeni düğüm 3. adımı (expand) uyguladı; yeniden başlayan eski düğüm (2 adım bilir) açılabilmeli.
+        var session = new FakeSession(applied: new() { [1] = E("c1"), [2] = E("c2"), [3] = E("from-newer-server") });
+        var plan = await new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default);
+        Assert.Empty(plan.Pending);
+        Assert.Equal(3, plan.CurrentVersion);
+    }
+
+    [Fact]
+    public async Task Refuses_gaps_in_history()
+    {
+        var session = new FakeSession(applied: new() { [1] = E("c1"), [3] = E("c3") });
+        await Assert.ThrowsAsync<SchemaIncompatibleException>(
+            () => new MigrationRunner(Steps(3), TimeProvider.System).MigrateAsync(session, 3, true, default).AsTask());
+    }
+
+    [Fact]
+    public void Notx_step_must_be_a_single_statement()
+    {
+        Assert.Throws<InvalidOperationException>(() => SqlStep.Create(1, "two_notx", "CREATE INDEX CONCURRENTLY a ON t(x); CREATE INDEX CONCURRENTLY b ON t(y);"));
+        Assert.False(SqlStep.Create(1, "one_notx", "-- yorum; burada\nCREATE INDEX CONCURRENTLY a ON t(x);").Transactional);
+    }
+
+    [Fact]
     public async Task Refuses_when_an_applied_step_changed()
     {
-        var session = new FakeSession(applied: new() { [1] = "tampered" });
+        var session = new FakeSession(applied: new() { [1] = E("tampered") });
         await Assert.ThrowsAsync<SchemaIncompatibleException>(
             () => new MigrationRunner(Steps(2), TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
     }
@@ -32,7 +57,7 @@ public sealed class MigrationRunnerTests
     [Fact]
     public async Task Closed_gate_stops_at_first_contract_step_and_later_steps_wait()
     {
-        var steps = new[] { Step(1), Step(2, MigrationPhase.Contract), Step(3) };
+        var steps = new ISchemaStep[] { Step(1), Step(2, MigrationPhase.Contract), Step(3) };
         var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(new FakeSession(), 3, contractGateOpen: false, default);
         Assert.Equal(new[] { 1 }, plan.Pending.Select(s => s.Version));
         Assert.Equal(2, plan.BlockedBy?.Version);
@@ -41,16 +66,18 @@ public sealed class MigrationRunnerTests
     [Fact]
     public async Task Failed_step_is_not_committed()
     {
-        var steps = new[] { Step(1), new FakeStep(2, MigrationPhase.Expand, fail: true) };
+        var steps = new ISchemaStep[] { Step(1), new FakeStep(2, MigrationPhase.Expand, fail: true) };
         var session = new FakeSession();
         await Assert.ThrowsAsync<InvalidOperationException>(
             () => new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 2, true, default).AsTask());
         Assert.False(session.Committed);
     }
 
-    private static ISchemaStep[] Steps(int n) => Enumerable.Range(1, n).Select(v => Step(v)).ToArray();
+    private static AppliedStep E(string checksum) => new(checksum, MigrationPhase.Expand);
 
-    private static ISchemaStep Step(int v, MigrationPhase phase = MigrationPhase.Expand) => new FakeStep(v, phase, fail: false);
+    private static ISchemaStep[] Steps(int n) => Enumerable.Range(1, n).Select(v => (ISchemaStep)Step(v)).ToArray();
+
+    private static FakeStep Step(int v, MigrationPhase phase = MigrationPhase.Expand) => new FakeStep(v, phase, fail: false);
 
     private sealed class FakeStep(int version, MigrationPhase phase, bool fail) : ISchemaStep
     {
@@ -64,20 +91,20 @@ public sealed class MigrationRunnerTests
             fail ? throw new InvalidOperationException("boom") : ValueTask.CompletedTask;
     }
 
-    private sealed class FakeSession(Dictionary<int, string>? applied = null) : ISchemaSession
+    private sealed class FakeSession(Dictionary<int, AppliedStep>? applied = null) : ISchemaSession
     {
-        private readonly Dictionary<int, string> _applied = applied ?? [];
+        private readonly Dictionary<int, AppliedStep> _applied = applied ?? [];
 
         public bool Committed { get; private set; }
 
         public ValueTask AcquireLockAsync(CancellationToken ct) => ValueTask.CompletedTask;
 
-        public ValueTask<IReadOnlyDictionary<int, string>> GetAppliedAsync(CancellationToken ct) =>
-            ValueTask.FromResult<IReadOnlyDictionary<int, string>>(_applied);
+        public ValueTask<IReadOnlyDictionary<int, AppliedStep>> GetAppliedAsync(CancellationToken ct) =>
+            ValueTask.FromResult<IReadOnlyDictionary<int, AppliedStep>>(_applied);
 
         public ValueTask RecordAppliedAsync(ISchemaStep step, TimeSpan duration, CancellationToken ct)
         {
-            _applied[step.Version] = step.Checksum;
+            _applied[step.Version] = new AppliedStep(step.Checksum, step.Phase);
             return ValueTask.CompletedTask;
         }
 

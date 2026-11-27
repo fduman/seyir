@@ -37,7 +37,9 @@ builder.Services.AddOpenTelemetry()
 var app = builder.Build();
 
 // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
-bool contractGateOpen = config.GetValue("Seyir:Migration:ContractGateOpen", false);
+// TODO Faz 2: kapı küme çapında olmalı (üyelik tablosundaki en düşük düğüm sürümü); şimdilik operatör ayarı.
+// GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
+bool contractGateOpen = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
 if (store == "sqlite")
 {
     var db = app.Services.GetRequiredService<SqliteDatabase>();

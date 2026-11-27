@@ -33,6 +33,38 @@ public sealed class SqliteCellLeaseStoreTests : CellLeaseStoreContract
     }
 }
 
+/// <summary>Dosya tabanlı SQLite: üretimdeki WAL ve dosya kilitleri de sözleşme paketinden geçer.</summary>
+public sealed class SqliteFileCellLeaseStoreTests : CellLeaseStoreContract
+{
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"seyir-{Guid.NewGuid():N}.db");
+    private SqliteDatabase? _db;
+
+    protected override async Task<ICellLeaseStore> CreateStoreAsync()
+    {
+        _db = new SqliteDatabase($"Data Source={_path}");
+        await using (var conn = await _db.OpenAsync(default))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+        }
+        return new SqliteCellLeaseStore(_db);
+    }
+
+    public override async Task DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        SqliteConnection.ClearAllPools();
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            File.Delete(_path + suffix);
+        }
+    }
+}
+
 public sealed class SqliteMigrationTests
 {
     [Fact]

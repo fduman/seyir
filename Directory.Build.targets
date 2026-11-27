@@ -1,0 +1,6 @@
+<Project>
+  <!-- csproj gövdesinden SONRA değerlendirilir: IsTestProject / IsBenchmarkProject burada görünür. -->
+  <PropertyGroup Condition="'$(IsAotCompatible)' == '' and '$(IsTestProject)' != 'true' and '$(IsBenchmarkProject)' != 'true'">
+    <IsAotCompatible>true</IsAotCompatible>
+  </PropertyGroup>
+</Project>

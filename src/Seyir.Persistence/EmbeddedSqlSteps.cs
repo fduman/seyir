@@ -27,6 +27,11 @@ public sealed class SqlStep : ISchemaStep
 {
     private SqlStep(int version, string name, string sql)
     {
+        if (name.EndsWith("_notx", StringComparison.Ordinal) && CountStatements(sql) != 1)
+        {
+            throw new InvalidOperationException(
+                $"Schema step {version:D4}_{name}: a _notx step must contain exactly one statement.");
+        }
         Version = version;
         Name = name;
         Sql = sql;
@@ -48,6 +53,16 @@ public sealed class SqlStep : ISchemaStep
             throw new InvalidOperationException($"{session.GetType().Name} cannot run SQL steps.");
         }
         return sql.ExecuteAsync(this, ct);
+    }
+
+    /// <summary>Testler ve kod içi adımlar için.</summary>
+    public static SqlStep Create(int version, string name, string sql) => new(version, name, sql);
+
+    /// <summary>Kaba ifade sayımı: yorum satırları atlanır, noktalı virgülle biten boş olmayan parçalar sayılır.</summary>
+    private static int CountStatements(string sql)
+    {
+        var lines = sql.Split('\n').Where(l => !l.TrimStart().StartsWith("--", StringComparison.Ordinal));
+        return string.Join('\n', lines).Split(';').Count(part => !string.IsNullOrWhiteSpace(part));
     }
 
     internal static SqlStep FromResource(Assembly assembly, string resource)

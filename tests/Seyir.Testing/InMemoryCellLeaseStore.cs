@@ -3,17 +3,26 @@ using Seyir.Core.Ports;
 
 namespace Seyir.Testing;
 
-/// <summary>Deterministik testler için bellek içi kira store'u. Sözleşme paketinden de geçer.</summary>
+/// <summary>Deterministik testler için bellek içi kira store'u. Gerçek adapter'larla aynı sözleşme paketinden geçer.</summary>
 public sealed class InMemoryCellLeaseStore : ICellLeaseStore
 {
     private readonly Dictionary<CellId, CellLease> _rows = [];
     private readonly Lock _lock = new();
 
-    public Epoch EpochOf(CellId cell)
+    public CellLease Row(CellId cell)
     {
         lock (_lock)
         {
-            return _rows[cell].Epoch;
+            return _rows[cell];
+        }
+    }
+
+    /// <summary>Başka bir düğümün devralmasını taklit eder (test yardımcısı).</summary>
+    public void ForceTakeover(CellId cell, Epoch epoch, Guid owner)
+    {
+        lock (_lock)
+        {
+            _rows[cell] = _rows[cell] with { Epoch = epoch, Owner = owner };
         }
     }
 
@@ -24,14 +33,14 @@ public sealed class InMemoryCellLeaseStore : ICellLeaseStore
         {
             if (!_rows.TryGetValue(cell, out var lease))
             {
-                lease = new CellLease(cell, new Epoch(0), initialState());
+                lease = new CellLease(cell, new Epoch(0), Guid.Empty, initialState());
                 _rows[cell] = lease;
             }
             return ValueTask.FromResult(lease);
         }
     }
 
-    public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct)
+    public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
     {
         lock (_lock)
         {
@@ -43,12 +52,12 @@ public sealed class InMemoryCellLeaseStore : ICellLeaseStore
             {
                 return ValueTask.FromResult(LeaseResult.Lost(row.Epoch));
             }
-            _rows[cell] = row with { Epoch = next, State = state };
+            _rows[cell] = row with { Epoch = next, Owner = owner, State = state };
             return ValueTask.FromResult(LeaseResult.Held(next));
         }
     }
 
-    public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, CancellationToken ct)
+    public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct)
     {
         lock (_lock)
         {
@@ -56,7 +65,9 @@ public sealed class InMemoryCellLeaseStore : ICellLeaseStore
             {
                 return ValueTask.FromResult(LeaseResult.Lost(new Epoch(-1)));
             }
-            return ValueTask.FromResult(row.Epoch == expected ? LeaseResult.Held(expected) : LeaseResult.Lost(row.Epoch));
+            return ValueTask.FromResult(row.Epoch == expected && row.Owner == owner
+                ? LeaseResult.Held(expected)
+                : LeaseResult.Lost(row.Epoch));
         }
     }
 }

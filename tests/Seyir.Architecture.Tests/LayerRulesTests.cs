@@ -16,7 +16,8 @@ public sealed class LayerRulesTests
     public void Core_has_no_infrastructure_dependencies()
     {
         AssertNoReference(Core, Infrastructure);
-        Assert.Equal(new[] { "Seyir.Protocol" }, SeyirReferences(Core));
+        // Derleyici kullanılmayan referansları metadata'ya yazmaz; bu yüzden "en fazla Protocol" kontrol edilir.
+        Assert.All(SeyirReferences(Core), name => Assert.Equal("Seyir.Protocol", name));
     }
 
     [Fact]

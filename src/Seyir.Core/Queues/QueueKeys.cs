@@ -82,3 +82,22 @@ public sealed class TaskIdBlock
         return true;
     }
 }
+
+/// <summary>
+/// Kuyruk aralığı doğrulaması (Mongo plugin dersi: üst sınırı 0 ya da boş gelen bir aralık silme çağrısı
+/// bütün kuyruğu silmemeli). Her store, aralık silmeden önce bunu çağırır.
+/// </summary>
+public static class QueueRange
+{
+    public static void Validate(QueueKey inclusiveMin, QueueKey exclusiveMax)
+    {
+        if (exclusiveMax == default || exclusiveMax == QueueKey.Max)
+        {
+            throw new ArgumentOutOfRangeException(nameof(exclusiveMax), exclusiveMax, "Unbounded queue range is not allowed.");
+        }
+        if (exclusiveMax <= inclusiveMin)
+        {
+            throw new ArgumentOutOfRangeException(nameof(exclusiveMax), exclusiveMax, $"Empty or inverted queue range [{inclusiveMin}, {exclusiveMax}).");
+        }
+    }
+}

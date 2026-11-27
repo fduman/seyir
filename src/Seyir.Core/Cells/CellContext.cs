@@ -1,57 +1,97 @@
+using System.Diagnostics;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 
 namespace Seyir.Core.Cells;
 
+public sealed record CellContextOptions
+{
+    /// <summary>Bir epoch'un task ID bloğunun boyutu (2^bits). Testler küçük blokla drain yollarını sınar.</summary>
+    public int TaskIdBlockBits { get; init; } = 20;
+
+    /// <summary>Kira yenilemeden önce uçuştaki yazıların bitmesi için beklenecek en uzun süre (kural 7: sonsuz bekleme yok).</summary>
+    public TimeSpan DrainTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Sonucu belirsiz bir kira yazısı için en fazla deneme sayısı.</summary>
+    public int MaxLeaseAttempts { get; init; } = 3;
+}
+
 /// <summary>
 /// Bir cell'in süreç içi sahibi (Temporal: shard context). Kira, epoch, task ID bloğu ve bekleyen yazılar burada.
-/// Doğruluk kuralı 3 (kira yenileme): beklenen epoch HER ZAMAN bellekteki değerdir, veritabanından okunan değil;
-/// yenilemeden önce uçuştaki yazılar boşaltılır. Tutmazsa cell bırakılır, asla geri çalınmaz.
+///
+/// Doğruluk kuralları:
+/// 1. Okuma sınırı: dispatch okuyucusu commit'i bekleyen yazıların en küçük anahtarını geçemez.
+///    Sonucu belirsiz bir yazının anahtarı, kira yenilenip o yazı fence'e takılana kadar sınırı tutar.
+/// 3. Kira yenileme: beklenen epoch her zaman bellekteki değerdir. Yenilemeden önce sağlıklı uçuştaki yazılar
+///    boşaltılır; yenileme sırasında yeni yazı başlamaz. Tutmazsa ya da sonuç çözülemezse cell bırakılır.
+///
+/// Bütün durum <see cref="_gate"/> altında değişir. Bekleyen taraflar kapıyı bırakıp değişiklik sinyalini bekler,
+/// sonra kapıyı geri alıp koşulu yeniden kontrol eder.
 /// </summary>
 public sealed class CellContext : IAsyncDisposable
 {
-    private const int TaskIdBlockBits = 20;
-
     private readonly ICellLeaseStore _leases;
+    private readonly CellContextOptions _options;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly PendingWriteTracker _pending = new();
+    private TaskCompletionSource _changed = NewSignal();
     private TaskIdBlock _taskIds;
-    private Blob _state;
-    private TaskCompletionSource? _drained;
-    private TaskCompletionSource? _renewal;
+    private readonly Blob _state;
+    private int _ambiguousCount;
+    private bool _renewing;
+    private long _dispatchLimit;
 
-    private CellContext(CellId cell, ICellLeaseStore leases, Epoch epoch, Blob state)
+    private CellContext(CellId cell, ICellLeaseStore leases, CellContextOptions options, Epoch epoch, Guid owner, Blob state)
     {
         Cell = cell;
         _leases = leases;
+        _options = options;
         Epoch = epoch;
+        Owner = owner;
         _state = state;
-        _taskIds = new TaskIdBlock(epoch, TaskIdBlockBits);
+        _taskIds = new TaskIdBlock(epoch, options.TaskIdBlockBits);
+        PublishDispatchLimit();
     }
 
     public CellId Cell { get; }
     public Epoch Epoch { get; private set; }
+
+    /// <summary>Bu sahipliğin jetonu; her devralma ve yenilemede yeniden üretilir.</summary>
+    public Guid Owner { get; private set; }
+
     public bool IsOwned { get; private set; } = true;
 
     /// <summary>
-    /// Cell'i devralır: kayıttaki epoch'u okur ve bir artırır. Bu, kayıttaki değeri beklenen olarak kullanan TEK yerdir;
-    /// devralma bilinçli olarak eski sahibi fence'ler. Başka bir düğüm aynı anda devraldıysa null döner.
+    /// Dispatch okuyucusunun okuyabileceği üst sınır (hariç). Kapı altında hesaplanıp yayımlanır; okuyucu
+    /// kilitsiz okur. Cell bırakıldıysa sınır donar, bir daha ilerlemez.
     /// </summary>
-    public static async ValueTask<CellContext?> AcquireAsync(CellId cell, ICellLeaseStore leases, Func<Blob> initialState, CancellationToken ct)
+    public QueueKey DispatchReadLimit => new(0, Volatile.Read(ref _dispatchLimit));
+
+    /// <summary>
+    /// Cell'i devralır: kayıttaki epoch'u okur ve bir artırır. Kayıttaki değeri beklenen olarak kullanan TEK yer
+    /// burasıdır; devralma bilinçli olarak eski sahibi fence'ler. Başka bir düğüm aynı anda devraldıysa null döner.
+    /// </summary>
+    public static async ValueTask<CellContext?> AcquireAsync(
+        CellId cell, ICellLeaseStore leases, Func<Blob> initialState, CellContextOptions? options, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(leases);
+        options ??= new CellContextOptions();
         var current = await leases.GetOrCreateAsync(cell, initialState, ct);
         var next = current.Epoch.Next();
-        var result = await UpdateResolvingUnknownAsync(leases, cell, current.Epoch, next, current.State, ct);
-        return result.IsHeld ? new CellContext(cell, leases, next, current.State) : null;
+        var owner = Guid.NewGuid();
+        var result = await UpdateResolvingUnknownAsync(leases, options, cell, current.Epoch, next, owner, current.State, ct);
+        return result.IsHeld ? new CellContext(cell, leases, options, next, owner, current.State) : null;
     }
 
     /// <summary>
-    /// Bir yazı için ardışık task ID'leri ayırır ve yazıyı bekleyenlere ekler. Dönen bilet ile
-    /// <see cref="CompleteWriteAsync"/> mutlaka çağrılmalı. Kira kaybedildiyse null döner.
+    /// Bir yazı için ardışık task ID'leri ayırır ve yazıyı bekleyenlere ekler. Dönen bilet için
+    /// <see cref="CompleteWriteAsync"/> mutlaka çağrılmalı. Cell bırakıldıysa null döner.
     /// </summary>
     public async ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(taskCount, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(taskCount, 1 << _options.TaskIdBlockBits);
+
         await _gate.WaitAsync(ct);
         try
         {
@@ -61,34 +101,22 @@ public sealed class CellContext : IAsyncDisposable
                 {
                     return null;
                 }
+                if (_renewing)
+                {
+                    await WaitForChangeAsync(ct);
+                    continue;
+                }
                 if (_taskIds.TryReserve(taskCount, out long start))
                 {
                     var minKey = new QueueKey(0, start);
                     _pending.Begin(minKey);
+                    PublishDispatchLimit();
                     return new WriteTicket(Epoch, start, start + taskCount, minKey);
-                }
-                if (_renewal is { } inProgress)
-                {
-                    // Başka bir yazı kirayı zaten yeniliyor: bitmesini bekle, sonra yeni bloktan tekrar dene.
-                    _gate.Release();
-                    try
-                    {
-                        await inProgress.Task.WaitAsync(ct);
-                    }
-                    finally
-                    {
-                        await _gate.WaitAsync(CancellationToken.None);
-                    }
-                    continue;
                 }
                 if (!await RenewLockedAsync(ct))
                 {
                     return null;
                 }
-                if (taskCount > 1 << TaskIdBlockBits)
-                {
-                    throw new InvalidOperationException($"Requested {taskCount} task IDs exceeds a single block.");
-                }
             }
         }
         finally
@@ -98,23 +126,25 @@ public sealed class CellContext : IAsyncDisposable
     }
 
     /// <summary>
-    /// Yazının sonucu belli oldu. Sonuç bilinmiyorsa (<paramref name="outcomeKnown"/> = false) önce kira yenilenir:
-    /// geciken yazı yeni epoch'a karşı fence'e takılır, ancak ondan sonra okuma sınırı ilerleyebilir.
+    /// Yazının sonucu belli oldu ya da belirsiz kaldı. İptal edilemez: bir bilet asla açık kalmamalıdır.
+    /// Sonuç belirsizse yazının anahtarı okuma sınırını tutmaya devam eder; kira yenilenir (önce diğer sağlıklı
+    /// yazılar boşaltılır) ve geciken yazı artık eski epoch'u taşıdığı için fence'e takılır. Ancak ondan sonra
+    /// bilet kapanır ve okuma sınırı ilerler.
     /// </summary>
-    public async ValueTask CompleteWriteAsync(WriteTicket ticket, bool outcomeKnown, CancellationToken ct)
+    public async ValueTask CompleteWriteAsync(WriteTicket ticket, bool outcomeKnown)
     {
-        await _gate.WaitAsync(ct);
+        await _gate.WaitAsync(CancellationToken.None);
         try
         {
-            if (!outcomeKnown && IsOwned)
+            if (!outcomeKnown)
             {
-                await RenewLockedAsync(ct, drain: false);
+                await FenceAmbiguousWriteLockedAsync(ticket);
             }
+
+            // Sonuç belli, ya da epoch ilerledi (geciken yazı fence'e takılır), ya da cell bırakıldı (sınır donmuş).
             _pending.Complete(ticket.MinKey);
-            if (_pending.Count == 0)
-            {
-                _drained?.TrySetResult();
-            }
+            PublishDispatchLimit();
+            Signal();
         }
         finally
         {
@@ -122,87 +152,169 @@ public sealed class CellContext : IAsyncDisposable
         }
     }
 
-    // TODO Faz 1: doğruluk kuralı 2 — alarm kuyruğu için okuyucunun okuduğu zaman sınırı izlenir;
-    // yeni alarmın fire_at'i bu sınırın gerisine düşerse sınıra çekilir.
+    /// <summary>
+    /// Store, eski epoch'lu bir bilet için "kira kaybı" döndürdüyse bu gerçek bir kayıp değildir: bilet, cell'in
+    /// kendi yenilemesiyle fence'lenmiştir. Çağıran yalnızca güncel epoch'lu biletlerde kaybı ciddiye alır.
+    /// </summary>
+    public bool IsFencedByOwnRenewal(WriteTicket ticket) => IsOwned && ticket.Epoch < Epoch;
 
-    /// <summary>Dispatch okuyucusunun okuyabileceği üst sınır (hariç).</summary>
-    public QueueKey DispatchReadLimit() => _pending.ExclusiveReadLimit(new QueueKey(0, _taskIds.Next));
-
-    private async ValueTask<bool> RenewLockedAsync(CancellationToken ct, bool drain = true)
+    private async ValueTask FenceAmbiguousWriteLockedAsync(WriteTicket ticket)
     {
-        var renewal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _renewal = renewal;
+        _ambiguousCount++;
         try
         {
-            if (drain && _pending.Count > 0)
+            // Yazı bu epoch'la gönderildiyse onu fence'lemek için epoch artmalı. Başka bir yenileme sürüyorsa onu bekle.
+            while (IsOwned && ticket.Epoch == Epoch)
             {
-                // Uçuştaki yazılar eski epoch'u koşul olarak taşıyor; önce bitmelerini bekle.
-                _drained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                _gate.Release();
-                try
+                if (_renewing)
                 {
-                    await _drained.Task.WaitAsync(ct);
+                    await WaitForChangeAsync(CancellationToken.None);
+                    continue;
                 }
-                finally
+                await RenewLockedAsync(CancellationToken.None);
+            }
+        }
+        finally
+        {
+            _ambiguousCount--;
+        }
+    }
+
+    /// <summary>Gate tutulurken çağrılır; dönüşte gate yine tutulur.</summary>
+    private async ValueTask<bool> RenewLockedAsync(CancellationToken ct)
+    {
+        _renewing = true;
+        try
+        {
+            // Sağlıklı uçuştaki yazılar eski epoch'u koşul olarak taşıyor; önce bitmelerini bekle.
+            // Belirsiz yazılar beklenmez: onları fence'lemek yenilemenin amacıdır.
+            long started = Stopwatch.GetTimestamp();
+            while (_pending.Count - _ambiguousCount > 0)
+            {
+                var remaining = _options.DrainTimeout - Stopwatch.GetElapsedTime(started);
+                if (remaining <= TimeSpan.Zero || !await WaitForChangeAsync(ct, remaining))
                 {
-                    await _gate.WaitAsync(CancellationToken.None);
-                    _drained = null;
+                    ReleaseCell();
+                    return false;
                 }
             }
 
             var next = Epoch.Next();
-            var result = await UpdateResolvingUnknownAsync(_leases, Cell, Epoch, next, _state, ct);
+            var owner = Guid.NewGuid();
+            LeaseResult result;
+            try
+            {
+                result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, _state, ct);
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // Sonuç çözülemedi: kiranın bizde olduğundan emin değiliz, cell'i bırak.
+                ReleaseCell();
+                return false;
+            }
+
             if (!result.IsHeld)
             {
-                IsOwned = false;
+                ReleaseCell();
                 return false;
             }
             Epoch = next;
-            _taskIds = new TaskIdBlock(next, TaskIdBlockBits);
+            Owner = owner;
+            _taskIds = new TaskIdBlock(next, _options.TaskIdBlockBits);
+            PublishDispatchLimit();
             return true;
         }
         finally
         {
-            _renewal = null;
-            renewal.TrySetResult();
+            _renewing = false;
+            Signal();
         }
     }
 
     /// <summary>
-    /// Kira yazısının sonucu bilinmiyorsa (timeout, bağlantı kopması) bunu asla "kira kaybı" saymaz:
-    /// kayıttaki epoch okunur. <paramref name="next"/> ise yazı işlemiştir; <paramref name="expected"/> ise
-    /// hiç işlememiştir ve bir kez yeniden denenir; başka bir değerse kira gerçekten başkasına geçmiştir.
+    /// Kira yazısının sonucu bilinmiyorsa bunu asla "kira kaybı" saymaz; kayıttaki epoch ve jetona bakar.
+    /// Epoch + jeton bizimse yazı işlemiştir. Epoch hâlâ beklenen değerse yazı işlememiştir, yeniden denenir.
+    /// Başka bir değerse kira başkasına geçmiştir. Denemeler biterse kayıp sayılır (cell bırakılır).
     /// </summary>
     private static async ValueTask<LeaseResult> UpdateResolvingUnknownAsync(
-        ICellLeaseStore leases, CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct)
+        ICellLeaseStore leases, CellContextOptions options, CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
     {
-        const int MaxAttempts = 3;
-        for (int attempt = 1; ; attempt++)
+        for (int attempt = 1; attempt <= options.MaxLeaseAttempts; attempt++)
         {
             try
             {
-                return await leases.UpdateAsync(cell, expected, next, state, ct);
+                return await leases.UpdateAsync(cell, expected, next, owner, state, ct);
             }
-            catch (CommitOutcomeUnknownException) when (attempt < MaxAttempts)
+            catch (CommitOutcomeUnknownException)
             {
-                var probe = await leases.AssertLeaseAsync(cell, next, ct);
+                var probe = await leases.AssertLeaseAsync(cell, next, owner, ct);
                 if (probe.IsHeld)
                 {
-                    return probe; // yazı işlemiş
+                    return probe;
                 }
                 if (probe.Actual != expected)
                 {
-                    return LeaseResult.Lost(probe.Actual); // başka bir düğüm devralmış
+                    return LeaseResult.Lost(probe.Actual);
                 }
-                // Yazı hiç işlememiş: aynı koşulla tekrar dene.
             }
+        }
+        return LeaseResult.Lost(expected);
+    }
+
+    private void ReleaseCell() => IsOwned = false; // okuma sınırı bundan sonra yayımlanmaz, donar
+
+    private void PublishDispatchLimit()
+    {
+        if (IsOwned)
+        {
+            var limit = _pending.ExclusiveReadLimit(new QueueKey(0, _taskIds.Next));
+            Volatile.Write(ref _dispatchLimit, limit.TaskId);
         }
     }
 
-    public ValueTask DisposeAsync()
+    private void Signal()
     {
-        _gate.Dispose();
-        return ValueTask.CompletedTask;
+        var previous = _changed;
+        _changed = NewSignal();
+        previous.TrySetResult();
+    }
+
+    /// <summary>Gate'i bırakır, bir değişiklik sinyali (ya da süre dolumu) bekler, gate'i geri alır.</summary>
+    private async ValueTask<bool> WaitForChangeAsync(CancellationToken ct, TimeSpan? timeout = null)
+    {
+        var changed = _changed.Task;
+        _gate.Release();
+        try
+        {
+            if (timeout is { } t)
+            {
+                bool signalled = await Task.WhenAny(changed, Task.Delay(t, ct)) == changed;
+                ct.ThrowIfCancellationRequested(); // iptal, süre dolumu sayılıp cell bırakılmasın
+                return signalled;
+            }
+            await changed.WaitAsync(ct);
+            return true;
+        }
+        finally
+        {
+            await _gate.WaitAsync(CancellationToken.None);
+        }
+    }
+
+    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    public async ValueTask DisposeAsync()
+    {
+        await _gate.WaitAsync(CancellationToken.None);
+        try
+        {
+            ReleaseCell();
+            Signal();
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 }
 

@@ -1,10 +1,14 @@
 using Microsoft.Data.Sqlite;
-using Seyir.Core.Ports;
 using Seyir.Core;
+using Seyir.Core.Ports;
 
 namespace Seyir.Persistence.Sqlite;
 
-/// <summary>ICellLeaseStore'un SQLite uygulaması. Epoch kontrolü ve yazı aynı transaction'da.</summary>
+/// <summary>
+/// ICellLeaseStore'un SQLite uygulaması. Epoch kontrolü ve yazı aynı transaction'da.
+/// SQLite süreç içidir ve commit iptal edilemez (<see cref="SqliteDatabase.WriteAsync{T}"/>): commit'in sonucu,
+/// süreç çökmedikçe her zaman bilinir. Bu yüzden bu adapter <see cref="CommitOutcomeUnknownException"/> atmaz.
+/// </summary>
 public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
 {
     public async ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct)
@@ -12,7 +16,7 @@ public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
         ArgumentNullException.ThrowIfNull(initialState);
         return await db.WriteAsync(async (conn, tx, token) =>
         {
-            var existing = await ReadAsync(conn, tx, cell, token).ConfigureAwait(false);
+            var existing = await ReadAsync(conn, tx, cell, token);
             if (existing is not null)
             {
                 return existing.Value;
@@ -22,43 +26,44 @@ public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
             await using var insert = conn.CreateCommand();
             insert.Transaction = tx;
             insert.CommandText =
-                "INSERT INTO cell_lease (cell_no, epoch, state_blob, state_codec, state_ver) VALUES ($cell, 0, $blob, $codec, $ver);";
+                "INSERT INTO cell_lease (cell_no, epoch, owner_token, state_blob, state_codec, state_ver) VALUES ($cell, 0, $owner, $blob, $codec, $ver);";
             insert.Parameters.AddWithValue("$cell", cell.Value);
+            insert.Parameters.AddWithValue("$owner", Guid.Empty.ToByteArray());
             AddBlob(insert, state);
-            await insert.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            return new CellLease(cell, new Epoch(0), state);
-        }, ct).ConfigureAwait(false);
+            await insert.ExecuteNonQueryAsync(token);
+            return new CellLease(cell, new Epoch(0), Guid.Empty, state);
+        }, ct);
     }
 
-    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct)
+    public async ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct)
     {
         return await db.WriteAsync(async (conn, tx, token) =>
         {
             await using var update = conn.CreateCommand();
             update.Transaction = tx;
             update.CommandText =
-                "UPDATE cell_lease SET epoch = $next, state_blob = $blob, state_codec = $codec, state_ver = $ver " +
+                "UPDATE cell_lease SET epoch = $next, owner_token = $owner, state_blob = $blob, state_codec = $codec, state_ver = $ver " +
                 "WHERE cell_no = $cell AND epoch = $expected;";
             update.Parameters.AddWithValue("$cell", cell.Value);
             update.Parameters.AddWithValue("$next", next.Value);
+            update.Parameters.AddWithValue("$owner", owner.ToByteArray());
             update.Parameters.AddWithValue("$expected", expected.Value);
             AddBlob(update, state);
-            int rows = await update.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            if (rows == 1)
+            if (await update.ExecuteNonQueryAsync(token) == 1)
             {
                 return LeaseResult.Held(next);
             }
 
-            var actual = await ReadAsync(conn, tx, cell, token).ConfigureAwait(false);
+            var actual = await ReadAsync(conn, tx, cell, token);
             return LeaseResult.Lost(actual?.Epoch ?? new Epoch(-1));
-        }, ct).ConfigureAwait(false);
+        }, ct);
     }
 
-    public async ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, CancellationToken ct)
+    public async ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct)
     {
-        await using var conn = await db.OpenAsync(ct).ConfigureAwait(false);
-        var actual = await ReadAsync(conn, null, cell, ct).ConfigureAwait(false);
-        return actual is { } lease && lease.Epoch == expected
+        await using var conn = await db.OpenAsync(ct);
+        var actual = await ReadAsync(conn, null, cell, ct);
+        return actual is { } lease && lease.Epoch == expected && lease.Owner == owner
             ? LeaseResult.Held(expected)
             : LeaseResult.Lost(actual?.Epoch ?? new Epoch(-1));
     }
@@ -67,16 +72,17 @@ public sealed class SqliteCellLeaseStore(SqliteDatabase db) : ICellLeaseStore
     {
         await using var select = conn.CreateCommand();
         select.Transaction = tx;
-        select.CommandText = "SELECT epoch, state_blob, state_codec, state_ver FROM cell_lease WHERE cell_no = $cell;";
+        select.CommandText = "SELECT epoch, owner_token, state_blob, state_codec, state_ver FROM cell_lease WHERE cell_no = $cell;";
         select.Parameters.AddWithValue("$cell", cell.Value);
-        await using var reader = await select.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        if (!await reader.ReadAsync(ct).ConfigureAwait(false))
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
         {
             return null;
         }
-        var data = (byte[])reader.GetValue(1);
-        var format = new BlobFormat((byte)reader.GetInt32(2), (ushort)reader.GetInt32(3));
-        return new CellLease(cell, new Epoch(reader.GetInt64(0)), new Blob(data, format));
+        var owner = new Guid(reader.GetFieldValue<byte[]>(1));
+        var data = reader.GetFieldValue<byte[]>(2);
+        var format = new BlobFormat((byte)reader.GetInt32(3), (ushort)reader.GetInt32(4));
+        return new CellLease(cell, new Epoch(reader.GetInt64(0)), owner, new Blob(data, format));
     }
 
     private static void AddBlob(SqliteCommand command, Blob blob)

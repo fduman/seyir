@@ -2,6 +2,7 @@
 CREATE TABLE IF NOT EXISTS cell_lease (
   cell_no      INTEGER PRIMARY KEY,
   epoch        INTEGER NOT NULL,
+  owner_token  BLOB    NOT NULL,  -- son sahibin jetonu (16 bayt); belirsiz commit çözümü için
   state_blob   BLOB    NOT NULL,
   state_codec  INTEGER NOT NULL,
   state_ver    INTEGER NOT NULL

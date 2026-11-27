@@ -48,7 +48,10 @@ public sealed class SqliteDatabase : IAsyncDisposable
             // deferred: false => BEGIN IMMEDIATE; yazı kilidi transaction başında alınır.
             await using var tx = connection.BeginTransaction(deferred: false);
             T result = await work(connection, tx, ct).ConfigureAwait(false);
-            await tx.CommitAsync(ct).ConfigureAwait(false);
+
+            // Commit iptal edilemez: süreç içi ve kısa. Böylece commit'in sonucu her zaman bilinir;
+            // iptal ancak commit'ten önce etkili olur ve o durumda transaction kesin olarak geri alınır.
+            await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
             return result;
         }
         finally

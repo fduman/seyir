@@ -5,56 +5,59 @@ using Seyir.Testing;
 
 namespace Seyir.Core.Tests;
 
-/// <summary>Doğruluk kuralları 1 ve 3'ün testleri. Bellek içi sahte store ile, deterministik.</summary>
+/// <summary>Doğruluk kuralları 1 ve 3'ün testleri. Bellek içi store ve hata enjeksiyonuyla, deterministik.</summary>
 public sealed class CellContextTests
 {
     private static readonly Blob Empty = new(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 1));
     private static readonly CellId Cell = new(7);
 
+    /// <summary>2^2 = 4 ID'lik blok: blok tükenmesi ve drain yolları birkaç yazıda tetiklenir.</summary>
+    private static readonly CellContextOptions TinyBlocks = new() { TaskIdBlockBits = 2, DrainTimeout = TimeSpan.FromSeconds(5) };
+
+    private static async Task<CellContext> AcquireAsync(ICellLeaseStore store, CellContextOptions? options = null) =>
+        (await CellContext.AcquireAsync(Cell, store, () => Empty, options, default))!;
+
     [Fact]
     public async Task Reader_cannot_pass_an_uncommitted_write()
     {
-        var store = new InMemoryCellLeaseStore();
-        await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
 
         var slow = (await ctx.BeginWriteAsync(1, default))!.Value;   // küçük ID, henüz commit edilmedi
         var fast = (await ctx.BeginWriteAsync(1, default))!.Value;   // büyük ID
-        await ctx.CompleteWriteAsync(fast, outcomeKnown: true, default);
+        await ctx.CompleteWriteAsync(fast, outcomeKnown: true);
 
-        // Okuyucu yavaş yazının anahtarını geçemez.
-        Assert.Equal(slow.MinKey, ctx.DispatchReadLimit());
+        Assert.Equal(slow.MinKey, ctx.DispatchReadLimit);
 
-        await ctx.CompleteWriteAsync(slow, outcomeKnown: true, default);
-        Assert.True(ctx.DispatchReadLimit() > fast.MinKey);
+        await ctx.CompleteWriteAsync(slow, outcomeKnown: true);
+        Assert.True(ctx.DispatchReadLimit > fast.MinKey);
     }
 
     [Fact]
     public async Task Unknown_outcome_bumps_epoch_before_releasing_reader()
     {
-        var store = new InMemoryCellLeaseStore();
-        await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
         var epochBefore = ctx.Epoch;
 
         var ticket = (await ctx.BeginWriteAsync(1, default))!.Value;
-        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false, default);
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false);
 
         Assert.True(ctx.Epoch > epochBefore);
-        Assert.True(ticket.Epoch < ctx.Epoch); // geciken yazı artık fence'e takılır
+        Assert.True(ctx.IsFencedByOwnRenewal(ticket)); // geciken yazı artık fence'e takılır
     }
 
     [Fact]
     public async Task Renewal_never_steals_back_from_a_new_owner()
     {
         var store = new InMemoryCellLeaseStore();
-        await using var first = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
-        await using var second = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        await using var first = await AcquireAsync(store);
+        await using var second = await AcquireAsync(store);
 
-        // İlk sahip ID bloğunu bitirip yenilemeye çalışırsa kaybettiğini anlamalı, geri çalmamalı.
         var ticket = (await first.BeginWriteAsync(1, default))!.Value;
-        await first.CompleteWriteAsync(ticket, outcomeKnown: false, default);
+        await first.CompleteWriteAsync(ticket, outcomeKnown: false); // yenileme dener, kaybettiğini anlar
 
         Assert.False(first.IsOwned);
-        Assert.Equal(second.Epoch, store.EpochOf(Cell));
+        Assert.Equal(second.Epoch, store.Row(Cell).Epoch);
+        Assert.Equal(second.Owner, store.Row(Cell).Owner);
     }
 
     [Theory]
@@ -63,24 +66,147 @@ public sealed class CellContextTests
     public async Task Ambiguous_lease_write_is_resolved_not_reported_as_lost(Fault fault)
     {
         var store = new FaultInjectingCellLeaseStore(new InMemoryCellLeaseStore());
-        await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        await using var ctx = await AcquireAsync(store);
         var epochBefore = ctx.Epoch;
 
         store.InjectNext(fault);
         var ticket = (await ctx.BeginWriteAsync(1, default))!.Value;
-        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false, default); // kira yenilemesi tetiklenir
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false);
 
         Assert.True(ctx.IsOwned);
         Assert.Equal(epochBefore.Next(), ctx.Epoch);
     }
 
     [Fact]
-    public async Task Different_epochs_never_share_task_ids()
+    public async Task Takeover_during_ambiguous_renewal_is_not_mistaken_for_our_write()
+    {
+        // Fable K1: A'nın yazısı işlemeden zaman aşımına uğrar; bu arada B aynı epoch'a geçer.
+        // A yalnızca epoch'a baksaydı yazının işlediğini sanır, iki sahip aynı epoch'la çalışırdı.
+        var inner = new InMemoryCellLeaseStore();
+        var store = new FaultInjectingCellLeaseStore(inner);
+        await using var ctx = await AcquireAsync(store);
+        var next = ctx.Epoch.Next();
+        var intruder = Guid.NewGuid();
+
+        store.InjectNext(Fault.LostBeforeCommit);
+        store.BeforeProbe = () => inner.ForceTakeover(Cell, next, intruder);
+        var ticket = (await ctx.BeginWriteAsync(1, default))!.Value;
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false);
+
+        Assert.False(ctx.IsOwned);
+        Assert.Equal(intruder, inner.Row(Cell).Owner);
+    }
+
+    [Fact]
+    public async Task Exhausted_lease_retries_release_the_cell()
+    {
+        var store = new FaultInjectingCellLeaseStore(new InMemoryCellLeaseStore());
+        await using var ctx = await AcquireAsync(store);
+
+        store.InjectNext(Fault.LostBeforeCommit, Fault.LostBeforeCommit, Fault.LostBeforeCommit);
+        var ticket = (await ctx.BeginWriteAsync(1, default))!.Value;
+        await ctx.CompleteWriteAsync(ticket, outcomeKnown: false);
+
+        Assert.False(ctx.IsOwned);
+        Assert.Null(await ctx.BeginWriteAsync(1, default));
+    }
+
+    [Fact]
+    public async Task Block_exhaustion_waits_for_in_flight_writes_before_renewing()
+    {
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), TinyBlocks);
+        var epoch = ctx.Epoch;
+
+        var inFlight = (await ctx.BeginWriteAsync(3, default))!.Value; // bloğun 3/4'ü
+        var renewing = ctx.BeginWriteAsync(2, default).AsTask();       // sığmaz: yenileme, uçuştaki yazıyı bekler
+
+        await Task.Delay(50);
+        Assert.False(renewing.IsCompleted);
+        Assert.Equal(epoch, ctx.Epoch);                                 // uçuştaki yazı varken epoch artmadı
+
+        await ctx.CompleteWriteAsync(inFlight, outcomeKnown: true);
+        var next = (await renewing)!.Value;
+        Assert.Equal(epoch.Next(), next.Epoch);
+        Assert.False(ctx.IsFencedByOwnRenewal(next));
+    }
+
+    [Fact]
+    public async Task No_new_write_starts_while_renewal_drains()
+    {
+        // Fable Y1: yenileme drain ederken araya giren küçük bir yazı eski bloktan ID alıp sonra fence'lenmemeli.
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), TinyBlocks);
+        var inFlight = (await ctx.BeginWriteAsync(3, default))!.Value;
+        var renewing = ctx.BeginWriteAsync(2, default).AsTask();
+        await Task.Delay(50);
+
+        var small = ctx.BeginWriteAsync(1, default).AsTask();          // eski blokta 1 ID kaldı ama beklemeli
+        await Task.Delay(50);
+        Assert.False(small.IsCompleted);
+
+        await ctx.CompleteWriteAsync(inFlight, outcomeKnown: true);
+        var a = (await renewing)!.Value;
+        var b = (await small)!.Value;
+        Assert.Equal(ctx.Epoch, a.Epoch);
+        Assert.Equal(ctx.Epoch, b.Epoch);
+    }
+
+    [Fact]
+    public async Task Ambiguous_write_does_not_wait_for_itself_and_healthy_writes_are_drained()
+    {
+        // Fable Y2: belirsiz yazının yenilemesi diğer sağlıklı yazıları beklemeli, onları "kira kaybı"na düşürmemeli.
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), TinyBlocks);
+        var healthy = (await ctx.BeginWriteAsync(1, default))!.Value;
+        var ambiguous = (await ctx.BeginWriteAsync(1, default))!.Value;
+
+        var fencing = ctx.CompleteWriteAsync(ambiguous, outcomeKnown: false).AsTask();
+        await Task.Delay(50);
+        Assert.False(fencing.IsCompleted);                              // sağlıklı yazıyı bekliyor
+        Assert.Equal(healthy.Epoch, ctx.Epoch);
+
+        await ctx.CompleteWriteAsync(healthy, outcomeKnown: true);
+        await fencing;
+        Assert.True(ctx.IsFencedByOwnRenewal(ambiguous));
+        Assert.True(ctx.DispatchReadLimit > ambiguous.MinKey);         // belirsiz yazı fence'lendi, sınır ilerledi
+    }
+
+    [Fact]
+    public async Task Cancelled_begin_does_not_leak_a_pending_write()
+    {
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore(), TinyBlocks);
+        var inFlight = (await ctx.BeginWriteAsync(3, default))!.Value;
+
+        using var cts = new CancellationTokenSource();
+        var cancelled = ctx.BeginWriteAsync(2, cts.Token).AsTask();
+        await Task.Delay(50);
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+
+        await ctx.CompleteWriteAsync(inFlight, outcomeKnown: true);
+        Assert.True(ctx.IsOwned);
+        Assert.NotNull(await ctx.BeginWriteAsync(1, default));         // cell kilitlenmedi
+    }
+
+    [Fact]
+    public async Task Read_limit_freezes_after_the_cell_is_released()
     {
         var store = new InMemoryCellLeaseStore();
-        await using var ctx = (await CellContext.AcquireAsync(Cell, store, () => Empty, default))!;
+        await using var ctx = await AcquireAsync(store);
+        var pending = (await ctx.BeginWriteAsync(1, default))!.Value;
+        var limit = ctx.DispatchReadLimit;
+
+        store.ForceTakeover(Cell, ctx.Epoch.Next(), Guid.NewGuid());
+        await ctx.CompleteWriteAsync(pending, outcomeKnown: false);    // yenileme başarısız, cell bırakılır
+
+        Assert.False(ctx.IsOwned);
+        Assert.Equal(limit, ctx.DispatchReadLimit);
+    }
+
+    [Fact]
+    public async Task Different_epochs_never_share_task_ids()
+    {
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
         var a = (await ctx.BeginWriteAsync(3, default))!.Value;
-        await ctx.CompleteWriteAsync(a, outcomeKnown: false, default); // epoch artar
+        await ctx.CompleteWriteAsync(a, outcomeKnown: false);
         var b = (await ctx.BeginWriteAsync(3, default))!.Value;
         Assert.True(b.Start >= a.End);
         Assert.NotEqual(a.Epoch, b.Epoch);

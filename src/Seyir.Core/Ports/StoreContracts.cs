@@ -17,7 +17,12 @@ public readonly record struct BlobFormat(byte Codec, ushort Version)
     public const byte Protobuf = 1;
 }
 
-public readonly record struct CellLease(CellId Cell, Epoch Epoch, Blob State);
+/// <summary>
+/// Kayıttaki kira. <see cref="Owner"/>: kirayı en son alan/yenileyen sahibin her seferinde yeni üretilen jetonu.
+/// Belirsiz bir commit'ten sonra "yazım işledi mi" sorusu yalnızca epoch'la değil, epoch + jetonla cevaplanır;
+/// aksi halde araya giren başka bir düğümün aynı epoch'a geçişi bizimki sanılırdı.
+/// </summary>
+public readonly record struct CellLease(CellId Cell, Epoch Epoch, Guid Owner, Blob State);
 
 public enum LeaseOutcome : byte
 {
@@ -43,10 +48,16 @@ public interface ICellLeaseStore
     /// Kirayı <paramref name="expected"/>'dan <paramref name="next"/>'e taşır. Kira kaybı beklenen bir sonuçtur,
     /// istisna değil: kayıttaki epoch <paramref name="expected"/> değilse <see cref="LeaseOutcome.Lost"/> döner.
     /// </summary>
-    ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Blob state, CancellationToken ct);
+    /// <remarks>
+    /// Koşul yalnızca epoch'tur; yazı başarılıysa kayıttaki jeton <paramref name="owner"/> olur.
+    /// Commit'in sonucu bilinmiyorsa (gönderildikten sonra zaman aşımı, bağlantı kopması, iptal)
+    /// <see cref="CommitOutcomeUnknownException"/> atılır; asla <see cref="LeaseOutcome.Lost"/> dönülmez.
+    /// Sunucunun reddettiği (kesin olarak işlenmemiş) yazılar kendi istisnalarıyla yayılır.
+    /// </remarks>
+    ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct);
 
-    /// <summary>Okuma yolunda sahipliği doğrular.</summary>
-    ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, CancellationToken ct);
+    /// <summary>Kayıttaki epoch ve jeton ikisi de beklenen değerse kira bizdedir.</summary>
+    ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct);
 }
 
 /// <summary>Temporal: ExecutionStore'un execution kısmı.</summary>
@@ -79,7 +90,7 @@ public interface ICellQueueStore
 {
     ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct);
 
-    /// <summary>Sınırsız aralık (exclusiveMax == Min ya da varsayılan) reddedilir.</summary>
+    /// <summary>Aralık <see cref="QueueRange.Validate"/> ile doğrulanır; sınırsız ya da boş aralık reddedilir, hiçbir şey silinmez.</summary>
     ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct);
 }
 
@@ -131,7 +142,11 @@ public sealed record FlowRecord(FlowSnapshot Snapshot, IReadOnlyList<Blob> Pendi
 /// <summary>CreateRequestId: aynı start isteğinin tekrarını tanımak için (idempotency).</summary>
 public sealed record CurrentRun(Guid RunId, string CreateRequestId, long StateVersion, byte Status);
 
-public sealed record JournalAppend(CellId Cell, Guid TreeId, Guid BranchId, long NodeId, long TxnId, Blob Entries);
+/// <summary>
+/// Bir journal düğümü. <see cref="PrevTxnId"/>: aynı düğümün önceki yazısı (sahipsiz düğüm eleme için),
+/// <see cref="EventVersion"/>: çok kümeli replikasyon için olayların failover sürümü (Faz 8, ilk günden şemada).
+/// </summary>
+public sealed record JournalAppend(CellId Cell, Guid TreeId, Guid BranchId, long NodeId, long TxnId, long PrevTxnId, long EventVersion, Blob Entries);
 
 public sealed record JournalRead(CellId Cell, Guid TreeId, Guid BranchId, long MinNodeId, long MaxNodeId, int PageSize, ReadOnlyMemory<byte> PageToken);
 

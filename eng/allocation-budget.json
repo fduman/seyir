@@ -1,4 +1,4 @@
 {
-  "_comment": "Sıcak yol allocation bütçeleri (bayt/işlem). Bütçeyi aşan benchmark gece CI'ını kırar.",
+  "_comment": "Sıcak yol allocation bütçeleri (bayt/işlem). Bütçeyi aşan ya da sonuçlarda bulunmayan benchmark gece CI'ını kırar. CellContextBenchmarks.BeginAndCompleteWrite ilk ölçümden sonra eklenecek.",
   "CellRouterBenchmarks.Route": 0
 }

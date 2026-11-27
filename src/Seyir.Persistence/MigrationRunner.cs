@@ -35,13 +35,16 @@ public interface ISchemaSession : IAsyncDisposable
     /// <summary>Aynı anda tek bir migration çalışsın diye küme çapında kilit alır.</summary>
     ValueTask AcquireLockAsync(CancellationToken ct);
 
-    /// <summary>Uygulanmış adımlar: sürüm → checksum.</summary>
-    ValueTask<IReadOnlyDictionary<int, string>> GetAppliedAsync(CancellationToken ct);
+    /// <summary>Uygulanmış adımlar: sürüm → (checksum, faz). Faz kaydedilir ki eski bir sunucu, bilmediği adımların
+    /// yalnızca expand olup olmadığını anlayabilsin.</summary>
+    ValueTask<IReadOnlyDictionary<int, AppliedStep>> GetAppliedAsync(CancellationToken ct);
 
     ValueTask RecordAppliedAsync(ISchemaStep step, TimeSpan duration, CancellationToken ct);
 
     ValueTask CommitAsync(CancellationToken ct);
 }
+
+public readonly record struct AppliedStep(string Checksum, MigrationPhase Phase);
 
 public sealed record MigrationPlan(IReadOnlyList<ISchemaStep> Pending, int CurrentVersion, int TargetVersion, ISchemaStep? BlockedBy);
 
@@ -51,7 +54,10 @@ public sealed class SchemaIncompatibleException(string message) : Exception(mess
 /// <summary>
 /// Sürüm atlayan migration: veritabanı hangi desteklenen sürümde olursa olsun eksik adımları sırayla uygular;
 /// ara sürümlere tek tek yükseltme gerekmez. Korumalar:
-/// - Uygulanmış bir adımın checksum'ı değişmişse ya da veritabanı sunucunun bildiğinden yeniyse başlamaz.
+/// - Uygulanmış bir adımın checksum'ı değişmişse başlamaz.
+/// - Veritabanında sunucunun bilmediği adımlar varsa: hepsi expand ise başlar (kademeli yükseltmede yeni düğüm
+///   şemayı genişletmiştir, eski kod çalışmaya devam eder); içlerinde contract varsa başlamaz.
+/// - Geçmişte delik ya da geçersiz sürüm varsa başlamaz.
 /// - Küme sürüm kapısı kapalıyken ilk contract adımında durur; ondan sonraki adımlar da bekler (sıra bozulmaz).
 /// </summary>
 public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvider time)
@@ -103,22 +109,37 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
         return plan;
     }
 
-    private int CheckCompatibility(IReadOnlyDictionary<int, string> applied)
+    private int CheckCompatibility(IReadOnlyDictionary<int, AppliedStep> applied)
     {
         int current = 0;
-        foreach (var (version, checksum) in applied)
+        foreach (var (version, step) in applied)
         {
+            if (version <= 0)
+            {
+                throw new SchemaIncompatibleException($"Schema history contains invalid version {version}. Refusing to start.");
+            }
             current = Math.Max(current, version);
             if (version > LatestVersion)
             {
-                throw new SchemaIncompatibleException(
-                    $"Database schema version {version} is newer than this server ({LatestVersion}). Refusing to start.");
+                if (step.Phase == MigrationPhase.Contract)
+                {
+                    throw new SchemaIncompatibleException(
+                        $"Database has contract step {version} that this server ({LatestVersion}) does not know. Refusing to start.");
+                }
+                continue; // yeni bir sunucunun expand adımı: eski kod bu şemada çalışabilir
             }
-            var step = _steps[version - 1];
-            if (!string.Equals(step.Checksum, checksum, StringComparison.Ordinal))
+            var known = _steps[version - 1];
+            if (!string.Equals(known.Checksum, step.Checksum, StringComparison.Ordinal))
             {
                 throw new SchemaIncompatibleException(
-                    $"Applied schema step {version} ({step.Name}) has changed since it was applied. Refusing to start.");
+                    $"Applied schema step {version} ({known.Name}) has changed since it was applied. Refusing to start.");
+            }
+        }
+        for (int v = 1; v <= current; v++)
+        {
+            if (!applied.ContainsKey(v))
+            {
+                throw new SchemaIncompatibleException($"Schema history has a gap at version {v}. Refusing to start.");
             }
         }
         return current;
