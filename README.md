@@ -1,6 +1,6 @@
 # Seyir
 
-.NET 10 ile yazılan, Temporal mimarisini izleyen dayanıklı iş akışı motoru (çalışma adı).
+.NET 11 ile yazılan, Temporal mimarisini izleyen dayanıklı iş akışı motoru (çalışma adı).
 Ayrıntılı plan: "NET 10 Dayanıklı İş Akışı Motoru — Faz Planı" dokümanı.
 
 ## Durum
