@@ -89,3 +89,35 @@ public sealed class SqliteMigrationTests
         Assert.Equal(Enumerable.Range(1, versions.Length), versions);
     }
 }
+
+/// <summary>Flow, journal ve kuyruk sözleşmesi SQLite'ta (dosya tabanlı, WAL).</summary>
+public sealed class SqliteStoreSetTests : StoreSetContract
+{
+    private readonly string _path = Path.Combine(Path.GetTempPath(), $"seyir-set-{Guid.NewGuid():N}.db");
+    private SqliteDatabase? _db;
+
+    protected override async Task<StoreSet> CreateStoresAsync()
+    {
+        _db = new SqliteDatabase($"Data Source={_path}");
+        await using (var conn = await _db.OpenAsync(default))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, default);
+        }
+        return new StoreSet(new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db));
+    }
+
+    public override async Task DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        SqliteConnection.ClearAllPools();
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            File.Delete(_path + suffix);
+        }
+    }
+}

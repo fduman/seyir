@@ -31,5 +31,6 @@ CREATE TABLE IF NOT EXISTS journal_node (
   event_version INTEGER NOT NULL,
   events        BLOB    NOT NULL,  -- Temporal HistoryEvent protobuf baytları
   events_codec  INTEGER NOT NULL,
+  events_ver    INTEGER NOT NULL,
   PRIMARY KEY (cell_no, tree_id, branch_id, node_no, txn_no)
 ) STRICT, WITHOUT ROWID;

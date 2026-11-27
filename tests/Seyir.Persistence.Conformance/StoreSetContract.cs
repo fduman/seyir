@@ -1,0 +1,297 @@
+using Seyir.Core;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+
+namespace Seyir.Persistence.Conformance;
+
+/// <summary>Bir adapter'ın bütün store'ları; sözleşme testleri aynı veritabanı üzerinde birlikte çalışır.</summary>
+public sealed record StoreSet(ICellLeaseStore Leases, IFlowStore Flows, IJournalStore Journal, ICellQueueStore Queue);
+
+/// <summary>
+/// Flow, journal ve kuyruk store'larının sözleşmesi. Doğruluk kuralı 4 (tek transaction, epoch fence) ve
+/// Mongo plugin dersleri (gelen kutusu ekleme, sınırsız aralık reddi) burada sınanır. Yeni adapter yalnızca
+/// <see cref="CreateStoresAsync"/>'i uygular.
+/// </summary>
+public abstract class StoreSetContract : IAsyncLifetime
+{
+    protected static readonly CellId Cell = new(3);
+    protected static readonly RealmId Realm = new(Guid.Parse("11111111-2222-3333-4444-555555555555"));
+    private static readonly BlobFormat Pb = new(BlobFormat.Protobuf, 1);
+
+    protected StoreSet Stores { get; private set; } = null!;
+    protected Epoch Epoch { get; private set; }
+
+    protected abstract Task<StoreSet> CreateStoresAsync();
+
+    public async Task InitializeAsync()
+    {
+        Stores = await CreateStoresAsync();
+        await Stores.Leases.GetOrCreateAsync(Cell, () => B(), default);
+        await Stores.Leases.UpdateAsync(Cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), B(), default);
+        Epoch = new Epoch(1);
+    }
+
+    public virtual Task DisposeAsync() => Task.CompletedTask;
+
+    // ---------- Flow store ----------
+
+    [Fact]
+    public async Task Create_then_get_round_trips_state_parts_and_current()
+    {
+        var snap = Snapshot("order-1", steps: new() { [5] = B(5) }, alarms: new() { ["t1"] = B(7) });
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default)).Outcome);
+
+        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, default);
+        Assert.NotNull(record);
+        Assert.Equal(1, record.Snapshot.StateVersion);
+        Assert.Equal(snap.Info.Data.ToArray(), record.Snapshot.Info.Data.ToArray());
+        Assert.Equal(new byte[] { 5 }, record.Snapshot.Steps[5].Data.ToArray());
+        Assert.Equal(new byte[] { 7 }, record.Snapshot.Alarms["t1"].Data.ToArray());
+        Assert.Empty(record.Inbox);
+
+        var current = await Stores.Flows.GetCurrentAsync(Cell, Realm, "order-1", default);
+        Assert.Equal(snap.Flow.RunId, current!.RunId);
+        Assert.Equal("req-order-1", current.CreateRequestId);
+        Assert.Equal(FlowRunStatus.Running, current.Status);
+    }
+
+    [Fact]
+    public async Task Second_brand_new_create_fails_and_reports_the_existing_run()
+    {
+        var first = Snapshot("dup");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+
+        var result = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("dup")), default);
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, result.Outcome);
+        Assert.Equal(first.Flow.RunId, result.Existing!.RunId);
+        Assert.Equal("req-dup", result.Existing.CreateRequestId);
+    }
+
+    [Fact]
+    public async Task Replace_requires_the_previous_run_to_be_closed()
+    {
+        var first = Snapshot("reuse");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+
+        var whileRunning = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, Snapshot("reuse"), first.Flow.RunId), default);
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, whileRunning.Outcome);
+
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed)), default);
+        var second = Snapshot("reuse");
+        var replaced = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.ReplaceClosed, second, first.Flow.RunId), default);
+        Assert.Equal(FlowWriteOutcome.Committed, replaced.Outcome);
+        Assert.Equal(second.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "reuse", default))!.RunId);
+    }
+
+    [Fact]
+    public async Task Stale_epoch_writes_nothing_not_even_tasks()
+    {
+        var snap = Snapshot("fenced");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), default); // başka düğüm devraldı
+
+        var task = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 1_000), B(1));
+        var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, upsertSteps: new() { [9] = B(9) }, tasks: [task])), default);
+
+        Assert.Equal(FlowWriteOutcome.LeaseLost, outcome);
+        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, default);
+        Assert.Equal(1, record!.Snapshot.StateVersion);
+        Assert.False(record.Snapshot.Steps.ContainsKey(9));
+        Assert.Empty((await ReadQueue(CellQueueKind.Dispatch)).Tasks);
+    }
+
+    [Fact]
+    public async Task Wrong_version_writes_nothing()
+    {
+        var snap = Snapshot("versioned");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+
+        var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 7, upsertSteps: new() { [9] = B(9) })), default);
+
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, outcome);
+        Assert.False((await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Snapshot.Steps.ContainsKey(9));
+    }
+
+    [Fact]
+    public async Task Inbox_appends_never_replace()
+    {
+        // Mongo plugin dersi: iki ekleme iki kayıt bırakmalı, ikincisi birincinin yerine geçmemeli.
+        var snap = Snapshot("inbox");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1, appendInbox: B(1))), default);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2, appendInbox: B(2))), default);
+
+        var inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Inbox;
+        Assert.Equal(new byte[][] { [1], [2] }, inbox.Select(b => b.Data.ToArray()));
+
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 3, clearInbox: true, appendInbox: B(3))), default);
+        inbox = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Inbox;
+        Assert.Equal(new byte[][] { [3] }, inbox.Select(b => b.Data.ToArray()));
+    }
+
+    [Fact]
+    public async Task Parts_are_written_as_deltas()
+    {
+        var snap = Snapshot("parts", steps: new() { [1] = B(1), [2] = B(2) });
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, upsertSteps: new() { [2] = B(22), [3] = B(3) }, deleteSteps: [1])), default);
+
+        var steps = (await Stores.Flows.GetAsync(Cell, snap.Flow, default))!.Snapshot.Steps;
+        Assert.Equal(new long[] { 2, 3 }, steps.Keys.Order());
+        Assert.Equal(new byte[] { 22 }, steps[2].Data.ToArray());
+    }
+
+    [Fact]
+    public async Task Update_mode_must_match_whether_the_run_is_current()
+    {
+        var snap = Snapshot("mode");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+
+        var bypass = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(snap.Flow, 1)), default);
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, bypass);
+    }
+
+    [Fact]
+    public async Task Continue_as_new_moves_current_in_the_same_transaction()
+    {
+        var first = Snapshot("can");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), default);
+        var next = Snapshot("can");
+
+        var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(first.Flow, 1, status: FlowRunStatus.Closed), next), default);
+
+        Assert.Equal(FlowWriteOutcome.Committed, outcome);
+        Assert.Equal(next.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can", default))!.RunId);
+        Assert.NotNull(await Stores.Flows.GetAsync(Cell, next.Flow, default));
+        // Eski run artık current değil: ona gelen geç bir yazı yalnızca BypassCurrent ile yapılabilir.
+        Assert.Equal(FlowWriteOutcome.Committed,
+            await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent, Mutation(first.Flow, 2, status: FlowRunStatus.Closed)), default));
+    }
+
+    [Fact]
+    public async Task Tasks_are_written_with_the_flow_and_visible_in_the_queue()
+    {
+        var dispatch = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 10), B(1));
+        var alarm = new QueuedTask(CellQueueKind.Alarm, new QueueKey(500, 11), B(2));
+        var snap = Snapshot("tasks", tasks: [dispatch, alarm]);
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), default);
+
+        Assert.Equal(new[] { dispatch.Key }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key));
+        Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+    }
+
+    // ---------- Kuyruk ----------
+
+    [Fact]
+    public async Task Queue_reads_in_key_order_with_paging()
+    {
+        var tasks = new[] { 30L, 10L, 20L, 40L }.Select(id => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, id), B((byte)id))).ToArray();
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("q", tasks: tasks)), default);
+
+        var page1 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 1_000), 2, default);
+        Assert.Equal(new long[] { 10, 20 }, page1.Tasks.Select(t => t.Key.TaskId));
+        Assert.Equal(new QueueKey(0, 30), page1.NextKey);
+
+        var page2 = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, page1.NextKey!.Value, new QueueKey(0, 1_000), 2, default);
+        Assert.Equal(new long[] { 30, 40 }, page2.Tasks.Select(t => t.Key.TaskId));
+        Assert.Null(page2.NextKey);
+    }
+
+    [Fact]
+    public async Task Alarm_queue_orders_by_fire_time_then_task_id()
+    {
+        var tasks = new[] { new QueueKey(200, 1), new QueueKey(100, 9), new QueueKey(100, 3) }
+            .Select(k => new QueuedTask(CellQueueKind.Alarm, k, B(1))).ToArray();
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("alarms", tasks: tasks)), default);
+
+        var page = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, new QueueKey(150, 0), 10, default);
+        Assert.Equal(new[] { new QueueKey(100, 3), new QueueKey(100, 9) }, page.Tasks.Select(t => t.Key));
+    }
+
+    [Fact]
+    public async Task Range_complete_deletes_only_the_range_and_rejects_unbounded()
+    {
+        var tasks = new[] { 1L, 2L, 3L }.Select(id => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, id), B(1))).ToArray();
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("rc", tasks: tasks)), default);
+
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, default, default).AsTask());
+        await Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 3), default);
+
+        Assert.Equal(new long[] { 3 }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key.TaskId));
+    }
+
+    // ---------- Journal ----------
+
+    [Fact]
+    public async Task Journal_skips_orphan_writes_and_follows_the_valid_chain()
+    {
+        var (tree, branch) = (Guid.NewGuid(), Guid.NewGuid());
+        await Append(tree, branch, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(tree, branch, node: 3, txn: 20, prev: 10, b: 2);   // başarısız bir flow yazısının sahipsiz düğümü
+        await Append(tree, branch, node: 3, txn: 30, prev: 10, b: 3);   // yeniden deneme: geçerli olan
+        await Append(tree, branch, node: 5, txn: 40, prev: 30, b: 4);
+        await Append(tree, branch, node: 5, txn: 40, prev: 30, b: 99);  // idempotent tekrar: ilk yazı korunur
+
+        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), default);
+        Assert.Equal(new long[] { 10, 30, 40 }, page.Nodes.Select(n => n.TxnId));
+        Assert.Equal(new byte[] { 4 }, page.Nodes[^1].Events.Data.ToArray());
+    }
+
+    [Fact]
+    public async Task Journal_stops_where_the_chain_breaks()
+    {
+        var (tree, branch) = (Guid.NewGuid(), Guid.NewGuid());
+        await Append(tree, branch, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(tree, branch, node: 2, txn: 20, prev: 99, b: 2);   // zincire bağlanmıyor
+
+        var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10), default);
+        Assert.Single(page.Nodes);
+        Assert.Null(page.Continuation);
+    }
+
+    [Fact]
+    public async Task Journal_pages_continue_the_chain()
+    {
+        var (tree, branch) = (Guid.NewGuid(), Guid.NewGuid());
+        long prev = 0;
+        for (long node = 1; node <= 5; node++)
+        {
+            await Append(tree, branch, node, txn: node * 10, prev: prev, b: (byte)node);
+            prev = node * 10;
+        }
+
+        var page1 = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 2), default);
+        Assert.Equal(new long[] { 1, 2 }, page1.Nodes.Select(n => n.NodeId));
+        var (afterNode, afterTxn) = page1.Continuation!.Value;
+        var page2 = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, branch, 1, 100, PageSize: 10, afterNode, afterTxn), default);
+        Assert.Equal(new long[] { 3, 4, 5 }, page2.Nodes.Select(n => n.NodeId));
+    }
+
+    // ---------- Yardımcılar ----------
+
+    private Task<QueuePage> ReadQueue(CellQueueKind kind) =>
+        Stores.Queue.ReadAsync(Cell, kind, QueueKey.Min, new QueueKey(long.MaxValue - 1, 0), 100, default).AsTask();
+
+    private Task Append(Guid tree, Guid branch, long node, long txn, long prev, byte b) =>
+        Stores.Journal.AppendAsync(new JournalAppend(Cell, tree, branch, node, txn, prev, EventVersion: 0, B(b)), default).AsTask();
+
+    protected static Blob B(params byte[] bytes) => new(bytes, Pb);
+
+    private static FlowSnapshot Snapshot(string flowId,
+        Dictionary<long, Blob>? steps = null, Dictionary<string, Blob>? alarms = null, IReadOnlyList<QueuedTask>? tasks = null) =>
+        new(new FlowRef(Realm, flowId, Guid.NewGuid()), $"req-{flowId}", FlowRunStatus.Running, StateVersion: 1, NextEntryId: 3,
+            LastWriteVersion: 0, Info: B(42), steps ?? [], alarms ?? [], new Dictionary<long, Blob>(), tasks ?? []);
+
+    private static FlowMutation Mutation(FlowRef flow, long expectedVersion,
+        FlowRunStatus status = FlowRunStatus.Running,
+        Dictionary<long, Blob>? upsertSteps = null, long[]? deleteSteps = null,
+        Blob? appendInbox = null, bool clearInbox = false, IReadOnlyList<QueuedTask>? tasks = null) =>
+        new(flow, expectedVersion, status, NextEntryId: 10, LastWriteVersion: 0, Info: B(43),
+            upsertSteps ?? [], deleteSteps ?? [], new Dictionary<string, Blob>(), [],
+            new Dictionary<long, Blob>(), [], appendInbox, clearInbox, tasks ?? []);
+}

@@ -1,0 +1,117 @@
+using Seyir.Core.Queues;
+
+namespace Seyir.Core.Ports;
+
+/// <summary>
+/// Temporal: ExecutionStore'un execution kısmı. Bir flow çalıştırmasının özet durumu (FlowState), haritaları,
+/// bekleyen gelen kutusu ve o yazıyla doğan kuyruk task'ları TEK transaction'da yazılır (doğruluk kuralı 4).
+/// Her yazı cell'in epoch'unu koşul olarak taşır; epoch tutmazsa hiçbir şey yazılmaz ve
+/// <see cref="FlowWriteOutcome.LeaseLost"/> döner.
+/// </summary>
+public interface IFlowStore
+{
+    ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct);
+
+    ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct);
+
+    ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct);
+
+    ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct);
+}
+
+/// <summary>Flow koşullu yazısının sonucu. Koşul hatası beklenen bir durumdur; çağıran durumu yeniden yükler.</summary>
+public enum FlowWriteOutcome : byte
+{
+    Committed = 1,
+
+    /// <summary>Kayıt beklenen sürümde değil ya da current işaretçisi beklenen durumda değil.</summary>
+    ConditionFailed = 2,
+
+    /// <summary>Cell'in epoch'u değişmiş: bu düğüm artık sahip değil.</summary>
+    LeaseLost = 3,
+}
+
+/// <summary>Current işaretçisinin gördüğü durum (Temporal: current_executions.state).</summary>
+public enum FlowRunStatus : byte
+{
+    Running = 1,
+    Closed = 2,
+}
+
+/// <summary>Bir flow ID'sinin güncel çalıştırması. <see cref="CreateRequestId"/>: aynı start isteğinin tekrarını tanımak için.</summary>
+public sealed record CurrentRun(Guid RunId, string CreateRequestId, FlowRunStatus Status, long LastWriteVersion);
+
+public enum FlowCreateMode : byte
+{
+    /// <summary>Bu flow ID için hiç current yok.</summary>
+    BrandNew = 1,
+
+    /// <summary>Current, <see cref="CreateFlowRequest.PreviousRunId"/>'yi göstermeli ve kapalı olmalı (ID yeniden kullanımı).</summary>
+    ReplaceClosed = 2,
+}
+
+public sealed record CreateFlowRequest(CellId Cell, Epoch Epoch, FlowCreateMode Mode, FlowSnapshot Snapshot, Guid? PreviousRunId = null);
+
+/// <summary>Koşul hatasında <see cref="Existing"/> gerçek current'ı taşır; çağıran dedup ve politika kararını buna göre verir.</summary>
+public sealed record CreateFlowResult(FlowWriteOutcome Outcome, CurrentRun? Existing)
+{
+    public static readonly CreateFlowResult Committed = new(FlowWriteOutcome.Committed, null);
+    public static readonly CreateFlowResult LeaseLost = new(FlowWriteOutcome.LeaseLost, null);
+}
+
+public enum FlowUpdateMode : byte
+{
+    /// <summary>Çalıştırma current olmalı; current'ın durumu güncellenir (ya da <see cref="UpdateFlowRequest.NewRun"/>'a geçer).</summary>
+    UpdateCurrent = 1,
+
+    /// <summary>Çalıştırma current DEĞİL (ör. continue-as-new sonrası eski run'a geç gelen bir yazı); current'a dokunulmaz.</summary>
+    BypassCurrent = 2,
+}
+
+/// <summary>
+/// <see cref="NewRun"/>: aynı transaction'da doğan yeni çalıştırma (continue-as-new). Yalnızca
+/// <see cref="FlowUpdateMode.UpdateCurrent"/> ile; current yeni run'a taşınır.
+/// </summary>
+public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode Mode, FlowMutation Mutation, FlowSnapshot? NewRun = null);
+
+/// <summary>Bir flow çalıştırmasının tam durumu (Temporal: WorkflowSnapshot). Yeni run'ın sürümü 1'dir.</summary>
+public sealed record FlowSnapshot(
+    FlowRef Flow,
+    string CreateRequestId,
+    FlowRunStatus Status,
+    long StateVersion,
+    long NextEntryId,
+    long LastWriteVersion,
+    Blob Info,
+    IReadOnlyDictionary<long, Blob> Steps,
+    IReadOnlyDictionary<string, Blob> Alarms,
+    IReadOnlyDictionary<long, Blob> Subflows,
+    IReadOnlyList<QueuedTask> Tasks);
+
+/// <summary>
+/// Delta güncelleme (Temporal: WorkflowMutation). Haritalar upsert + delete kümeleri olarak yazılır.
+/// Koşul: kayıttaki sürüm <see cref="ExpectedStateVersion"/>; yazıdan sonra sürüm bir artar.
+/// <see cref="AppendInbox"/> bir EKLEMEDİR, değiştirme değil (Mongo plugin'indeki buffered events dersi);
+/// <see cref="ClearInbox"/> ekleme yapılmadan önce uygulanır.
+/// </summary>
+public sealed record FlowMutation(
+    FlowRef Flow,
+    long ExpectedStateVersion,
+    FlowRunStatus Status,
+    long NextEntryId,
+    long LastWriteVersion,
+    Blob Info,
+    IReadOnlyDictionary<long, Blob> UpsertSteps,
+    IReadOnlyCollection<long> DeleteSteps,
+    IReadOnlyDictionary<string, Blob> UpsertAlarms,
+    IReadOnlyCollection<string> DeleteAlarms,
+    IReadOnlyDictionary<long, Blob> UpsertSubflows,
+    IReadOnlyCollection<long> DeleteSubflows,
+    Blob? AppendInbox,
+    bool ClearInbox,
+    IReadOnlyList<QueuedTask> Tasks);
+
+/// <summary>Okunan çalıştırma: tam durum + gelen kutusundaki bekleyen kayıtlar (eklenme sırasıyla).</summary>
+public sealed record FlowRecord(FlowSnapshot Snapshot, IReadOnlyList<Blob> Inbox);
+
+public readonly record struct QueuedTask(CellQueueKind Kind, QueueKey Key, Blob Payload);

@@ -167,3 +167,24 @@ public sealed class PostgresErrorMappingTests
         Assert.True(PostgresErrors.IsOutcomeUnknown(new OperationCanceledException()));
     }
 }
+
+/// <summary>Flow, journal ve kuyruk sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresStoreSetTests(PostgresFixture fixture) : StoreSetContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<StoreSet> CreateStoresAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new StoreSet(new PostgresCellLeaseStore(_db), new PostgresFlowStore(_db), new PostgresJournalStore(_db), new PostgresCellQueueStore(_db));
+    }
+
+    public override async Task DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+    }
+}

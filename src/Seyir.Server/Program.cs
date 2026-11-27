@@ -17,11 +17,17 @@ switch (store)
     case "sqlite":
         builder.Services.AddSingleton(_ => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db"));
         builder.Services.AddSingleton<ICellLeaseStore, SqliteCellLeaseStore>();
+        builder.Services.AddSingleton<IFlowStore, SqliteFlowStore>();
+        builder.Services.AddSingleton<IJournalStore, SqliteJournalStore>();
+        builder.Services.AddSingleton<ICellQueueStore, SqliteCellQueueStore>();
         break;
     case "postgres":
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
             config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.")));
         builder.Services.AddSingleton<ICellLeaseStore, PostgresCellLeaseStore>();
+        builder.Services.AddSingleton<IFlowStore, PostgresFlowStore>();
+        builder.Services.AddSingleton<IJournalStore, PostgresJournalStore>();
+        builder.Services.AddSingleton<ICellQueueStore, PostgresCellQueueStore>();
         break;
     default:
         throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
