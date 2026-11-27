@@ -1,0 +1,62 @@
+using Seyir.Core;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Observability;
+
+namespace Seyir.Server;
+
+/// <summary>Çekirdek işletim olaylarını ILogger'a (kaynak üretilmiş, allocation'sız) ve metriklere bağlar.</summary>
+public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger, SeyirMetrics metrics) : INodeEvents
+{
+    public void CellAcquired(CellId cell, Epoch epoch)
+    {
+        metrics.RecordCellOwnership(cell.Value, "acquired");
+        LogCellAcquired(cell.Value, epoch.Value);
+    }
+
+    public void CellLost(CellId cell, Epoch epoch)
+    {
+        metrics.RecordCellOwnership(cell.Value, "lost");
+        LogCellLost(cell.Value, epoch.Value);
+    }
+
+    public void CellAcquireFailed(CellId cell, Exception error)
+    {
+        metrics.RecordCellOwnership(cell.Value, "acquire_failed");
+        LogCellAcquireFailed(error, cell.Value);
+    }
+
+    public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error)
+    {
+        metrics.RecordProcessorError(cell.Value, QueueName(kind));
+        LogProcessorFailed(error, cell.Value, QueueName(kind), consecutiveFailures);
+    }
+
+    public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error)
+    {
+        metrics.RecordParkedTask(cell.Value, QueueName(kind));
+        LogTaskParked(error, cell.Value, QueueName(kind), key.FireAtTicks, key.TaskId);
+    }
+
+    private static string QueueName(CellQueueKind kind) => kind switch
+    {
+        CellQueueKind.Dispatch => "dispatch",
+        CellQueueKind.Alarm => "alarm",
+        _ => "other",
+    };
+
+    [LoggerMessage(EventId = 1001, Level = LogLevel.Information, Message = "Cell {Cell} acquired with epoch {Epoch}.")]
+    private partial void LogCellAcquired(int cell, long epoch);
+
+    [LoggerMessage(EventId = 1002, Level = LogLevel.Warning, Message = "Cell {Cell} ownership lost (epoch {Epoch}); re-acquiring.")]
+    private partial void LogCellLost(int cell, long epoch);
+
+    [LoggerMessage(EventId = 1003, Level = LogLevel.Warning, Message = "Cell {Cell} could not be acquired; retrying with backoff.")]
+    private partial void LogCellAcquireFailed(Exception error, int cell);
+
+    [LoggerMessage(EventId = 1101, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue processing failed ({Failures} in a row); retrying.")]
+    private partial void LogProcessorFailed(Exception error, int cell, string queue, int failures);
+
+    [LoggerMessage(EventId = 1102, Level = LogLevel.Error, Message = "Cell {Cell} {Queue} task ({FireAtTicks}, {TaskId}) parked after repeated failures; needs inspection.")]
+    private partial void LogTaskParked(Exception error, int cell, string queue, long fireAtTicks, long taskId);
+}

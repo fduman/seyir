@@ -345,11 +345,11 @@ public sealed class FlowEngineTests : IAsyncLifetime
         await engine.StartAsync(Request("b", "r-b") with { RunTimeout = TimeSpan.FromMinutes(2) }, Ct);
 
         var handler = new PoisonedHandler(new FlowAlarmHandler(engine), poisonFlowId: "a");
-        var parked = new List<QueuedTask>();
+        var events = new ParkRecorder();
         var alarms = new AlarmProcessor(_cell, _queue, handler, new QueueProcessorOptions
         {
             Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.Zero, MaxTaskAttempts = 3, MinParkAge = TimeSpan.Zero,
-            OnParked = (_, task, _) => { lock (parked) { parked.Add(task); } },
+            Events = events,
         });
         _time.Advance(TimeSpan.FromMinutes(3));
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
@@ -364,9 +364,35 @@ public sealed class FlowEngineTests : IAsyncLifetime
         await stop.CancelAsync();
         await loop;
 
-        Assert.Single(parked);
+        Assert.Equal(1, events.Parked);
+        Assert.True(events.Failures > 0);
         var current = await _flows.GetCurrentAsync(Cell, Realm, "b", Ct);
         Assert.Equal((int)WorkflowExecutionStatus.TimedOut, current!.ExecutionStatus); // zehirlinin arkasındaki alarm işlendi
+    }
+
+    private sealed class ParkRecorder : INodeEvents
+    {
+        private int _parked;
+        private int _failures;
+
+        public int Parked => Volatile.Read(ref _parked);
+        public int Failures => Volatile.Read(ref _failures);
+
+        public void CellAcquired(CellId cell, Epoch epoch)
+        {
+        }
+
+        public void CellLost(CellId cell, Epoch epoch)
+        {
+        }
+
+        public void CellAcquireFailed(CellId cell, Exception error)
+        {
+        }
+
+        public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error) => Interlocked.Increment(ref _failures);
+
+        public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error) => Interlocked.Increment(ref _parked);
     }
 
     private sealed class PoisonedHandler(IAlarmHandler inner, string poisonFlowId) : IAlarmHandler

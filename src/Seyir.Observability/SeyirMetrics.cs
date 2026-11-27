@@ -16,6 +16,9 @@ public sealed class SeyirMetrics : IDisposable
     private readonly Histogram<double> _scheduleToStartMs;
     private readonly Histogram<double> _storeOpMs;
     private readonly Counter<long> _fenceConflicts;
+    private readonly Counter<long> _cellOwnership;
+    private readonly Counter<long> _processorErrors;
+    private readonly Counter<long> _parkedTasks;
 
     public SeyirMetrics(IMeterFactory meters)
     {
@@ -24,6 +27,9 @@ public sealed class SeyirMetrics : IDisposable
         _scheduleToStartMs = _meter.CreateHistogram<double>("seyir.lane.schedule_to_start", "ms", "Task'ın lane'e girişinden runner'a verilmesine kadar geçen süre.");
         _storeOpMs = _meter.CreateHistogram<double>("seyir.store.operation", "ms", "Store çağrısı süresi.");
         _fenceConflicts = _meter.CreateCounter<long>("seyir.cell.fence_conflicts", description: "Eski epoch ya da sürüm yüzünden reddedilen yazılar.");
+        _cellOwnership = _meter.CreateCounter<long>("seyir.cell.ownership_changes", description: "Cell devralma, kaybetme ve devralma hataları (event etiketiyle).");
+        _processorErrors = _meter.CreateCounter<long>("seyir.queue.processor_errors", description: "Kuyruk işleyicisinin yeniden denenecek sayfa hataları.");
+        _parkedTasks = _meter.CreateCounter<long>("seyir.queue.parked_tasks", description: "Park kuyruğuna taşınan, elle inceleme bekleyen task'lar.");
     }
 
     public void RecordScheduleToStart(string realm, string lane, double milliseconds)
@@ -40,6 +46,24 @@ public sealed class SeyirMetrics : IDisposable
 
     public void RecordFenceConflict(int cell) =>
         _fenceConflicts.Add(1, new KeyValuePair<string, object?>("cell", cell));
+
+    public void RecordCellOwnership(int cell, string change)
+    {
+        var tags = new TagList { { "cell", cell }, { "event", change } };
+        _cellOwnership.Add(1, tags);
+    }
+
+    public void RecordProcessorError(int cell, string queue)
+    {
+        var tags = new TagList { { "cell", cell }, { "queue", queue } };
+        _processorErrors.Add(1, tags);
+    }
+
+    public void RecordParkedTask(int cell, string queue)
+    {
+        var tags = new TagList { { "cell", cell }, { "queue", queue } };
+        _parkedTasks.Add(1, tags);
+    }
 
     public void Dispose() => _meter.Dispose();
 }

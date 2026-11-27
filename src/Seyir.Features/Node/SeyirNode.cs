@@ -30,8 +30,9 @@ public sealed record SeyirNodeOptions
 /// kurar. gRPC uç noktaları <see cref="ReadyAsync"/> ile hazır olmayı bekler. Cell kaybedilirse yeniden devralır.
 /// </summary>
 public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournalStore journal, ICellQueueStore queue, ILaneStore laneStore,
-    SeyirNodeOptions options) : BackgroundService
+    SeyirNodeOptions options, INodeEvents? events = null) : BackgroundService
 {
+    private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private volatile TaskCompletionSource<Running> _ready = NewReady();
     private volatile Running? _running;
 
@@ -42,7 +43,7 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
 
     /// <summary>
     /// Düğüm hazır olunca (cell devralınınca) döner. Cell kaybedilip yeniden devralınırken bekler; düğüm duruyorsa
-    /// Unavailable fırlatır (istemci yeniden dener).
+    /// <see cref="NodeUnavailableException"/> fırlatır (uç nokta bunu Unavailable'a çevirir, istemci yeniden dener).
     /// </summary>
     public async ValueTask<Running> ReadyAsync(CancellationToken ct)
     {
@@ -64,7 +65,7 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
         finally
         {
             _running = null;
-            _ready.TrySetException(new Grpc.Core.RpcException(new Grpc.Core.Status(Grpc.Core.StatusCode.Unavailable, "Node is shutting down.")));
+            _ready.TrySetException(new NodeUnavailableException("Node is shutting down."));
         }
     }
 
@@ -81,7 +82,8 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
             {
-                cell = null; // geçici veritabanı hatası sunucuyu düşürmesin. Faz 1 sonu: log + metric.
+                cell = null; // geçici veritabanı hatası sunucuyu düşürmesin
+                _events.CellAcquireFailed(options.Cell, ex);
             }
             if (cell is null)
             {
@@ -90,13 +92,15 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
                 continue;
             }
             backoff = TimeSpan.FromSeconds(1);
+            _events.CellAcquired(cell.Cell, cell.Epoch);
 
             await using (cell)
             {
+                var queues = options.Queues with { Time = options.Time, Events = _events };
                 var engine = new FlowEngine(cell, flows, journal, options.Engine with { Time = options.Time });
                 using var lanes = new LaneRegistry(laneStore, new FlowTaskStarter(_ => engine), options.Lanes with { Time = options.Time });
-                var dispatch = new DispatchProcessor(cell, queue, new LaneDispatchSink(lanes), options.Queues with { Time = options.Time });
-                var alarms = new AlarmProcessor(cell, queue, new FlowAlarmHandler(engine), options.Queues with { Time = options.Time });
+                var dispatch = new DispatchProcessor(cell, queue, new LaneDispatchSink(lanes), queues);
+                var alarms = new AlarmProcessor(cell, queue, new FlowAlarmHandler(engine), queues);
                 engine.AfterCommit = () =>
                 {
                     dispatch.Notify();
@@ -115,11 +119,18 @@ public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournal
                 {
                     _running = null;
                     _ready = NewReady(); // yeniden devralınana kadar istekler bekler
+                    if (!stoppingToken.IsCancellationRequested)
+                    {
+                        _events.CellLost(cell.Cell, cell.Epoch);
+                    }
                 }
             }
         }
     }
 }
+
+/// <summary>Düğüm istek kabul edemiyor (kapanıyor). Uç noktalar bunu taşıma katmanının "yeniden dene" hatasına çevirir.</summary>
+public sealed class NodeUnavailableException(string message) : Exception(message);
 
 /// <summary>
 /// Realm (Temporal namespace) adları. Faz 1: realm kimliği addan türetilir (SHA-256'nın ilk 16 baytı), her ad

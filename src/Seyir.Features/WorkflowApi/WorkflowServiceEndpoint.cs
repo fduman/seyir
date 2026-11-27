@@ -71,7 +71,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         RejectUnsupportedStartOptions(request);
         Require((request.Input?.CalculateSize() ?? 0) <= node.Options.Engine.MachineLimits.MaxPayloadBytes, "Input exceeds size limit.");
 
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var start = new FlowStartRequest(
             RealmNames.IdOf(NamespaceOf(request.Namespace)),
             request.WorkflowId,
@@ -102,7 +102,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
             m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now);
@@ -136,7 +136,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             await IdleAsync(context);
             return new PollWorkflowTaskQueueResponse();
         }
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn));
         var started = await PollAsync(lane, request.Identity, context);
         if (started is not StartedTurn turn)
@@ -166,7 +166,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var completion = new TurnCompletion([.. request.Commands], request.Identity)
         {
             SdkMetadata = request.SdkMetadata,
@@ -189,7 +189,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var result = await running.Engine.UpdateAsync(FlowOf(token),
             (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now), context.CancellationToken);
         return result.Status == FlowCallStatus.Ok ? new RespondWorkflowTaskFailedResponse() : throw TaskFailure(result.Status, "Workflow task");
@@ -203,7 +203,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue!.Name, LaneKind.Step));
         if (await PollAsync(lane, request.Identity, context) is not StartedStep step)
         {
@@ -266,7 +266,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var state = await running.Engine.ReadAsync(FlowOf(token),
             m => m.IsRunning && m.Steps.TryGetValue(token.ScheduledEventId, out var s) && s.StartedTime is not null
                 ? (Found: true, CancelRequested: s.CancelRequestedEventId != 0)
@@ -291,7 +291,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var execution = request.Execution!;
         Guid runId;
@@ -420,7 +420,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
 
     private async ValueTask UpdateStepAsync(TaskToken token, Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
-        var running = await node.ReadyAsync(context.CancellationToken);
+        var running = await ReadyAsync(context);
         var result = await running.Engine.UpdateAsync(FlowOf(token), op, context.CancellationToken);
         if (result.Status != FlowCallStatus.Ok)
         {
@@ -495,6 +495,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         if (option is not null)
         {
             throw new RpcException(new Status(StatusCode.Unimplemented, $"{option} is not supported by this Seyir server yet."));
+        }
+    }
+
+    private async ValueTask<SeyirNode.Running> ReadyAsync(ServerCallContext context)
+    {
+        try
+        {
+            return await node.ReadyAsync(context.CancellationToken);
+        }
+        catch (NodeUnavailableException ex)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
         }
     }
 

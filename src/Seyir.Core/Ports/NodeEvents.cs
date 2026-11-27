@@ -1,0 +1,56 @@
+using Seyir.Core.Queues;
+
+namespace Seyir.Core.Ports;
+
+/// <summary>
+/// Çekirdeğin dışarıya bildirdiği işletim olayları (log ve metrik için). Çekirdek loglama ya da metrik kitaplığı
+/// bilmez; composition root bu portu ILogger ve Meter'a bağlar. Uygulamalar hızlı olmalı ve istisna fırlatmamalıdır:
+/// çağrılar sıcak yolun üstündedir.
+/// </summary>
+public interface INodeEvents
+{
+    /// <summary>Cell devralındı (yeni epoch).</summary>
+    void CellAcquired(CellId cell, Epoch epoch);
+
+    /// <summary>Cell'in sahipliği kaybedildi (kira yenilenemedi ya da başka düğüm devraldı).</summary>
+    void CellLost(CellId cell, Epoch epoch);
+
+    /// <summary>Cell devralınamadı (veritabanı hatası); düğüm geri çekilip yeniden dener.</summary>
+    void CellAcquireFailed(CellId cell, Exception error);
+
+    /// <summary>Kuyruk işleyicisi bir sayfayı işleyemedi; aynı aralık geri çekilmeyle yeniden denenecek.</summary>
+    void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error);
+
+    /// <summary>Tekrar tekrar işlenemeyen bir task park kuyruğuna taşındı (elle inceleme gerekir).</summary>
+    void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error);
+}
+
+/// <summary>Hiçbir şey yapmayan uygulama (testler ve varsayılan).</summary>
+public sealed class NullNodeEvents : INodeEvents
+{
+    public static readonly NullNodeEvents Instance = new();
+
+    private NullNodeEvents()
+    {
+    }
+
+    public void CellAcquired(CellId cell, Epoch epoch)
+    {
+    }
+
+    public void CellLost(CellId cell, Epoch epoch)
+    {
+    }
+
+    public void CellAcquireFailed(CellId cell, Exception error)
+    {
+    }
+
+    public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error)
+    {
+    }
+
+    public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error)
+    {
+    }
+}

@@ -40,8 +40,8 @@ public sealed record QueueProcessorOptions
     /// <summary>Art arda hatalarda en uzun bekleme (geri çekilme ErrorDelay'den başlayıp ikiye katlanır).</summary>
     public TimeSpan MaxErrorDelay { get; init; } = TimeSpan.FromMinutes(1);
 
-    /// <summary>Park edilen task bildirimi (gözlemlenebilirlik ve testler için).</summary>
-    public Action<CellQueueKind, QueuedTask, Exception>? OnParked { get; init; }
+    /// <summary>İşleyici hataları ve park edilen task'lar buraya bildirilir (log ve metrik).</summary>
+    public INodeEvents Events { get; init; } = NullNodeEvents.Instance;
 
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
@@ -134,7 +134,8 @@ public sealed class DispatchProcessor
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                // Aynı aralık yeniden işlenir (en az bir kez). Gözlemlenebilirlik (metric + log) Faz 1 sonunda.
+                // Aynı aralık yeniden işlenir (en az bir kez).
+                _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Dispatch, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
                     break;
@@ -206,6 +207,7 @@ public sealed class AlarmProcessor
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Alarm, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
                     break;
@@ -292,7 +294,7 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
                     throw; // sistemik: kimseyi park etme
                 }
                 await queue.ParkAsync(cell, kind, task.Key, ct);
-                options.OnParked?.Invoke(kind, task, ex);
+                options.Events.TaskParked(cell, kind, task.Key, ex);
                 ResetFailure();
                 return (After(task.Key), true); // arkadaki başarısızlar kuyrukta kaldı, yeniden okunur
             }
