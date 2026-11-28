@@ -344,6 +344,18 @@ public sealed class FlowEngine
     }
 
     /// <summary>Okuma: işlem bellekteki durumu değiştirmemeli (ör. turn için yanıt hazırlama).</summary>
+    private void ThrowIfLost()
+    {
+        if (!_cell.IsOwned)
+        {
+            throw new CellLostException(_cell.Cell);
+        }
+    }
+
+    /// <summary>
+    /// Çalıştırmanın durumundan bir değer okur (yazmaz). Cell bırakıldıysa <see cref="CellLostException"/>: okuma
+    /// yeni sahipten yapılmalı.
+    /// </summary>
     public async ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, T> read, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(read);
@@ -353,11 +365,16 @@ public sealed class FlowEngine
             await entry.Lock.WaitAsync(ct);
             try
             {
+                // Bırakılmış bir cell'in önbelleği bayattır (yeni sahip yazıyor olabilir): okuma reddedilir.
+                ThrowIfLost();
                 if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
                 {
+                    ThrowIfLost();
                     return default;
                 }
-                return read(entry.Machine!);
+                var value = read(entry.Machine!);
+                ThrowIfLost();
+                return value;
             }
             finally
             {
@@ -584,4 +601,10 @@ public sealed class FlowEngine
 
         public void Dispose() => Lock.Dispose();
     }
+}
+
+/// <summary>Cell bu düğümde artık devralınmış değil; işlem yeni sahibinde yapılmalı (istemci yeniden dener).</summary>
+public sealed class CellLostException(CellId cell) : Exception($"Cell {cell.Value} is no longer owned by this node.")
+{
+    public CellId Cell { get; } = cell;
 }

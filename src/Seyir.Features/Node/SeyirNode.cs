@@ -93,6 +93,10 @@ public sealed class SeyirNode(
     /// <summary>Flow'un cell'i.</summary>
     public async ValueTask<CellId> CellOfAsync(RealmId realm, string flowId, CancellationToken ct) => (await ReadyAsync(ct)).Router.Route(realm, flowId);
 
+    /// <summary>Canlı üyelerin adresleri (son üyelik görüntüsüne göre).</summary>
+    public IReadOnlySet<string> LiveAddresses =>
+        _runtime?.Membership.View.Ring.Members.Select(m => m.Address).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>();
+
     /// <summary>Bu düğümde çalışan cell'ler.</summary>
     public IReadOnlyList<CellId> HostedCells => _runtime?.Cells.HostedCells() ?? [];
 
@@ -107,9 +111,23 @@ public sealed class SeyirNode(
         var cell = runtime.Router.Route(realm, flowId);
         if (runtime.Cells.HostOf(cell) is { } host)
         {
-            return await host.EngineAsync(ct);
+            // Devralma sürüyorsa (eski sahip henüz bırakmadı) istek sonsuza dek beklemesin: kısa bir süre sonra
+            // Unavailable, istemci yeniden dener.
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(HostWaitTimeout);
+            try
+            {
+                return await host.EngineAsync(wait.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new NodeUnavailableException($"Cell {cell.Value} is being acquired; retry.");
+            }
         }
-        throw new CellNotOwnedException(cell, runtime.Membership.View.Ring.OwnerOf(cell)?.Address);
+        // Halka cell'i bu düğüme veriyor ama host henüz yok (ilk uzlaştırmadan önce ya da bayat üyelik): kendine
+        // iletmek yerine sahip bilinmiyor say.
+        var owner = runtime.Membership.View.Ring.OwnerOf(cell);
+        throw new CellNotOwnedException(cell, owner is { } o && o.NodeId != options.NodeId ? o.Address : null);
     }
 
     /// <summary>Bir kümede izin verilen en çok cell (Temporal'da tipik shard sayıları 4-16384).</summary>
@@ -183,6 +201,9 @@ public sealed class SeyirNode(
             }
         }
     }
+
+    /// <summary>Devralınmakta olan bir cell için isteğin en çok bekleyeceği süre.</summary>
+    private static readonly TimeSpan HostWaitTimeout = TimeSpan.FromSeconds(5);
 
     /// <summary>Aynı anda devralınan en çok cell (Temporal: AcquireShardConcurrency).</summary>
     private const int AcquireConcurrency = 4;

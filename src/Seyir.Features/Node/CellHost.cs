@@ -164,6 +164,7 @@ public sealed class CellHost : IAsyncDisposable
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
                 var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token));
                 await Task.WhenAny(processors, cell.Released);
+                Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 await owned.CancelAsync();
                 try
                 {
@@ -175,17 +176,27 @@ public sealed class CellHost : IAsyncDisposable
             }
             finally
             {
-                _engine = null;
-                _context = null;
-                var previous = _ready;
-                _ready = NewReady(); // yeniden devralınana kadar istekler bekler
-                Fail(previous); // tamamlanmışsa etkisiz
+                Unpublish();
                 if (!stop.IsCancellationRequested && !cell.IsOwned)
                 {
                     _services.Events.CellLost(cell.Cell, cell.Epoch);
                 }
             }
         } // DisposeAsync kirayı bırakır
+    }
+
+    /// <summary>Motoru geri çeker: yeni istekler yeniden devralınmayı bekler. Birden çok kez çağrılabilir.</summary>
+    private void Unpublish()
+    {
+        if (_engine is null && _context is null)
+        {
+            return;
+        }
+        _engine = null;
+        _context = null;
+        var previous = _ready;
+        _ready = NewReady(); // yeniden devralınana kadar istekler bekler
+        Fail(previous); // tamamlanmışsa etkisiz
     }
 
     /// <summary>Bekleyenleri <see cref="NodeUnavailableException"/> ile bırakır; istisna gözlenmiş sayılır (kimse beklemiyorsa gürültü yapmasın).</summary>

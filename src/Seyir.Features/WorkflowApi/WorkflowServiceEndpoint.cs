@@ -61,8 +61,16 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
 
     // ------------------------------------------------------------------ başlatma ve signal
 
-    public override Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context) =>
-        RoutedAsync(context, () => StartWorkflowExecutionLocalAsync(request, context), (client, options) => client.StartWorkflowExecutionAsync(request, options));
+    public override Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrEmpty(request.RequestId))
+        {
+            // İletimden önce: belirsiz bir iletimden sonra istemcinin yeniden denemesi idempotent kalsın.
+            request.RequestId = Guid.NewGuid().ToString();
+        }
+        return RoutedAsync(context, () => StartWorkflowExecutionLocalAsync(request, context), (client, options) => client.StartWorkflowExecutionAsync(request, options));
+    }
 
     private async Task<StartWorkflowExecutionResponse> StartWorkflowExecutionLocalAsync(StartWorkflowExecutionRequest request, ServerCallContext context)
     {
@@ -544,7 +552,12 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             throw new ForwardToOwnerException(ex.OwnerAddress);
         }
-        catch (Exception ex) when (ex is NodeUnavailableException or CellNotOwnedException)
+        catch (CellNotOwnedException)
+        {
+            // İç adres istemciye sızmasın.
+            throw new RpcException(new Status(StatusCode.Unavailable, "Workflow execution is owned by another node that is not reachable yet; retry."));
+        }
+        catch (NodeUnavailableException ex)
         {
             throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
         }
@@ -564,6 +577,11 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         catch (ForwardToOwnerException forward)
         {
             return await peers.ForwardAsync(forward.Address, context, remote);
+        }
+        catch (CellLostException)
+        {
+            // Okuma sırasında cell başka düğüme geçti: istemci yeniden dener, yeni sahibe yönlenir.
+            throw new RpcException(new Status(StatusCode.Unavailable, "Workflow execution moved to another node; retry."));
         }
     }
 
