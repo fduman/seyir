@@ -20,6 +20,9 @@ public sealed record StartedTurn(
 {
     /// <summary>Bu turn'le cevaplanacak bekletilmiş query'ler (kimlik → query); yoksa null.</summary>
     public IReadOnlyDictionary<string, WorkflowQuery>? Queries { get; init; }
+
+    /// <summary>Bu turn'le gönderilen update istekleri (Temporal: PollWorkflowTaskQueueResponse.messages); yoksa null.</summary>
+    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? Messages { get; init; }
 }
 
 /// <summary>
@@ -115,7 +118,8 @@ public sealed class FlowTaskStarter(
             throw new TaskStartUnavailableException(flow, ex);
         }
         // Turn'ü bekleyen query'ler bu turn'le cevaplanır (her denemede yeniden gönderilir).
-        return started with { History = history, Queries = engine.BufferedQueries(flow) };
+        // Bekleyen update'ler de bu turn'le gider (her denemede yeniden).
+        return started with { History = history, Queries = engine.BufferedQueries(flow), Messages = engine.SendUpdates(flow, started.StartedEventId) };
     }
 
     private static async ValueTask<StartedTask?> StartStepAsync(FlowEngine engine, FlowRef flow, StepDispatch dispatch, PollRequest poll, CancellationToken ct)

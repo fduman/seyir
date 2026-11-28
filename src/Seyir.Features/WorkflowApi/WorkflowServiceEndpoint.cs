@@ -397,6 +397,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             task.Queries.Add(id, buffered);
         }
+        if (turn.Messages is { } messages)
+        {
+            task.Messages.AddRange(messages);
+        }
         return task;
     }
 
@@ -413,6 +417,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             SdkMetadata = request.SdkMetadata,
             MeteringMetadata = request.MeteringMetadata,
+            Messages = [.. request.Messages],
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch

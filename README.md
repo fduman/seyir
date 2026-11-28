@@ -140,7 +140,17 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   en fazla bir dakika bekler (başka düğüme iletilen istekte iletimin iki dakikalık süresi geçerlidir). Sticky kuyruk
   olmadığı için her query bütün geçmişi taşır. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli
   (iç `OfferQuery` ve `ReadQueryHistory` çağrıları).
-- **Eksik özellikler (Faz 3):** update, Nexus.
+- **Update:** `UpdateWorkflowExecution` ve `PollWorkflowExecutionUpdate` Temporal gibi çalışır: istek bellekte
+  kabul edilir, bir workflow task'la worker'a mesaj olarak gider; kabul (`WorkflowExecutionUpdateAccepted`, istekle
+  birlikte) ve sonuç (`WorkflowExecutionUpdateCompleted`) geçmişe yazılır, ret hiçbir olay yazmaz. Aynı update kimliği
+  tekilleştirilir; kabul edilmiş update'in sonucu run kapandıktan sonra da sorulabilir. Çağıran istediği aşamayı en fazla
+  20 saniye bekler, sonra ulaşılan aşamayla boş yanıt alır (SDK yeniden sorar). Run başına aynı anda en fazla 10, toplamda
+  2000 update. Temporal'dan farkı: spekülatif workflow task henüz yok; bekleyen workflow task yoksa update için normal
+  bir task açılır, bu yüzden reddedilen update de geçmişte bir workflow task (Scheduled, Started, Completed) bırakır.
+  İlk workflow task gecikmesindeki (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler
+  bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
+  bütün düğümler bu sürüme yükseltilmeli.
+- **Eksik özellikler (Faz 3):** Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

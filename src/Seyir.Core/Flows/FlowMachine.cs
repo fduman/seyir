@@ -115,6 +115,16 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
 {
     public WorkflowTaskCompletedMetadata? SdkMetadata { get; init; }
     public MeteringMetadata? MeteringMetadata { get; init; }
+
+    /// <summary>Runner'ın protokol mesajları (update kabulü, reddi, sonucu; Temporal: RespondWorkflowTaskCompleted.messages).</summary>
+    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message> Messages { get; init; } = [];
+
+    /// <summary>Motorun bellekteki, henüz kabul edilmemiş update'leri (kimlik → istek); mesajlar bunlara göre doğrulanır.</summary>
+    public IReadOnlyDictionary<string, Temporalio.Api.Update.V1.Request> InFlightUpdates { get; init; } =
+        new Dictionary<string, Temporalio.Api.Update.V1.Request>();
+
+    /// <summary>Bu turn'le gönderilmemiş update var: turn bitince yeni turn açılır (Temporal: HasOutgoingMessages).</summary>
+    public bool HasPendingUpdates { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -190,6 +200,12 @@ public sealed record FlowMachineLimits
     /// <summary>Bir çalıştırmanın kabul ettiği en çok signal (Temporal: MaximumSignalsPerExecution 10000).</summary>
     public int MaxSignalsPerRun { get; init; } = 10_000;
 
+    /// <summary>Bir çalıştırmanın alabileceği en çok farklı update (reddedilenler hariç; Temporal: history.maxTotalUpdates).</summary>
+    public int MaxUpdatesPerRun { get; init; } = 2_000;
+
+    /// <summary>Aynı anda kabul ya da sonuç bekleyen en çok update (Temporal: history.maxInFlightUpdates).</summary>
+    public int MaxInFlightUpdates { get; init; } = 10;
+
     /// <summary>
     /// İptal ve sonlandırma isteklerindeki serbest metinler (reason, identity) için üst sınır (UTF-8 bayt). Temporal
     /// identity'yi 1000 karakterle sınırlar; reason için ayrı bir sınır yok, ama geçmişi şişirmesin diye sınırlanır.
@@ -244,7 +260,7 @@ public sealed record FlowChanges(
 ///   activity davranışı). Böylece gelen kutusundaki olayların ID'leri flush sırasında tutarlı verilir.
 /// - Süreler (Duration) sıfır ya da yoksa "ayarlanmamış" sayılır (SDK'lar ayarsız süreyi 0 gönderir).
 /// </summary>
-public sealed class FlowMachine
+public sealed partial class FlowMachine
 {
     /// <summary>Sistemin kullandığı task queue adlarının öneki (lane bölümleri); kullanıcı adı bununla başlayamaz.</summary>
     public const string ReservedTaskQueuePrefix = "/_sys/";
@@ -537,7 +553,8 @@ public sealed class FlowMachine
         }
 
         var commands = completion.Commands;
-        if (ValidateCommands(commands, out int canceledBufferedTimers) is { } error)
+        LastUpdateOutcomes = [];
+        if ((ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion)) is { } error)
         {
             if (error.Terminates)
             {
@@ -570,13 +587,23 @@ public sealed class FlowMachine
         Info.Turn = null;
 
         _turnNeededAfterCommands = false;
+        var messages = new MessageQueue(completion.Messages);
         foreach (var command in commands)
         {
+            if (command.CommandType == CommandType.ProtocolMessage)
+            {
+                ApplyMessage(messages.Take(command.ProtocolMessageCommandAttributes.MessageId)!, completion, now);
+                continue;
+            }
             ApplyCommand(command, completed.EventId, now);
+        }
+        foreach (var message in messages.Remaining())
+        {
+            ApplyMessage(message, completion, now);
         }
 
         bool hadBuffered = FlushInbox();
-        if (IsRunning && (hadBuffered || _turnNeededAfterCommands))
+        if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.HasPendingUpdates))
         {
             ScheduleTurn(now, attempt: 1);
         }
@@ -2427,6 +2454,11 @@ public sealed class FlowMachine
             case CommandType.StartChildWorkflowExecution:
                 return ValidateStartChild(command.StartChildWorkflowExecutionCommandAttributes, childrenInBatch);
 #pragma warning restore CS0612
+
+            case CommandType.ProtocolMessage:
+                return string.IsNullOrEmpty(command.ProtocolMessageCommandAttributes?.MessageId)
+                    ? new(WorkflowTaskFailedCause.BadUpdateWorkflowExecutionMessage, "ProtocolMessageCommandAttributes.MessageId is not set.")
+                    : null; // mesajın varlığı ve içeriği ValidateMessages'ta
 
             default:
                 // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,

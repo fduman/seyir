@@ -408,6 +408,39 @@ public sealed class DotnetSdkTests
         }), Ct);
     }
 
+    [Fact]
+    public async Task Updates_change_the_workflow_and_return_results_rejections_and_late_outcomes()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((UpdatableWorkflow wf) => wf.RunAsync(), Options("update"));
+            Assert.Equal("?", await handle.ExecuteUpdateAsync(wf => wf.SetNameAsync("Seyir")));
+
+            // Doğrulayıcı reddi: geçmişe bir şey yazılmaz, istemci hata olarak görür.
+            var rejected = await Assert.ThrowsAsync<Temporalio.Exceptions.WorkflowUpdateFailedException>(() => handle.ExecuteUpdateAsync(wf => wf.SetNameAsync("")));
+            Assert.Contains("ad boş", rejected.InnerException!.Message, StringComparison.Ordinal);
+
+            // Kabulde dönen update'in sonucu sonra sorulur (PollWorkflowExecutionUpdate).
+            var slow = await handle.StartUpdateAsync(wf => wf.SlowAsync(), new WorkflowUpdateStartOptions { WaitForStage = WorkflowUpdateStage.Accepted });
+            Assert.Equal("yavaş", await slow.GetResultAsync());
+
+            // Aynı kimlikli update ikinci kez çalışmaz: ilk sonucu döner.
+            var fixedId = new WorkflowUpdateOptions { Id = $"rename-{Guid.NewGuid():N}" };
+            Assert.Equal("Seyir", await handle.ExecuteUpdateAsync(wf => wf.SetNameAsync("Temporal"), fixedId));
+            Assert.Equal("Seyir", await handle.ExecuteUpdateAsync(wf => wf.SetNameAsync("başka"), fixedId));
+
+            await handle.ExecuteUpdateAsync(wf => wf.FinishAsync());
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("Temporal", result);
+    }
+
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
     private static WorkflowQueryOptions RejectIfNotOpen()
     {
@@ -438,6 +471,7 @@ public sealed class DotnetSdkTests
         .AddWorkflow<ParentWorkflow>()
         .AddWorkflow<AbandoningParentWorkflow>()
         .AddWorkflow<QueryableWorkflow>()
+        .AddWorkflow<UpdatableWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -693,6 +727,52 @@ public class CancelerWorkflow
 }
 
 /// <summary>Bir saatlik timer bekler: iptalde timer da aynı turn'de iptal edilir.</summary>
+/// <summary>Update ile adı değişir; doğrulayıcı boş adı reddeder; bitirme update'iyle biter.</summary>
+[Workflow]
+public class UpdatableWorkflow
+{
+    private string _name = "?";
+    private bool _done;
+
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        await Workflow.WaitConditionAsync(() => _done);
+        return _name;
+    }
+
+    [WorkflowUpdate]
+    public Task<string> SetNameAsync(string name)
+    {
+        var old = _name;
+        _name = name;
+        return Task.FromResult(old);
+    }
+
+    [WorkflowUpdateValidator(nameof(SetNameAsync))]
+    public void ValidateSetName(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+        {
+            throw new ArgumentException("ad boş");
+        }
+    }
+
+    [WorkflowUpdate]
+    public async Task<string> SlowAsync()
+    {
+        await Workflow.DelayAsync(TimeSpan.FromSeconds(1));
+        return "yavaş";
+    }
+
+    [WorkflowUpdate]
+    public Task FinishAsync()
+    {
+        _done = true;
+        return Task.CompletedTask;
+    }
+}
+
 /// <summary>Durumunu query ile gösterir; signal gelince biter.</summary>
 [Workflow]
 public class QueryableWorkflow
@@ -713,6 +793,14 @@ public class QueryableWorkflow
 
     [WorkflowQuery]
     public string Fail() => throw new InvalidOperationException("sorgu hatası");
+
+    [WorkflowUpdate]
+    public Task<string> RenameAsync(string state)
+    {
+        var old = State;
+        State = state;
+        return Task.FromResult(old);
+    }
 
     [WorkflowSignal]
     public Task FinishAsync()

@@ -194,6 +194,10 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
         wire.History.AddRange(turn.History);
+        if (turn.Messages is { } messages)
+        {
+            wire.Messages.AddRange(messages);
+        }
         if (turn.Queries is { } queries)
         {
             foreach (var (id, query) in queries)

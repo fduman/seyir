@@ -170,6 +170,7 @@ public sealed class CellHost : IAsyncDisposable
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin
+                engine.ReleaseUpdates();
                 await owned.CancelAsync();
                 try
                 {
@@ -183,6 +184,7 @@ public sealed class CellHost : IAsyncDisposable
             {
                 Unpublish();
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler yeni sahipte yeniden denensin
+                engine.ReleaseUpdates();
                 if (!stop.IsCancellationRequested && !cell.IsOwned)
                 {
                     _services.Events.CellLost(cell.Cell, cell.Epoch);

@@ -147,17 +147,20 @@ public abstract class MultiNodeTests : IAsyncLifetime
 
         var client = await a.ConnectAsync();
         using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<QueryableWorkflow>());
-        string[] states = [];
+        string[] states = [], renamed = [];
         await worker.ExecuteAsync(() => Within(async () =>
         {
             var handles = await Task.WhenAll(ids.Select(id => client.StartWorkflowAsync((QueryableWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, queue))));
             await Task.WhenAll(handles.Select(h => h.QueryAsync(wf => wf.State))); // ilk turn'ler
             states = await Task.WhenAll(handles.Select(h => h.QueryAsync(wf => wf.State)));
+            // Update de aynı yollardan gider: istek flow'un sahibine iletilir, turn'le lane'in sahibindeki worker'a.
+            renamed = await Task.WhenAll(handles.Select(h => h.ExecuteUpdateAsync(wf => wf.RenameAsync("yeni"))));
             await Task.WhenAll(handles.Select(h => h.SignalAsync(wf => wf.FinishAsync())));
             await Task.WhenAll(handles.Select(h => h.GetResultAsync())).WaitAsync(TimeSpan.FromSeconds(60), Ct);
         }), Ct);
 
         Assert.Equal(new[] { "bekliyor", "bekliyor" }, states);
+        Assert.Equal(new[] { "bekliyor", "bekliyor" }, renamed);
     }
 
     [Fact]

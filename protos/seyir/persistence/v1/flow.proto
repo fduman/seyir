@@ -84,6 +84,17 @@ message FlowInfo {
   string parent_realm_name = 39;
   // Ebeveynde child'ı başlatan olay: zincir kapanınca sonuç bu olaya bağlanarak ebeveyne bildirilir.
   int64 parent_initiated_event_id = 40;
+  // Kabul edilmiş update'ler (Temporal: UpdateInfo); anahtar update ID'si. Yalnızca olaylara işaret eder: istek kabul
+  // olayında, sonuç tamamlanma olayında. Reddedilen ve henüz kabul edilmemiş update'ler burada değil, bellektedir.
+  map<string, UpdateRecord> updates = 41;
+}
+
+message UpdateRecord {
+  int64 accepted_event_id = 1;
+  // 0: henüz tamamlanmadı.
+  int64 completed_event_id = 2;
+  // Tamamlanma olayının yazısının ilk olayı (journal düğümü buradan okunur).
+  int64 completed_batch_id = 3;
 }
 
 message TurnInfo {

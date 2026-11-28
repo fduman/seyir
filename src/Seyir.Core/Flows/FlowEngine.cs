@@ -102,6 +102,7 @@ public sealed class FlowEngine
     private readonly Dictionary<FlowRef, Entry> _entries = [];
     private readonly Lock _entriesLock = new();
     private readonly FlowQueryBuffer _queries = new();
+    private readonly FlowUpdates _updates = new();
 
     public FlowEngine(CellContext cell, IFlowStore flows, IJournalStore journal, FlowEngineOptions? options = null)
     {
@@ -377,6 +378,7 @@ public sealed class FlowEngine
                                 {
                                     _queries.Unblock(flow);
                                 }
+                                _updates.AfterCommit(flow, machine, continuing: next is not null);
                                 AfterCommit?.Invoke();
                                 if (next is not null)
                                 {
@@ -399,6 +401,7 @@ public sealed class FlowEngine
                         // Yazı belki işlendi ve turn'ü bitirdi: turn'ü bekleyen query'ler hiç serbest kalmayabilir.
                         // Temporal gibi (context temizlenince ErrBufferedQueryCleared) çağıran hemen yeniden denesin.
                         _queries.Clear(flow);
+                        _updates.Clear(flow);
                         throw;
                     }
                 }
@@ -475,18 +478,161 @@ public sealed class FlowEngine
         IReadOnlyDictionary<string, WorkflowQueryResult>? queryResults, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(completion);
-        return UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion, now),
-            queryResults is { Count: > 0 }
-                ? (_, result) =>
+        // Mesajlar bellekteki update'lere göre doğrulanır; gönderilmemiş update varsa turn'ün arkasından yeni turn açılır.
+        return UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion with
+            {
+                InFlightUpdates = _updates.Unaccepted(flow),
+                HasPendingUpdates = _updates.HasUnsent(flow),
+            }, now),
+            (m, result) =>
+            {
+                if (queryResults is { Count: > 0 } && result is FlowOpResult.Ok or FlowOpResult.Rejected)
                 {
-                    if (result is FlowOpResult.Ok or FlowOpResult.Rejected)
-                    {
-                        _queries.Answer(flow, queryResults, _options.MachineLimits.MaxPayloadBytes);
-                    }
+                    _queries.Answer(flow, queryResults, _options.MachineLimits.MaxPayloadBytes);
                 }
-                : null,
+                if (result == FlowOpResult.Ok)
+                {
+                    _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning);
+                }
+            },
             ct);
     }
+
+    // ------------------------------------------------------------------ update
+
+    /// <summary>
+    /// Update isteğini kabul eder (Temporal: history UpdateWorkflowExecution, normal turn'le). Aynı kimlikli update
+    /// zaten bekliyorsa onu, kabul edilmiş ve bitmişse kaydını döner. Yeni update bellekte bekler; bekleyen ya da çalışan
+    /// turn yoksa onu taşıyacak turn açılır.
+    /// </summary>
+    public async ValueTask<UpdateAdmission> AdmitUpdateAsync(FlowRef flow, Temporalio.Api.Update.V1.Request request, string? firstRunId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string id = request.Meta.UpdateId;
+        var admission = await ReadAsync(flow, m => Admit(m, flow, id, request, firstRunId), ct) ?? new UpdateAdmission(UpdateAdmissionKind.NotFound);
+        if (admission is not { Kind: UpdateAdmissionKind.Pending, NeedsTurn: true, Update: { } update })
+        {
+            return admission;
+        }
+        FlowCallResult opened;
+        try
+        {
+            opened = await UpdateAsync(flow, (m, now) => m.RequestTurnForUpdate(now), ct);
+        }
+        catch
+        {
+            Abandon(update, FlowUpdateAbort.Cleared);
+            throw;
+        }
+        switch (opened.Status)
+        {
+            case FlowCallStatus.Ok or FlowCallStatus.Stale:
+                return admission; // turn açıldı ya da arada başka biri açtı
+            case FlowCallStatus.Closed or FlowCallStatus.NotFound:
+                Abandon(update, FlowUpdateAbort.Closed);
+                return admission;
+            default:
+                Abandon(update, FlowUpdateAbort.Cleared); // cell gitti, yazı çakıştı: istemci yeniden dener
+                return admission;
+        }
+    }
+
+    private void Abandon(FlowUpdate update, FlowUpdateAbort reason)
+    {
+        _updates.Remove(update);
+        update.Abort(reason);
+    }
+
+    private UpdateAdmission Admit(FlowMachine m, FlowRef flow, string id, Temporalio.Api.Update.V1.Request request, string? firstRunId)
+    {
+        if (firstRunId is { Length: > 0 } && m.FirstRunId != firstRunId)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.NotFound);
+        }
+        if (_updates.Find(flow, id) is { } pending)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.Pending, pending);
+        }
+        if (m.Updates.TryGetValue(id, out var record))
+        {
+            if (record.CompletedEventId > 0 || !m.IsRunning)
+            {
+                return new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: record.Clone(), RunClosed: !m.IsRunning);
+            }
+            ThrowIfLost();
+            // Kabul edilmiş ama kaydı bellekte olmayan (motor yeniden yüklendi) update: sonucunu beklemek için kayıt.
+            return new UpdateAdmission(UpdateAdmissionKind.Pending, _updates.Add(flow, id, null, FlowUpdateStage.Accepted, record.AcceptedEventId));
+        }
+        if (!m.IsRunning)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.Closed);
+        }
+        if (m.TurnAttempt >= 3)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.NotReady);
+        }
+        var limits = _options.MachineLimits;
+        int inFlight = _updates.InFlight(flow);
+        if (inFlight >= limits.MaxInFlightUpdates)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.InFlightLimit);
+        }
+        if (m.Updates.Count + inFlight >= limits.MaxUpdatesPerRun)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.TotalLimit);
+        }
+        ThrowIfLost(); // bırakılmış cell'de kayıt açılmasın
+        var update = _updates.Add(flow, id, request.Clone(), FlowUpdateStage.Admitted);
+        return new UpdateAdmission(UpdateAdmissionKind.Pending, update, NeedsTurn: m.Info.Turn is null && !m.IsWaitingFirstTurn);
+    }
+
+    /// <summary>
+    /// Bekleyen ya da kabul edilmiş update (Temporal: PollWorkflowExecutionUpdate'in Find'ı): bellekteki kaydı, yoksa
+    /// run'ın kaydı. Hiçbiri yoksa <see cref="UpdateAdmissionKind.NotFound"/>.
+    /// </summary>
+    public async ValueTask<UpdateAdmission> FindUpdateAsync(FlowRef flow, string id, CancellationToken ct) =>
+        await ReadAsync(flow, m =>
+        {
+            if (_updates.Find(flow, id) is { } pending)
+            {
+                return new UpdateAdmission(UpdateAdmissionKind.Pending, pending);
+            }
+            if (!m.Updates.TryGetValue(id, out var record))
+            {
+                return new UpdateAdmission(UpdateAdmissionKind.NotFound);
+            }
+            if (record.CompletedEventId > 0 || !m.IsRunning)
+            {
+                return new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: record.Clone(), RunClosed: !m.IsRunning);
+            }
+            ThrowIfLost();
+            return new UpdateAdmission(UpdateAdmissionKind.Pending, _updates.Add(flow, id, null, FlowUpdateStage.Accepted, record.AcceptedEventId));
+        }, ct) ?? new UpdateAdmission(UpdateAdmissionKind.NotFound);
+
+    /// <summary>
+    /// Kaydı olan update'in sonucu: tamamlanma olayından okunur; kabul edilip run sonuç vermeden kapandıysa Temporal'daki
+    /// hata. Olay okunamazsa null.
+    /// </summary>
+    public async ValueTask<Temporalio.Api.Update.V1.Outcome?> ReadUpdateOutcomeAsync(FlowRef flow, Protocol.Persistence.UpdateRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.CompletedEventId == 0)
+        {
+            return new Temporalio.Api.Update.V1.Outcome { Failure = FlowUpdates.AcceptedUpdateCompletedWorkflowFailure() };
+        }
+        long batch = record.CompletedBatchId is > 0 and var b && b <= record.CompletedEventId ? b : record.CompletedEventId;
+        var events = await ReadHistoryAsync(flow, batch, record.CompletedEventId + 1, ct);
+        return events is { Count: > 0 } && events[^1].EventId == record.CompletedEventId
+            ? events[^1].WorkflowExecutionUpdateCompletedEventAttributes?.Outcome
+            : null;
+    }
+
+    /// <summary>Başlatılan turn'le gidecek update mesajları (gönderildi olarak işaretlenir); yoksa null.</summary>
+    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? SendUpdates(FlowRef flow, long turnStartedEventId) =>
+        _updates.Send(flow, turnStartedEventId);
+
+    /// <summary>Motor bırakılıyor: bellekteki update'ler <see cref="FlowUpdateAbort.Cleared"/> ile biter.</summary>
+    public void ReleaseUpdates() => _updates.ClearAll();
 
     /// <summary>
     /// Query'nin nasıl cevaplanacağına karar verir (Temporal: history QueryWorkflow). Turn bekliyor ya da çalışıyorsa

@@ -10,6 +10,7 @@ import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
 import "temporal/api/query/v1/message.proto";
+import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
 
 service NodeService {
@@ -173,6 +174,8 @@ message StartedTurn {
   repeated temporal.api.history.v1.HistoryEvent history = 8;
   // Bu turn'le cevaplanacak bekletilmiş (tutarlı) query'ler (Temporal: PollWorkflowTaskQueueResponse.queries).
   map<string, temporal.api.query.v1.WorkflowQuery> queries = 9;
+  // Bu turn'le gönderilen update istekleri (Temporal: PollWorkflowTaskQueueResponse.messages).
+  repeated temporal.api.protocol.v1.Message messages = 10;
 }
 
 message StartedStep {
