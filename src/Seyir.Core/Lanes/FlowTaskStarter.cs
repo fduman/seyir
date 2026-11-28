@@ -110,7 +110,7 @@ public sealed class FlowTaskStarter(
         StartedStep? started = null;
         var result = await engine.UpdateAsync(flow, (m, now) =>
         {
-            var r = m.RecordStepStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now);
+            var r = m.RecordStepStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now, dispatch.Attempt);
             if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step))
             {
                 started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset());

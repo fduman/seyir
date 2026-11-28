@@ -30,6 +30,23 @@ public sealed class DotnetSdkTests
     }
 
     [Fact]
+    public async Task Failing_activity_is_retried_until_it_succeeds()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((RetryingWorkflow wf) => wf.RunAsync(), Options("retry"));
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("attempt 3", result); // iki başarısız deneme journal'a yazılmadan yeniden denendi
+    }
+
+    [Fact]
     public async Task Node_service_is_refused_on_the_sdk_port()
     {
         // İç servis yalnızca iç porttan: SDK portuna ulaşan biri workflow geçmişini okuyamaz, backlog'a yazamaz.
@@ -137,6 +154,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<TimerWorkflow>()
         .AddWorkflow<FailingActivityWorkflow>()
         .AddWorkflow<FailingWorkflow>()
+        .AddWorkflow<RetryingWorkflow>()
+        .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
 
@@ -248,6 +267,14 @@ public static class GreetingActivities
     [Activity]
     public static string Greet(string name) => $"Merhaba {name}";
 
+    /// <summary>İlk iki denemede başarısız olur.</summary>
+    [Activity]
+    public static string Flaky()
+    {
+        int attempt = ActivityExecutionContext.Current.Info.Attempt;
+        return attempt < 3 ? throw new InvalidOperationException($"attempt {attempt} fails") : $"attempt {attempt}";
+    }
+
     [Activity]
     public static string Charge() =>
         throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
@@ -288,4 +315,15 @@ public class FailingWorkflow
 {
     [WorkflowRun]
     public Task<string> RunAsync() => Task.FromException<string>(new Temporalio.Exceptions.ApplicationFailureException("sipariş geçersiz"));
+}
+
+[Workflow]
+public class RetryingWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Workflow.ExecuteActivityAsync(() => GreetingActivities.Flaky(), new ActivityOptions
+    {
+        StartToCloseTimeout = TimeSpan.FromSeconds(30),
+        RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(100), MaximumAttempts = 5 },
+    });
 }

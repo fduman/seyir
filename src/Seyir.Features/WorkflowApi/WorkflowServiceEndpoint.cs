@@ -260,7 +260,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             Header = scheduled.Header,
             Input = scheduled.Input,
             ScheduledTime = step.Step.ScheduledTime,
-            CurrentAttemptScheduledTime = step.Step.ScheduledTime,
+            CurrentAttemptScheduledTime = step.Step.AttemptScheduledTime ?? step.Step.ScheduledTime,
+            HeartbeatDetails = step.Step.HeartbeatDetails, // önceki denemenin son heartbeat'i (ilerlemeden devam)
             StartedTime = Timestamp.FromDateTimeOffset(step.StartedTime),
             Attempt = step.Step.Attempt,
             ScheduleToCloseTimeout = scheduled.ScheduleToCloseTimeout,
@@ -279,7 +280,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
-        await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now), context);
+        await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCompletedResponse();
     }
 
@@ -291,7 +292,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
-        await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId, request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now), context);
+        await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId,
+            request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now, token.Attempt, request.LastHeartbeatDetails), context);
         return new RespondActivityTaskFailedResponse();
     }
 
@@ -303,11 +305,14 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
-        await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now), context);
+        await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCanceledResponse();
     }
 
-    /// <summary>Faz 1: heartbeat zaman aşımı yok; yanıt yalnızca iptal isteğini taşır.</summary>
+    /// <summary>
+    /// Heartbeat kaydedilir (heartbeat zaman aşımı buna göre ölçülür; ayrıntı sonraki denemeye taşınır). Yanıt iptal
+    /// isteğini taşır.
+    /// </summary>
     public override Task<RecordActivityTaskHeartbeatResponse> RecordActivityTaskHeartbeat(RecordActivityTaskHeartbeatRequest request, ServerCallContext context) =>
         RoutedAsync(context, () => RecordActivityTaskHeartbeatLocalAsync(request, context), (client, options) => client.RecordActivityTaskHeartbeatAsync(request, options));
 
@@ -317,16 +322,16 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
         var engine = await EngineAsync(FlowOf(token), context);
-        var state = await engine.ReadAsync(FlowOf(token),
-            m => m.IsRunning && m.Steps.TryGetValue(token.ScheduledEventId, out var s) && s.StartedTime is not null
-                ? (Found: true, CancelRequested: s.CancelRequestedEventId != 0)
-                : (Found: false, CancelRequested: false),
+        bool cancelRequested = false;
+        var result = await engine.UpdateAsync(FlowOf(token),
+            (m, now) => m.RecordStepHeartbeat(token.ScheduledEventId, request.Details, now, out cancelRequested, token.Attempt),
             context.CancellationToken);
-        if (!state.Found)
+        return result.Status switch
         {
-            throw new RpcException(new Status(StatusCode.NotFound, "Activity task not found."));
-        }
-        return new RecordActivityTaskHeartbeatResponse { CancelRequested = state.CancelRequested };
+            FlowCallStatus.Ok => new RecordActivityTaskHeartbeatResponse { CancelRequested = cancelRequested },
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Heartbeat details exceed size limit.")),
+            _ => throw TaskFailure(result.Status, "Activity task"),
+        };
     }
 
     // ------------------------------------------------------------------ history

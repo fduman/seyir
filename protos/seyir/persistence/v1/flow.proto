@@ -9,6 +9,8 @@ option csharp_namespace = "Seyir.Protocol.Persistence";
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "temporal/api/common/v1/message.proto";
+import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
 
 // Bir flow çalıştırmasının özet durumu (flow_run.info).
@@ -84,6 +86,20 @@ message StepInfo {
   temporal.api.history.v1.ActivityTaskScheduledEventAttributes scheduled = 9;
   // İptal istendiyse ActivityTaskCancelRequested olayının ID'si (0: istenmedi).
   int64 cancel_requested_event_id = 10;
+
+  // Yeniden denemeler (Temporal: activity retry). Denemeler journal'a yazılmaz; yalnızca son sonuç yazılır.
+  // Bu denemenin zamanlandığı an (ilk denemede scheduled_time).
+  google.protobuf.Timestamp attempt_scheduled_time = 11;
+  // Önceki denemenin hatası ve onu bildiren runner (yeniden denemede ActivityTaskStarted'a yazılır).
+  temporal.api.failure.v1.Failure last_failure = 12;
+  string last_worker_identity = 13;
+  // Son heartbeat ve ayrıntıları (sonraki denemeye ve heartbeat zaman aşımı hatasına taşınır).
+  google.protobuf.Timestamp last_heartbeat_time = 14;
+  temporal.api.common.v1.Payloads heartbeat_details = 15;
+  // Geri çekilme bekleniyorsa sonraki denemenin zamanı (bu sürede step dağıtılmaz, başlatılamaz).
+  google.protobuf.Timestamp retry_at = 16;
+  // Kurulu heartbeat zaman aşımı alarmının zamanı; başka zamanlı (yinelenmiş ya da eski) heartbeat alarmı bayattır.
+  google.protobuf.Timestamp heartbeat_timeout_time = 17;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.
@@ -112,6 +128,8 @@ message TurnDispatch {
 
 message StepDispatch {
   int64 scheduled_event_id = 1;
+  // Dağıtılan deneme; başka denemenin dağıtımı bayattır (0: denetlenmez).
+  int32 attempt = 2;
 }
 
 // Alarm kuyruğu kaydı: zamanı gelince işlenecek iş.
@@ -125,7 +143,14 @@ message AlarmRecord {
     StepTimeout step_timeout = 12;
     RunTimeout run_timeout = 13;
     TurnRetry turn_retry = 14;
+    StepRetry step_retry = 15;
   }
+}
+
+// Activity'nin sonraki denemesi: geri çekilme bitti, step yeniden dağıtılır.
+message StepRetry {
+  int64 scheduled_event_id = 1;
+  int32 attempt = 2;
 }
 
 // Geri çekilme süresi dolan turn'ün dağıtılması.
@@ -150,8 +175,12 @@ message TurnTimeout {
 message StepTimeout {
   int64 scheduled_event_id = 1;
   reserved 2;
+  // Denemeye bağlı zaman aşımları (ScheduleToStart, StartToClose, Heartbeat) için deneme; ScheduleToClose bütün
+  // denemeleri kapsar ve 0 taşır.
   int32 attempt = 3;
   int32 timeout_type = 4;
+  // Yalnızca heartbeat: alarmın zamanı (StepInfo.heartbeat_timeout_time ile eşleşmeli).
+  google.protobuf.Timestamp fire_time = 5;
 }
 
 message RunTimeout {

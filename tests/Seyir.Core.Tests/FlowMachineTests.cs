@@ -482,7 +482,7 @@ public sealed class FlowMachineTests
         m.TakeChanges();
 
         m.CompleteStep(ids[0], null, "worker", T0);
-        m.FailStep(ids[1], new Failure { Message = "x" }, "worker", T0);
+        m.FailStep(ids[1], new Failure { Message = "x", ApplicationFailureInfo = new ApplicationFailureInfo { NonRetryable = true } }, "worker", T0);
         Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(), T0));
         var c = m.TakeChanges();
 

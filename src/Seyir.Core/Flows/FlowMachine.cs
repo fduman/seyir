@@ -152,7 +152,8 @@ public sealed class FlowMachine
     private readonly Dictionary<string, AlarmInfo> _alarms;
     private readonly List<HistoryEvent> _inbox;
     private readonly FlowMachineLimits _limits;
-    private int _unstartedSteps;
+    private int _unstartedSteps; // lane'de bekleyen (başlamamış, geri çekilmede olmayan) step'ler
+    private int _backoffSteps;   // yeniden deneme için geri çekilmede bekleyen step'ler
 
     private readonly List<HistoryEvent> _newEvents = [];
     private readonly List<HistoryEvent> _newInbox = [];
@@ -173,7 +174,8 @@ public sealed class FlowMachine
         _alarms = alarms;
         _inbox = inbox;
         _limits = limits;
-        _unstartedSteps = steps.Values.Count(s => s.StartedTime is null);
+        _unstartedSteps = steps.Values.Count(s => s.StartedTime is null && s.RetryAt is null);
+        _backoffSteps = steps.Values.Count(s => s.RetryAt is not null);
     }
 
     public FlowInfo Info { get; }
@@ -400,15 +402,17 @@ public sealed class FlowMachine
     // ------------------------------------------------------------------ step (activity)
 
     /// <summary>Matching step'i bir runner'a verdi. Olay yazılmaz; ActivityTaskStarted sonuçla birlikte yazılır.</summary>
-    public FlowOpResult RecordStepStarted(long scheduledEventId, string requestId, string identity, DateTimeOffset now)
+    /// <remarks>attempt: dağıtımın denemesi; 0 ise denetlenmez. Önceki denemenin geç kalmış dağıtımı bayattır.</remarks>
+    public FlowOpResult RecordStepStarted(long scheduledEventId, string requestId, string identity, DateTimeOffset now, int attempt = 0)
     {
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
         }
-        if (!_steps.TryGetValue(scheduledEventId, out var step))
+        if (!_steps.TryGetValue(scheduledEventId, out var step) || step.RetryAt is not null
+            || (attempt != 0 && attempt != step.Attempt))
         {
-            return FlowOpResult.Stale;
+            return FlowOpResult.Stale; // yok ya da geri çekilmede (önceki denemenin geç kalmış dağıtımı)
         }
         if (step.StartedTime is not null)
         {
@@ -418,26 +422,32 @@ public sealed class FlowMachine
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
         step.RequestId = requestId;
         step.Identity = identity;
+        step.LastHeartbeatTime = null;
         _unstartedSteps--;
         _upsertSteps.Add(scheduledEventId);
         if (Positive(step.Scheduled.StartToCloseTimeout) is { } startToClose)
         {
             AddStepTimeout(step, TimeoutType.StartToClose, now + startToClose);
         }
+        if (Positive(step.Scheduled.HeartbeatTimeout) is { } heartbeat)
+        {
+            AddHeartbeatTimeout(step, now + heartbeat);
+        }
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
 
-    public FlowOpResult CompleteStep(long scheduledEventId, Payloads? result, string identity, DateTimeOffset now)
+    /// <remarks>attempt: görev jetonundaki deneme; 0 ise denetlenmez. Önceki denemenin geç gelen yanıtı reddedilir.</remarks>
+    public FlowOpResult CompleteStep(long scheduledEventId, Payloads? result, string identity, DateTimeOffset now, int attempt = 0)
     {
-        if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
+        if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
         {
             return rejection;
         }
         if (TooLarge(result))
         {
             // Temporal gibi: sınırı aşan sonuç kaydedilmez, step yeniden denenmeyen bir sunucu hatasıyla başarısız olur.
-            return FailStep(scheduledEventId, ServerFailure("Complete result exceeds size limit."), identity, now);
+            return FailStep(scheduledEventId, ServerFailure("Complete result exceeds size limit."), identity, now, attempt);
         }
         var completed = NewEvent(EventType.ActivityTaskCompleted, now);
         completed.ActivityTaskCompletedEventAttributes = new ActivityTaskCompletedEventAttributes
@@ -450,10 +460,16 @@ public sealed class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Faz 1: retry politikası uygulanmaz, hata doğrudan journal'a yazılır (retry'lar Faz 3).</summary>
-    public FlowOpResult FailStep(long scheduledEventId, Failure failure, string identity, DateTimeOffset now)
+    /// <summary>
+    /// Runner step'in başarısız olduğunu bildirdi. Retry politikası izin veriyorsa journal'a hiçbir şey yazılmaz: step
+    /// geri çekilmeden sonra yeniden dağıtılır (Temporal gibi; denemeler yalnızca son sonuçla birlikte görünür).
+    /// İzin vermiyorsa ActivityTaskFailed, nedeniyle (RetryState) yazılır.
+    /// </summary>
+    /// <remarks>lastHeartbeatDetails: runner'ın son heartbeat ayrıntısı; varsa sonraki denemeye taşınır.</remarks>
+    public FlowOpResult FailStep(long scheduledEventId, Failure failure, string identity, DateTimeOffset now, int attempt = 0,
+        Payloads? lastHeartbeatDetails = null)
     {
-        if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
+        if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
         {
             return rejection;
         }
@@ -461,22 +477,55 @@ public sealed class FlowMachine
         {
             failure = ServerFailure("Failure exceeds size limit.");
         }
+        if (lastHeartbeatDetails is not null && !TooLarge(lastHeartbeatDetails))
+        {
+            step.HeartbeatDetails = lastHeartbeatDetails;
+        }
+        var retryState = RetryStateFor(step, failure, now, out var backoff);
+        if (retryState == RetryState.InProgress)
+        {
+            RetryStepLater(step, failure, identity, backoff, now);
+            return FlowOpResult.Ok;
+        }
         var failed = NewEvent(EventType.ActivityTaskFailed, now);
         failed.ActivityTaskFailedEventAttributes = new ActivityTaskFailedEventAttributes
         {
             Failure = failure,
             ScheduledEventId = scheduledEventId,
             Identity = identity,
-            RetryState = RetryState.RetryPolicyNotSet,
+            RetryState = retryState,
         };
         FinishStep(step, failed, now);
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi. İptal istenmemişse geçersizdir.</summary>
-    public FlowOpResult CancelStep(long scheduledEventId, Payloads? details, string identity, DateTimeOffset now)
+    /// <summary>
+    /// Heartbeat (Temporal: RecordActivityTaskHeartbeat): son heartbeat zamanı ve ayrıntısı kaydedilir; heartbeat zaman
+    /// aşımı buna göre ölçülür. <paramref name="cancelRequested"/>: workflow iptal istedi (runner iptal etmeli).
+    /// </summary>
+    public FlowOpResult RecordStepHeartbeat(long scheduledEventId, Payloads? details, DateTimeOffset now, out bool cancelRequested, int attempt = 0)
     {
-        if (!TryGetStartedStep(scheduledEventId, out var step, out var rejection))
+        cancelRequested = false;
+        if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
+        {
+            return rejection;
+        }
+        if (TooLarge(details))
+        {
+            return FlowOpResult.Invalid;
+        }
+        // Temporal gibi ayrıntı koşulsuz yazılır (boş heartbeat önceki ayrıntıyı temizler).
+        step.LastHeartbeatTime = Timestamp.FromDateTimeOffset(now);
+        step.HeartbeatDetails = details;
+        _upsertSteps.Add(scheduledEventId);
+        cancelRequested = step.CancelRequestedEventId != 0;
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi. İptal istenmemişse geçersizdir.</summary>
+    public FlowOpResult CancelStep(long scheduledEventId, Payloads? details, string identity, DateTimeOffset now, int attempt = 0)
+    {
+        if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
         {
             return rejection;
         }
@@ -568,6 +617,7 @@ public sealed class FlowMachine
             AlarmRecord.WorkOneofCase.StepTimeout => TimeOutStep(record.StepTimeout, now),
             AlarmRecord.WorkOneofCase.RunTimeout => TimeOutRun(now),
             AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
+            AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -651,30 +701,207 @@ public sealed class FlowMachine
 
     private FlowOpResult TimeOutStep(StepTimeout timeout, DateTimeOffset now)
     {
-        if (!_steps.TryGetValue(timeout.ScheduledEventId, out var step) || step.Attempt != timeout.Attempt)
-        {
-            return FlowOpResult.Stale;
-        }
         var type = (TimeoutType)timeout.TimeoutType;
-        bool started = step.StartedTime is not null;
-        if ((type == TimeoutType.ScheduleToStart && started) || (type == TimeoutType.StartToClose && !started))
+        // ScheduleToClose bütün denemeleri kapsar (attempt 0); diğerleri yalnızca kendi denemesine aittir.
+        if (!_steps.TryGetValue(timeout.ScheduledEventId, out var step)
+            || (type != TimeoutType.ScheduleToClose && step.Attempt != timeout.Attempt)
+            || (type == TimeoutType.Heartbeat && !Equals(timeout.FireTime, step.HeartbeatTimeoutTime)))
         {
             return FlowOpResult.Stale;
         }
+        bool started = step.StartedTime is not null;
+        if ((type == TimeoutType.ScheduleToStart && (started || step.RetryAt is not null))
+            || (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && !started))
+        {
+            return FlowOpResult.Stale;
+        }
+        if (type == TimeoutType.Heartbeat && Positive(step.Scheduled.HeartbeatTimeout) is { } heartbeat)
+        {
+            // Alarm başlangıçta kurulur; heartbeat geldikçe yeniden kurulmaz (her heartbeat'te kuyruğa yazılmasın).
+            // Ateşlendiğinde son heartbeat'e bakılır: süre dolmadıysa alarm o ana ertelenir.
+            var last = (step.LastHeartbeatTime ?? step.StartedTime)!.ToDateTimeOffset();
+            if (last + heartbeat > now)
+            {
+                AddHeartbeatTimeout(step, last + heartbeat);
+                _upsertSteps.Add(step.ScheduledEventId);
+                return FlowOpResult.Ok;
+            }
+        }
+
+        var failure = TimeoutFailure(type, step);
+        // Yalnızca çalışma sırasındaki zaman aşımları yeniden denenir (Temporal: StartToClose, Heartbeat).
+        var backoff = TimeSpan.Zero;
+        var retryState = type is TimeoutType.StartToClose or TimeoutType.Heartbeat
+            ? RetryStateFor(step, failure, now, out backoff)
+            : RetryState.Timeout;
+        if (retryState == RetryState.InProgress)
+        {
+            RetryStepLater(step, failure, step.Identity, backoff, now);
+            return FlowOpResult.Ok;
+        }
+        if (retryState == RetryState.Timeout && type != TimeoutType.ScheduleToClose)
+        {
+            // Sonraki deneme ScheduleToClose'u aşacaktı: Temporal sonucu ScheduleToClose zaman aşımı olarak yazar.
+            failure = TimeoutFailure(TimeoutType.ScheduleToClose, step);
+        }
+        // Önceki denemenin hatası yalnızca son olaya neden olarak eklenir (zincir bir katmandan derin olmaz).
+        failure.Cause = step.LastFailure;
 
         var timedOut = NewEvent(EventType.ActivityTaskTimedOut, now);
         timedOut.ActivityTaskTimedOutEventAttributes = new ActivityTaskTimedOutEventAttributes
         {
-            Failure = new Failure
-            {
-                Message = $"activity {type} timeout",
-                TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type },
-            },
+            Failure = failure,
             ScheduledEventId = step.ScheduledEventId,
-            RetryState = RetryState.Timeout,
+            RetryState = retryState,
         };
+        if (step.RetryAt is not null)
+        {
+            // Geri çekilmedeyken ScheduleToClose doldu: deneme başlamamış sayılır.
+            step.RetryAt = null;
+            _backoffSteps--;
+            _unstartedSteps++;
+        }
         FinishStep(step, timedOut, now);
         return FlowOpResult.Ok;
+    }
+
+    private static Failure TimeoutFailure(TimeoutType type, StepInfo step) => new()
+    {
+        Message = $"activity {TimeoutName(type)} timeout",
+        TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type, LastHeartbeatDetails = step.HeartbeatDetails },
+    };
+
+    private static string TimeoutName(TimeoutType type) => type switch
+    {
+        TimeoutType.StartToClose => "StartToClose",
+        TimeoutType.ScheduleToStart => "ScheduleToStart",
+        TimeoutType.ScheduleToClose => "ScheduleToClose",
+        TimeoutType.Heartbeat => "Heartbeat",
+        _ => type.ToString(),
+    };
+
+    /// <summary>Geri çekilme bitti: step'in yeni denemesi lane'e dağıtılır.</summary>
+    private FlowOpResult RetryStep(StepRetry retry, DateTimeOffset now)
+    {
+        if (!_steps.TryGetValue(retry.ScheduledEventId, out var step) || step.Attempt != retry.Attempt || step.RetryAt is null)
+        {
+            return FlowOpResult.Stale;
+        }
+        step.RetryAt = null;
+        step.AttemptScheduledTime = Timestamp.FromDateTimeOffset(now);
+        _backoffSteps--;
+        _unstartedSteps++;
+        _upsertSteps.Add(step.ScheduledEventId);
+        AddDispatchTask(now, new DispatchRecord
+        {
+            RealmId = Info.RealmId,
+            FlowId = Info.FlowId,
+            RunId = Info.RunId,
+            TaskQueue = step.Scheduled.TaskQueue.Name,
+            Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
+        });
+        if (Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart)
+        {
+            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
+        }
+        UpdateWaitReasons(now);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Başarısız denemeden sonra yeniden denenir mi (Temporal: retry policy). <see cref="RetryState.InProgress"/> ise
+    /// <paramref name="backoff"/> sonraki denemeye kadar beklenecek süredir.
+    /// </summary>
+    private RetryState RetryStateFor(StepInfo step, Failure failure, DateTimeOffset now, out TimeSpan backoff)
+    {
+        backoff = TimeSpan.Zero;
+        if (step.CancelRequestedEventId != 0)
+        {
+            return RetryState.CancelRequested; // iptal istenmiş step yeniden denenmez
+        }
+        if (step.Scheduled.RetryPolicy is not { } policy)
+        {
+            return RetryState.RetryPolicyNotSet;
+        }
+        if (!IsRetryable(failure) || policy.NonRetryableErrorTypes.Contains(FailureTypeOf(failure)))
+        {
+            return RetryState.NonRetryableFailure;
+        }
+        if (policy.MaximumAttempts > 0 && step.Attempt >= policy.MaximumAttempts)
+        {
+            return RetryState.MaximumAttemptsReached;
+        }
+        backoff = failure.ApplicationFailureInfo?.NextRetryDelay is { } explicitDelay && !IsOutOfRange(explicitDelay)
+                  && Positive(explicitDelay) is { } d
+            ? d
+            : RetryBackoff(policy, step.Attempt);
+        // Runner'ın verdiği gecikme ne olursa olsun zaman taşmasın.
+        if (backoff > DateTimeOffset.MaxValue - now)
+        {
+            return RetryState.Timeout;
+        }
+        // Sonraki deneme ScheduleToClose'dan sonra başlayacaksa yeniden denemenin anlamı yok (Temporal: After).
+        if (Positive(step.Scheduled.ScheduleToCloseTimeout) is { } scheduleToClose
+            && now + backoff > step.ScheduledTime.ToDateTimeOffset() + scheduleToClose)
+        {
+            return RetryState.Timeout;
+        }
+        return RetryState.InProgress;
+    }
+
+    /// <summary>
+    /// Temporal: non-retryable işaretli hatalar, runner'ın bildirdiği iptal/sonlandırma ve çalışma dışı zaman aşımları
+    /// yeniden denenmez.
+    /// </summary>
+    private static bool IsRetryable(Failure failure) => failure switch
+    {
+        { ApplicationFailureInfo.NonRetryable: true } or { ServerFailureInfo.NonRetryable: true } => false,
+        { CanceledFailureInfo: not null } or { TerminatedFailureInfo: not null } => false,
+        { TimeoutFailureInfo: { } t } => t.TimeoutType is TimeoutType.StartToClose or TimeoutType.Heartbeat,
+        _ => true,
+    };
+
+    /// <summary>Temporal: initial × coefficient^(attempt-1), en çok maximum interval.</summary>
+    private static TimeSpan RetryBackoff(RetryPolicy policy, int attempt)
+    {
+        var initial = policy.InitialInterval.ToTimeSpan();
+        var maximum = policy.MaximumInterval.ToTimeSpan();
+        double seconds = initial.TotalSeconds * Math.Pow(policy.BackoffCoefficient, Math.Max(0, attempt - 1));
+        return double.IsFinite(seconds) && seconds < maximum.TotalSeconds ? TimeSpan.FromSeconds(seconds) : maximum;
+    }
+
+    /// <summary>Retry politikasının non-retryable listesinin eşleştirdiği tip (Temporal ile aynı adlar).</summary>
+    private static string FailureTypeOf(Failure failure) => failure switch
+    {
+        { ApplicationFailureInfo: { } app } => app.Type,
+        { TimeoutFailureInfo: { } timeout } => "TemporalTimeout:" + TimeoutName(timeout.TimeoutType),
+        _ => "",
+    };
+
+    /// <summary>Denemeyi kapatır ve sonrakini geri çekilmeden sonra dağıtılmak üzere kurar; journal'a yazılmaz.</summary>
+    private void RetryStepLater(StepInfo step, Failure failure, string identity, TimeSpan backoff, DateTimeOffset now)
+    {
+        // Sonraki denemeye taşınan hata kırpılır: nedeni ve heartbeat ayrıntısı (ayrıca tutulur) her denemede
+        // iç içe büyümesin.
+        var last = failure.Clone();
+        last.Cause = null;
+        if (last.TimeoutFailureInfo is { } timeoutInfo)
+        {
+            timeoutInfo.LastHeartbeatDetails = null;
+        }
+        step.LastFailure = last;
+        step.LastWorkerIdentity = identity;
+        step.Attempt++;
+        step.StartedTime = null;
+        step.RequestId = "";
+        step.Identity = "";
+        step.LastHeartbeatTime = null;
+        step.HeartbeatTimeoutTime = null;
+        step.RetryAt = Timestamp.FromDateTimeOffset(now + backoff);
+        _backoffSteps++;
+        _upsertSteps.Add(step.ScheduledEventId);
+        AddAlarmTask(now + backoff, NewAlarmRecord(r => r.StepRetry = new StepRetry { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt }));
+        UpdateWaitReasons(now);
     }
 
     private FlowOpResult TimeOutRun(DateTimeOffset now)
@@ -688,7 +915,7 @@ public sealed class FlowMachine
 
     // ------------------------------------------------------------------ iç işler: steps
 
-    private bool TryGetStartedStep(long scheduledEventId, out StepInfo step, out FlowOpResult rejection)
+    private bool TryGetStartedStep(long scheduledEventId, int attempt, out StepInfo step, out FlowOpResult rejection)
     {
         rejection = FlowOpResult.Ok;
         step = null!;
@@ -697,9 +924,9 @@ public sealed class FlowMachine
             rejection = FlowOpResult.Closed;
             return false;
         }
-        if (!_steps.TryGetValue(scheduledEventId, out var found) || found.StartedTime is null)
+        if (!_steps.TryGetValue(scheduledEventId, out var found) || found.StartedTime is null || (attempt != 0 && found.Attempt != attempt))
         {
-            rejection = FlowOpResult.Stale;
+            rejection = FlowOpResult.Stale; // bitti, başlamadı ya da önceki denemenin geç gelen yanıtı
             return false;
         }
         step = found;
@@ -722,6 +949,7 @@ public sealed class FlowMachine
                 Identity = step.Identity,
                 RequestId = step.RequestId,
                 Attempt = step.Attempt,
+                LastFailure = step.LastFailure,
             };
             AddExternal(now, started, outcome);
         }
@@ -1026,6 +1254,10 @@ public sealed class FlowMachine
                 {
                     return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "StartToClose or ScheduleToClose timeout is required.");
                 }
+                if (InvalidRetryPolicy(a.RetryPolicy) is { } badRetry)
+                {
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, badRetry);
+                }
                 if (TooLarge(a.Input) || TooLarge(a.Header))
                 {
                     return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ScheduleActivityTaskCommandAttributes.Input exceeds size limit.", Terminates: true);
@@ -1182,6 +1414,11 @@ public sealed class FlowMachine
             startToClose = startToClose is { } s && s < total ? s : total;
             scheduleToStart = scheduleToStart is { } q && q < total ? q : total;
         }
+        var heartbeat = Positive(a.HeartbeatTimeout);
+        if (heartbeat > startToClose)
+        {
+            heartbeat = startToClose; // Temporal: heartbeat süresi StartToClose'u aşamaz
+        }
 
         string taskQueue = string.IsNullOrEmpty(a.TaskQueue?.Name) ? Info.TaskQueue : a.TaskQueue.Name;
         var attrs = new ActivityTaskScheduledEventAttributes
@@ -1194,9 +1431,9 @@ public sealed class FlowMachine
             ScheduleToCloseTimeout = ToDuration(scheduleToClose),
             ScheduleToStartTimeout = ToDuration(scheduleToStart),
             StartToCloseTimeout = ToDuration(startToClose),
-            HeartbeatTimeout = ToDuration(Positive(a.HeartbeatTimeout)),
+            HeartbeatTimeout = ToDuration(heartbeat),
             WorkflowTaskCompletedEventId = completedEventId,
-            RetryPolicy = a.RetryPolicy,
+            RetryPolicy = NormalizeRetryPolicy(a.RetryPolicy),
             Priority = a.Priority,
         };
         var scheduled = NewEvent(EventType.ActivityTaskScheduled, now);
@@ -1208,6 +1445,7 @@ public sealed class FlowMachine
             ScheduledEventId = scheduled.EventId,
             ActivityId = a.ActivityId,
             ScheduledTime = Timestamp.FromDateTimeOffset(now),
+            AttemptScheduledTime = Timestamp.FromDateTimeOffset(now),
             Attempt = 1,
             Scheduled = attrs,
         };
@@ -1221,7 +1459,7 @@ public sealed class FlowMachine
             FlowId = Info.FlowId,
             RunId = Info.RunId,
             TaskQueue = taskQueue,
-            Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId },
+            Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
         });
         if (scheduleToStart is { } toStart)
         {
@@ -1229,8 +1467,57 @@ public sealed class FlowMachine
         }
         if (scheduleToClose is { } toClose)
         {
-            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose);
+            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0); // bütün denemeler
         }
+    }
+
+    /// <summary>
+    /// Temporal'ın varsayılan activity retry politikası (DefaultActivityRetryPolicy) eksik alanlara uygulanır ve olaya
+    /// normalize hâliyle yazılır: ilk aralık 1 sn, katsayı 2, en uzun aralık 100 × ilk aralık, deneme sınırı yok (0).
+    /// </summary>
+    private static RetryPolicy NormalizeRetryPolicy(RetryPolicy? requested)
+    {
+        var policy = requested?.Clone() ?? new RetryPolicy();
+        if (Positive(policy.InitialInterval) is not { } initial)
+        {
+            initial = TimeSpan.FromSeconds(1);
+            policy.InitialInterval = Duration.FromTimeSpan(initial);
+        }
+        if (policy.BackoffCoefficient == 0)
+        {
+            policy.BackoffCoefficient = 2.0;
+        }
+        if (Positive(policy.MaximumInterval) is null)
+        {
+            policy.MaximumInterval = Duration.FromTimeSpan(initial * 100);
+        }
+        return policy;
+    }
+
+    /// <summary>Geçersiz retry politikası (Temporal: BadScheduleActivityAttributes / BadRetryPolicy).</summary>
+    private string? InvalidRetryPolicy(RetryPolicy? p)
+    {
+        if (p is null)
+        {
+            return null;
+        }
+        if (IsOutOfRange(p.InitialInterval) || IsOutOfRange(p.MaximumInterval))
+        {
+            return "RetryPolicy intervals must be between zero and the maximum duration.";
+        }
+        if (p.BackoffCoefficient != 0 && (p.BackoffCoefficient < 1 || !double.IsFinite(p.BackoffCoefficient)))
+        {
+            return "RetryPolicy.BackoffCoefficient must be at least 1.";
+        }
+        if (p.MaximumAttempts < 0)
+        {
+            return "RetryPolicy.MaximumAttempts cannot be negative.";
+        }
+        if (Positive(p.MaximumInterval) is { } max && max < (Positive(p.InitialInterval) ?? TimeSpan.FromSeconds(1)))
+        {
+            return "RetryPolicy.MaximumInterval cannot be less than InitialInterval.";
+        }
+        return null;
     }
 
     private static Duration? ToDuration(TimeSpan? t) => t is { } v ? Duration.FromTimeSpan(v) : null;
@@ -1257,10 +1544,18 @@ public sealed class FlowMachine
 
         if (step.StartedTime is null)
         {
+            // Başlamamış (lane'de ya da yeniden deneme için geri çekilmede): hemen iptal edilir.
             _steps.Remove(scheduledEventId);
             _upsertSteps.Remove(scheduledEventId);
             _deleteSteps.Add(scheduledEventId);
-            _unstartedSteps--;
+            if (step.RetryAt is not null)
+            {
+                _backoffSteps--;
+            }
+            else
+            {
+                _unstartedSteps--;
+            }
             var canceled = NewEvent(EventType.ActivityTaskCanceled, now);
             canceled.ActivityTaskCanceledEventAttributes = new ActivityTaskCanceledEventAttributes
             {
@@ -1277,11 +1572,25 @@ public sealed class FlowMachine
         }
     }
 
-    private void AddStepTimeout(StepInfo step, TimeoutType type, DateTimeOffset at) =>
+    /// <summary>Denemenin tek geçerli heartbeat alarmını kurar; önceki (ya da yinelenmiş) alarm bayat sayılır.</summary>
+    private void AddHeartbeatTimeout(StepInfo step, DateTimeOffset at)
+    {
+        var fireTime = Timestamp.FromDateTimeOffset(at);
+        step.HeartbeatTimeoutTime = fireTime;
         AddAlarmTask(at, NewAlarmRecord(r => r.StepTimeout = new StepTimeout
         {
             ScheduledEventId = step.ScheduledEventId,
             Attempt = step.Attempt,
+            TimeoutType = (int)TimeoutType.Heartbeat,
+            FireTime = fireTime,
+        }));
+    }
+
+    private void AddStepTimeout(StepInfo step, TimeoutType type, DateTimeOffset at, int? attempt = null) =>
+        AddAlarmTask(at, NewAlarmRecord(r => r.StepTimeout = new StepTimeout
+        {
+            ScheduledEventId = step.ScheduledEventId,
+            Attempt = attempt ?? step.Attempt,
             TimeoutType = (int)type,
         }));
 
@@ -1435,6 +1744,10 @@ public sealed class FlowMachine
             if (_unstartedSteps > 0)
             {
                 reasons |= WaitReason.ActivityInLane;
+            }
+            if (_backoffSteps > 0)
+            {
+                reasons |= WaitReason.RetryBackoff;
             }
             if (_alarms.Count > 0)
             {

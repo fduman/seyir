@@ -76,14 +76,16 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
 - **Cell sayısı:** küme kurulurken sabitlenir. Faz 1 veritabanları tek cell'de kalır.
-- **Retry politikası:** activity ve workflow retry politikası yok, activity hatası doğrudan geçmişe yazılır (Faz 3).
+- **Retry politikası:** activity retry politikası ve dört zaman aşımı (ScheduleToStart, StartToClose, ScheduleToClose,
+  Heartbeat) Temporal gibi uygulanır; workflow retry politikası yok (Faz 3).
+- **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
+  heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
 - **Başlatma seçenekleri:** `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes` ve
   varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
 - **Eksik özellikler (Faz 3):** child workflow, continue-as-new, external signal/cancel, workflow cancel/terminate
   API'leri, query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
-- **Activity heartbeat:** zaman aşımı uygulanmıyor. Heartbeat kabul edilir ve iptal isteği bildirilir.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 
