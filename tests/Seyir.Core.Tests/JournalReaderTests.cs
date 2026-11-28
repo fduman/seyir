@@ -70,4 +70,53 @@ public sealed class JournalReaderTests
         Assert.Equal(new[] { (older, 1L, 4L), (Base, 4L, 9L), (Fork, 9L, long.MaxValue) },
             location.Segments().Select(s => (s.Branch, s.BeginNode, s.EndNode)));
     }
+
+    [Fact]
+    public async Task Reset_of_a_reset_reads_across_two_ancestors_with_paging()
+    {
+        var journal = new MemoryJournal();
+        var middle = Guid.NewGuid();
+        await Append(journal, Base, 1, 10, 0, 3);    // 1..3
+        await Append(journal, Base, 4, 11, 10, 3);   // 4..6 (atanın çataldan sonraki kısmı: okunmaz)
+        await Append(journal, middle, 4, 20, 10, 2); // 4..5
+        await Append(journal, middle, 6, 21, 20, 2); // 6..7 (ikinci çatal 6'da: okunmaz)
+        await Append(journal, Fork, 6, 30, 20, 1);   // 6
+        await Append(journal, Fork, 7, 31, 30, 1);   // 7
+
+        var location = new JournalLocation(Tree, Fork, [new JournalAncestorRange(Base, 1, 4), new JournalAncestorRange(middle, 4, 6)]);
+        var (events, lastTxn) = await JournalReader.ReadWithAnchorAsync(journal, Cell, location, 1, 8, TestContext.Current.CancellationToken, pageSize: 1);
+        Assert.Equal(Enumerable.Range(1, 7).Select(i => (long)i), events.Select(e => e.EventId));
+        Assert.Equal(31, lastTxn);
+
+        // Yalnızca kendi dalından okuma: atalar atlanır.
+        Assert.Equal(new long[] { 7 }, (await JournalReader.ReadAsync(journal, Cell, location, 7, 8, TestContext.Current.CancellationToken)).Select(e => e.EventId));
+    }
+
+    [Fact]
+    public async Task Short_ancestor_is_reported_with_its_branch()
+    {
+        var journal = new MemoryJournal();
+        await Append(journal, Base, 1, 10, 0, 2); // 1..2; ata 1..5 bekleniyor
+        await Append(journal, Fork, 6, 20, 10, 1);
+        var location = new JournalLocation(Tree, Fork, [new JournalAncestorRange(Base, 1, 6)]);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            JournalReader.ReadAsync(journal, Cell, location, 1, 7, TestContext.Current.CancellationToken).AsTask());
+        Assert.Contains(Base.ToString(), error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Non_contiguous_ancestors_in_a_run_record_are_refused()
+    {
+        var info = new Seyir.Protocol.Persistence.FlowInfo
+        {
+            RunId = Guid.NewGuid().ToString(),
+            JournalTreeId = Google.Protobuf.ByteString.CopyFrom(Tree.ToByteArray()),
+            JournalBranchId = Google.Protobuf.ByteString.CopyFrom(Fork.ToByteArray()),
+        };
+        info.JournalAncestors.Add(new Seyir.Protocol.Persistence.JournalAncestor
+        {
+            BranchId = Google.Protobuf.ByteString.CopyFrom(Base.ToByteArray()), BeginNode = 2, EndNode = 6,
+        });
+        Assert.Throws<InvalidOperationException>(() => JournalLocation.Of(info));
+    }
 }

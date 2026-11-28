@@ -13,11 +13,31 @@ public readonly record struct JournalAncestorRange(Guid Branch, long BeginNode, 
 /// </summary>
 public sealed record JournalLocation(Guid Tree, Guid Branch, IReadOnlyList<JournalAncestorRange> Ancestors)
 {
+    private static readonly JournalAncestorRange[] NoAncestors = [];
+
+    /// <summary>Run kaydındaki yer. Atalar bitişik olmalı: ilki 1'den başlar, her biri bir öncekinin bittiği yerden.</summary>
     public static JournalLocation Of(FlowInfo info)
     {
         ArgumentNullException.ThrowIfNull(info);
-        return new JournalLocation(new Guid(info.JournalTreeId.Span), new Guid(info.JournalBranchId.Span),
-            [.. info.JournalAncestors.Select(a => new JournalAncestorRange(new Guid(a.BranchId.Span), a.BeginNode, a.EndNode))]);
+        var tree = new Guid(info.JournalTreeId.Span);
+        var branch = new Guid(info.JournalBranchId.Span);
+        if (info.JournalAncestors.Count == 0)
+        {
+            return new JournalLocation(tree, branch, NoAncestors);
+        }
+        var ancestors = new JournalAncestorRange[info.JournalAncestors.Count];
+        long begin = 1;
+        for (int i = 0; i < ancestors.Length; i++)
+        {
+            var a = info.JournalAncestors[i];
+            if (a.BeginNode != begin || a.EndNode <= a.BeginNode)
+            {
+                throw new InvalidOperationException($"Run {info.RunId} has non-contiguous journal ancestors at [{a.BeginNode}, {a.EndNode}).");
+            }
+            ancestors[i] = new JournalAncestorRange(new Guid(a.BranchId.Span), a.BeginNode, a.EndNode);
+            begin = a.EndNode;
+        }
+        return new JournalLocation(tree, branch, ancestors);
     }
 
     /// <summary>Okunacak parçalar: atalar, sonra dalın kendi düğümleri (sonsuza kadar).</summary>
@@ -87,7 +107,9 @@ public static class JournalReader
                     {
                         if (e.EventId < expected || e.EventId >= max)
                         {
-                            continue; // aralık dışı (ilk düğüm daha önce başlıyor olabilir)
+                            // Aralık dışı: atanın sınırı aşan düğümü (çatal noktasından sonraki olaylar dalın değil). Okuma
+                            // bir düğüm başından başlamalı; store'lar ondan önce başlayan düğümü vermez.
+                            continue;
                         }
                         if (e.EventId != expected)
                         {
@@ -102,6 +124,11 @@ public static class JournalReader
                     break;
                 }
                 read = JournalPaging.NextRead(read, next);
+            }
+            if (max < exclusiveMaxEventId && expected != max)
+            {
+                // Ata beklenen yere kadar gitmiyor: hangi dalda eksik olduğunu söyle.
+                throw new InvalidOperationException($"Journal {location.Tree}/{segment.Branch} ends at event {expected - 1}, expected {max - 1}.");
             }
             anchor = lastTxn ?? anchor;
         }
