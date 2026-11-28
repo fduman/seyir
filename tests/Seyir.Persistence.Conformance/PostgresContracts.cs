@@ -212,3 +212,25 @@ public sealed class PostgresLaneStoreTests(PostgresFixture fixture) : LaneStoreC
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Üyelik sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresMembershipStoreTests(PostgresFixture fixture) : MembershipStoreContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<IMembershipStore> CreateStoreAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new PostgresMembershipStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

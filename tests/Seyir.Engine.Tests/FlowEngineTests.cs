@@ -412,6 +412,14 @@ public sealed class FlowEngineTests : IAsyncLifetime
         public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error) => Interlocked.Increment(ref _failures);
 
         public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error) => Interlocked.Increment(ref _parked);
+
+        public void MembershipChanged(string nodeId, IReadOnlyList<string> members)
+        {
+        }
+
+        public void MembershipFailed(string nodeId, Exception error)
+        {
+        }
     }
 
     private sealed class PoisonedHandler(FlowAlarmHandler inner, string poisonFlowId) : IAlarmHandler

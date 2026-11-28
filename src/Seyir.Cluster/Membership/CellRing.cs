@@ -5,8 +5,12 @@ using Seyir.Core;
 
 namespace Seyir.Cluster.Membership;
 
-/// <summary>Kümede canlı bir düğüm (veritabanındaki heartbeat tablosundan okunur).</summary>
-public readonly record struct ClusterMember(string NodeId, string Address);
+/// <summary>
+/// Kümede canlı bir düğüm (veritabanındaki heartbeat tablosundan okunur). <see cref="SessionId"/> düğümün
+/// başlatılışını ayırır: aynı adla yeniden başlayan düğüm de üyelik değişikliği sayılır. Halkadaki yeri yalnızca
+/// <see cref="NodeId"/>'ye bağlıdır.
+/// </summary>
+public readonly record struct ClusterMember(string NodeId, string Address, Guid SessionId = default);
 
 /// <summary>
 /// Cell'leri düğümlere dağıtan consistent hashing halkası. Her düğüm halkaya birçok sanal noktayla girer;

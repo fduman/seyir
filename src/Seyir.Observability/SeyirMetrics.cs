@@ -19,6 +19,9 @@ public sealed class SeyirMetrics : IDisposable
     private readonly Counter<long> _cellOwnership;
     private readonly Counter<long> _processorErrors;
     private readonly Counter<long> _parkedTasks;
+    private readonly Counter<long> _membershipChanges;
+    private readonly Counter<long> _membershipFailures;
+    private volatile int _liveMembers;
 
     public SeyirMetrics(IMeterFactory meters)
     {
@@ -29,6 +32,9 @@ public sealed class SeyirMetrics : IDisposable
         _fenceConflicts = _meter.CreateCounter<long>("seyir.cell.fence_conflicts", description: "Eski epoch ya da sürüm yüzünden reddedilen yazılar.");
         _cellOwnership = _meter.CreateCounter<long>("seyir.cell.ownership_changes", description: "Cell devralma, kaybetme ve devralma hataları (event etiketiyle).");
         _processorErrors = _meter.CreateCounter<long>("seyir.queue.processor_errors", description: "Kuyruk işleyicisinin yeniden denenecek sayfa hataları.");
+        _membershipChanges = _meter.CreateCounter<long>("seyir.cluster.membership_changes", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
+        _membershipFailures = _meter.CreateCounter<long>("seyir.cluster.membership_failures", description: "Başarısız üyelik heartbeat'leri.");
+        _meter.CreateObservableGauge("seyir.cluster.live_members", () => _liveMembers, description: "Bu düğümün gördüğü canlı üye sayısı.");
         _parkedTasks = _meter.CreateCounter<long>("seyir.queue.parked_tasks", description: "Park kuyruğuna taşınan, elle inceleme bekleyen task'lar.");
     }
 
@@ -64,6 +70,14 @@ public sealed class SeyirMetrics : IDisposable
         var tags = new TagList { { "cell", cell }, { "queue", queue } };
         _parkedTasks.Add(1, tags);
     }
+
+    public void RecordMembershipChange(int liveMembers)
+    {
+        _membershipChanges.Add(1);
+        _liveMembers = liveMembers;
+    }
+
+    public void RecordMembershipFailure() => _membershipFailures.Add(1);
 
     public void Dispose() => _meter.Dispose();
 }

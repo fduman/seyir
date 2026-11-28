@@ -1,6 +1,6 @@
+using Microsoft.Extensions.Time.Testing;
 using Microsoft.Data.Sqlite;
 using Seyir.Core.Ports;
-using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
 
 namespace Seyir.Persistence.Conformance;
@@ -140,6 +140,40 @@ public sealed class SqliteLaneStoreTests : LaneStoreContract
             await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
         }
         return new SqliteLaneStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}
+
+/// <summary>Üyelik sözleşmesi SQLite'ta (bellekte).</summary>
+public sealed class SqliteMembershipStoreTests : MembershipStoreContract
+{
+    private readonly FakeTimeProvider _time = new(DateTimeOffset.UnixEpoch.AddYears(56));
+    private SqliteDatabase? _db;
+
+    protected override Task AdvanceAsync(TimeSpan by)
+    {
+        _time.Advance(by);
+        return Task.CompletedTask;
+    }
+
+    protected override async Task<IMembershipStore> CreateStoreAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=members-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        return new SqliteMembershipStore(_db, _time);
     }
 
     public override async ValueTask DisposeAsync()

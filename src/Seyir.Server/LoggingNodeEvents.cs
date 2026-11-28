@@ -47,6 +47,19 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         LogTaskParked(error, id, queue, key.FireAtTicks, key.TaskId);
     }
 
+    public void MembershipChanged(string nodeId, IReadOnlyList<string> members)
+    {
+        metrics.RecordMembershipChange(members.Count);
+        string list = string.Join(", ", members);
+        LogMembershipChanged(nodeId, members.Count, list);
+    }
+
+    public void MembershipFailed(string nodeId, Exception error)
+    {
+        metrics.RecordMembershipFailure();
+        LogMembershipFailed(error, nodeId);
+    }
+
     private static string QueueName(CellQueueKind kind) => kind switch
     {
         CellQueueKind.Dispatch => "dispatch",
@@ -62,6 +75,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Warning, Message = "Cell {Cell} could not be acquired; retrying with backoff.")]
     private partial void LogCellAcquireFailed(Exception error, int cell);
+
+    [LoggerMessage(EventId = 1201, Level = LogLevel.Information, Message = "Node {NodeId} sees {Count} live members: {Members}.")]
+    private partial void LogMembershipChanged(string nodeId, int count, string members);
+
+    [LoggerMessage(EventId = 1202, Level = LogLevel.Warning, Message = "Node {NodeId} membership store operation failed; the last known ring is kept.")]
+    private partial void LogMembershipFailed(Exception error, string nodeId);
 
     [LoggerMessage(EventId = 1101, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue processing failed ({Failures} in a row); retrying.")]
     private partial void LogProcessorFailed(Exception error, int cell, string queue, int failures);

@@ -3,5 +3,6 @@
   <ItemGroup>
     <ProjectReference Include="../Seyir.Core/Seyir.Core.csproj" />
     <PackageReference Include="System.IO.Hashing" />
+    <InternalsVisibleTo Include="Seyir.Engine.Tests" />
   </ItemGroup>
 </Project>

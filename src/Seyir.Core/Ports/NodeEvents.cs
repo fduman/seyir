@@ -23,6 +23,12 @@ public interface INodeEvents
 
     /// <summary>Tekrar tekrar işlenemeyen bir task park kuyruğuna taşındı (elle inceleme gerekir).</summary>
     void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error);
+
+    /// <summary>Kümenin canlı üyeleri değişti (<paramref name="members"/>: düğüm adları, sıralı).</summary>
+    void MembershipChanged(string nodeId, IReadOnlyList<string> members);
+
+    /// <summary>Üyelik heartbeat'i ya da okuması başarısız oldu; son bilinen halka korunur.</summary>
+    void MembershipFailed(string nodeId, Exception error);
 }
 
 /// <summary>Hiçbir şey yapmayan uygulama (testler ve varsayılan).</summary>
@@ -51,6 +57,14 @@ public sealed class NullNodeEvents : INodeEvents
     }
 
     public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error)
+    {
+    }
+
+    public void MembershipChanged(string nodeId, IReadOnlyList<string> members)
+    {
+    }
+
+    public void MembershipFailed(string nodeId, Exception error)
     {
     }
 }
