@@ -169,6 +169,7 @@ public sealed class CellHost : IAsyncDisposable
                 var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token));
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
+                engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin
                 await owned.CancelAsync();
                 try
                 {

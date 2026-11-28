@@ -264,9 +264,11 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
     }
 
     /// <summary>
-    /// Query'yi <paramref name="address"/>'teki lane sahibine verir ve runner'ın cevabını bekler (çağıranın süresi kadar).
-    /// Sahip ulaşılamıyorsa ya da lane'i tutmuyorsa <see cref="LaneUnavailableException"/>; süre dolarsa
-    /// DeadlineExceeded olduğu gibi yükselir.
+    /// Query'yi <paramref name="address"/>'teki lane sahibine verir ve runner'ın cevabını bekler (<paramref name="deadline"/>'a
+    /// kadar). Lane sahibinin kararları aynı istisnalarla döner (<see cref="NoRecentPollerException"/>,
+    /// <see cref="QueryLimitExceededException"/>); sahip ulaşılamıyorsa ya da lane'i tutmuyorsa
+    /// <see cref="LaneUnavailableException"/>; süre dolarsa DeadlineExceeded; <paramref name="ct"/> iptal edilirse
+    /// <see cref="OperationCanceledException"/>. Karşı tarafın iç hata metni istemciye geçmez.
     /// </summary>
     public async ValueTask<Temporalio.Api.Query.V1.WorkflowQueryResult> QueryAsync(string address, OfferQueryRequest request, DateTime deadline, CancellationToken ct)
     {
@@ -276,7 +278,19 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             response = await PeerOf(address).Node.OfferQueryAsync(request, new CallOptions(_internalHeaders, deadline, ct));
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded || ct.IsCancellationRequested)
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is RpcException or OperationCanceledException)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.FailedPrecondition)
+        {
+            throw new NoRecentPollerException(ex.Status.Detail);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        {
+            throw new QueryLimitExceededException(ex.Status.Detail);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
         {
             throw new RpcException(new Status(StatusCode.DeadlineExceeded, "No worker answered the query in time."));
         }
@@ -284,7 +298,26 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             throw new LaneUnavailableException($"The owner of task queue {request.TaskQueue} is not reachable.", ex);
         }
+        catch (RpcException)
+        {
+            throw new RpcException(new Status(StatusCode.Internal, "Query could not be dispatched."));
+        }
         return response.Result ?? throw new InvalidOperationException($"Empty query result from {address}.");
+    }
+
+    /// <summary>
+    /// Query görevi için run'ın history'sini <paramref name="address"/>'teki flow sahibinden okur. Run yoksa null; sahibe
+    /// ulaşılamazsa ya da cell'i tutmuyorsa istisna (çağıran query'yi başarısız sayar).
+    /// </summary>
+    public async ValueTask<QueryHistory?> ReadQueryHistoryAsync(string address, Core.FlowRef flow, CancellationToken ct)
+    {
+        var response = await PeerOf(address).Node.ReadQueryHistoryAsync(new ReadQueryHistoryRequest
+        {
+            RealmId = flow.Realm.ToString(),
+            FlowId = flow.FlowId,
+            RunId = flow.RunId.ToString(),
+        }, new CallOptions(_internalHeaders, cancellationToken: ct));
+        return response.Found ? new QueryHistory(response.WorkflowType, response.PreviousStartedEventId, response.History) : null;
     }
 
     /// <summary>İç çağrı seçenekleri: süre sınırı, iptal ve iletildi işareti (karşı taraf yeniden iletmez).</summary>

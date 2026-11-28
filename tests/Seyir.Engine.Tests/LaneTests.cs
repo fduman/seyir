@@ -263,7 +263,6 @@ public sealed class LaneTests : IAsyncLifetime
         QueryId = id,
         FlowId = "order-1",
         RunId = Guid.NewGuid().ToString(),
-        WorkflowType = "OrderFlow",
         Query = new Temporalio.Api.Query.V1.WorkflowQuery { QueryType = "state" },
     };
 
@@ -281,7 +280,7 @@ public sealed class LaneTests : IAsyncLifetime
         await WaitForAsync(() => Task.FromResult(lane.WaitingPollers == 1));
 
         var flow = new FlowRef(Realm, "order-1", Guid.NewGuid());
-        var query = lane.QueryAsync(flow, QueryTask(), Ct).AsTask();
+        var query = lane.QueryAsync(flow, QueryTask(), deadline: null, Ct).AsTask();
         var given = Assert.IsType<StartedQuery>(await poll);
         Assert.Equal("q-1", given.Task.QueryId);
         Assert.Equal(Turns("queries"), given.Lane);
@@ -300,7 +299,7 @@ public sealed class LaneTests : IAsyncLifetime
         await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
         var lane = _lanes.Get(Turns());
 
-        var query = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), Ct).AsTask();
+        var query = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), deadline: null, Ct).AsTask();
         Assert.False(lane.AnswerQuery("q-1", Answered("erken"))); // henüz bir poller'a verilmedi
         Assert.IsType<StartedQuery>(await lane.PollAsync(Poll("p1"), LongPoll, Ct)); // backlog'daki turn'den önce
         Assert.IsType<StartedTurn>(await lane.PollAsync(Poll("p2"), LongPoll, Ct));
@@ -314,14 +313,14 @@ public sealed class LaneTests : IAsyncLifetime
         var lane = _lanes.Get(Turns("queries"));
         using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct))
         {
-            var waiting = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), cancel.Token).AsTask();
+            var waiting = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), deadline: null, cancel.Token).AsTask();
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         }
         Assert.Equal(0, lane.PendingQueries);
         Assert.Null(await lane.PollAsync(Poll(), ShortPoll, Ct)); // süresi dolan query poller'a verilmez
 
-        var pending = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask("q-2"), Ct).AsTask();
+        var pending = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask("q-2"), deadline: null, Ct).AsTask();
         _lanes.Remove(Turns("queries")); // lane başka düğüme geçti
         await Assert.ThrowsAsync<LaneUnavailableException>(() => pending);
     }
@@ -338,5 +337,51 @@ public sealed class LaneTests : IAsyncLifetime
         var turn = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
         Assert.Equal("state", Assert.Single(turn.Queries!).Value.QueryType);
         _engine.RemoveQuery(plan.Buffered!);
+    }
+
+    [Fact]
+    public async Task Query_without_a_recent_poller_fails_just_before_its_deadline()
+    {
+        var lane = _lanes.Get(Turns("nobody"));
+        var flow = new FlowRef(Realm, "order-1", Guid.NewGuid());
+        await Assert.ThrowsAsync<NoRecentPollerException>(() =>
+            lane.QueryAsync(flow, QueryTask(), DateTime.UtcNow.AddSeconds(1.5), Ct).AsTask()); // hiç poll görülmedi
+        Assert.Equal(0, lane.PendingQueries);
+
+        // Yakın zamanda poll gören lane'de query süresinin sonuna kadar bekler.
+        Assert.Null(await lane.PollAsync(Poll(), TimeSpan.FromMilliseconds(50), Ct));
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cancel.CancelAfter(TimeSpan.FromSeconds(2));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            lane.QueryAsync(flow, QueryTask("q-2"), DateTime.UtcNow.AddSeconds(1.5), cancel.Token).AsTask());
+    }
+
+    [Fact]
+    public async Task Pending_queries_are_limited_per_lane()
+    {
+        using var registry = new LaneRegistry(_laneStore, new FlowTaskStarter(_ => _engine), new LaneOptions { MaxPendingQueries = 1 });
+        var lane = registry.Get(Turns("limited"));
+        var flow = new FlowRef(Realm, "order-1", Guid.NewGuid());
+        var first = lane.QueryAsync(flow, QueryTask(), deadline: null, Ct).AsTask();
+        await Assert.ThrowsAsync<QueryLimitExceededException>(() => lane.QueryAsync(flow, QueryTask("q-2"), deadline: null, Ct).AsTask());
+
+        var given = Assert.IsType<StartedQuery>(await lane.PollAsync(Poll(), LongPoll, Ct));
+        lane.FailQuery(given.Task.QueryId, "history okunamadı");
+        await Assert.ThrowsAsync<QueryTaskFailedException>(() => first);
+    }
+
+    [Fact]
+    public async Task Query_given_to_a_poller_that_left_goes_to_the_next_one()
+    {
+        var lane = _lanes.Get(Turns("queries"));
+        var query = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), deadline: null, Ct).AsTask();
+        Assert.Null(await lane.PollAsync(new PollRequest("worker-1", "gone", DateTime.UtcNow.AddSeconds(-1)), ShortPoll, Ct)); // süresi dolmuş poll'a verilmez
+
+        var first = Assert.IsType<StartedQuery>(await lane.PollAsync(Poll("p1"), LongPoll, Ct));
+        lane.ReturnQuery(first); // poller gitti
+        var second = Assert.IsType<StartedQuery>(await lane.PollAsync(Poll("p2"), LongPoll, Ct));
+        Assert.Equal(first.Task.QueryId, second.Task.QueryId);
+        Assert.True(lane.AnswerQuery(second.Task.QueryId, Answered("ikinci")));
+        Assert.Equal("ikinci", (await query).Answer.Payloads_[0].Data.ToStringUtf8());
     }
 }

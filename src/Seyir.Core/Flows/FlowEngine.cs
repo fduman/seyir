@@ -396,6 +396,9 @@ public sealed class FlowEngine
                     {
                         // İşlem ya da yazı yarıda kaldı (iptal dahil): bellekteki durum kayıttan ileride olabilir.
                         entry.Forget();
+                        // Yazı belki işlendi ve turn'ü bitirdi: turn'ü bekleyen query'ler hiç serbest kalmayabilir.
+                        // Temporal gibi (context temizlenince ErrBufferedQueryCleared) çağıran hemen yeniden denesin.
+                        _queries.Clear(flow);
                         throw;
                     }
                 }
@@ -465,7 +468,8 @@ public sealed class FlowEngine
 
     /// <summary>
     /// Turn'ü tamamlar ve turn'le gelen query cevaplarını (Temporal: RespondWorkflowTaskCompleted.query_results)
-    /// yazı commit edildikten sonra bekletilmiş query'lere verir. Reddedilen turn'ün cevapları kullanılmaz.
+    /// yazı commit edildikten sonra bekletilmiş query'lere verir. Komutları reddedilen turn'ün cevapları da kullanılır
+    /// (Temporal: başarısız yazılan turn'de de handleBufferedQueries).
     /// </summary>
     public ValueTask<FlowCallResult> CompleteTurnAsync(FlowRef flow, long startedEventId, TurnCompletion completion,
         IReadOnlyDictionary<string, WorkflowQueryResult>? queryResults, CancellationToken ct)
@@ -475,7 +479,7 @@ public sealed class FlowEngine
             queryResults is { Count: > 0 }
                 ? (_, result) =>
                 {
-                    if (result == FlowOpResult.Ok)
+                    if (result is FlowOpResult.Ok or FlowOpResult.Rejected)
                     {
                         _queries.Answer(flow, queryResults, _options.MachineLimits.MaxPayloadBytes);
                     }
@@ -525,11 +529,27 @@ public sealed class FlowEngine
         }
         if (completedAnyTurn && (direct || !running || turn is null))
         {
-            return new QueryPlan(QueryPlanKind.Direct, new QueryTarget(flow, info.RealmName, info.TaskQueue, info.WorkflowType,
-                info.LastCompletedTurnStartedId, m.NextEventId));
+            return new QueryPlan(QueryPlanKind.Direct, new QueryTarget(flow, info.TaskQueue));
         }
+        ThrowIfLost(); // bırakılmış cell'de kayıt açılmasın (çağıran onu hiç almaz, tek yer dolu kalırdı)
         var buffered = _queries.TryAdd(flow, query, _options.MaxBufferedQueries);
         return buffered is null ? new QueryPlan(QueryPlanKind.BufferFull) : new QueryPlan(QueryPlanKind.Buffered, Buffered: buffered);
+    }
+
+    /// <summary>
+    /// Query görevi için run'ın bütün history'si (görev bir poller'a verilirken okunur; Temporal: matching'in
+    /// GetMutableState ve history okuması). Run yoksa null.
+    /// </summary>
+    public async ValueTask<QueryHistory?> ReadQueryHistoryAsync(FlowRef flow, CancellationToken ct)
+    {
+        var position = await ReadAsync(flow, m => (Type: m.Info.WorkflowType, Previous: m.Info.LastCompletedTurnStartedId,
+            Tree: new Guid(m.Info.JournalTreeId.Span), Branch: new Guid(m.Info.JournalBranchId.Span), Next: m.NextEventId), ct);
+        if (position.Next == 0)
+        {
+            return null;
+        }
+        var events = await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, 1, position.Next, ct);
+        return new QueryHistory(position.Type, position.Previous, events);
     }
 
     /// <summary>Başlatılan turn'e eklenecek bekletilmiş query'ler (kimlik → query); yoksa null.</summary>

@@ -25,8 +25,11 @@ public enum QueryPlanKind : byte
     Buffered,
 }
 
-/// <summary>Doğrudan query'nin hedefi: history bu olaya kadar (hariç) okunur.</summary>
-public sealed record QueryTarget(FlowRef Flow, string RealmName, string TaskQueue, string WorkflowType, long PreviousStartedEventId, long NextEventId);
+/// <summary>Doğrudan query'nin hedefi: run ve task queue'su.</summary>
+public sealed record QueryTarget(FlowRef Flow, string TaskQueue);
+
+/// <summary>Query görevi için run'ın history'si ve poll yanıtının alanları.</summary>
+public sealed record QueryHistory(string WorkflowType, long PreviousStartedEventId, IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> History);
 
 public readonly record struct QueryPlan(QueryPlanKind Kind, QueryTarget? Target = null, WorkflowExecutionStatus Status = default,
     string? Message = null, BufferedQuery? Buffered = null);
@@ -99,14 +102,15 @@ internal sealed class FlowQueryBuffer
                 buffered.Finish(new BufferedQueryOutcome(BufferedQueryState.Cleared));
                 return buffered;
             }
-            if (!_byFlow.TryGetValue(flow, out var list))
+            _byFlow.TryGetValue(flow, out var list);
+            if ((list?.Count ?? 0) >= max)
+            {
+                return null;
+            }
+            if (list is null)
             {
                 list = [];
                 _byFlow[flow] = list;
-            }
-            if (list.Count >= max)
-            {
-                return null;
             }
             list.Add(buffered);
         }
@@ -159,6 +163,9 @@ internal sealed class FlowQueryBuffer
 
     /// <summary>Flow'un bütün query'lerini serbest bırakır (bekleyen turn kalmadı).</summary>
     public void Unblock(FlowRef flow) => Finish(flow, BufferedQueryState.Unblocked);
+
+    /// <summary>Flow'un durumu belirsiz (yazının sonucu bilinmiyor): query'leri yeniden denensin.</summary>
+    public void Clear(FlowRef flow) => Finish(flow, BufferedQueryState.Cleared);
 
     public void Remove(BufferedQuery query)
     {

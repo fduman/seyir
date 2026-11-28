@@ -130,12 +130,50 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
                 throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
             }
             var flow = new Core.FlowRef(new Core.RealmId(realm), request.Task.FlowId, runId);
-            var result = await (await node.LanesAsync(context.CancellationToken)).Get(key).QueryAsync(flow, request.Task, context.CancellationToken);
+            DateTime? deadline = context.Deadline == DateTime.MaxValue ? null : context.Deadline;
+            var result = await (await node.LanesAsync(context.CancellationToken)).Get(key).QueryAsync(flow, request.Task, deadline, context.CancellationToken);
             return new OfferQueryResponse { Result = result };
         }
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
             throw new RpcException(new Status(StatusCode.DeadlineExceeded, "No worker answered the query in time."));
+        }
+        catch (NoRecentPollerException ex)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
+        }
+        catch (QueryLimitExceededException ex)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, ex.Message));
+        }
+        catch (Exception ex) when (IsTransient(ex) || ex is QueryTaskFailedException)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
+    public override async Task<ReadQueryHistoryResponse> ReadQueryHistory(ReadQueryHistoryRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || string.IsNullOrEmpty(request.FlowId)
+            || !Guid.TryParse(request.RunId, System.Globalization.CultureInfo.InvariantCulture, out var runId))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid history request."));
+        }
+        try
+        {
+            // Yalnızca bu düğümün cell'i: sahip değilse Unavailable (çağıran query'yi başarısız sayar, istemci yeniden dener).
+            var engine = await node.EngineForAsync(new Core.RealmId(realm), request.FlowId, context.CancellationToken);
+            var read = await engine.ReadQueryHistoryAsync(new Core.FlowRef(new Core.RealmId(realm), request.FlowId, runId), context.CancellationToken);
+            if (read is null)
+            {
+                return new ReadQueryHistoryResponse();
+            }
+            var response = new ReadQueryHistoryResponse { Found = true, WorkflowType = read.WorkflowType, PreviousStartedEventId = read.PreviousStartedEventId };
+            response.History.AddRange(read.History);
+            return response;
         }
         catch (Exception ex) when (IsTransient(ex))
         {
@@ -156,9 +194,12 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
         wire.History.AddRange(turn.History);
-        foreach (var (id, query) in turn.Queries ?? new Dictionary<string, Temporalio.Api.Query.V1.WorkflowQuery>())
+        if (turn.Queries is { } queries)
         {
-            wire.Queries.Add(id, query);
+            foreach (var (id, query) in queries)
+            {
+                wire.Queries.Add(id, query);
+            }
         }
         return wire;
     }

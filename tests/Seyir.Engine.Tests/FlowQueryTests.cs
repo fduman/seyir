@@ -118,9 +118,13 @@ public sealed class FlowQueryTests : IAsyncLifetime
 
         var plan = await PlanAsync(flow);
         Assert.Equal(QueryPlanKind.Direct, plan.Kind);
-        var target = plan.Target!;
-        Assert.Equal(("orders", "OrderFlow", started), (target.TaskQueue, target.WorkflowType, target.PreviousStartedEventId));
-        Assert.Equal(await _engine.ReadAsync(flow, m => m.NextEventId, Ct), target.NextEventId);
+        Assert.Equal((flow, "orders"), (plan.Target!.Flow, plan.Target.TaskQueue));
+
+        // Görev bir poller'a verilirken run'ın bütün history'si okunur.
+        var read = (await _engine.ReadQueryHistoryAsync(flow, Ct))!;
+        Assert.Equal(("OrderFlow", started), (read.WorkflowType, read.PreviousStartedEventId));
+        Assert.Equal(await _engine.ReadAsync(flow, m => m.NextEventId - 1, Ct), read.History.Count);
+        Assert.Null(await _engine.ReadQueryHistoryAsync(flow with { RunId = Guid.NewGuid() }, Ct));
     }
 
     [Fact]
@@ -164,14 +168,28 @@ public sealed class FlowQueryTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Rejected_turn_does_not_answer_the_query()
+    public async Task Rejected_turn_still_answers_the_query()
     {
         var flow = await StartAsync();
         var query = (await PlanAsync(flow)).Buffered!;
         long started = await StartTurnAsync(flow);
         var bad = new TurnCompletion([new Command { CommandType = CommandType.StartTimer, StartTimerCommandAttributes = new() }], "worker");
-        Assert.Equal(FlowCallStatus.Rejected, (await _engine.CompleteTurnAsync(flow, started, bad, new Dictionary<string, WorkflowQueryResult> { [query.Id] = Answer("yok") }, Ct)).Status);
-        Assert.False(query.Outcome.IsCompleted); // turn yeniden denenir, query onu bekler
+        Assert.Equal(FlowCallStatus.Rejected, (await _engine.CompleteTurnAsync(flow, started, bad, new Dictionary<string, WorkflowQueryResult> { [query.Id] = Answer("var") }, Ct)).Status);
+        Assert.Equal("var", (await query.Outcome).Result!.Answer.Payloads_[0].Data.ToStringUtf8()); // Temporal ile aynı
+    }
+
+    [Fact]
+    public async Task Repeatedly_failing_turn_makes_queries_not_ready()
+    {
+        var flow = await StartAsync();
+        for (int i = 1; i <= 2; i++)
+        {
+            long started = await StartTurnAsync(flow, $"poll-{i}");
+            Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) =>
+                m.FailTurnByRunner(started, WorkflowTaskFailedCause.WorkflowWorkerUnhandledFailure, null, "worker", now), Ct)).Status);
+        }
+        var plan = await PlanAsync(flow);
+        Assert.Equal((QueryPlanKind.NotReady, "Unable to query workflow due to Workflow Task in failed state."), (plan.Kind, plan.Message));
     }
 
     [Fact]

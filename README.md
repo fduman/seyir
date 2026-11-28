@@ -134,8 +134,12 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   `RespondQueryTaskCompleted` ile görevi veren düğüme yönlendirilir). Workflow task bekliyor ya da çalışıyorsa query o
   task'la cevaplanır (tutarlı query; run başına en fazla bir bekleyen query, fazlası `ResourceExhausted`).
   `QueryRejectCondition` desteklenir. Bekleyen query'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable`
-  alır ve yeniden dener. İstemci süre vermediyse query en fazla bir dakika bekler. Sticky kuyruk olmadığı için her query
-  bütün geçmişi taşır. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli (iç `OfferQuery` çağrısı).
+  alır ve yeniden dener. Geçmiş, görev bir worker'a verilirken okunur. Süresinin bitmesine bir saniye kala hâlâ bir
+  worker'a verilmemiş query, task queue'da 20 saniyedir poll görülmediyse Temporal gibi `FailedPrecondition` ("no poller
+  seen for task queue recently") ile biter; task queue başına en fazla 1000 query bekler. İstemci süre vermediyse query
+  en fazla bir dakika bekler (başka düğüme iletilen istekte iletimin iki dakikalık süresi geçerlidir). Sticky kuyruk
+  olmadığı için her query bütün geçmişi taşır. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli
+  (iç `OfferQuery` ve `ReadQueryHistory` çağrıları).
 - **Eksik özellikler (Faz 3):** update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).

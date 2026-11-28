@@ -5,6 +5,7 @@ using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Features.Node;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Wire;
 using Temporalio.Api.Enums.V1;
@@ -18,8 +19,9 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Query (Temporal: QueryWorkflow ve RespondQueryTaskCompleted). Karar flow'un sahibinde verilir:
 /// - Turn bekliyor ya da çalışıyorsa query bekletilir ve o turn'le (Temporal: tutarlı query) cevaplanır.
-/// - Değilse query, flow'un task queue'sunun lane'inde bekleyen bir poller'a kalıcı olmadan verilir; runner history'yi
-///   baştan replay edip cevaplar. Cevap görev jetonundaki lane'e yönlendirilir ve orada bekleyen çağrıya verilir.
+/// - Değilse query, flow'un task queue'sunun lane'inde bekleyen bir poller'a kalıcı olmadan verilir. History görevle
+///   taşınmaz: poller'a verilirken flow'un sahibinden okunur (Temporal: matching'in poll anındaki history okuması);
+///   runner baştan replay edip cevaplar. Cevap görev jetonundaki lane'e yönlendirilir ve orada bekleyen çağrıya verilir.
 /// Sticky task queue yok: query her zaman normal task queue'ya gider ve bütün history'yi taşır.
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
@@ -28,6 +30,9 @@ public sealed partial class WorkflowServiceEndpoint
 
     /// <summary>İstemci süre vermediyse query en fazla bu kadar bekler (poller ya da cevap gelmezse).</summary>
     private static readonly TimeSpan MaxQueryWait = TimeSpan.FromMinutes(1);
+
+    /// <summary>Query görevinin history'sini okumanın üst sınırı (poller beklerken).</summary>
+    private static readonly TimeSpan QueryHistoryLimit = TimeSpan.FromSeconds(30);
 
     private static readonly Dictionary<string, WorkflowQuery> Empty = [];
 
@@ -55,11 +60,26 @@ public sealed partial class WorkflowServiceEndpoint
         {
             deadline = new DateTimeOffset(DateTime.SpecifyKind(context.Deadline, DateTimeKind.Utc));
         }
+        // Lane'deki beklemenin sonu: "poller yok" hatası bundan bir saniye önce verilir.
+        var laneDeadline = deadline?.UtcDateTime ?? DateTime.UtcNow + MaxQueryWait;
+        try
+        {
+            return await QueryLoopAsync(engine, flow, request, deadline, laneDeadline, context, wait.Token);
+        }
+        catch (OperationCanceledException) when (wait.IsCancellationRequested)
+        {
+            // Temporal: ctx.Err(); istemci yanıtı süre aşımı olarak görür.
+            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Query did not complete in time."));
+        }
+    }
 
+    private async Task<QueryWorkflowResponse> QueryLoopAsync(FlowEngine engine, FlowRef flow, QueryWorkflowRequest request,
+        DateTimeOffset? deadline, DateTime laneDeadline, ServerCallContext context, CancellationToken ct)
+    {
         bool direct = false;
         for (int attempt = 0; attempt < 4; attempt++)
         {
-            var plan = await engine.PlanQueryAsync(flow, request.Query!, request.QueryRejectCondition, deadline, direct, wait.Token);
+            var plan = await engine.PlanQueryAsync(flow, request.Query!, request.QueryRejectCondition, deadline, direct, ct);
             switch (plan.Kind)
             {
                 case QueryPlanKind.Rejected:
@@ -71,9 +91,9 @@ public sealed partial class WorkflowServiceEndpoint
                         "consistent query buffer is full, this may be caused by too many queries and workflow not able to process query fast enough",
                         new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.BusyWorkflow, Scope = ResourceExhaustedScope.Namespace });
                 case QueryPlanKind.Direct:
-                    return Answer(await DirectQueryAsync(engine, plan.Target!, request.Query!, ns, context, wait.Token));
+                    return Answer(await DirectQueryAsync(plan.Target!, request.Query!, laneDeadline, context, ct));
                 case QueryPlanKind.Buffered:
-                    var outcome = await WaitBufferedAsync(engine, plan.Buffered!, wait.Token);
+                    var outcome = await WaitBufferedAsync(engine, plan.Buffered!, ct);
                     switch (outcome.State)
                     {
                         case BufferedQueryState.Answered:
@@ -106,23 +126,16 @@ public sealed partial class WorkflowServiceEndpoint
     }
 
     /// <summary>Query'yi flow'un task queue'sunda bekleyen bir poller'a verir ve cevabını bekler.</summary>
-    private async ValueTask<WorkflowQueryResult> DirectQueryAsync(FlowEngine engine, QueryTarget target, WorkflowQuery query, string ns,
+    private async ValueTask<WorkflowQueryResult> DirectQueryAsync(QueryTarget target, WorkflowQuery query, DateTime deadline,
         ServerCallContext context, CancellationToken ct)
     {
-        var history = await engine.ReadHistoryAsync(target.Flow, 1, target.NextEventId, ct)
-            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
         var task = new QueryTask
         {
             QueryId = Guid.NewGuid().ToString(),
-            RealmName = ns,
             FlowId = target.Flow.FlowId,
             RunId = target.Flow.RunId.ToString(),
-            WorkflowType = target.WorkflowType,
-            PreviousStartedEventId = target.PreviousStartedEventId,
             Query = query,
         };
-        task.History.AddRange(history);
-
         int partition = LanePartitions.Pick();
         var key = LanePartitions.KeyOf(target.Flow.Realm, target.TaskQueue, LaneKind.Turn, partition);
         var route = await RouteLaneAsync(key, context);
@@ -130,22 +143,34 @@ public sealed partial class WorkflowServiceEndpoint
         {
             if (route.IsLocal)
             {
-                return await (await LanesAsync(context)).Get(key).QueryAsync(target.Flow, task, ct);
+                return await (await LanesAsync(context)).Get(key).QueryAsync(target.Flow, task, deadline, ct);
             }
             if (route.OwnerAddress is { } owner)
             {
-                var deadline = context.Deadline == DateTime.MaxValue ? DateTime.UtcNow + MaxQueryWait : context.Deadline;
+                // Düğüm kapanırken uzak bekleme kapanışı tutmasın (yerel beklemeleri lane'lerin kapanması bırakır).
+                using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct, node.Draining);
                 var offer = new OfferQueryRequest { RealmId = target.Flow.Realm.ToString(), TaskQueue = target.TaskQueue, Partition = partition, Task = task };
-                return await peers.QueryAsync(owner, offer, deadline, ct);
+                try
+                {
+                    return await peers.QueryAsync(owner, offer, deadline, drain.Token);
+                }
+                catch (OperationCanceledException) when (node.Draining.IsCancellationRequested && !ct.IsCancellationRequested)
+                {
+                    throw new RpcException(new Status(StatusCode.Unavailable, "Node is shutting down; retry."));
+                }
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (NoRecentPollerException ex)
         {
-            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "No worker answered the query in time."));
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, ex.Message));
         }
-        catch (Exception ex) when (ex is LaneUnavailableException or LaneLostException)
+        catch (QueryLimitExceededException ex)
         {
-            throw new RpcException(new Status(StatusCode.Unavailable, "Task queue moved to another node; retry."));
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, ex.Message));
+        }
+        catch (Exception ex) when (ex is LaneUnavailableException or LaneLostException or QueryTaskFailedException)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Query could not be delivered to a worker yet; retry."));
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "Task queue owner is not known yet; retry."));
     }
@@ -193,12 +218,35 @@ public sealed partial class WorkflowServiceEndpoint
         throw new RpcException(new Status(StatusCode.Unavailable, "Task queue owner is not known yet; retry."));
     }
 
-    /// <summary>Query görevi için poll yanıtı: run'ın query anındaki bütün history'si ve query.</summary>
-    private static PollWorkflowTaskQueueResponse QueryTaskResponse(string ns, StartedQuery query, string taskQueue)
+    /// <summary>
+    /// Bir poller'ın aldığı query görevinin poll yanıtı: run'ın şu anki bütün history'si (flow'un sahibinden) ve query.
+    /// Poller gittiyse query lane'e geri konur; history okunamazsa query başarısız olur ve poll boş döner.
+    /// </summary>
+    private async Task<PollWorkflowTaskQueueResponse> QueryTaskResponseAsync(string ns, StartedQuery query, string taskQueue, ServerCallContext context)
     {
-        var task = query.Task;
+        var lane = (await LanesAsync(context)).TryGet(query.Lane);
+        if (context.CancellationToken.IsCancellationRequested)
+        {
+            lane?.ReturnQuery(query); // poller gitti: query bir sonrakine
+            return new PollWorkflowTaskQueueResponse();
+        }
+        QueryHistory? read;
+        try
+        {
+            read = await ReadQueryHistoryAsync(query.Flow);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            lane?.FailQuery(query.Task.QueryId, "Query history could not be read.", ex);
+            return new PollWorkflowTaskQueueResponse();
+        }
+        if (read is null)
+        {
+            lane?.FailQuery(query.Task.QueryId, "Workflow execution not found.");
+            return new PollWorkflowTaskQueueResponse();
+        }
         var history = new History();
-        history.Events.AddRange(task.History);
+        history.Events.AddRange(read.History);
         return new PollWorkflowTaskQueueResponse
         {
             TaskToken = new TaskToken
@@ -209,16 +257,33 @@ public sealed partial class WorkflowServiceEndpoint
                 RunId = query.Flow.RunId.ToString(),
                 Kind = QueryToken,
                 LaneName = query.Lane.Name,
-                QueryId = task.QueryId,
+                QueryId = query.Task.QueryId,
             }.ToByteString(),
             WorkflowExecution = Execution(query.Flow),
-            WorkflowType = new Temporalio.Api.Common.V1.WorkflowType { Name = task.WorkflowType },
-            PreviousStartedEventId = task.PreviousStartedEventId,
+            WorkflowType = new Temporalio.Api.Common.V1.WorkflowType { Name = read.WorkflowType },
+            PreviousStartedEventId = read.PreviousStartedEventId,
             Attempt = 1,
             History = history,
-            Query = task.Query,
+            Query = query.Task.Query,
             WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = taskQueue, Kind = TaskQueueKind.Normal },
         };
+    }
+
+    /// <summary>Run'ın history'si: cell bu düğümdeyse yerel motordan, değilse sahibinden (iç ReadQueryHistory).</summary>
+    private async ValueTask<QueryHistory?> ReadQueryHistoryAsync(FlowRef flow)
+    {
+        // Poller'ın iptaline bağlanmaz: okuma başladıysa yanıt yine de hazırlanır (sınırı kendi).
+        using var bounded = new CancellationTokenSource(QueryHistoryLimit);
+        FlowEngine engine;
+        try
+        {
+            engine = await node.EngineForAsync(flow.Realm, flow.FlowId, bounded.Token);
+        }
+        catch (CellNotOwnedException ex) when (ex.OwnerAddress is { } owner)
+        {
+            return await peers.ReadQueryHistoryAsync(owner, flow, bounded.Token);
+        }
+        return await engine.ReadQueryHistoryAsync(flow, bounded.Token);
     }
 
     /// <summary>SDK'ların beklediği zengin hata ayrıntısıyla (grpc-status-details-bin) hata.</summary>

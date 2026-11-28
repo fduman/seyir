@@ -32,6 +32,18 @@ public interface ITaskStarter
     ValueTask<StartedTask?> TryStartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct);
 }
 
+/// <summary>
+/// Query'yi alacak poller yok ve task queue'da yakın zamanda poll görülmedi (Temporal: errNoRecentPoller,
+/// FailedPrecondition "no poller seen for task queue recently, worker may be down").
+/// </summary>
+public sealed class NoRecentPollerException(string message) : Exception(message);
+
+/// <summary>Lane'de cevap bekleyen query sınırı dolu (<see cref="LaneOptions.MaxPendingQueries"/>).</summary>
+public sealed class QueryLimitExceededException(string message) : Exception(message);
+
+/// <summary>Query görevi poller'a hazırlanamadı (ör. history okunamadı); çağıran yeniden denemeli.</summary>
+public sealed class QueryTaskFailedException(string message, Exception? inner = null) : Exception(message, inner);
+
 /// <summary>Lane'in sahipliği kaybedildi (başka bir düğüm devraldı); bellekteki durum sıfırlandı.</summary>
 public sealed class LaneLostException(string message) : Exception(message);
 
@@ -57,6 +69,15 @@ public sealed record LaneOptions
 
     /// <summary>Kabul edilen en uzun long poll.</summary>
     public TimeSpan MaxPollTimeout { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Lane'de cevap bekleyen en fazla query; fazlası <see cref="QueryLimitExceededException"/>.</summary>
+    public int MaxPendingQueries { get; init; } = 1_000;
+
+    /// <summary>
+    /// Query, çağıranın süresinin bitmesine bir saniye kala hâlâ bir poller'a verilmediyse ve bu süre içinde lane'de
+    /// poll görülmediyse <see cref="NoRecentPollerException"/> ile biter (Temporal: matching.queryPollerUnavailableWindow).
+    /// </summary>
+    public TimeSpan QueryPollerUnavailableWindow { get; init; } = TimeSpan.FromSeconds(20);
 
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
@@ -91,6 +112,7 @@ public sealed class Lane : IDisposable
     private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     private readonly List<long> _pendingDeletes = [];
+    private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
     private Epoch? _epoch;
@@ -234,10 +256,13 @@ public sealed class Lane : IDisposable
     // ------------------------------------------------------------------ query
 
     /// <summary>
-    /// Query'yi bir poller'a verir ve runner'ın cevabını bekler. Kalıcı değildir: poller gelmez ya da cevap gelmezse
-    /// iptale (çağıranın süresi) kadar bekler. Lane kapanırsa <see cref="LaneUnavailableException"/>.
+    /// Query'yi bir poller'a verir ve runner'ın cevabını bekler. Kalıcı değildir: cevap gelmezse iptale (çağıranın
+    /// süresi) kadar bekler. <paramref name="deadline"/> verilmişse ve query o andan bir saniye öncesine kadar hiçbir
+    /// poller'a verilmediyse, lane'de yakın zamanda poll görülmediyse <see cref="NoRecentPollerException"/>
+    /// (Temporal ile aynı). Lane kapanırsa <see cref="LaneUnavailableException"/>; görev hazırlanamazsa
+    /// <see cref="QueryTaskFailedException"/>.
     /// </summary>
-    public async ValueTask<WorkflowQueryResult> QueryAsync(FlowRef flow, QueryTask task, CancellationToken ct)
+    public async ValueTask<WorkflowQueryResult> QueryAsync(FlowRef flow, QueryTask task, DateTime? deadline, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(task);
         var pending = new PendingQuery(new StartedQuery(flow, _key, task));
@@ -247,6 +272,10 @@ public sealed class Lane : IDisposable
             if (_disposed)
             {
                 throw new LaneUnavailableException($"Lane {_key} is no longer hosted on this node.");
+            }
+            if (_queriesById.Count >= _options.MaxPendingQueries)
+            {
+                throw new QueryLimitExceededException($"Too many pending queries on task queue {_key.Name}.");
             }
             if (!_queriesById.TryAdd(task.QueryId, pending))
             {
@@ -261,6 +290,24 @@ public sealed class Lane : IDisposable
         waiter?.Complete(pending.Task);
         try
         {
+            if (waiter is null && deadline is { } d)
+            {
+                var beforeDeadline = d - DateTime.UtcNow - TimeSpan.FromSeconds(1);
+                if (beforeDeadline > TimeSpan.Zero)
+                {
+                    try
+                    {
+                        return await pending.Answer.Task.WaitAsync(beforeDeadline, _options.Time, ct);
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+                }
+                if (IsQueuedWithoutRecentPoller(pending))
+                {
+                    throw new NoRecentPollerException("no poller seen for task queue recently, worker may be down");
+                }
+            }
             return await pending.Answer.Task.WaitAsync(ct);
         }
         finally
@@ -276,21 +323,62 @@ public sealed class Lane : IDisposable
         }
     }
 
+    private bool IsQueuedWithoutRecentPoller(PendingQuery pending)
+    {
+        lock (_lock)
+        {
+            return pending.Node.List is not null
+                && (_lastPoll == long.MinValue || _options.Time.GetElapsedTime(_lastPoll) > _options.QueryPollerUnavailableWindow);
+        }
+    }
+
     /// <summary>Runner'ın query cevabı. Query bilinmiyorsa (süresi doldu, lane el değiştirdi) false.</summary>
     public bool AnswerQuery(string queryId, WorkflowQueryResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
+        return TakeDelivered(queryId)?.Answer.TrySetResult(result) == true;
+    }
+
+    /// <summary>Poller'a verilen query'nin görevi hazırlanamadı: çağıran <see cref="QueryTaskFailedException"/> alır.</summary>
+    public void FailQuery(string queryId, string message, Exception? inner = null) =>
+        TakeDelivered(queryId)?.Answer.TrySetException(new QueryTaskFailedException(message, inner));
+
+    /// <summary>
+    /// Poller'a verilen ama ona ulaşmayan (poller gitti) query'yi sıranın başına geri koyar; bekleyen poller varsa ona
+    /// verir. Query artık beklenmiyorsa bir şey yapmaz.
+    /// </summary>
+    public void ReturnQuery(StartedQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        Waiter? waiter;
         PendingQuery? pending;
         lock (_lock)
         {
-            // Henüz bir poller'a verilmemiş query'nin cevabı olamaz.
-            if (!_queriesById.TryGetValue(queryId, out pending) || pending.Node.List is not null)
+            if (!_queriesById.TryGetValue(query.Task.QueryId, out pending) || pending.Node.List is not null)
             {
-                return false;
+                return;
+            }
+            waiter = TakeWaiterLocked();
+            if (waiter is null)
+            {
+                _queries.AddFirst(pending.Node);
+            }
+        }
+        waiter?.Complete(pending.Task);
+    }
+
+    /// <summary>Bir poller'a verilmiş ve cevabı beklenen query'yi kayıttan çıkarır (henüz verilmemişse null).</summary>
+    private PendingQuery? TakeDelivered(string queryId)
+    {
+        lock (_lock)
+        {
+            if (!_queriesById.TryGetValue(queryId, out var pending) || pending.Node.List is not null)
+            {
+                return null;
             }
             _queriesById.Remove(queryId);
+            return pending;
         }
-        return pending.Answer.TrySetResult(result);
     }
 
     /// <summary>Gözlem: cevabı beklenen query sayısı.</summary>
@@ -338,7 +426,7 @@ public sealed class Lane : IDisposable
         {
             while (true)
             {
-                if (TakeQuery() is { } query)
+                if (TakeQuery(poll) is { } query)
                 {
                     return query; // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
                 }
@@ -611,12 +699,16 @@ public sealed class Lane : IDisposable
         }
     }
 
-    /// <summary>Poller bekleyen ilk query (yoksa null).</summary>
-    private StartedQuery? TakeQuery()
+    /// <summary>
+    /// Poller bekleyen ilk query (yoksa null). Süresi dolmak üzere olan poll'a query verilmez: yanıtı istemciye
+    /// ulaşmazsa query çağıranın süresi bitene kadar boşta beklerdi.
+    /// </summary>
+    private StartedQuery? TakeQuery(PollRequest poll)
     {
         lock (_lock)
         {
-            if (_queries.First is not { } first)
+            _lastPoll = _options.Time.GetTimestamp();
+            if (_queries.First is not { } first || poll.Remaining is { } left && left <= TimeSpan.Zero)
             {
                 return null;
             }
@@ -631,7 +723,7 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            if (_queries.First is { } query)
+            if (_queries.First is { } query && (poll.Remaining is not { } left || left > TimeSpan.Zero))
             {
                 _queries.RemoveFirst();
                 return (null, query.Value.Task, null, false);

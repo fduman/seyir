@@ -29,6 +29,24 @@ service NodeService {
   // Query'yi lane'in sahibinde bekleyen bir poller'a verir ve runner'ın cevabını bekler (Temporal: matching
   // QueryWorkflow). Kalıcı değildir: süre içinde poller gelmezse ya da cevap gelmezse çağrı süre aşımıyla biter.
   rpc OfferQuery(OfferQueryRequest) returns (OfferQueryResponse);
+
+  // Query görevi bir poller'a verilirken run'ın history'sini flow'un sahibinden okur (Temporal: matching'in
+  // query için GetMutableState ve history okuması). History yanıtta taşınır (istek küçük kalır).
+  rpc ReadQueryHistory(ReadQueryHistoryRequest) returns (ReadQueryHistoryResponse);
+}
+
+message ReadQueryHistoryRequest {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+}
+
+message ReadQueryHistoryResponse {
+  // false: run yok.
+  bool found = 1;
+  string workflow_type = 2;
+  int64 previous_started_event_id = 3;
+  repeated temporal.api.history.v1.HistoryEvent history = 4;
 }
 
 message OfferQueryRequest {
@@ -38,17 +56,14 @@ message OfferQueryRequest {
   QueryTask task = 4;
 }
 
-// Runner'a verilecek query görevi (Temporal: query için PollWorkflowTaskQueueResponse). History flow'un sahibinde,
-// query anındaki son olaya kadar okunur; runner baştan replay edip query'yi cevaplar.
+// Runner'a verilecek query görevi (Temporal: matching'teki query görevi). History görevle taşınmaz: görev bir
+// poller'a verilirken flow'un sahibinden okunur (ReadQueryHistory); runner baştan replay edip query'yi cevaplar.
 message QueryTask {
+  reserved 2, 5, 6, 8;
   string query_id = 1;
-  string realm_name = 2;
   string flow_id = 3;
   string run_id = 4;
-  string workflow_type = 5;
-  int64 previous_started_event_id = 6;
   temporal.api.query.v1.WorkflowQuery query = 7;
-  repeated temporal.api.history.v1.HistoryEvent history = 8;
 }
 
 message OfferQueryResponse {

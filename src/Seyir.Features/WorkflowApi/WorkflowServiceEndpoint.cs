@@ -371,7 +371,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
         if (started is StartedQuery query)
         {
-            return QueryTaskResponse(ns, query, request.TaskQueue.Name);
+            return await QueryTaskResponseAsync(ns, query, request.TaskQueue.Name, context);
         }
         if (started is not StartedTurn turn)
         {
