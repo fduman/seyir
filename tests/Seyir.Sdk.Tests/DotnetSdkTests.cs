@@ -535,6 +535,8 @@ public sealed class DotnetSdkTests
             extended = j < events.Count && events[j].WorkflowTaskScheduledEventAttributes is not null;
         }
         Assert.True(extended, "no workflow task heartbeat in history");
+        // Uzatılan turn cevapta döndü: aynı worker'da, eşleşmeye gitmeden başladı (Temporal: return_new_workflow_task).
+        Assert.Contains(events, e => e.WorkflowTaskStartedEventAttributes?.RequestId == "request-from-RespondWorkflowTaskCompleted");
         Assert.All(events.Where(e => e.WorkflowTaskScheduledEventAttributes is not null), e => Assert.Equal(1, e.WorkflowTaskScheduledEventAttributes.Attempt));
     }
 

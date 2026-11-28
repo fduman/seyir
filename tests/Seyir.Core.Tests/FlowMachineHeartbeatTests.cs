@@ -1,5 +1,7 @@
 using Google.Protobuf;
 using Seyir.Core.Flows;
+using Seyir.Core.Queues;
+using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
@@ -76,6 +78,38 @@ public sealed class FlowMachineHeartbeatTests
         Assert.False(m.Info.Turn!.Sticky); // normal kuyrukta, baştan replay
         Assert.Equal("orders", m.Info.Turn.TaskQueue);
         Assert.Equal(at.AddSeconds(10), m.Info.Turn.OriginalScheduledTime.ToDateTimeOffset());
+    }
+
+    [Fact]
+    public void Returned_turn_is_started_in_the_same_write_without_dispatch()
+    {
+        var m = Started();
+        long started = StartTurn(m, T0);
+        m.TakeChanges();
+        var completion = Heartbeat() with { ReturnNewTurn = true, StickyQueue = "worker-1-sticky" };
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, completion, T0.AddSeconds(8)));
+        Assert.True(m.LastTurnStartedInline);
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskCompleted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted],
+            changes.Events.Select(e => e.EventType));
+        Assert.Equal(("request-from-RespondWorkflowTaskCompleted", "worker"),
+            (changes.Events[2].WorkflowTaskStartedEventAttributes.RequestId, changes.Events[2].WorkflowTaskStartedEventAttributes.Identity));
+        // Kuyruğa gitmez, başlama süresi yok; yalnızca tamamlama süresi.
+        Assert.DoesNotContain(changes.Tasks, t => t.Kind == CellQueueKind.Dispatch);
+        Assert.Single(changes.Tasks, t => t.Record is AlarmRecord { TurnTimeout: not null });
+        Assert.Contains(changes.Tasks, t => t.Record is AlarmRecord { TurnTimeout.TimeoutType: (int)TimeoutType.StartToClose });
+        Assert.True(m.Info.Turn!.Sticky); // worker'ın kendi kuyruğunda kalır
+        Assert.Equal(m.Info.Turn.StartedEventId, changes.Events[2].EventId);
+    }
+
+    [Fact]
+    public void Nothing_is_returned_when_no_new_turn_is_needed()
+    {
+        var m = Started();
+        long started = StartTurn(m, T0);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, new TurnCompletion([], "worker") { ReturnNewTurn = true }, T0.AddSeconds(1)));
+        Assert.False(m.LastTurnStartedInline);
+        Assert.Null(m.Info.Turn);
     }
 
     [Fact]

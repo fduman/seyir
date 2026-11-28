@@ -410,6 +410,12 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             return new PollWorkflowTaskQueueResponse(); // süre doldu: boş yanıt (SDK yeniden poll eder)
         }
 
+        return TurnTask(ns, turn, request.TaskQueue.Name);
+    }
+
+    /// <summary>Başlatılmış turn'ün workflow task'ı (poll yanıtı ya da turn tamamlanırken dönen yeni task).</summary>
+    private static PollWorkflowTaskQueueResponse TurnTask(string ns, StartedTurn turn, string pollQueue)
+    {
         var history = new History();
         history.Events.AddRange(turn.History);
         var task = new PollWorkflowTaskQueueResponse
@@ -423,7 +429,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             History = history,
             WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue
             {
-                Name = string.IsNullOrEmpty(turn.TaskQueue) ? request.TaskQueue.Name : turn.TaskQueue,
+                Name = string.IsNullOrEmpty(turn.TaskQueue) ? pollQueue : turn.TaskQueue,
                 Kind = TaskQueueKind.Normal,
             },
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
@@ -460,6 +466,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             StickyQueue = stickyQueue,
             DiscardSpeculativeWithEvents = request.Capabilities?.DiscardSpeculativeWorkflowTaskWithEvents == true,
             ForceNewTurn = request.ForceCreateNewWorkflowTask,
+            ReturnNewTurn = request.ReturnNewWorkflowTask,
             StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
         };
@@ -467,7 +474,14 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return result.Status switch
         {
             // Spekülatif turn atıldıysa worker olay sayacını geri alır (Temporal: reset_history_event_id).
-            FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse { ResetHistoryEventId = result.ResetHistoryEventId },
+            FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse
+            {
+                ResetHistoryEventId = result.ResetHistoryEventId,
+                // Yeni turn aynı yazıda başlatıldıysa worker'a burada döner (Temporal: workflow_task).
+                WorkflowTask = result.InlineTurn is { } inline && await FlowTaskStarter.InlineTurnAsync(engine, FlowOf(token), inline) is { } next
+                    ? TurnTask(token.RealmName, next, "")
+                    : null,
+            },
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
             // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
             FlowCallStatus.Rejected when result.Rejection is { HeartbeatTimedOut: true } =>

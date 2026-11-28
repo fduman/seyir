@@ -88,7 +88,17 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
     /// Spekülatif turn atıldı: worker olay sayacını bu olaya geri almalı (Temporal: reset_history_event_id); yoksa 0.
     /// </summary>
     public long ResetHistoryEventId { get; init; }
+
+    /// <summary>Turn tamamlanırken aynı yazıda başlatılan yeni turn (runner'a cevapta döner); yoksa null.</summary>
+    public InlineTurn? InlineTurn { get; init; }
 }
+
+/// <summary>
+/// Aynı yazıda başlatılmış turn: cevaptaki workflow task bundan kurulur. Geçmiş <see cref="PreviousStartedEventId"/>'den
+/// sonrası taşınır (runner run'ı önbelleğinde tutuyor; Temporal: sticky her zaman açık sayılır).
+/// </summary>
+public sealed record InlineTurn(string WorkflowType, string TaskQueue, long ScheduledEventId, long StartedEventId, int Attempt,
+    long PreviousStartedEventId, DateTimeOffset ScheduledTime, DateTimeOffset StartedTime);
 
 /// <summary>
 /// Bir cell'in flow yazma yolu (Temporal: history engine + workflow cache). Her flow için tek yazar: istekler
@@ -614,6 +624,7 @@ public sealed partial class FlowEngine
     {
         ArgumentNullException.ThrowIfNull(completion);
         long reset = 0;
+        InlineTurn? inline = null;
         // Mesajlar bellekteki update'lere göre doğrulanır; gönderilmemiş update varsa turn'ün arkasından yeni turn açılır.
         var outcome = await UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion with
             {
@@ -630,6 +641,11 @@ public sealed partial class FlowEngine
                 {
                     _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning);
                     reset = m.LastTurnDiscarded ? m.Info.LastCompletedTurnStartedId : 0;
+                    if (m.LastTurnStartedInline && m.Info.Turn is { } next)
+                    {
+                        inline = new InlineTurn(m.Info.WorkflowType, m.Info.TaskQueue, next.ScheduledEventId, next.StartedEventId, next.Attempt,
+                            m.Info.LastCompletedTurnStartedId, next.ScheduledTime.ToDateTimeOffset(), next.StartedTime.ToDateTimeOffset());
+                    }
                 }
                 else if (result == FlowOpResult.Rejected && m.IsRunning)
                 {
@@ -639,7 +655,7 @@ public sealed partial class FlowEngine
                 }
             },
             ct);
-        return outcome with { ResetHistoryEventId = reset };
+        return outcome with { ResetHistoryEventId = reset, InlineTurn = outcome.IsOk ? inline : null };
     }
 
     // ------------------------------------------------------------------ update

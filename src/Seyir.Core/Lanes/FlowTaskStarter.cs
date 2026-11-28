@@ -142,6 +142,38 @@ public sealed class FlowTaskStarter(
         return started with { History = history, Queries = engine.BufferedQueries(flow), Messages = engine.SendUpdates(flow, started.StartedEventId) };
     }
 
+    /// <summary>
+    /// Turn tamamlanırken aynı yazıda başlatılmış turn'ün görevi (Temporal: RespondWorkflowTaskCompletedResponse.workflow_task):
+    /// önceki turn'den sonraki geçmiş, bekletilmiş query'ler ve gönderilecek update'ler. Okunamazsa null (turn zaman
+    /// aşımıyla yeniden denenir).
+    /// </summary>
+    public static async ValueTask<StartedTurn?> InlineTurnAsync(FlowEngine engine, FlowRef flow, InlineTurn inline)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(inline);
+        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30)); // turn başladı: çağıranın iptaline bağlı değil
+        IReadOnlyList<HistoryEvent>? history;
+        try
+        {
+            history = await engine.ReadHistoryAsync(flow, inline.PreviousStartedEventId + 1, inline.StartedEventId + 1, read.Token);
+        }
+        catch (Exception ex) when (ex is CellLostException or OperationCanceledException)
+        {
+            return null;
+        }
+        if (history is null)
+        {
+            return null;
+        }
+        return new StartedTurn(flow, inline.WorkflowType, inline.ScheduledEventId, inline.StartedEventId, inline.Attempt,
+            inline.PreviousStartedEventId, inline.ScheduledTime, inline.StartedTime, history)
+        {
+            TaskQueue = inline.TaskQueue,
+            Queries = engine.BufferedQueries(flow),
+            Messages = engine.SendUpdates(flow, inline.StartedEventId),
+        };
+    }
+
     private static async ValueTask<StartedTask?> StartStepAsync(FlowEngine engine, FlowRef flow, StepDispatch dispatch, PollRequest poll, CancellationToken ct)
     {
         StartedStep? started = null;

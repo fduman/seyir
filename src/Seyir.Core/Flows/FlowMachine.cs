@@ -113,6 +113,12 @@ public static class CronValidation
 /// </summary>
 public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Identity)
 {
+    /// <summary>
+    /// Yeni turn gerekiyorsa aynı yazıda başlatılıp runner'a cevapta döner (Temporal: return_new_workflow_task;
+    /// kuyruğa ve eşleşmeye gitmez, uzatılan turn local activity'yi çalıştıran worker'da kalır).
+    /// </summary>
+    public bool ReturnNewTurn { get; init; }
+
     public WorkflowTaskCompletedMetadata? SdkMetadata { get; init; }
     public MeteringMetadata? MeteringMetadata { get; init; }
 
@@ -607,6 +613,7 @@ public sealed partial class FlowMachine
         }
         var turn = Info.Turn;
         LastTurnDiscarded = false;
+        LastTurnStartedInline = false;
         if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0 || !SameStart(turn, completion.StartedTime))
         {
             return FlowOpResult.Stale;
@@ -679,7 +686,11 @@ public sealed partial class FlowMachine
         if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))
         {
             // Heartbeat zinciri sürüyorsa ilk zamanı taşınır.
-            ScheduleTurn(now, attempt: 1, heartbeat ? turn.OriginalScheduledTime?.ToDateTimeOffset() : null);
+            ScheduleTurn(now, attempt: 1, heartbeat ? turn.OriginalScheduledTime?.ToDateTimeOffset() : null, dispatch: !completion.ReturnNewTurn);
+            if (completion.ReturnNewTurn)
+            {
+                StartTurnInline(completion.Identity, now);
+            }
         }
         else if (IsRunning && completion.HasPendingUpdates)
         {
@@ -2243,7 +2254,7 @@ public sealed partial class FlowMachine
     /// Yeni turn. Tekrarlanan başarısızlıklardan sonra (<see cref="TurnBackoffFromAttempt"/>) hemen dağıtılmaz; geri
     /// çekilme alarmı kurulur ve süre dolunca dağıtılır (bozuk bir worker'ın sıcak döngüsü ve sınırsız journal büyümesi yok).
     /// </summary>
-    private void ScheduleTurn(DateTimeOffset now, int attempt, DateTimeOffset? originalScheduledTime = null)
+    private void ScheduleTurn(DateTimeOffset now, int attempt, DateTimeOffset? originalScheduledTime = null, bool dispatch = true)
     {
         bool sticky = IsSticky;
         var scheduled = NewEvent(EventType.WorkflowTaskScheduled, now);
@@ -2267,6 +2278,10 @@ public sealed partial class FlowMachine
             OriginalScheduledTime = Timestamp.FromDateTimeOffset(originalScheduledTime ?? now),
         };
         Info.Turn = turn;
+        if (!dispatch)
+        {
+            return; // aynı yazıda başlatılacak (StartTurnInline): ne dağıtım ne başlama süresi
+        }
         if (sticky)
         {
             // Sticky worker süresinde başlatmazsa turn normal kuyruğa geçer (Temporal: ScheduleToStart zaman aşımı).
@@ -2288,6 +2303,26 @@ public sealed partial class FlowMachine
         {
             AddTurnDispatch(turn, now);
         }
+    }
+
+    /// <summary>Aynı yazıda başlatılan turn'ün istek kimliği (Temporal ile aynı).</summary>
+    internal const string InlineTurnRequestId = "request-from-RespondWorkflowTaskCompleted";
+
+    /// <summary>Son <see cref="CompleteTurn"/> yeni turn'ü aynı yazıda başlattı (runner'a cevapta dönecek).</summary>
+    public bool LastTurnStartedInline { get; private set; }
+
+    /// <summary>
+    /// Yeni zamanlanan turn'ü tamamlayan runner adına başlatır (Temporal: AddWorkflowTaskStartedEvent,
+    /// "request-from-RespondWorkflowTaskCompleted"). Sticky turn kendi kuyruğunda kalır.
+    /// </summary>
+    private void StartTurnInline(string identity, DateTimeOffset now)
+    {
+        var turn = Info.Turn!;
+        if (RecordTurnStarted(turn.ScheduledEventId, InlineTurnRequestId, identity, now, turn.Sticky ? turn.TaskQueue : null) != FlowOpResult.Ok)
+        {
+            throw new InvalidOperationException("A freshly scheduled workflow task could not be started inline.");
+        }
+        LastTurnStartedInline = true;
     }
 
     /// <summary>1 sn, 2 sn, 4 sn, ... en fazla 10 dk.</summary>
