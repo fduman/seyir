@@ -47,7 +47,11 @@ Temporal varsayılanlarıyla aynıdır ve `FlowMachineLimits` ile ayarlanır:
 
 ## Bilinen eksikler (Faz 1)
 
-- Tek düğüm, tek cell; çok düğüm ve cell dağıtımı Faz 2.
+- Faz 2 sürüyor: düğümler üyelikle kümeye katılır ve cell'leri paylaşır (2a-2b). Düğümler arası yönlendirme (2c) ve
+  dağıtık lane'ler (2d) gelene kadar bir task queue'yu birden çok düğümden poll etmek desteklenmez; cell'i başka
+  düğümde olan istekler `Unavailable` döner.
+- Cell sayısı küme kurulurken bir kez sabitlenir (`Seyir:CellCount`, varsayılan 16) ve sonra değiştirilemez. Faz 1
+  veritabanları tek cell'de kalır.
 - Activity ve workflow retry politikası yok: activity hatası doğrudan geçmişe yazılır (Faz 3). Başlatmada
   `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes`, varsayılan dışı ID
   politikaları `Unimplemented` ile reddedilir; `UserMetadata`, `Priority`, `VersioningOverride` yok sayılır.

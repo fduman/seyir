@@ -27,16 +27,16 @@ public sealed class ClusterNodeTests : IAsyncLifetime
 
     public async ValueTask DisposeAsync() => await _db.DisposeAsync();
 
-    private SeyirNode Node(string id) => new(
+    private SeyirNode Node(string id, int cells = Cells) => new(
         new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db),
         new SqliteLaneStore(_db), new SqliteMembershipStore(_db), new SqliteClusterSettingsStore(_db),
         new SeyirNodeOptions
         {
             NodeId = id,
             Address = $"{id}:7233",
-            CellCount = Cells,
+            CellCount = cells,
             HeartbeatInterval = TimeSpan.FromMilliseconds(100),
-            MembershipTtl = TimeSpan.FromSeconds(1),
+            MembershipTtl = TimeSpan.FromSeconds(6),
         });
 
     private static FlowStartRequest Request(string flowId) =>
@@ -80,5 +80,16 @@ public sealed class ClusterNodeTests : IAsyncLifetime
         var takenOver = await a.EngineForAsync(Realm, flowId, Ct);
         Assert.Equal(run.RunId, (await takenOver.GetCurrentAsync(Realm, flowId, Ct))?.RunId);
         await a.StopAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Invalid_cell_count_is_refused_before_it_is_stored()
+    {
+        using var node = Node("node-a", cells: 0);
+        await node.StartAsync(Ct);
+        await Assert.ThrowsAsync<ClusterConfigurationException>(() => node.ExecuteTask!);
+
+        // Hiçbir şey yazılmadı: geçerli değerle başlayan düğüm kendi değerini sabitler.
+        Assert.Equal("8", await new SqliteClusterSettingsStore(_db).GetOrInitAsync("cell_count", "8", Ct));
     }
 }

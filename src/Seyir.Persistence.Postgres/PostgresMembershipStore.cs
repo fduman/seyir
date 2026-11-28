@@ -18,7 +18,7 @@ public sealed class PostgresMembershipStore(NpgsqlDataSource db) : IMembershipSt
             "ON CONFLICT (node_id) DO UPDATE SET address = excluded.address, session_id = excluded.session_id, " +
             "session_start = excluded.session_start, schema_version = excluded.schema_version, " +
             "heartbeat_at = excluded.heartbeat_at, expires_at = excluded.expires_at " +
-            "WHERE cluster_member.session_start <= excluded.session_start");
+            "WHERE cluster_member.session_start <= excluded.session_start OR cluster_member.expires_at <= clock_timestamp()"); // süresi dolmuş kayıt oturum önceliğine bakılmadan alınır
         upsert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = heartbeat.NodeId });
         upsert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = heartbeat.Address });
         upsert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = heartbeat.SessionId });

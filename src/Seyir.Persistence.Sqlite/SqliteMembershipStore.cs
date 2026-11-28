@@ -25,7 +25,7 @@ public sealed class SqliteMembershipStore(SqliteDatabase db, TimeProvider? time 
                 "ON CONFLICT (node_id) DO UPDATE SET address = excluded.address, session_id = excluded.session_id, " +
                 "session_start = excluded.session_start, schema_version = excluded.schema_version, " +
                 "heartbeat_at = excluded.heartbeat_at, expires_at = excluded.expires_at " +
-                "WHERE cluster_member.session_start <= excluded.session_start;");
+                "WHERE cluster_member.session_start <= excluded.session_start OR cluster_member.expires_at <= $now;"); // süresi dolmuş kayıt oturum önceliğine bakılmadan alınır (düğüm saati geri gitmiş olabilir)
             upsert.Parameters.AddWithValue("$node", heartbeat.NodeId);
             upsert.Parameters.AddWithValue("$address", heartbeat.Address);
             upsert.Parameters.AddWithValue("$session", heartbeat.SessionId.ToByteArray());

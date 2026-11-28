@@ -9,6 +9,9 @@ using Seyir.Protocol.Persistence;
 namespace Seyir.Features.Node;
 
 /// <summary>Cell'i çalıştırmak için gereken, düğüm genelinde paylaşılan bileşenler.</summary>
+/// <param name="ShouldOwn">Cell şu an bu düğüme mi düşüyor (taze üyelik, düğüm canlı, halkada sahip): devralmadan önce sorulur.</param>
+/// <param name="AcquireGate">Aynı anda devralınan cell sayısını sınırlar (açılışta veritabanına yığılma olmasın).</param>
+/// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
     IFlowStore Flows,
@@ -18,15 +21,21 @@ public sealed record CellHostServices(
     INodeEvents Events,
     FlowEngineOptions Engine,
     QueueProcessorOptions Queues,
+    Func<CellId, bool> ShouldOwn,
+    SemaphoreSlim AcquireGate,
+    TimeSpan RetryDelay,
     TimeProvider Time);
 
 /// <summary>
 /// Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Cell'i devralır;
-/// motoru, dispatch ve alarm işleyicilerini kurar; kira kaybedilirse yeniden devralmayı dener. Denetleyici cell'in
-/// artık bu düğüme ait olmadığına karar verince <see cref="StopAsync"/> ile durdurulur ve kira bırakılır.
+/// motoru, dispatch ve alarm işleyicilerini kurar. Kira kaybedilirse yalnızca üyelik cell'i hâlâ bu düğüme
+/// veriyorsa yeniden devralır (yoksa iki düğüm cell'i birbirinin elinden kapardı). Denetleyici cell'in artık bu
+/// düğüme ait olmadığına karar verince <see cref="StopAsync"/> ile durdurulur ve kira bırakılır.
 /// </summary>
 public sealed class CellHost : IAsyncDisposable
 {
+    private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
+
     private readonly CellHostServices _services;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _run;
@@ -60,49 +69,74 @@ public sealed class CellHost : IAsyncDisposable
     /// <summary>Devralınmışsa motor, değilse null (beklemez).</summary>
     public FlowEngine? EngineIfRunning => IsRunning ? _engine : null;
 
-    /// <summary>Kira kaybından sonra yeniden devralmadan önceki bekleme (üyelik görüntüsünün yakınsaması için).</summary>
-    private static readonly TimeSpan ReacquireDelay = TimeSpan.FromSeconds(2);
-
     private static TaskCompletionSource<FlowEngine> NewReady() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     private async Task RunAsync(CancellationToken stop)
     {
-        try
+        var backoff = _services.RetryDelay;
+        while (!stop.IsCancellationRequested)
         {
-            var backoff = TimeSpan.FromSeconds(1);
-            while (!stop.IsCancellationRequested)
+            try
             {
-                CellContext? cell;
-                try
+                if (!_services.ShouldOwn(Cell))
                 {
-                    cell = await CellContext.AcquireAsync(Cell, _services.Leases, () => FlowCodec.Encode(new CellState()),
-                        new CellContextOptions { Time = _services.Time }, stop);
+                    // Üyelik bayat ya da cell başka düğüme düşüyor: denetleyici birazdan bu host'u durduracak.
+                    await Task.Delay(_services.RetryDelay, _services.Time, stop);
+                    continue;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
-                {
-                    cell = null; // geçici veritabanı hatası düğümü düşürmesin
-                    _services.Events.CellAcquireFailed(Cell, ex);
-                }
+                var cell = await AcquireAsync(stop);
                 if (cell is null)
                 {
                     await Task.Delay(backoff, _services.Time, stop);
-                    backoff = backoff * 2 < TimeSpan.FromSeconds(30) ? backoff * 2 : TimeSpan.FromSeconds(30);
+                    backoff = backoff * 2 < MaxBackoff ? backoff * 2 : MaxBackoff;
                     continue;
                 }
-                backoff = TimeSpan.FromSeconds(1);
+                backoff = _services.RetryDelay;
                 _services.Events.CellAcquired(cell.Cell, cell.Epoch);
                 await RunOwnedAsync(cell, stop);
-                // Kira kaybedildi: büyük olasılıkla cell başka düğüme geçti ve denetleyici bu host'u birazdan
-                // durduracak. Hemen geri almak iki düğümü birbirinin elinden cell kapmaya sokardı; önce bekle.
-                await Task.Delay(ReacquireDelay, _services.Time, stop);
+                if (!stop.IsCancellationRequested)
+                {
+                    await Task.Delay(_services.RetryDelay, _services.Time, stop); // kira kaybı: önce üyeliğin yakınsamasını bekle
+                }
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Beklenmeyen hata host'u öldürmesin (ölü host cell'i sahiplenip hiçbir şey çalıştırmazdı).
+                _services.Events.CellAcquireFailed(Cell, ex);
+                try
+                {
+                    await Task.Delay(backoff, _services.Time, stop);
+                }
+                catch (OperationCanceledException)
+                {
+                    break;
+                }
+                backoff = backoff * 2 < MaxBackoff ? backoff * 2 : MaxBackoff;
             }
         }
-        catch (OperationCanceledException) when (stop.IsCancellationRequested)
+        Fail(_ready);
+    }
+
+    private async ValueTask<CellContext?> AcquireAsync(CancellationToken stop)
+    {
+        await _services.AcquireGate.WaitAsync(stop);
+        try
         {
+            return await CellContext.AcquireAsync(Cell, _services.Leases, () => FlowCodec.Encode(new CellState()),
+                new CellContextOptions { Time = _services.Time }, stop);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
+        {
+            _services.Events.CellAcquireFailed(Cell, ex); // geçici veritabanı hatası: geri çekilip yeniden denenir
+            return null;
         }
         finally
         {
-            _ready.TrySetException(new NodeUnavailableException($"Cell {Cell.Value} is no longer hosted on this node."));
+            _services.AcquireGate.Release();
         }
     }
 
@@ -132,7 +166,9 @@ public sealed class CellHost : IAsyncDisposable
             {
                 _engine = null;
                 _context = null;
+                var previous = _ready;
                 _ready = NewReady(); // yeniden devralınana kadar istekler bekler
+                Fail(previous); // tamamlanmışsa etkisiz
                 if (!stop.IsCancellationRequested && !cell.IsOwned)
                 {
                     _services.Events.CellLost(cell.Cell, cell.Epoch);
@@ -141,11 +177,27 @@ public sealed class CellHost : IAsyncDisposable
         } // DisposeAsync kirayı bırakır
     }
 
-    /// <summary>Cell'i durdurur ve kirayı bırakır (cell başka düğüme geçiyor ya da düğüm kapanıyor).</summary>
+    /// <summary>Bekleyenleri <see cref="NodeUnavailableException"/> ile bırakır; istisna gözlenmiş sayılır (kimse beklemiyorsa gürültü yapmasın).</summary>
+    private void Fail(TaskCompletionSource<FlowEngine> ready)
+    {
+        if (ready.TrySetException(new NodeUnavailableException($"Cell {Cell.Value} is no longer hosted on this node.")))
+        {
+            _ = ready.Task.Exception;
+        }
+    }
+
+    /// <summary>Cell'i durdurur ve kirayı bırakır (cell başka düğüme geçiyor ya da düğüm kapanıyor). İstisna fırlatmaz.</summary>
     public async Task StopAsync()
     {
         await _stop.CancelAsync();
-        await _run;
+        try
+        {
+            await _run;
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            _services.Events.CellAcquireFailed(Cell, ex);
+        }
     }
 
     public async ValueTask DisposeAsync()

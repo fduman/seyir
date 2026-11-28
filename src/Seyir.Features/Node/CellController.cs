@@ -4,13 +4,16 @@ using Seyir.Core;
 namespace Seyir.Features.Node;
 
 /// <summary>
-/// Cell denetleyici (Temporal: shard controller). Üyelik görüntüsü her değiştiğinde bu düğüme düşen cell'ler için
-/// <see cref="CellHost"/> başlatır, artık başka düğüme düşenleri durdurur (kirayı bırakır, yeni sahip hemen
-/// devralabilsin). Sahiplik tavsiyedir: yanlış kalan sahibin yazılarını cell epoch fence'i reddeder.
+/// Cell denetleyici (Temporal: shard controller). Üyelik görüntüsü değiştikçe (ve düzenli aralıklarla) bu düğüme
+/// düşen cell'ler için <see cref="CellHost"/> başlatır, artık başka düğüme düşenleri durdurur (kirayı bırakır, yeni
+/// sahip hemen devralabilsin). Üyelik bayatsa (heartbeat'ler başarısız) ya da düğüm canlı üyeler arasında değilse
+/// bütün cell'leri bırakır: diğerleri kaydın süresi dolunca devralacak. Sahiplik tavsiyedir: yanlış kalan sahibin
+/// yazılarını cell epoch fence'i reddeder.
 /// </summary>
 public sealed class CellController(string nodeId, int cellCount, Func<CellId, CellHost> hostFactory) : IAsyncDisposable
 {
     private readonly Dictionary<CellId, CellHost> _hosts = [];
+    private readonly List<Task> _stopping = [];
     private readonly Lock _lock = new();
 
     /// <summary>Bu düğümde çalıştırılan cell'in host'u; yoksa null.</summary>
@@ -32,67 +35,74 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
     }
 
     /// <summary>
-    /// Görüntüye göre host'ları başlatır ve durdurur; durdurulanlar beklenir (kira bırakılmış olur). Bu düğüm canlı
-    /// üyeler arasında değilse (yerine geçildi ya da ayrıldı) bütün cell'leri bırakır.
+    /// Görüntüye göre host'ları başlatır ve durdurur. Durdurma arka planda sürer (kira yazısı asılı bir veritabanında
+    /// uzun sürebilir; sonraki kararları geciktirmesin); <see cref="DisposeAsync"/> hepsini bekler.
+    /// <paramref name="fresh"/> false ise (üyelik bayat) bu düğüm hiçbir cell'e sahip sayılmaz.
     /// </summary>
-    public async Task ReconcileAsync(MembershipView view)
+    public void Reconcile(MembershipView view, bool fresh)
     {
         ArgumentNullException.ThrowIfNull(view);
         if (view.Version == 0)
         {
             return; // henüz başarılı heartbeat yok: karar verecek bilgi yok
         }
-        List<CellHost> stopping = [];
         lock (_lock)
         {
+            _stopping.RemoveAll(t => t.IsCompleted);
             for (int i = 1; i <= cellCount; i++)
             {
                 var cell = new CellId(i);
-                bool mine = view.SelfLive && view.Ring.OwnerOf(cell)?.NodeId == nodeId;
+                bool mine = fresh && view.SelfLive && view.Ring.OwnerOf(cell)?.NodeId == nodeId;
                 if (mine && !_hosts.ContainsKey(cell))
                 {
                     _hosts[cell] = hostFactory(cell);
                 }
                 else if (!mine && _hosts.Remove(cell, out var host))
                 {
-                    stopping.Add(host);
+                    _stopping.Add(host.DisposeAsync().AsTask());
                 }
             }
         }
-        await Task.WhenAll(stopping.Select(h => h.DisposeAsync().AsTask()));
     }
 
     /// <summary>
-    /// Görüntü değiştikçe uzlaştırır; iptal edilince döner (host'lar <see cref="DisposeAsync"/> ile durur). Görüntü
-    /// yalnızca başarılı heartbeat'lerde değişir; veritabanına ulaşılamazken mevcut host'lar olduğu gibi kalır.
+    /// Görüntü değiştikçe ve her <paramref name="recheck"/> aralığında uzlaştırır (bayatlık görüntüyü değiştirmez,
+    /// zamanla anlaşılır); iptal edilince döner. Host'lar <see cref="DisposeAsync"/> ile durur.
     /// </summary>
-    public async Task RunAsync(MembershipAgent membership, CancellationToken ct)
+    public async Task RunAsync(MembershipAgent membership, TimeSpan recheck, TimeProvider time, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(membership);
+        ArgumentNullException.ThrowIfNull(time);
         var view = membership.View;
-        await ReconcileAsync(view);
         while (!ct.IsCancellationRequested)
         {
+            Reconcile(view, membership.IsFresh);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(recheck);
             try
             {
-                view = await membership.WaitForChangeAsync(view.Version, ct);
+                view = await membership.WaitForChangeAsync(view.Version, wait.Token);
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                view = membership.View; // aralık doldu: tazelik yeniden değerlendirilir
+            }
+            catch (OperationCanceledException)
             {
                 return;
             }
-            await ReconcileAsync(view);
         }
     }
 
     public async ValueTask DisposeAsync()
     {
-        CellHost[] hosts;
+        List<Task> stops;
         lock (_lock)
         {
-            hosts = [.. _hosts.Values];
+            stops = [.. _stopping, .. _hosts.Values.Select(h => h.DisposeAsync().AsTask())];
             _hosts.Clear();
+            _stopping.Clear();
         }
-        await Task.WhenAll(hosts.Select(h => h.DisposeAsync().AsTask()));
+        await Task.WhenAll(stops);
     }
 }

@@ -36,7 +36,10 @@ public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITas
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         if (engineFor(flow) is not { } engine)
         {
-            throw new InvalidOperationException($"No engine owns flow {flow.FlowId}.");
+            // Flow'un cell'i bu düğümde çalışmıyor (başka düğümde ya da devralınıyor). İş silinmez, backlog'a döner.
+            // Faz 2d'ye kadar bir task queue'yu birden çok düğümün poll etmesi desteklenmez: işi cell'in sahibine
+            // başlattıracak düğümler arası çağrı orada gelir.
+            throw new TaskStartUnavailableException(flow);
         }
         return record.WorkCase switch
         {
@@ -92,4 +95,11 @@ public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITas
         FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => null,
         _ => throw new InvalidOperationException($"Task could not be started: {status}."),
     };
+}
+
+/// <summary>İş şu an bu düğümde başlatılamıyor (flow'un cell'i burada çalışmıyor); geçicidir, iş backlog'da kalır.</summary>
+public sealed class TaskStartUnavailableException(FlowRef flow)
+    : Exception($"Flow {flow.FlowId} is not hosted on this node; its task stays in the backlog.")
+{
+    public FlowRef Flow { get; } = flow;
 }

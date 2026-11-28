@@ -76,6 +76,18 @@ public abstract class MembershipStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Expired_record_does_not_block_a_restart_with_an_older_clock()
+    {
+        // Çöken düğüm yeniden başladı ama saati geri gitmiş: eski kaydın süresi dolduysa yeni oturum yazabilir.
+        Assert.True(await Store.HeartbeatAsync(Beat("node-a", Guid.NewGuid(), TimeSpan.FromMilliseconds(200), sessionStart: 500), Ct));
+        await AdvanceAsync(TimeSpan.FromMilliseconds(400));
+
+        var restarted = Guid.NewGuid();
+        Assert.True(await Store.HeartbeatAsync(Beat("node-a", restarted, Long, sessionStart: 100), Ct));
+        Assert.Equal(restarted, Assert.Single(await Store.ListLiveAsync(Ct)).SessionId);
+    }
+
+    [Fact]
     public async Task Leave_removes_only_the_matching_session()
     {
         var restarted = Guid.NewGuid();
