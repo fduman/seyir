@@ -19,4 +19,7 @@ public enum WaitReason : ushort
 
     /// <summary>İlk turn bekletiliyor: başlatma gecikmesi ya da zincirdeki (continue-as-new, retry, cron) geri çekilme.</summary>
     FirstTurnBackoff = 1 << 7,
+
+    /// <summary>Başka bir workflow'a gönderilen signal ya da iptal isteğinin teslimi bekleniyor.</summary>
+    ExternalCall = 1 << 8,
 }

@@ -1,7 +1,9 @@
 using Seyir.Cluster.Membership;
+using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 
 namespace Seyir.Features.Node;
@@ -25,6 +27,12 @@ public interface IPeerNodes
     /// iptaliyle değil: sahipte başlamış bir iş yarıda bırakılırsa kimseye verilmeden zaman aşımına düşerdi.
     /// </summary>
     ValueTask<StartedTask?> StartAsync(string address, DispatchRecord record, PollRequest poll, CancellationToken ct);
+
+    /// <summary>
+    /// Relay teslimini <paramref name="address"/>'teki hedef flow sahibinde uygular (dış signal, dış iptal). Sahip
+    /// ulaşılamıyorsa ya da cell'i tutmuyorsa <see cref="RelayUnavailableException"/>.
+    /// </summary>
+    ValueTask<DeliverOutcome> DeliverAsync(string address, Delivery delivery, CancellationToken ct);
 }
 
 /// <summary>Bir lane'in nerede çalıştığı: bu düğümde, başka bir düğümde (adresi) ya da henüz bilinmiyor.</summary>
@@ -136,4 +144,10 @@ internal static class MembershipWatch
             }
         }
     }
+}
+
+/// <summary>Relay teslimini bir temsilciye bırakan taşıyıcı (düğüm, yönlendirmeyi kendi bileşenleriyle yapar).</summary>
+internal sealed class RelayTransport(Func<Delivery, CancellationToken, ValueTask<DeliverOutcome>> deliver) : IRelayTransport
+{
+    public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) => deliver(delivery, ct);
 }

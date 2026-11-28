@@ -2,6 +2,7 @@ using System.Globalization;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
@@ -54,10 +55,16 @@ public sealed record FlowStartRequest(
 
     /// <summary>TerminateExisting eski TerminateIfRunning yeniden kullanım politikasından geldi (sonlandırma nedeni için).</summary>
     public bool FromTerminateIfRunning { get; init; }
+
+    /// <summary>Realm'in adı (Temporal: namespace); hedef namespace'i boş komutların olaylarına yazılır.</summary>
+    public string? RealmName { get; init; }
 }
 
-/// <summary>Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı).</summary>
-public sealed record FlowSignal(string Name, Payloads? Input, Header? Header, string Identity, string RequestId);
+/// <summary>
+/// Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı). <see cref="External"/>: signal'ı
+/// başka bir workflow gönderdiyse o çalıştırma (Temporal: external_workflow_execution).
+/// </summary>
+public sealed record FlowSignal(string Name, Payloads? Input, Header? Header, string Identity, string RequestId, WorkflowExecution? External = null);
 
 /// <summary>
 /// Önceki run'dan devralınan zincir bilgisi (Temporal: WorkflowExecutionStartedEventAttributes'in continued_* alanları).
@@ -137,6 +144,16 @@ public sealed record FlowMachineLimits
     public int MaxPendingSteps { get; init; } = 2_000;
     public int MaxPendingTimers { get; init; } = 2_000;
 
+    /// <summary>Sonucu beklenen dış signal ve dış iptal sayısı (Temporal: NumPendingSignalsLimit, NumPendingCancelRequestsLimit).</summary>
+    public int MaxPendingExternalSignals { get; init; } = 2_000;
+    public int MaxPendingExternalCancels { get; init; } = 2_000;
+
+    /// <summary>Komutlardaki workflow ID ve namespace adlarının en büyük UTF-8 boyutu (Temporal: MaxIDLengthLimit).</summary>
+    public int MaxIdBytes { get; init; } = 1_000;
+
+    /// <summary>Komutlar başka bir realm'deki workflow'u hedefleyebilir mi (Temporal: system.enableCrossNamespaceCommands, varsayılan kapalı).</summary>
+    public bool AllowCrossRealmCommands { get; init; }
+
     /// <summary>
     /// Turn çalışırken gelen kutusunda en fazla bu kadar olay varken yeni bir signal kabul edilir (sayım bütün
     /// olayları kapsar). İç olaylar (timer, step sonucu, zaman aşımı) reddedilmez: onları reddetmek alarmların ya da
@@ -194,12 +211,14 @@ public sealed record FlowChanges(
     IReadOnlyCollection<long> DeleteSteps,
     IReadOnlyCollection<string> UpsertAlarms,
     IReadOnlyCollection<string> DeleteAlarms,
+    IReadOnlyCollection<long> UpsertLinks,
+    IReadOnlyCollection<long> DeleteLinks,
     IReadOnlyList<PendingTask> Tasks)
 {
-    public static readonly FlowChanges None = new([], [], false, [], [], [], [], []);
+    public static readonly FlowChanges None = new([], [], false, [], [], [], [], [], [], []);
 
     public bool IsEmpty => Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
-        && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && Tasks.Count == 0;
+        && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && UpsertLinks.Count == 0 && DeleteLinks.Count == 0 && Tasks.Count == 0;
 }
 
 /// <summary>
@@ -229,6 +248,7 @@ public sealed class FlowMachine
 
     private readonly Dictionary<long, StepInfo> _steps;
     private readonly Dictionary<string, AlarmInfo> _alarms;
+    private readonly Dictionary<long, LinkInfo> _links;
     private readonly List<HistoryEvent> _inbox;
     private readonly FlowMachineLimits _limits;
     private int _unstartedSteps; // lane'de bekleyen (başlamamış, geri çekilmede olmayan) step'ler
@@ -240,18 +260,22 @@ public sealed class FlowMachine
     private readonly HashSet<long> _deleteSteps = [];
     private readonly HashSet<string> _upsertAlarms = [];
     private readonly HashSet<string> _deleteAlarms = [];
+    private readonly HashSet<long> _upsertLinks = [];
+    private readonly HashSet<long> _deleteLinks = [];
     private readonly List<PendingTask> _tasks = [];
     private bool _clearInbox;
     private FlowSuccessor? _successor;
+    private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
     private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
-        List<HistoryEvent> inbox, FlowMachineLimits limits)
+        Dictionary<long, LinkInfo> links, List<HistoryEvent> inbox, FlowMachineLimits limits)
     {
         Info = info;
         NextEventId = nextEventId;
         _steps = steps;
         _alarms = alarms;
+        _links = links;
         _inbox = inbox;
         _limits = limits;
         _unstartedSteps = steps.Values.Count(s => s.StartedTime is null && s.RetryAt is null);
@@ -262,6 +286,9 @@ public sealed class FlowMachine
     public long NextEventId { get; private set; }
     public IReadOnlyDictionary<long, StepInfo> Steps => _steps;
     public IReadOnlyDictionary<string, AlarmInfo> Alarms => _alarms;
+
+    /// <summary>Sonucu beklenen dış işler (dış signal, dış iptal), başlatan olayın ID'siyle.</summary>
+    public IReadOnlyDictionary<long, LinkInfo> Links => _links;
 
     /// <summary>Kalıcı gelen kutusu (yazılmış ama henüz journal'a geçmemiş olaylar).</summary>
     public IReadOnlyList<HistoryEvent> Inbox => _inbox;
@@ -324,9 +351,10 @@ public sealed class FlowMachine
             ExecutionTime = Timestamp.FromDateTimeOffset(now + delay),
             RetryPolicy = request.RetryPolicy is null ? null : NormalizeRetryPolicy(request.RetryPolicy),
             CronSchedule = cronSchedule,
+            RealmName = request.RealmName ?? "",
         };
 
-        var machine = new FlowMachine(info, nextEventId: 1, [], [], [], limits ?? FlowMachineLimits.Default);
+        var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
         var started = machine.NewEvent(EventType.WorkflowExecutionStarted, now);
         started.WorkflowExecutionStartedEventAttributes = new WorkflowExecutionStartedEventAttributes
         {
@@ -400,7 +428,7 @@ public sealed class FlowMachine
 
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
     public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms,
-        IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null)
+        IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null, IEnumerable<LinkInfo>? links = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(steps);
@@ -409,6 +437,7 @@ public sealed class FlowMachine
         return new FlowMachine(info, nextEventId,
             steps.ToDictionary(s => s.ScheduledEventId),
             alarms.ToDictionary(a => a.TimerId, StringComparer.Ordinal),
+            links?.ToDictionary(l => l.InitiatedEventId) ?? [],
             inbox.ToList(),
             limits ?? FlowMachineLimits.Default);
     }
@@ -702,16 +731,19 @@ public sealed class FlowMachine
     // ------------------------------------------------------------------ dış olaylar ve alarmlar
 
     /// <summary>Signal: turn çalışıyorsa gelen kutusuna, değilse journal'a; gerekiyorsa turn zamanlanır.</summary>
-    public FlowOpResult Signal(string signalName, Payloads? input, Header? header, string identity, string requestId, DateTimeOffset now)
+    public FlowOpResult Signal(string signalName, Payloads? input, Header? header, string identity, string requestId, DateTimeOffset now,
+        WorkflowExecution? external = null)
     {
+        // Aynı istek zaten kabul edildi (yanıtı kaybolmuş, istemci yeniden denedi: iletim, cell devri): yazmadan Ok.
+        // Temporal gibi kapanış denetiminden önce: teslim edilmiş bir dış signal'ın tekrarı, hedef kapandıktan sonra
+        // "bulunamadı" sonucuna dönmesin.
+        if (IsSignalAccepted(requestId))
+        {
+            return FlowOpResult.Ok;
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
-        }
-        // Aynı istek zaten kabul edildi (yanıtı kaybolmuş, istemci yeniden denedi: iletim, cell devri): yazmadan Ok.
-        if (!string.IsNullOrEmpty(requestId) && Info.SignalRequestIds.Contains(requestId))
-        {
-            return FlowOpResult.Ok;
         }
         if (TooLarge(input) || TooLarge(header))
         {
@@ -735,9 +767,20 @@ public sealed class FlowMachine
         {
             Info.SignalRequestIds.Add(requestId);
         }
-        AddExternal(now, SignaledEvent(new FlowSignal(signalName, input, header, identity, requestId), now));
+        AddExternal(now, SignaledEvent(new FlowSignal(signalName, input, header, identity, requestId, external), now));
         return FlowOpResult.Ok;
     }
+
+    /// <summary>Bu istek kimliğiyle bir signal zaten kabul edildi mi.</summary>
+    public bool IsSignalAccepted(string requestId) => !string.IsNullOrEmpty(requestId) && Info.SignalRequestIds.Contains(requestId);
+
+    /// <summary>
+    /// Çalıştırma, verilen çalıştırmanın child'ı mı (Temporal: child_workflow_only denetimi; workflow ID ve run ID
+    /// karşılaştırılır).
+    /// </summary>
+    public bool IsChildOf(WorkflowExecution parent) =>
+        parent is not null && !string.IsNullOrEmpty(Info.ParentFlowId)
+        && Info.ParentFlowId == parent.WorkflowId && Info.ParentRunId == parent.RunId;
 
     private HistoryEvent SignaledEvent(FlowSignal signal, DateTimeOffset now)
     {
@@ -749,6 +792,7 @@ public sealed class FlowMachine
             Header = signal.Header,
             Identity = signal.Identity,
             RequestId = signal.RequestId,
+            ExternalWorkflowExecution = signal.External,
         };
         return signaled;
     }
@@ -763,7 +807,7 @@ public sealed class FlowMachine
         ArgumentNullException.ThrowIfNull(signal);
         var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now);
         bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
-        if (result == FlowOpResult.Ok && startDelay)
+        if (result == FlowOpResult.Ok && IsRunning && startDelay) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
             Info.ExecutionTime = Timestamp.FromDateTimeOffset(now); // run fiilen şimdi başlıyor
             StartFirstTurn(now);
@@ -804,7 +848,8 @@ public sealed class FlowMachine
     /// gibi yazılır ve turn zamanlanır; workflow kendisi CancelWorkflowExecution komutuyla kapanır. İkinci istek
     /// (aynı ya da farklı istek kimliğiyle) olay yazmaz ve Ok döner.
     /// </summary>
-    public FlowOpResult RequestCancel(string reason, string identity, DateTimeOffset now)
+    public FlowOpResult RequestCancel(string reason, string identity, DateTimeOffset now, long externalInitiatedEventId = 0,
+        WorkflowExecution? external = null)
     {
         if (!IsRunning)
         {
@@ -824,6 +869,8 @@ public sealed class FlowMachine
         {
             Cause = reason,
             Identity = identity,
+            ExternalInitiatedEventId = externalInitiatedEventId,
+            ExternalWorkflowExecution = external,
         };
         AddExternal(now, requested);
         return FlowOpResult.Ok;
@@ -869,6 +916,7 @@ public sealed class FlowMachine
             AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
             AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
             AlarmRecord.WorkOneofCase.FirstTurn => StartFirstTurn(now),
+            AlarmRecord.WorkOneofCase.RelayRetry => RequeueLink(record.RelayRetry, now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -883,13 +931,13 @@ public sealed class FlowMachine
     {
         EnforceHistoryLimit();
         if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
-            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _tasks.Count == 0)
+            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0)
         {
             return FlowChanges.None;
         }
         var changes = new FlowChanges(
             [.. _newEvents], [.. _newInbox], _clearInbox,
-            [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _tasks]);
+            [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _upsertLinks], [.. _deleteLinks], [.. _tasks]);
         _inbox.AddRange(_newInbox);
         _newEvents.Clear();
         _newInbox.Clear();
@@ -898,6 +946,8 @@ public sealed class FlowMachine
         _deleteSteps.Clear();
         _upsertAlarms.Clear();
         _deleteAlarms.Clear();
+        _upsertLinks.Clear();
+        _deleteLinks.Clear();
         _tasks.Clear();
         return changes;
     }
@@ -1157,7 +1207,7 @@ public sealed class FlowMachine
 
     private FlowOpResult StartFirstTurn(DateTimeOffset now)
     {
-        if (Info.FirstTurnTime is null)
+        if (Info.FirstTurnTime is null || !IsRunning)
         {
             return FlowOpResult.Stale;
         }
@@ -1268,6 +1318,7 @@ public sealed class FlowMachine
             Memo = Info.Memo,
             RetryPolicy = Info.RetryPolicy,
             CronSchedule = Info.CronSchedule,
+            RealmName = Info.RealmName,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
         };
@@ -1275,6 +1326,200 @@ public sealed class FlowMachine
     }
 
     private string FirstRunId => string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId;
+
+    // ------------------------------------------------------------------ iç işler: dış signal ve dış iptal
+
+#pragma warning disable CS0612 // control alanı Temporal'da kullanımdan kalktı; SDK'lar gönderebilir, olaylara olduğu gibi taşınır
+    private void SignalExternal(SignalExternalWorkflowExecutionCommandAttributes a, long completedEventId, DateTimeOffset now)
+    {
+        var (ns, nsId) = TargetRealm(a.Namespace);
+        var initiated = NewEvent(EventType.SignalExternalWorkflowExecutionInitiated, now);
+        initiated.SignalExternalWorkflowExecutionInitiatedEventAttributes = new SignalExternalWorkflowExecutionInitiatedEventAttributes
+        {
+            WorkflowTaskCompletedEventId = completedEventId,
+            Namespace = ns,
+            NamespaceId = nsId,
+            WorkflowExecution = a.Execution,
+            SignalName = a.SignalName,
+            Input = a.Input,
+            Control = a.Control,
+            ChildWorkflowOnly = a.ChildWorkflowOnly,
+            Header = a.Header,
+        };
+        Append(initiated);
+        AddLink(LinkKind.Signal, initiated.EventId, ns, nsId, a.Execution.Clone(), a.Control, now);
+    }
+
+    private void CancelExternal(RequestCancelExternalWorkflowExecutionCommandAttributes a, long completedEventId, DateTimeOffset now)
+    {
+        var (ns, nsId) = TargetRealm(a.Namespace);
+        var execution = new WorkflowExecution { WorkflowId = a.WorkflowId, RunId = a.RunId };
+        var initiated = NewEvent(EventType.RequestCancelExternalWorkflowExecutionInitiated, now);
+        initiated.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes = new RequestCancelExternalWorkflowExecutionInitiatedEventAttributes
+        {
+            WorkflowTaskCompletedEventId = completedEventId,
+            Namespace = ns,
+            NamespaceId = nsId,
+            WorkflowExecution = execution,
+            Control = a.Control,
+            ChildWorkflowOnly = a.ChildWorkflowOnly,
+            Reason = a.Reason,
+        };
+        Append(initiated);
+        AddLink(LinkKind.Cancel, initiated.EventId, ns, nsId, execution.Clone(), a.Control, now);
+    }
+
+    /// <summary>
+    /// Relay'in sonucu (Temporal: SignalExternalExecutionCompleted/Failed, RequestCancelExternal...): sonuç olayı dış
+    /// olay gibi yazılır (turn çalışıyorsa gelen kutusuna) ve turn açar. Bekleyen kayıt yoksa (sonuç zaten yazıldı)
+    /// <see cref="FlowOpResult.Stale"/>.
+    /// </summary>
+    public FlowOpResult RecordLinkOutcome(long initiatedEventId, DeliverOutcome outcome, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (outcome == DeliverOutcome.Unspecified || !_links.TryGetValue(initiatedEventId, out var link)
+            || link.Kind is not (LinkKind.Signal or LinkKind.Cancel))
+        {
+            return outcome == DeliverOutcome.Unspecified ? FlowOpResult.Invalid : FlowOpResult.Stale;
+        }
+        _links.Remove(initiatedEventId);
+        _upsertLinks.Remove(initiatedEventId);
+        _deleteLinks.Add(initiatedEventId);
+
+        HistoryEvent e;
+        if (link.Kind == LinkKind.Signal && outcome == DeliverOutcome.Delivered)
+        {
+            e = NewEvent(EventType.ExternalWorkflowExecutionSignaled, now);
+            e.ExternalWorkflowExecutionSignaledEventAttributes = new ExternalWorkflowExecutionSignaledEventAttributes
+            {
+                InitiatedEventId = initiatedEventId,
+                Namespace = link.Namespace,
+                NamespaceId = link.NamespaceId,
+                WorkflowExecution = link.Execution,
+                Control = link.Control,
+            };
+        }
+        else if (link.Kind == LinkKind.Signal)
+        {
+            e = NewEvent(EventType.SignalExternalWorkflowExecutionFailed, now);
+            e.SignalExternalWorkflowExecutionFailedEventAttributes = new SignalExternalWorkflowExecutionFailedEventAttributes
+            {
+                Cause = outcome == DeliverOutcome.SignalLimitExceeded
+                    ? SignalExternalWorkflowExecutionFailedCause.SignalCountLimitExceeded
+                    : SignalExternalWorkflowExecutionFailedCause.ExternalWorkflowExecutionNotFound,
+                // Temporal: workflow_task_completed_event_id boş (EmptyEventID) yazılır.
+                Namespace = link.Namespace,
+                NamespaceId = link.NamespaceId,
+                WorkflowExecution = link.Execution,
+                InitiatedEventId = initiatedEventId,
+                Control = link.Control,
+            };
+        }
+        else if (outcome == DeliverOutcome.Delivered)
+        {
+            e = NewEvent(EventType.ExternalWorkflowExecutionCancelRequested, now);
+            e.ExternalWorkflowExecutionCancelRequestedEventAttributes = new ExternalWorkflowExecutionCancelRequestedEventAttributes
+            {
+                InitiatedEventId = initiatedEventId,
+                Namespace = link.Namespace,
+                NamespaceId = link.NamespaceId,
+                WorkflowExecution = link.Execution,
+            };
+        }
+        else
+        {
+            e = NewEvent(EventType.RequestCancelExternalWorkflowExecutionFailed, now);
+            e.RequestCancelExternalWorkflowExecutionFailedEventAttributes = new RequestCancelExternalWorkflowExecutionFailedEventAttributes
+            {
+                Cause = CancelExternalWorkflowExecutionFailedCause.ExternalWorkflowExecutionNotFound,
+                Namespace = link.Namespace,
+                NamespaceId = link.NamespaceId,
+                WorkflowExecution = link.Execution,
+                InitiatedEventId = initiatedEventId, // Temporal: control yazılmaz
+            };
+        }
+        AddExternal(now, e);
+        return FlowOpResult.Ok;
+    }
+#pragma warning restore CS0612
+
+    /// <summary>Hedef realm'in adı ve kimliği: komutta namespace yoksa bu çalıştırmanınki (Temporal ile aynı).</summary>
+    private (string Name, string Id) TargetRealm(string ns) =>
+        string.IsNullOrEmpty(ns) ? (Info.RealmName, Info.RealmId) : (ns, RealmNames.IdOf(ns).ToString());
+
+    /// <summary>
+    /// Bekleyen kaydı ve relay task'ını ekler. İstek kimliği çalıştırma + başlatan olaydan türetilir: aynı iş her
+    /// yeniden denemede aynı kimlikle teslim edilir (Temporal bunu UUID olarak saklar).
+    /// </summary>
+    private void AddLink(LinkKind kind, long initiatedEventId, string ns, string nsId, WorkflowExecution execution, string control,
+        DateTimeOffset now)
+    {
+        _links[initiatedEventId] = new LinkInfo
+        {
+            InitiatedEventId = initiatedEventId,
+            Kind = kind,
+            RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{initiatedEventId}"),
+            Namespace = ns,
+            NamespaceId = nsId,
+            Execution = execution,
+            Control = control,
+            InitiatedEventBatchId = _batchFirstEventId,
+        };
+        _upsertLinks.Add(initiatedEventId);
+        _deleteLinks.Remove(initiatedEventId);
+        AddRelayTask(initiatedEventId, now);
+    }
+
+    private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
+    {
+        RealmId = Info.RealmId,
+        FlowId = Info.FlowId,
+        RunId = Info.RunId,
+        InitiatedEventId = initiatedEventId,
+    }));
+
+    /// <summary>
+    /// Hedefe şu an ulaşılamıyor (sahip bilinmiyor, cell devrediliyor, düğüm yanıt vermiyor, hedefin gelen kutusu dolu):
+    /// iş relay kuyruğundan çıkar ve geri çekilmeyle yeniden kuyruğa alınır. Böylece tek bir ulaşılamayan hedef,
+    /// cell'in öbür teslimlerini bekletmez (Temporal bunu bellekte yeniden zamanlamayla yapar).
+    /// </summary>
+    public FlowOpResult DeferLink(long initiatedEventId, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (!_links.TryGetValue(initiatedEventId, out var link))
+        {
+            return FlowOpResult.Stale;
+        }
+        link.Attempt++;
+        _upsertLinks.Add(initiatedEventId);
+        AddAlarmTask(now + RelayBackoff(link.Attempt), NewAlarmRecord(r => r.RelayRetry = new RelayRetry
+        {
+            InitiatedEventId = initiatedEventId,
+            Attempt = link.Attempt,
+        }));
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>Ertelenen teslimin sırası geldi: iş relay kuyruğuna yeniden girer (bekleyen kayıt ve deneme eşleşmeli).</summary>
+    private FlowOpResult RequeueLink(RelayRetry retry, DateTimeOffset now)
+    {
+        if (!_links.TryGetValue(retry.InitiatedEventId, out var link) || link.Attempt != retry.Attempt)
+        {
+            return FlowOpResult.Stale;
+        }
+        AddRelayTask(retry.InitiatedEventId, now);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>Teslim ertelemesi: 1 sn'den başlayıp ikiye katlanır, en çok 1 dk.</summary>
+    public static TimeSpan RelayBackoff(int attempt) =>
+        TimeSpan.FromSeconds(attempt >= 7 ? 60 : Math.Min(60, 1 << Math.Max(0, attempt - 1)));
 
     // ------------------------------------------------------------------ iç işler: steps
 
@@ -1397,6 +1642,10 @@ public sealed class FlowMachine
     /// </summary>
     private void Append(params HistoryEvent[] events)
     {
+        if (_newEvents.Count == 0)
+        {
+            _batchFirstEventId = NextEventId;
+        }
         HistoryEvent? previous = null;
         foreach (var e in events)
         {
@@ -1601,7 +1850,29 @@ public sealed class FlowMachine
         {
             return new TurnRejection(WorkflowTaskFailedCause.BadStartTimerAttributes, $"More than {_limits.MaxPendingTimers} pending timers.");
         }
+        if (PendingLinks(LinkKind.Signal) + commands.Count(c => c.CommandType == CommandType.SignalExternalWorkflowExecution) > _limits.MaxPendingExternalSignals)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.PendingSignalsLimitExceeded, $"More than {_limits.MaxPendingExternalSignals} pending external signals.");
+        }
+        if (PendingLinks(LinkKind.Cancel) + commands.Count(c => c.CommandType == CommandType.RequestCancelExternalWorkflowExecution) > _limits.MaxPendingExternalCancels)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.PendingRequestCancelLimitExceeded,
+                $"More than {_limits.MaxPendingExternalCancels} pending external cancel requests.");
+        }
         return null;
+    }
+
+    private int PendingLinks(LinkKind kind)
+    {
+        int count = 0;
+        foreach (var link in _links.Values)
+        {
+            if (link.Kind == kind)
+            {
+                count++;
+            }
+        }
+        return count;
     }
 
     private TurnRejection? ValidateCommand(Command command, HashSet<string> activities, HashSet<string> timers,
@@ -1696,11 +1967,75 @@ public sealed class FlowMachine
                     ? new(WorkflowTaskFailedCause.BadCancelWorkflowExecutionAttributes, "CancelWorkflowExecutionCommandAttributes.Details exceeds size limit.", Terminates: true)
                     : null;
 
+#pragma warning disable CS0612 // namespace alanı Temporal'da kullanımdan kalktı; SDK'lar hâlâ gönderir
+            case CommandType.SignalExternalWorkflowExecution:
+                const WorkflowTaskFailedCause badSignal = WorkflowTaskFailedCause.BadSignalWorkflowExecutionAttributes;
+                var se = command.SignalExternalWorkflowExecutionCommandAttributes;
+                if (se is null)
+                {
+                    return new(badSignal, "SignalExternalWorkflowExecutionCommandAttributes is not set on SignalExternalWorkflowExecutionCommand.");
+                }
+                if (se.Execution is null)
+                {
+                    return new(badSignal, "Execution is not set on SignalExternalWorkflowExecutionCommand.");
+                }
+                if (InvalidTarget(se.Namespace, se.Execution.WorkflowId, se.Execution.RunId, "SignalExternalWorkflowExecutionCommand") is { } signalTarget)
+                {
+                    return new(badSignal, signalTarget);
+                }
+                if (string.IsNullOrEmpty(se.SignalName))
+                {
+                    return new(badSignal, "SignalName is not set on SignalExternalWorkflowExecutionCommand.");
+                }
+                return TooLarge(se.Input) || TooLarge(se.Header)
+                    ? new(badSignal, "SignalExternalWorkflowExecutionCommandAttributes.Input or Header exceeds size limit.", Terminates: true)
+                    : null;
+
+            case CommandType.RequestCancelExternalWorkflowExecution:
+                const WorkflowTaskFailedCause badCancel = WorkflowTaskFailedCause.BadRequestCancelExternalWorkflowExecutionAttributes;
+                var ce = command.RequestCancelExternalWorkflowExecutionCommandAttributes;
+                if (ce is null)
+                {
+                    return new(badCancel, "RequestCancelExternalWorkflowExecutionCommandAttributes is not set on RequestCancelExternalWorkflowExecutionCommand.");
+                }
+                if (InvalidTarget(ce.Namespace, ce.WorkflowId, ce.RunId, "RequestCancelExternalWorkflowExecutionCommand") is { } cancelTarget)
+                {
+                    return new(badCancel, cancelTarget);
+                }
+                return System.Text.Encoding.UTF8.GetByteCount(ce.Reason) > _limits.MaxReasonBytes
+                    ? new(badCancel, "RequestCancelExternalWorkflowExecutionCommandAttributes.Reason exceeds size limit.")
+                    : null;
+#pragma warning restore CS0612
+
             default:
                 // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
                 // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez (Faz 3'te eklenecek).
                 return new(WorkflowTaskFailedCause.FeatureDisabled, $"Command {command.CommandType} is not supported by this Seyir server yet.");
         }
+    }
+
+    /// <summary>Dış komutun hedefi geçerli mi (Temporal: CommandAttrValidator): workflow ID gerekli, adlar sınırlı, run ID UUID.</summary>
+    private string? InvalidTarget(string ns, string workflowId, string runId, string command)
+    {
+        if (!_limits.AllowCrossRealmCommands && ns.Length > 0 && TargetRealm(ns).Id != Info.RealmId)
+        {
+            return "cross namespace commands are not allowed"; // Temporal ile aynı
+        }
+        if (string.IsNullOrEmpty(workflowId))
+        {
+            return $"WorkflowId is not set on {command}.";
+        }
+        if (System.Text.Encoding.UTF8.GetByteCount(ns) > _limits.MaxIdBytes)
+        {
+            return $"Namespace on {command} exceeds length limit.";
+        }
+        if (System.Text.Encoding.UTF8.GetByteCount(workflowId) > _limits.MaxIdBytes)
+        {
+            return $"WorkflowId on {command} exceeds length limit.";
+        }
+        return runId.Length > 0 && !Guid.TryParse(runId, CultureInfo.InvariantCulture, out _)
+            ? $"Invalid RunId set on {command}."
+            : null;
     }
 
     private bool HasBufferedResult(long scheduledEventId)
@@ -1783,6 +2118,12 @@ public sealed class FlowMachine
                 break;
             case CommandType.ContinueAsNewWorkflowExecution:
                 ContinueAsNew(command.ContinueAsNewWorkflowExecutionCommandAttributes, completedEventId, now);
+                break;
+            case CommandType.SignalExternalWorkflowExecution:
+                SignalExternal(command.SignalExternalWorkflowExecutionCommandAttributes, completedEventId, now);
+                break;
+            case CommandType.RequestCancelExternalWorkflowExecution:
+                CancelExternal(command.RequestCancelExternalWorkflowExecutionCommandAttributes, completedEventId, now);
                 break;
             case CommandType.CancelWorkflowExecution:
                 var canceled = NewEvent(EventType.WorkflowExecutionCanceled, now);
@@ -1880,6 +2221,7 @@ public sealed class FlowMachine
             // Temporal SDK'ları bunları komuta koyar; boşsa zincirinkiler sürer (cron'lu workflow'un continue-as-new'i cron'u kaybetmesin).
             RetryPolicy = a.RetryPolicy ?? Info.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
+            RealmName = Info.RealmName,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
         }, nextRunId);
@@ -2209,7 +2551,7 @@ public sealed class FlowMachine
     private const int SignalHistoryHeadroom = 4;
 
     /// <summary>Sunucunun kendi yazdığı olaylardaki kimlik (Temporal: consts.IdentityHistoryService).</summary>
-    private const string ServerIdentity = "history-service";
+    internal const string ServerIdentity = "history-service";
 
     private static long SizeOf(IMessage? payload) => payload?.CalculateSize() ?? 0;
 
@@ -2263,6 +2605,10 @@ public sealed class FlowMachine
             if (Info.FirstTurnTime is not null)
             {
                 reasons |= WaitReason.FirstTurnBackoff;
+            }
+            if (_links.Count > 0)
+            {
+                reasons |= WaitReason.ExternalCall;
             }
         }
         if ((int)reasons != Info.WaitReasons)

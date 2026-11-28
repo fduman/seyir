@@ -118,6 +118,9 @@ public sealed class LaneRoutingTests
 
         public ValueTask<StartedTask?> StartAsync(string address, DispatchRecord record, PollRequest poll, CancellationToken ct) =>
             throw new NotSupportedException();
+
+        public ValueTask<Seyir.Protocol.Node.DeliverOutcome> DeliverAsync(string address, Seyir.Protocol.Node.Delivery delivery, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private sealed class NeverStarter : ITaskStarter

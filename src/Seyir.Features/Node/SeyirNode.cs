@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
-using System.Security.Cryptography;
-using System.Text;
 using Microsoft.Extensions.Hosting;
 using Seyir.Cluster.Membership;
 using Seyir.Core;
@@ -10,6 +8,7 @@ using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 
 namespace Seyir.Features.Node;
@@ -218,7 +217,24 @@ public sealed class SeyirNode(
             LaneRoute Route(LaneKey lane) => RouteLane(agent, lane);
             var laneController = new LaneController(lanes, Route, LaneRecheckInterval, options.Time);
             using var acquireGate = new SemaphoreSlim(AcquireConcurrency);
-            var services = new CellHostServices(leases, flows, journal, queue, new RoutedDispatchSink(lanes, Route, peers), _events,
+            // Relay: hedef cell bu düğümdeyse yerel motor, değilse sahibine iç RPC. Devralınmakta olan ya da sahibi
+            // bilinmeyen cell'e teslim "yeniden dene"dir (kuyruk tekrar dener, istek kimliği tekrarı engeller).
+            async ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct)
+            {
+                var cell = router.Route(new RealmId(Guid.ParseExact(delivery.RealmId, "N")), delivery.FlowId);
+                if (controller.Value?.HostOf(cell) is { } host)
+                {
+                    var engine = host.EngineIfRunning ?? throw new RelayUnavailableException($"Cell {cell.Value} is being acquired.");
+                    return await RelayTarget.ApplyAsync(engine, delivery, ct);
+                }
+                var owner = agent.View.Ring.OwnerOf(cell);
+                if (peers is null || owner is not { } o || o.NodeId == options.NodeId)
+                {
+                    throw new RelayUnavailableException($"The owner of cell {cell.Value} is not known yet.");
+                }
+                return await peers.DeliverAsync(o.Address, delivery, ct);
+            }
+            var services = new CellHostServices(leases, flows, journal, queue, new RoutedDispatchSink(lanes, Route, peers), new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
@@ -315,20 +331,3 @@ public sealed class ClusterConfigurationException(string message) : Exception(me
 
 /// <summary>Düğüm istek kabul edemiyor (kapanıyor). Uç noktalar bunu taşıma katmanının "yeniden dene" hatasına çevirir.</summary>
 public sealed class NodeUnavailableException(string message) : Exception(message);
-
-/// <summary>
-/// Realm (Temporal namespace) adları. Faz 1: realm kimliği addan türetilir (SHA-256'nın ilk 16 baytı), her ad
-/// geçerlidir; kayıt, saklama süresi ve arşiv ayarları ileride realm kataloğuyla gelecek.
-/// </summary>
-public static class RealmNames
-{
-    public const string Default = "default";
-
-    public static RealmId IdOf(string name)
-    {
-        ArgumentException.ThrowIfNullOrEmpty(name);
-        Span<byte> hash = stackalloc byte[32];
-        SHA256.HashData(Encoding.UTF8.GetBytes(name), hash);
-        return new RealmId(new Guid(hash[..16]));
-    }
-}

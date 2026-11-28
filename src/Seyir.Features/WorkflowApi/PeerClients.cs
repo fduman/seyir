@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Features.Node;
@@ -32,6 +33,9 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
 
     /// <summary>Başlatma süre sınırı: erişilemeyen bir sahip poll'u uzun süre tutmasın.</summary>
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Relay teslimi süre sınırı: erişilemeyen bir sahip relay kuyruğunu uzun süre tutmasın.</summary>
+    private static readonly TimeSpan DeliverTimeout = TimeSpan.FromSeconds(10);
 
     /// <summary>Başlatma yanıtının poll yanıtına dönüşüp istemciye ulaşması için bırakılan pay.</summary>
     private static readonly TimeSpan StartSafetyMargin = TimeSpan.FromSeconds(2);
@@ -237,6 +241,23 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
                 response.Step.Step, response.Step.StartedTime.ToDateTimeOffset()),
             _ => null,
         };
+    }
+
+    public async ValueTask<DeliverOutcome> DeliverAsync(string address, Delivery delivery, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(delivery);
+        DeliverResponse response;
+        try
+        {
+            response = await PeerOf(address).Node.DeliverAsync(delivery, InternalCall(DeliverTimeout, ct));
+        }
+        catch (Exception ex) when (IsUnreachable(ex, ct))
+        {
+            throw new RelayUnavailableException($"The owner of workflow {delivery.FlowId} is not reachable.", ex);
+        }
+        return response.Outcome is DeliverOutcome.Delivered or DeliverOutcome.NotFound or DeliverOutcome.SignalLimitExceeded
+            ? response.Outcome
+            : throw new InvalidOperationException($"Unknown delivery outcome {response.Outcome} from {address}.");
     }
 
     /// <summary>İç çağrı seçenekleri: süre sınırı, iptal ve iletildi işareti (karşı taraf yeniden iletmez).</summary>

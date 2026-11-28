@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
@@ -115,6 +116,35 @@ public abstract class MultiNodeTests : IAsyncLifetime
         }), Ct);
 
         Assert.Equal(ids.Select(id => $"Merhaba {id}!"), results);
+    }
+
+    [Fact]
+    public async Task Workflow_signals_a_workflow_owned_by_another_node()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+
+        // Gönderen node-a'nın, alıcı node-b'nin cell'inde: teslim iç Deliver çağrısıyla node-b'de uygulanır.
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        var router = new CellRouter(Cells);
+        string receiverId = Enumerable.Range(0, 200).Select(i => $"relay-receiver-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x)));
+        string senderId = Enumerable.Range(0, 200).Select(i => $"relay-sender-{i}").First(x => nodeA.HostedCells.Contains(router.Route(realm, x)));
+
+        var client = await a.ConnectAsync();
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions("relay")
+            .AddWorkflow<GreetingWorkflow>()
+            .AddWorkflow<SignalerWorkflow>()
+            .AddActivity(GreetingActivities.Greet));
+        string? greeting = null, sent = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var receiver = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(receiverId, "relay"));
+            sent = await client.ExecuteWorkflowAsync((SignalerWorkflow wf) => wf.RunAsync(receiverId), new WorkflowOptions(senderId, "relay"));
+            greeting = await receiver.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }), Ct);
+
+        Assert.Equal(("sent", "Merhaba Seyir!"), (sent, greeting));
     }
 
     [Fact]

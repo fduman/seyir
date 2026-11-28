@@ -9,6 +9,7 @@ namespace Seyir.Features.Node;
 
 /// <summary>Cell'i çalıştırmak için gereken, düğüm genelinde paylaşılan bileşenler.</summary>
 /// <param name="Dispatch">Dispatch kayıtlarının teslim edildiği yer (lane'in sahibi; bu düğüm ya da başka biri).</param>
+/// <param name="Relay">Relay teslimlerinin hedef flow'a ulaştığı yol (hedef cell'in sahibi; bu düğüm ya da başka biri).</param>
 /// <param name="ShouldOwn">Cell şu an bu düğüme mi düşüyor (taze üyelik, düğüm canlı, halkada sahip): devralmadan önce sorulur.</param>
 /// <param name="AcquireGate">Aynı anda devralınan cell sayısını sınırlar (açılışta veritabanına yığılma olmasın).</param>
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
@@ -18,6 +19,7 @@ public sealed record CellHostServices(
     IJournalStore Journal,
     ICellQueueStore Queue,
     IDispatchSink Dispatch,
+    IRelayTransport Relay,
     INodeEvents Events,
     FlowEngineOptions Engine,
     QueueProcessorOptions Queues,
@@ -148,10 +150,12 @@ public sealed class CellHost : IAsyncDisposable
             var queues = _services.Queues with { Time = _services.Time, Events = _services.Events };
             var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues);
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
+            var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             engine.AfterCommit = () =>
             {
                 dispatch.Notify();
                 alarms.Notify();
+                relay.Notify();
             };
 
             _context = cell;
@@ -162,7 +166,7 @@ public sealed class CellHost : IAsyncDisposable
             {
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
-                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token));
+                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token));
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 await owned.CancelAsync();

@@ -7,6 +7,7 @@ package seyir.node.v1;
 option csharp_namespace = "Seyir.Protocol.Node";
 
 import "google/protobuf/timestamp.proto";
+import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
 
@@ -18,6 +19,50 @@ service NodeService {
   // İşi flow'un cell sahibinde başlatır (Temporal: history RecordWorkflowTaskStarted / RecordActivityTaskStarted).
   // Aynı istek kimliğiyle yeniden denemek idempotenttir.
   rpc StartTask(StartTaskRequest) returns (StartTaskResponse);
+
+  // Başka bir flow'un relay işini (dış signal, dış iptal) hedef flow'un cell sahibinde uygular (Temporal: history
+  // SignalWorkflowExecution / RequestCancelWorkflowExecution, ExternalWorkflowExecution ile). Aynı istek kimliğiyle
+  // yeniden denemek idempotenttir.
+  rpc Deliver(Delivery) returns (DeliverResponse);
+}
+
+// Bir flow'dan diğerine teslim. Hedef run ID'si boşsa güncel run.
+message Delivery {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  // Gönderen çalıştırma ve başlatan olayı (hedefteki olaya yazılır; child_workflow_only'de ebeveyn denetimi).
+  temporal.api.common.v1.WorkflowExecution source = 4;
+  int64 source_initiated_event_id = 5;
+  bool child_workflow_only = 6;
+  string request_id = 7;
+  oneof work {
+    DeliverSignal signal = 10;
+    DeliverCancel cancel = 11;
+  }
+}
+
+message DeliverSignal {
+  string name = 1;
+  temporal.api.common.v1.Payloads input = 2;
+  temporal.api.common.v1.Header header = 3;
+}
+
+message DeliverCancel {
+  string reason = 1;
+}
+
+message DeliverResponse {
+  DeliverOutcome outcome = 1;
+}
+
+enum DeliverOutcome {
+  DELIVER_OUTCOME_UNSPECIFIED = 0;
+  DELIVER_OUTCOME_DELIVERED = 1;
+  // Hedef yok, kapanmış (signal) ya da ebeveyn eşleşmedi (child_workflow_only).
+  DELIVER_OUTCOME_NOT_FOUND = 2;
+  // Hedefin signal sınırı doldu (kalıcı).
+  DELIVER_OUTCOME_SIGNAL_LIMIT_EXCEEDED = 3;
 }
 
 message OfferTaskRequest {

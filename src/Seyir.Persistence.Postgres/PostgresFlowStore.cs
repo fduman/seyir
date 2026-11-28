@@ -221,11 +221,11 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
 
         var steps = new Dictionary<long, Blob>();
         var alarms = new Dictionary<string, Blob>();
-        var subflows = new Dictionary<long, Blob>();
+        var links = new Dictionary<long, Blob>();
         await r.NextResultAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            FlowParts.Add((FlowPartKind)r.GetInt16(0), r.GetString(1), ReadBlob(r, 2), steps, alarms, subflows);
+            FlowParts.Add((FlowPartKind)r.GetInt16(0), r.GetString(1), ReadBlob(r, 2), steps, alarms, links);
         }
 
         var inbox = new List<Blob>();
@@ -235,7 +235,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             inbox.Add(ReadBlob(r, 0));
         }
 
-        var snapshot = new FlowSnapshot(flow, requestId, status, execStatus, startTime, version, nextEntry, lastWriteVersion, info, steps, alarms, subflows, []);
+        var snapshot = new FlowSnapshot(flow, requestId, status, execStatus, startTime, version, nextEntry, lastWriteVersion, info, steps, alarms, links, []);
         return new FlowRecord(snapshot, inbox);
     }
 

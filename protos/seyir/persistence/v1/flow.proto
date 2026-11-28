@@ -73,6 +73,13 @@ message FlowInfo {
   // Workflow retry politikası (normalize edilmiş) ve cron ifadesi: run kapanırken ardılın doğup doğmayacağı bunlara göre.
   temporal.api.common.v1.RetryPolicy retry_policy = 33;
   string cron_schedule = 34;
+
+  // Realm'in adı (Temporal: namespace): olaylarda hedef namespace verilmediğinde bu yazılır.
+  string realm_name = 35;
+  // Ebeveyn workflow (Temporal: parent_workflow_id, parent_run_id); yoksa boş. child_workflow_only'li dış signal ve
+  // iptal yalnızca ebeveynden gelirse kabul edilir.
+  string parent_flow_id = 36;
+  string parent_run_id = 37;
 }
 
 message TurnInfo {
@@ -128,6 +135,40 @@ message AlarmInfo {
   google.protobuf.Timestamp fire_time = 3;
 }
 
+// Başka bir flow'a yönelik, sonucu beklenen iş (Temporal: SignalInfo, RequestCancelInfo) — flow_part, kind = Link,
+// key = initiated_event_id. Girdi, header ve neden burada tutulmaz: teslimde başlatan olaydan okunur. Buradaki alanlar
+// sonuç olayını (Signaled/CancelRequested ya da Failed) yazmaya yeter.
+message LinkInfo {
+  int64 initiated_event_id = 1;
+  LinkKind kind = 2;
+  // Hedefte tekrar engelleme kimliği: yeniden denenen teslim ikinci kez yazılmaz.
+  string request_id = 3;
+  // Hedef (başlatan olaydaki gibi; run ID boş olabilir: güncel run).
+  string namespace = 4;
+  string namespace_id = 5;
+  temporal.api.common.v1.WorkflowExecution execution = 6;
+  string control = 7;
+  // Teslim ertelemeleri (hedefe ulaşılamadı): sonraki denemenin alarmı bu sayıyı taşır, eskisi bayattır.
+  int32 attempt = 8;
+  // Başlatan olayın yazıldığı yazının ilk olayı (Temporal: initiated_event_batch_id): journal düğümleri ilk olaylarının
+  // ID'siyle anahtarlanır, olay bu ID'den itibaren okunur.
+  int64 initiated_event_batch_id = 9;
+}
+
+enum LinkKind {
+  LINK_KIND_UNSPECIFIED = 0;
+  LINK_KIND_SIGNAL = 1;
+  LINK_KIND_CANCEL = 2;
+}
+
+// Relay kuyruğu kaydı: başka bir flow'a teslim edilecek iş (kaynak run ve onun LinkInfo'su).
+message RelayRecord {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  int64 initiated_event_id = 4;
+}
+
 // Dispatch kuyruğu kaydı: matching'e verilecek iş.
 message DispatchRecord {
   string realm_id = 1;
@@ -164,7 +205,14 @@ message AlarmRecord {
     TurnRetry turn_retry = 14;
     StepRetry step_retry = 15;
     FirstTurn first_turn = 16;
+    RelayRetry relay_retry = 17;
   }
+}
+
+// Hedefe ulaşılamayan relay işinin yeniden kuyruğa alınması (geri çekilme bitti).
+message RelayRetry {
+  int64 initiated_event_id = 1;
+  int32 attempt = 2;
 }
 
 // Activity'nin sonraki denemesi: geri çekilme bitti, step yeniden dağıtılır.

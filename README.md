@@ -110,7 +110,18 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   (temizliği arşiv/GC işinde). Hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz. Faz 3b ve öncesinde
   başlamış run'larda zincir boyu süre kayıtlı olmadığı için ardıllar yalnızca run süresiyle sınırlanır. Yeni alarm
   türü (`FirstTurn`) eski sürüm düğümlerce tanınmaz: karışık sürümlü kümede kullanılmamalı.
-- **Eksik özellikler (Faz 3):** child workflow, external signal/cancel, query, update, Nexus.
+- **Dış signal ve dış iptal:** `SignalExternalWorkflowExecution` ve `RequestCancelExternalWorkflowExecution` komutları
+  ayrı bir relay kuyruğuyla hedefe teslim edilir (hedef başka düğümdeyse iç `Deliver` çağrısıyla). Sonuç olayları
+  (`ExternalWorkflowExecutionSignaled`, `...CancelRequested`, `...Failed`) Temporal ile aynıdır: kendine gönderilen,
+  kapanmış ya da olmayan workflow'a signal "bulunamadı", kapanmış workflow'a iptal isteği başarılıdır; gönderen
+  kapandıysa iş atılır. Teslim istek kimliğiyle tekilleştirilir. Temporal'ın aksine hedefte kabul edilen signal
+  kimlikleri teslimden sonra silinmez (çalıştırma başına signal sınırıyla sınırlıdır). Yeni kuyruk türü (`Relay`) eski
+  sürüm düğümlerce işlenmez: karışık sürümlü kümede kullanılmamalı. Hedefe ulaşılamazsa iş geri çekilmeyle (1 sn'den
+  1 dk'ya) yeniden kuyruğa alınır; cell'in öbür teslimleri beklemez. Başka realm'i hedefleyen komutlar Temporal'daki gibi
+  varsayılan olarak reddedilir (`AllowCrossRealmCommands`). Aynı turn'de signal gönderip kapanan workflow'un signal'ı
+  teslim edilmez (Temporal ile aynı; SDK'da signal'ın sonucunu bekleyin). Bu sürümden önce başlamış run'ların olaylarında
+  namespace adı boş yazılır.
+- **Eksik özellikler (Faz 3):** child workflow, query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

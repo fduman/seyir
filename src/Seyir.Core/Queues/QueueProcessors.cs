@@ -1,6 +1,7 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 
 namespace Seyir.Core.Queues;
@@ -9,6 +10,13 @@ namespace Seyir.Core.Queues;
 public interface IDispatchSink
 {
     ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct);
+}
+
+/// <summary>Relay kaydının (başka bir flow'a teslim) işleneceği yer. En az bir kez teslim edilir.</summary>
+public interface IRelayHandler
+{
+    /// <summary>false: cell kaybedildi, işleyici durmalı.</summary>
+    ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct);
 }
 
 /// <summary>Zamanı gelen alarmın işleneceği yer (motor). En az bir kez teslim edilir.</summary>
@@ -78,30 +86,74 @@ public sealed class WakeSignal
 }
 
 /// <summary>
-/// Dispatch kuyruğu işleyicisi (Temporal: transfer queue processor). Okuma sınırı CellContext'in yayımladığı
-/// <see cref="CellContext.DispatchReadLimit"/>'tir (kural 1): commit'i bekleyen bir yazının task'ı atlanmaz.
-/// İşlenen aralık silinir; yeniden başlatmada kuyruğun başından okunur (silinmemiş = işlenmemiş).
+/// Dispatch kuyruğu işleyicisi (Temporal: transfer queue processor'ın matching'e giden kısmı). Okuma sınırı
+/// CellContext'in yayımladığı <see cref="CellContext.DispatchReadLimit"/>'tir (kural 1): commit'i bekleyen bir yazının
+/// task'ı atlanmaz. İşlenen aralık silinir; yeniden başlatmada kuyruğun başından okunur (silinmemiş = işlenmemiş).
 /// </summary>
 public sealed class DispatchProcessor
 {
+    private readonly ImmediateQueueLoop _loop;
+
+    public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(sink);
+        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Dispatch, options, async (task, ct) =>
+        {
+            await sink.DispatchAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), ct);
+            return true;
+        });
+    }
+
+    /// <summary>Yeni bir yazı commit edildi.</summary>
+    public void Notify() => _loop.Notify();
+
+    public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
+}
+
+/// <summary>
+/// Relay kuyruğu işleyicisi (Temporal: transfer queue'nun signal ve iptal task'ları). Dispatch ile aynı okuma sınırını
+/// kullanır (task ID'leri aynı diziden gelir) ama ayrı döngüdedir: hedef cell'e ulaşılamadığında dispatch beklemez.
+/// </summary>
+public sealed class RelayProcessor
+{
+    private readonly ImmediateQueueLoop _loop;
+
+    public RelayProcessor(CellContext cell, ICellQueueStore queue, IRelayHandler handler, QueueProcessorOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Relay, options,
+            (task, ct) => handler.HandleAsync(FlowCodec.Decode(task.Payload, RelayRecord.Parser), ct));
+    }
+
+    /// <summary>Yeni bir yazı commit edildi.</summary>
+    public void Notify() => _loop.Notify();
+
+    public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
+}
+
+/// <summary>Hemen işlenen (task_id sıralı) bir kuyruğun okuma döngüsü; işleyici false dönerse cell kaybedilmiştir.</summary>
+internal sealed class ImmediateQueueLoop
+{
     private readonly CellContext _cell;
     private readonly ICellQueueStore _queue;
-    private readonly IDispatchSink _sink;
+    private readonly CellQueueKind _kind;
+    private readonly Func<QueuedTask, CancellationToken, ValueTask<bool>> _handle;
     private readonly QueueProcessorOptions _options;
     private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
 
-    public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
+    public ImmediateQueueLoop(CellContext cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions? options,
+        Func<QueuedTask, CancellationToken, ValueTask<bool>> handle)
     {
         ArgumentNullException.ThrowIfNull(cell);
         _cell = cell;
         _queue = queue;
-        _sink = sink;
+        _kind = kind;
+        _handle = handle;
         _options = options ?? new QueueProcessorOptions();
-        _pages = new PageProcessor(cell, queue, CellQueueKind.Dispatch, _options);
+        _pages = new PageProcessor(cell, queue, kind, _options);
     }
 
-    /// <summary>Yeni bir yazı commit edildi.</summary>
     public void Notify() => _wake.Set();
 
     public async Task RunAsync(CancellationToken ct)
@@ -114,14 +166,14 @@ public sealed class DispatchProcessor
                 var limit = _cell.DispatchReadLimit;
                 if (limit > from)
                 {
-                    var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Dispatch, from, limit, _options.BatchSize, ct);
+                    var page = await _queue.ReadAsync(_cell.Cell, _kind, from, limit, _options.BatchSize, ct);
                     if (page.Tasks.Count > 0)
                     {
-                        (from, _) = await _pages.ProcessAsync(page.Tasks, from, async task =>
+                        (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from, task => _handle(task, ct), ct);
+                        if (!keepGoing)
                         {
-                            await _sink.DispatchAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), ct);
-                            return true;
-                        }, ct);
+                            return; // cell kaybedildi
+                        }
                         continue; // sayfa dolu olabilir: beklemeden devam
                     }
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
@@ -135,7 +187,7 @@ public sealed class DispatchProcessor
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 // Aynı aralık yeniden işlenir (en az bir kez).
-                _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Dispatch, _pages.ConsecutiveFailures, ex);
+                _options.Events.QueueProcessorFailed(_cell.Cell, _kind, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
                     break;
@@ -319,7 +371,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
 
     private static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
         or CommitOutcomeUnknownException or CellLostException or Lanes.LaneLostException or Lanes.LaneUnavailableException
-        or Lanes.TaskStartUnavailableException;
+        or Lanes.TaskStartUnavailableException or RelayUnavailableException;
 
     /// <summary>true: eşik doldu (deneme sayısı ve süre).</summary>
     private bool RecordFailure(QueueKey key)
@@ -418,3 +470,145 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
         };
     }
 }
+
+/// <summary>
+/// Relay kaydını işler (Temporal: transferQueueActiveTaskExecutor.processSignalExecution / processCancelExecution):
+/// kaynak run çalışıyorsa ve iş hâlâ bekliyorsa başlatan olay journal'dan okunur, hedefe teslim edilir ve sonuç kaynak
+/// run'a yazılır. Kaynak kapandıysa iş atılır. Bir workflow'un kendine gönderdiği signal ya da iptal, Temporal'daki gibi
+/// "bulunamadı" sonucuyla biter (run ID'si farklı olsa bile).
+/// </summary>
+public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transport) : IRelayHandler
+{
+    // Son okunan yazı (journal düğümü) ve olayları: bir turn'ün N dış komutu aynı yazıyı N kez okumasın. İşleyici
+    // cell başına tek döngüden çağrılır; bir sonraki yazıya geçilince bırakılır.
+    private (FlowRef Source, long Batch, long End, IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events)? _batch;
+
+    public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var source = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId,
+            Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+        long id = record.InitiatedEventId;
+        LinkInfo link;
+        Temporalio.Api.History.V1.HistoryEvent? initiated;
+        try
+        {
+            // Aynı yazıdaki bekleyen işlerin en büyük olay ID'si de alınır: yazının bu işlere yeten kısmı bir kez okunur.
+            var read = await engine.ReadAsync(source, m =>
+                m.IsRunning && m.Links.TryGetValue(id, out var l) ? (l.Clone(), BatchEnd(m, l)) : default((LinkInfo, long)?), ct);
+            if (read is not { } pending)
+            {
+                return true; // kaynak kapandı ya da sonuç zaten yazıldı
+            }
+            link = pending.Item1;
+            initiated = await InitiatedEventAsync(source, link, id, pending.Item2, ct);
+        }
+        catch (CellLostException)
+        {
+            return false;
+        }
+        if (initiated is null)
+        {
+            return true; // çalıştırma silindi
+        }
+
+        DeliverOutcome outcome;
+        if (link.NamespaceId == source.Realm.ToString() && link.Execution.WorkflowId == source.FlowId)
+        {
+            outcome = DeliverOutcome.NotFound;
+        }
+        else
+        {
+            try
+            {
+                outcome = await transport.DeliverAsync(DeliveryOf(source, link, initiated), ct);
+            }
+            catch (RelayUnavailableException)
+            {
+                // Hedefe şu an ulaşılamıyor: iş geri çekilmeyle yeniden kuyruğa alınır, arkadaki teslimler beklemez.
+                return Recorded(await engine.UpdateAsync(source, (m, now) => m.DeferLink(id, now), ct), record);
+            }
+        }
+        return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, outcome, now), ct), record);
+    }
+
+    /// <summary>Kaynak run'a yazının sonucu: true işlendi, false cell kaybedildi; geçici yazı hatası yeniden denenir.</summary>
+    private static bool Recorded(FlowCallResult result, RelayRecord record) => result.Status switch
+    {
+        FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound => true,
+        FlowCallStatus.CellLost => false,
+        // Çakışma ya da geçici sınır: aralık yeniden işlenir (park sayacına girmez); hedefte istek kimliği tekrarı engeller.
+        FlowCallStatus.Conflict or FlowCallStatus.LimitExceeded =>
+            throw new RelayUnavailableException($"Outcome of {record.FlowId}/{record.RunId} event {record.InitiatedEventId} is not recorded yet: {result.Status}."),
+        _ => throw new RelayNotRecordedException($"Outcome of {record.FlowId}/{record.RunId} event {record.InitiatedEventId} was not recorded: {result.Status}."),
+    };
+
+    /// <summary>Aynı yazıda başlatılmış bekleyen işlerin en büyük olay ID'si (o yazının okunacak son olayı).</summary>
+    private static long BatchEnd(FlowMachine m, LinkInfo link)
+    {
+        long end = link.InitiatedEventId;
+        foreach (var other in m.Links.Values)
+        {
+            if (other.InitiatedEventBatchId == link.InitiatedEventBatchId && other.InitiatedEventId > end)
+            {
+                end = other.InitiatedEventId;
+            }
+        }
+        return end;
+    }
+
+    /// <summary>
+    /// Başlatan olay; yazısının journal düğümünden okunur (düğümler ilk olaylarının ID'siyle anahtarlanır). Aynı yazının
+    /// sonraki işleri önbellekten alır.
+    /// </summary>
+    private async ValueTask<Temporalio.Api.History.V1.HistoryEvent?> InitiatedEventAsync(FlowRef source, LinkInfo link, long id, long end,
+        CancellationToken ct)
+    {
+        long batch = link.InitiatedEventBatchId is > 0 and var b && b <= id ? b : id;
+        if (_batch is not { } cached || cached.Source != source || cached.Batch != batch || cached.End < id)
+        {
+            _batch = null;
+            var events = await engine.ReadHistoryAsync(source, batch, end + 1, ct);
+            if (events is null)
+            {
+                return null;
+            }
+            cached = (source, batch, end, events);
+            _batch = cached;
+        }
+        long index = id - cached.Batch;
+        return index >= 0 && index < cached.Events.Count && cached.Events[(int)index].EventId == id ? cached.Events[(int)index] : null;
+    }
+
+    private static Delivery DeliveryOf(FlowRef source, LinkInfo link, Temporalio.Api.History.V1.HistoryEvent initiated)
+    {
+        var delivery = new Delivery
+        {
+            RealmId = link.NamespaceId,
+            FlowId = link.Execution.WorkflowId,
+            RunId = link.Execution.RunId,
+            Source = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() },
+            SourceInitiatedEventId = link.InitiatedEventId,
+            RequestId = link.RequestId,
+        };
+        if (initiated.SignalExternalWorkflowExecutionInitiatedEventAttributes is { } signal)
+        {
+            delivery.ChildWorkflowOnly = signal.ChildWorkflowOnly;
+            delivery.Signal = new DeliverSignal { Name = signal.SignalName, Input = signal.Input, Header = signal.Header };
+        }
+        else if (initiated.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes is { } cancel)
+        {
+            delivery.ChildWorkflowOnly = cancel.ChildWorkflowOnly;
+            delivery.Cancel = new DeliverCancel { Reason = cancel.Reason };
+        }
+        else
+        {
+            throw new InvalidOperationException($"Event {initiated.EventId} of {source.FlowId}/{source.RunId} does not initiate a relay ({initiated.EventType}).");
+        }
+        return delivery;
+    }
+}
+
+/// <summary>Relay'in sonucu kaynak run'a yazılamadı; aralık yeniden işlenir.</summary>
+public sealed class RelayNotRecordedException(string message) : Exception(message);
+

@@ -227,6 +227,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             ConflictPolicy = conflict,
             InitialSignal = signal,
             FromTerminateIfRunning = fromTerminateIfRunning,
+            RealmName = NamespaceOf(f.Namespace),
         };
         return (engine, start);
     }

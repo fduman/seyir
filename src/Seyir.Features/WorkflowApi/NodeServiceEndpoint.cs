@@ -88,6 +88,29 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         }
     }
 
+    public override async Task<DeliverResponse> Deliver(Delivery request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || string.IsNullOrEmpty(request.FlowId)
+            || request.WorkCase == Delivery.WorkOneofCase.None
+            || (request.RunId.Length > 0 && !Guid.TryParse(request.RunId, System.Globalization.CultureInfo.InvariantCulture, out _)))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid delivery."));
+        }
+        try
+        {
+            // Yalnızca bu düğümün cell'i: sahip değilse Unavailable (çağıran yeniden dener; burada bir daha iletilmez).
+            var engine = await node.EngineForAsync(new Core.RealmId(realm), request.FlowId, context.CancellationToken);
+            return new DeliverResponse { Outcome = await RelayTarget.ApplyAsync(engine, request, context.CancellationToken) };
+        }
+        catch (Exception ex) when (IsTransient(ex))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
     private static WireTurn ToWire(Core.Lanes.StartedTurn turn)
     {
         var wire = new WireTurn
@@ -118,5 +141,5 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
     /// </summary>
     private static bool IsTransient(Exception ex) => ex is CellNotOwnedException or NodeUnavailableException or CellLostException
         or LaneLostException or LaneUnavailableException or TaskStartUnavailableException
-        or TimeoutException or CommitOutcomeUnknownException or OperationCanceledException;
+        or TimeoutException or CommitOutcomeUnknownException or OperationCanceledException or RelayUnavailableException;
 }

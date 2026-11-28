@@ -9,6 +9,11 @@ public enum CellQueueKind : byte
     Alarm = 2,
     /// <summary>Catalog (visibility) güncellemeleri.</summary>
     Catalog = 3,
+    /// <summary>
+    /// Başka flow'lara teslim (dış signal, dış iptal; Temporal'da transfer kuyruğunun parçası). Hemen işlenir; dispatch'ten
+    /// ayrıdır: yavaş ya da devredilmekte olan bir hedef cell, worker'lara iş dağıtımını bekletmesin.
+    /// </summary>
+    Relay = 4,
 }
 
 /// <summary>

@@ -1,0 +1,327 @@
+using Microsoft.Extensions.Time.Testing;
+using Seyir.Core;
+using Seyir.Core.Cells;
+using Seyir.Core.Flows;
+using Seyir.Core.Queues;
+using Seyir.Persistence;
+using Seyir.Persistence.Sqlite;
+using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+
+namespace Seyir.Engine.Tests;
+
+/// <summary>
+/// Dış signal ve dış iptal: relay kuyruğu, teslim ve sonucun kaynak run'a yazılması, gerçek SQLite store'larıyla. Hedef
+/// aynı cell'de; taşıyıcı teslimi doğrudan hedef motorda uygular (düğümler arası yol SDK testlerinde).
+/// </summary>
+public sealed class FlowRelayTests : IAsyncLifetime
+{
+    private static readonly CellId Cell = new(1);
+    private static readonly RealmId Realm = new(Guid.Parse("4d1c8f3e-2b7a-4e55-9c0d-6a1b2c3d4e5f"));
+
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 28, 9, 0, 0, TimeSpan.Zero));
+    private SqliteDatabase _db = null!;
+    private SqliteFlowStore _flows = null!;
+    private SqliteJournalStore _journal = null!;
+    private SqliteCellQueueStore _queue = null!;
+    private CellContext _cell = null!;
+    private FlowEngine _engine = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=relay-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        _flows = new SqliteFlowStore(_db);
+        _journal = new SqliteJournalStore(_db);
+        _queue = new SqliteCellQueueStore(_db);
+        _cell = (await CellContext.AcquireAsync(Cell, new SqliteCellLeaseStore(_db), () => FlowCodec.Encode(new CellState()), null, Ct))!;
+        _engine = new FlowEngine(_cell, _flows, _journal, new FlowEngineOptions { Time = _time });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cell.DisposeAsync();
+        await _db.DisposeAsync();
+    }
+
+    /// <summary>Teslimi bu cell'in motorunda uygular ve teslimleri sayar.</summary>
+    private sealed class LocalTransport(FlowEngine engine) : IRelayTransport
+    {
+        public int Deliveries { get; private set; }
+
+        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct)
+        {
+            Deliveries++;
+            return RelayTarget.ApplyAsync(engine, delivery, ct);
+        }
+    }
+
+    private async Task<FlowRef> StartAsync(string flowId)
+    {
+        var started = await _engine.StartAsync(new FlowStartRequest(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, started.Status);
+        return new FlowRef(Realm, flowId, started.RunId);
+    }
+
+    /// <summary>Bekleyen turn'ü başlatıp verilen komutlarla tamamlar.</summary>
+    private async Task CompleteTurnAsync(FlowRef flow, params Command[] commands)
+    {
+        long scheduled = await _engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, $"poll-{scheduled}", "worker", now), Ct)).Status);
+        long started = await _engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion(commands, "worker"), now), Ct)).Status);
+    }
+
+    private async Task<List<HistoryEvent>> HistoryAsync(FlowRef flow) =>
+        [.. (await _engine.ReadHistoryAsync(flow, 1, Ct))!];
+
+    private async Task<IReadOnlyList<RelayRecord>> RelayQueueAsync() =>
+        [.. (await _queue.ReadAsync(Cell, CellQueueKind.Relay, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, RelayRecord.Parser))];
+
+    private static Command Signal(string target, string runId = "", string input = "\"hızlı\"") => new()
+    {
+        CommandType = CommandType.SignalExternalWorkflowExecution,
+        SignalExternalWorkflowExecutionCommandAttributes = new SignalExternalWorkflowExecutionCommandAttributes
+        {
+            Execution = new WorkflowExecution { WorkflowId = target, RunId = runId },
+            SignalName = "go",
+            Input = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8(input) } } },
+        },
+    };
+
+    private static Command Cancel(string target) => new()
+    {
+        CommandType = CommandType.RequestCancelExternalWorkflowExecution,
+        RequestCancelExternalWorkflowExecutionCommandAttributes = new() { WorkflowId = target, Reason = "gerek kalmadı" },
+    };
+
+    private static Command Close() => new() { CommandType = CommandType.CompleteWorkflowExecution, CompleteWorkflowExecutionCommandAttributes = new() };
+
+    [Fact]
+    public async Task Signal_reaches_the_target_and_the_outcome_returns_to_the_sender()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var record = (await RelayQueueAsync()).Single();
+
+        var transport = new LocalTransport(_engine);
+        var handler = new FlowRelayHandler(_engine, transport);
+        Assert.True(await handler.HandleAsync(record, Ct));
+
+        var signaled = (await HistoryAsync(receiver)).Single(e => e.EventType == EventType.WorkflowExecutionSignaled).WorkflowExecutionSignaledEventAttributes;
+        Assert.Equal(("go", "history-service", "sender", sender.RunId.ToString()),
+            (signaled.SignalName, signaled.Identity, signaled.ExternalWorkflowExecution.WorkflowId, signaled.ExternalWorkflowExecution.RunId));
+        Assert.Equal("\"hızlı\"", signaled.Input.Payloads_[0].Data.ToStringUtf8()); // girdi başlatan olaydan okundu
+
+        var history = await HistoryAsync(sender);
+        Assert.Equal([EventType.ExternalWorkflowExecutionSignaled, EventType.WorkflowTaskScheduled], history.TakeLast(2).Select(e => e.EventType));
+        Assert.Empty((await _engine.ReadAsync(sender, m => m.Links, Ct))!);
+
+        // Kuyruk aynı kaydı yeniden işlerse (silinmeden önce cell el değiştirdi) hiçbir şey ikinci kez yazılmaz.
+        Assert.True(await handler.HandleAsync(record, Ct));
+        Assert.Equal(1, transport.Deliveries);
+        Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+    }
+
+    [Fact]
+    public async Task Redelivery_after_a_lost_outcome_is_deduplicated_at_the_target_even_if_it_closed()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var record = (await RelayQueueAsync()).Single();
+        var link = (await _engine.ReadAsync(sender, m => m.Links[record.InitiatedEventId], Ct))!;
+        var delivery = new Delivery
+        {
+            RealmId = Realm.ToString(), FlowId = "receiver", RequestId = link.RequestId,
+            Source = new WorkflowExecution { WorkflowId = "sender", RunId = sender.RunId.ToString() },
+            Signal = new DeliverSignal { Name = "go" },
+        };
+        Assert.Equal(DeliverOutcome.Delivered, await RelayTarget.ApplyAsync(_engine, delivery, Ct)); // ilk teslim; sonuç "kayboldu"
+        await CompleteTurnAsync(receiver, Close());
+
+        Assert.True(await new FlowRelayHandler(_engine, new LocalTransport(_engine)).HandleAsync(record, Ct));
+        Assert.Equal(EventType.ExternalWorkflowExecutionSignaled, (await HistoryAsync(sender)).TakeLast(2).First().EventType);
+    }
+
+    [Fact]
+    public async Task Signal_to_a_closed_or_missing_workflow_and_to_itself_fails_with_not_found()
+    {
+        var sender = await StartAsync("sender");
+        var closed = await StartAsync("closed");
+        await CompleteTurnAsync(closed, Close());
+        await CompleteTurnAsync(sender, Signal("closed"), Signal("missing"), Signal("sender", sender.RunId.ToString()));
+
+        var transport = new LocalTransport(_engine);
+        var handler = new FlowRelayHandler(_engine, transport);
+        foreach (var record in await RelayQueueAsync())
+        {
+            Assert.True(await handler.HandleAsync(record, Ct));
+        }
+        Assert.Equal(2, transport.Deliveries); // kendine signal hedefe gitmeden reddedilir (Temporal)
+
+        var failures = (await HistoryAsync(sender)).Where(e => e.EventType == EventType.SignalExternalWorkflowExecutionFailed)
+            .Select(e => e.SignalExternalWorkflowExecutionFailedEventAttributes).ToList();
+        Assert.Equal(["closed", "missing", "sender"], failures.Select(f => f.WorkflowExecution.WorkflowId));
+        Assert.All(failures, f => Assert.Equal(SignalExternalWorkflowExecutionFailedCause.ExternalWorkflowExecutionNotFound, f.Cause));
+    }
+
+    [Fact]
+    public async Task Cancel_request_reaches_the_target_and_succeeds_for_a_closed_one()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        var closed = await StartAsync("closed");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(closed, Close());
+        await CompleteTurnAsync(sender, Cancel("receiver"), Cancel("closed"), Cancel("missing"));
+
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        foreach (var record in await RelayQueueAsync())
+        {
+            Assert.True(await handler.HandleAsync(record, Ct));
+        }
+
+        var requested = (await HistoryAsync(receiver)).Single(e => e.EventType == EventType.WorkflowExecutionCancelRequested)
+            .WorkflowExecutionCancelRequestedEventAttributes;
+        Assert.Equal(("gerek kalmadı", "history-service", "sender"), (requested.Cause, requested.Identity, requested.ExternalWorkflowExecution.WorkflowId));
+        Assert.True(requested.ExternalInitiatedEventId > 0);
+
+        var outcomes = (await HistoryAsync(sender)).Where(e => e.EventType is EventType.ExternalWorkflowExecutionCancelRequested
+            or EventType.RequestCancelExternalWorkflowExecutionFailed).Select(e => e.EventType).ToList();
+        Assert.Equal([EventType.ExternalWorkflowExecutionCancelRequested, EventType.ExternalWorkflowExecutionCancelRequested,
+            EventType.RequestCancelExternalWorkflowExecutionFailed], outcomes);
+    }
+
+    [Fact]
+    public async Task Child_only_delivery_is_refused_for_a_workflow_that_is_not_a_child()
+    {
+        var receiver = await StartAsync("receiver");
+        var delivery = new Delivery
+        {
+            RealmId = Realm.ToString(), FlowId = "receiver", RequestId = "x:1", ChildWorkflowOnly = true,
+            Source = new WorkflowExecution { WorkflowId = "stranger", RunId = Guid.NewGuid().ToString() },
+            Signal = new DeliverSignal { Name = "go" },
+        };
+        Assert.Equal(DeliverOutcome.NotFound, await RelayTarget.ApplyAsync(_engine, delivery, Ct));
+        Assert.DoesNotContain(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+    }
+
+    [Fact]
+    public async Task Work_of_a_closed_sender_is_dropped_without_delivery()
+    {
+        var sender = await StartAsync("sender");
+        await StartAsync("receiver");
+        await CompleteTurnAsync(sender, Signal("receiver"), Close());
+        var transport = new LocalTransport(_engine);
+        Assert.True(await new FlowRelayHandler(_engine, transport).HandleAsync((await RelayQueueAsync()).Single(), Ct));
+        Assert.Equal(0, transport.Deliveries); // Temporal: kaynak kapandıysa iş atılır
+    }
+
+    [Fact]
+    public async Task Relay_processor_delivers_from_the_queue()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+
+        var transport = new FlakyTransport(new LocalTransport(_engine), failures: 0);
+        var processor = new RelayProcessor(_cell, _queue, new FlowRelayHandler(_engine, transport), new QueueProcessorOptions
+        {
+            // Gerçek saat ve küçük bekleme (bkz. FlowEngineTests'teki dispatch testi).
+            IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.FromMilliseconds(5), MaxErrorDelay = TimeSpan.FromMilliseconds(20),
+        });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((await RelayQueueAsync()).Count > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+            processor.Notify();
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Empty(await RelayQueueAsync()); // işlendi ve silindi
+        Assert.Equal(1, transport.Attempts);
+        Assert.Contains(await HistoryAsync(sender), e => e.EventType == EventType.ExternalWorkflowExecutionSignaled);
+    }
+
+    [Fact]
+    public async Task Unreachable_target_is_deferred_and_does_not_block_the_next_delivery()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("down"), Signal("receiver"));
+        var records = await RelayQueueAsync();
+
+        var handler = new FlowRelayHandler(_engine, new UnreachableFor("down", new LocalTransport(_engine)));
+        foreach (var record in records)
+        {
+            Assert.True(await handler.HandleAsync(record, Ct)); // ilki ertelendi, kuyruğu tutmadı
+        }
+        Assert.Contains(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+        var pending = (await _engine.ReadAsync(sender, m => m.Links.Values.Single().Clone(), Ct))!;
+        Assert.Equal((records[0].InitiatedEventId, 1), (pending.InitiatedEventId, pending.Attempt));
+        var retries = (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser)).Where(a => a.RelayRetry is not null).ToList();
+        Assert.Equal(records[0].InitiatedEventId, retries.Single().RelayRetry.InitiatedEventId);
+
+        // Geri çekilme bitince iş yeniden kuyruğa girer.
+        Assert.True(await new FlowAlarmHandler(_engine).HandleAsync(retries.Single(), Ct));
+        Assert.Equal(2, (await RelayQueueAsync()).Count(r => r.InitiatedEventId == records[0].InitiatedEventId)); // ilk kayıt işleyici dışında silinir
+    }
+
+    [Fact]
+    public async Task Initiated_events_spread_over_several_journal_nodes_are_found()
+    {
+        // Küçük düğüm boyu: aynı yazının başlatan olayları ayrı journal düğümlerine düşer.
+        _engine = new FlowEngine(_cell, _flows, _journal, new FlowEngineOptions { Time = _time, MaxEventBatchBytes = 2048 });
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        string big = "\"" + new string('x', 1500) + "\"";
+        await CompleteTurnAsync(sender, Signal("receiver", input: big), Signal("receiver", input: big), Signal("receiver", input: big));
+
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        foreach (var record in await RelayQueueAsync())
+        {
+            Assert.True(await handler.HandleAsync(record, Ct));
+        }
+        var signals = (await HistoryAsync(receiver)).Where(e => e.EventType == EventType.WorkflowExecutionSignaled).ToList();
+        Assert.Equal(3, signals.Count);
+        Assert.All(signals, e => Assert.Equal(big, e.WorkflowExecutionSignaledEventAttributes.Input.Payloads_[0].Data.ToStringUtf8()));
+        Assert.Equal(3, (await HistoryAsync(sender)).Count(e => e.EventType == EventType.ExternalWorkflowExecutionSignaled));
+    }
+
+    private sealed class UnreachableFor(string flowId, IRelayTransport inner) : IRelayTransport
+    {
+        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) =>
+            delivery.FlowId == flowId ? throw new RelayUnavailableException("owner is down") : inner.DeliverAsync(delivery, ct);
+    }
+
+    /// <summary>İlk denemelerde hedefe ulaşılamıyor (geçici).</summary>
+    private sealed class FlakyTransport(IRelayTransport inner, int failures) : IRelayTransport
+    {
+        public int Attempts { get; private set; }
+
+        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) =>
+            ++Attempts <= failures ? throw new RelayUnavailableException("target cell is being acquired") : inner.DeliverAsync(delivery, ct);
+    }
+}

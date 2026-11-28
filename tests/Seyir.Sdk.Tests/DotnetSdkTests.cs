@@ -332,6 +332,32 @@ public sealed class DotnetSdkTests
         Assert.Equal("Merhaba Seyir!", result);
     }
 
+    [Fact]
+    public async Task Workflow_signals_and_cancels_other_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? greeting = null, sent = null, missing = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var receiver = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), Options("receiver"));
+            sent = await client.ExecuteWorkflowAsync((SignalerWorkflow wf) => wf.RunAsync(receiver.Id), Options("signaler"));
+            greeting = await receiver.GetResultAsync();
+            missing = await client.ExecuteWorkflowAsync((SignalerWorkflow wf) => wf.RunAsync("no-such-workflow"), Options("signaler"));
+
+            var waiting = await client.StartWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(), Options("waiting"));
+            Assert.Equal("canceled", await client.ExecuteWorkflowAsync((CancelerWorkflow wf) => wf.RunAsync(waiting.Id), Options("canceler")));
+            var failure = await Assert.ThrowsAsync<Temporalio.Exceptions.WorkflowFailedException>(() => waiting.GetResultAsync());
+            Assert.IsType<Temporalio.Exceptions.CanceledFailureException>(failure.InnerException);
+        }), Ct);
+
+        Assert.Equal("sent", sent);
+        Assert.Equal("Merhaba Seyir!", greeting);
+        Assert.Equal("failed", missing); // hedef yok: SignalExternalWorkflowExecutionFailed workflow'a hata olarak döner
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -347,6 +373,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<ContinueThenWaitWorkflow>()
         .AddWorkflow<FlakyWorkflow>()
         .AddWorkflow<TimerlessWorkflow>()
+        .AddWorkflow<SignalerWorkflow>()
+        .AddWorkflow<CancelerWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -518,6 +546,37 @@ public class RetryingWorkflow
         StartToCloseTimeout = TimeSpan.FromSeconds(30),
         RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(100), MaximumAttempts = 5 },
     });
+}
+
+/// <summary>Verilen workflow'a Go signal'ı gönderir; teslim edilemezse "failed" döner.</summary>
+[Workflow]
+public class SignalerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string target)
+    {
+        try
+        {
+            await Workflow.GetExternalWorkflowHandle<GreetingWorkflow>(target).SignalAsync(wf => wf.GoAsync());
+            return "sent";
+        }
+        catch (Temporalio.Exceptions.FailureException)
+        {
+            return "failed";
+        }
+    }
+}
+
+/// <summary>Verilen workflow'un iptalini ister.</summary>
+[Workflow]
+public class CancelerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string target)
+    {
+        await Workflow.GetExternalWorkflowHandle(target).CancelAsync();
+        return "canceled";
+    }
 }
 
 /// <summary>Bir saatlik timer bekler: iptalde timer da aynı turn'de iptal edilir.</summary>

@@ -114,7 +114,7 @@ public sealed record FlowSnapshot(
     Blob Info,
     IReadOnlyDictionary<long, Blob> Steps,
     IReadOnlyDictionary<string, Blob> Alarms,
-    IReadOnlyDictionary<long, Blob> Subflows,
+    IReadOnlyDictionary<long, Blob> Links,
     IReadOnlyList<QueuedTask> Tasks);
 
 /// <summary>
@@ -135,8 +135,8 @@ public sealed record FlowMutation(
     IReadOnlyCollection<long> DeleteSteps,
     IReadOnlyDictionary<string, Blob> UpsertAlarms,
     IReadOnlyCollection<string> DeleteAlarms,
-    IReadOnlyDictionary<long, Blob> UpsertSubflows,
-    IReadOnlyCollection<long> DeleteSubflows,
+    IReadOnlyDictionary<long, Blob> UpsertLinks,
+    IReadOnlyCollection<long> DeleteLinks,
     Blob? AppendInbox,
     bool ClearInbox,
     IReadOnlyList<QueuedTask> Tasks);

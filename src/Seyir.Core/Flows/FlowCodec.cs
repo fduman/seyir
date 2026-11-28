@@ -90,7 +90,7 @@ public static class FlowCodec
     }
 
     /// <summary>
-    /// Bekleyen task'lara biletten <paramref name="firstTaskId"/>'den başlayan ID'leri verir. Dispatch anahtarı (0, id);
+    /// Bekleyen task'lara biletten <paramref name="firstTaskId"/>'den başlayan ID'leri verir. Hemen kuyrukların (dispatch, relay) anahtarı (0, id);
     /// alarm anahtarı (ateşleme zamanı, id), ateşleme zamanı en az <see cref="WriteTicket.AlarmFloorTicks"/> (okuyucunun
     /// geçtiği bir zamana yazılan alarm kaybolmasın).
     /// </summary>
@@ -105,7 +105,7 @@ public static class FlowCodec
         for (int i = 0; i < tasks.Count; i++)
         {
             var t = tasks[i];
-            long fireAt = t.Kind == CellQueueKind.Dispatch ? 0 : Math.Max(t.FireAt.UtcTicks, ticket.AlarmFloorTicks);
+            long fireAt = t.Kind == CellQueueKind.Alarm ? Math.Max(t.FireAt.UtcTicks, ticket.AlarmFloorTicks) : 0;
             queued[i] = new QueuedTask(t.Kind, new QueueKey(fireAt, firstTaskId + i), Encode(t.Record));
         }
         return queued;
@@ -172,7 +172,7 @@ public static class FlowCodec
             Encode(info),
             machine.Steps.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
             machine.Alarms.ToDictionary(kv => kv.Key, kv => Encode(kv.Value), StringComparer.Ordinal),
-            new Dictionary<long, Blob>(),
+            machine.Links.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
             tasks);
     }
 
@@ -207,8 +207,8 @@ public static class FlowCodec
             changes.DeleteSteps,
             changes.UpsertAlarms.ToDictionary(id => id, id => Encode(machine.Alarms[id]), StringComparer.Ordinal),
             changes.DeleteAlarms,
-            new Dictionary<long, Blob>(),
-            [],
+            changes.UpsertLinks.ToDictionary(id => id, id => Encode(machine.Links[id])),
+            changes.DeleteLinks,
             inbox,
             changes.ClearInbox,
             tasks);
@@ -227,7 +227,8 @@ public static class FlowCodec
             s.Steps.Values.Select(b => Decode(b, StepInfo.Parser)),
             s.Alarms.Values.Select(b => Decode(b, AlarmInfo.Parser)),
             inbox,
-            limits);
+            limits,
+            s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)));
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>
