@@ -474,6 +474,51 @@ public sealed class DotnetSdkTests
         Assert.Contains(history.Events, e => e.WorkflowTaskScheduledEventAttributes?.TaskQueue?.Kind.ToString() == "Sticky");
     }
 
+    [Fact]
+    public async Task Local_activities_are_retried_in_the_worker_and_recorded_as_markers()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        WorkflowHandle<LocalActivityWorkflow, string>? handle = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            handle = await client.StartWorkflowAsync((LocalActivityWorkflow wf) => wf.RunAsync(false), Options("local"));
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("Merhaba yerel: attempt 3", result);
+        var history = await handle!.FetchHistoryAsync();
+        Assert.Equal(2, history.Events.Count(e => e.MarkerRecordedEventAttributes is not null)); // denemeler worker'da kaldı
+        Assert.DoesNotContain(history.Events, e => e.ActivityTaskScheduledEventAttributes is not null);
+    }
+
+    [Fact]
+    public async Task Local_activity_longer_than_the_workflow_task_timeout_heartbeats_the_task()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        WorkflowHandle<LocalActivityWorkflow, string>? handle = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("local-slow");
+            options.TaskTimeout = TimeSpan.FromSeconds(2); // local activity 4 sn sürer: SDK turn'ü ForceCreateNewWorkflowTask ile uzatır
+            handle = await client.StartWorkflowAsync((LocalActivityWorkflow wf) => wf.RunAsync(true), options);
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("Merhaba yerel: attempt 3", result);
+        var history = await handle!.FetchHistoryAsync();
+        Assert.Equal(3, history.Events.Count(e => e.MarkerRecordedEventAttributes is not null));
+        Assert.DoesNotContain(history.Events, e => e.WorkflowTaskTimedOutEventAttributes is not null);
+        Assert.True(history.Events.Count(e => e.WorkflowTaskCompletedEventAttributes is not null) >= 3); // ilk turn, en az bir uzatma, son
+    }
+
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
     private static WorkflowQueryOptions RejectIfNotOpen()
     {
@@ -505,6 +550,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<AbandoningParentWorkflow>()
         .AddWorkflow<QueryableWorkflow>()
         .AddWorkflow<UpdatableWorkflow>()
+        .AddWorkflow<LocalActivityWorkflow>()
+        .AddActivity(GreetingActivities.SlowAsync)
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -625,9 +672,38 @@ public static class GreetingActivities
         return attempt < 3 ? throw new InvalidOperationException($"attempt {attempt} fails") : $"attempt {attempt}";
     }
 
+    /// <summary>Workflow task süresinden uzun süren iş (local activity olarak).</summary>
+    [Activity]
+    public static async Task<string> SlowAsync()
+    {
+        await Task.Delay(TimeSpan.FromSeconds(4), ActivityExecutionContext.Current.CancellationToken);
+        return "yavaş";
+    }
+
     [Activity]
     public static string Charge() =>
         throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
+}
+
+[Workflow]
+public class LocalActivityWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(bool slow)
+    {
+        var options = new LocalActivityOptions
+        {
+            StartToCloseTimeout = TimeSpan.FromSeconds(30),
+            RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(100), BackoffCoefficient = 1 },
+        };
+        var flaky = await Workflow.ExecuteLocalActivityAsync(() => GreetingActivities.Flaky(), options);
+        var greeting = await Workflow.ExecuteLocalActivityAsync(() => GreetingActivities.Greet("yerel"), options);
+        if (slow)
+        {
+            await Workflow.ExecuteLocalActivityAsync(() => GreetingActivities.SlowAsync(), options);
+        }
+        return $"{greeting}: {flaky}";
+    }
 }
 
 [Workflow]
