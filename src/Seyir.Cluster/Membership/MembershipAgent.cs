@@ -13,7 +13,7 @@ public sealed record MembershipOptions
     /// <summary>Bu düğümün bildiği en yüksek şema sürümü (küme çapında migration kapısı için yayımlanır).</summary>
     public int SchemaVersion { get; init; }
 
-    /// <summary>Heartbeat aralığı; aynı zamanda tek bir heartbeat turunun süre sınırı.</summary>
+    /// <summary>Heartbeat aralığı. Tek bir turun süre sınırı <see cref="Ttl"/>'nin üçte biridir.</summary>
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>
@@ -124,7 +124,7 @@ public sealed class MembershipAgent
     internal async ValueTask<bool> BeatAsync(CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(_options.HeartbeatInterval);
+        timeout.CancelAfter(_options.Ttl / 3); // asılı bir çağrı kaydın süresini doldurmadan bildirilsin
         try
         {
             long started = _options.Time.GetTimestamp();

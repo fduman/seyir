@@ -234,3 +234,25 @@ public sealed class PostgresMembershipStoreTests(PostgresFixture fixture) : Memb
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Küme ayarları sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresClusterSettingsStoreTests(PostgresFixture fixture) : ClusterSettingsStoreContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<IClusterSettingsStore> CreateStoreAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new PostgresClusterSettingsStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

@@ -1,0 +1,84 @@
+using Seyir.Core;
+using Seyir.Core.Flows;
+using Seyir.Features.Node;
+using Seyir.Persistence;
+using Seyir.Persistence.Sqlite;
+
+namespace Seyir.Engine.Tests;
+
+/// <summary>
+/// İki düğüm aynı veritabanını paylaşır: cell'ler aralarında bölünür, her flow tek düğümde çalışır; düğümlerden
+/// biri durunca diğeri bütün cell'leri devralır ve flow'lar kaldığı yerden devam eder.
+/// </summary>
+public sealed class ClusterNodeTests : IAsyncLifetime
+{
+    private const int Cells = 8;
+    private static readonly RealmId Realm = new(Guid.Parse("5b2d7c8e-1f3a-4b6c-9d0e-7a8b9c0d1e2f"));
+    private SqliteDatabase _db = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=cluster-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using var conn = await _db.OpenAsync(Ct);
+        await using var session = new SqliteSchemaSession(conn);
+        var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+    }
+
+    public async ValueTask DisposeAsync() => await _db.DisposeAsync();
+
+    private SeyirNode Node(string id) => new(
+        new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db),
+        new SqliteLaneStore(_db), new SqliteMembershipStore(_db), new SqliteClusterSettingsStore(_db),
+        new SeyirNodeOptions
+        {
+            NodeId = id,
+            Address = $"{id}:7233",
+            CellCount = Cells,
+            HeartbeatInterval = TimeSpan.FromMilliseconds(100),
+            MembershipTtl = TimeSpan.FromSeconds(1),
+        });
+
+    private static FlowStartRequest Request(string flowId) =>
+        new(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string what)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (!condition() && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(50, Ct);
+        }
+        Assert.True(condition(), $"{what} not reached in time");
+    }
+
+    private static bool SplitsAllCells(SeyirNode a, SeyirNode b) =>
+        a.HostedCells.Count > 0 && b.HostedCells.Count > 0
+        && a.HostedCells.Count + b.HostedCells.Count == Cells
+        && !a.HostedCells.Intersect(b.HostedCells).Any();
+
+    [Fact]
+    public async Task Cells_are_split_between_nodes_and_taken_over_when_one_stops()
+    {
+        using var a = Node("node-a");
+        using var b = Node("node-b");
+        await a.StartAsync(Ct);
+        await b.StartAsync(Ct);
+        await WaitUntilAsync(() => SplitsAllCells(a, b), "cell split");
+
+        // Her flow cell'ine sahip düğümde başlar; diğer düğüm "sahip değilim" der (yönlendirme Faz 2c).
+        string flowId = Enumerable.Range(0, 100).Select(i => $"order-{i}")
+            .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
+        var engine = await b.EngineForAsync(Realm, flowId, Ct);
+        var run = await engine.StartAsync(Request(flowId), Ct);
+        Assert.Equal(FlowCallStatus.Ok, run.Status);
+        await Assert.ThrowsAsync<CellNotOwnedException>(() => a.EngineForAsync(Realm, flowId, Ct).AsTask());
+
+        await b.StopAsync(Ct); // cell'lerini bırakır ve üyelikten ayrılır
+        await WaitUntilAsync(() => a.HostedCells.Count == Cells, "takeover");
+
+        var takenOver = await a.EngineForAsync(Realm, flowId, Ct);
+        Assert.Equal(run.RunId, (await takenOver.GetCurrentAsync(Realm, flowId, Ct))?.RunId);
+        await a.StopAsync(Ct);
+    }
+}

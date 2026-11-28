@@ -103,3 +103,30 @@ public abstract class MembershipStoreContract : IAsyncLifetime
     /// <summary>Store saatini ilerletir: gerçek saatle beklemek (PostgreSQL) ya da sahte saati ilerletmek (SQLite).</summary>
     protected virtual Task AdvanceAsync(TimeSpan by) => Task.Delay(by, Ct);
 }
+
+/// <summary>Küme ayarları sözleşmesi: ilk yazan kazanır, sonraki öneriler kayıtlı değeri döner.</summary>
+public abstract class ClusterSettingsStoreContract : IAsyncLifetime
+{
+    protected IClusterSettingsStore Store { get; private set; } = null!;
+
+    protected abstract Task<IClusterSettingsStore> CreateStoreAsync();
+
+    public async ValueTask InitializeAsync() => Store = await CreateStoreAsync();
+
+    public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [Fact]
+    public async Task First_proposal_is_kept()
+    {
+        Assert.Equal("16", await Store.GetOrInitAsync("cell_count", "16", Ct));
+        Assert.Equal("16", await Store.GetOrInitAsync("cell_count", "64", Ct));
+        Assert.Equal("x", await Store.GetOrInitAsync("other", "x", Ct));
+    }
+
+    [Fact]
+    public async Task Concurrent_first_proposals_agree_on_one_value()
+    {
+        var values = await Task.WhenAll(Enumerable.Range(1, 8).Select(i => Store.GetOrInitAsync("cell_count", $"{i}", Ct).AsTask()));
+        Assert.Single(values.Distinct());
+    }
+}

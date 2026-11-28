@@ -1,23 +1,40 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Hosting;
+using Seyir.Cluster.Membership;
 using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
-using Seyir.Protocol.Persistence;
 
 namespace Seyir.Features.Node;
 
 public sealed record SeyirNodeOptions
 {
-    /// <summary>Faz 1: tek düğüm, tek cell. Çok cell'li yönlendirme Faz 2'de üyelikle gelir.</summary>
-    public CellId Cell { get; init; } = new(1);
+    /// <summary>Düğümün kümedeki kalıcı adı (yeniden başlatmada aynı kalmalı).</summary>
+    public string NodeId { get; init; } = Environment.MachineName;
+
+    /// <summary>Diğer düğümlerin bu düğüme ulaştığı adres (host:port); üyelik kaydında yayımlanır.</summary>
+    public string Address { get; init; } = "localhost:7233";
+
+    /// <summary>
+    /// Yeni bir küme kurulurken kullanılacak cell sayısı. Küme ayarlarına bir kez yazılır, sonra değişmez (değişirse
+    /// flow'lar başka cell'lere yönlenir); mevcut kümede kayıtlı değer geçerlidir.
+    /// </summary>
+    public int CellCount { get; init; } = 16;
+
+    /// <summary>Bu sunucunun bildiği en yüksek şema sürümü (üyelikte yayımlanır).</summary>
+    public int SchemaVersion { get; init; }
 
     /// <summary>Long poll üst sınırı. SDK'ların istemci süresinden (≈70 sn) kısa olmalı.</summary>
     public TimeSpan LongPollTimeout { get; init; } = TimeSpan.FromSeconds(55);
+
+    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
+
+    public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(10);
 
     public FlowEngineOptions Engine { get; init; } = new();
     public QueueProcessorOptions Queues { get; init; } = new();
@@ -25,105 +42,129 @@ public sealed record SeyirNodeOptions
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
+/// <summary>Flow'un cell'i bu düğümde değil; <see cref="OwnerAddress"/> (biliniyorsa) sahibin adresidir.</summary>
+public sealed class CellNotOwnedException(CellId cell, string? ownerAddress)
+    : Exception($"Cell {cell.Value} is not owned by this node{(ownerAddress is null ? "" : $"; owner: {ownerAddress}")}.")
+{
+    public CellId Cell { get; } = cell;
+
+    public string? OwnerAddress { get; } = ownerAddress;
+}
+
 /// <summary>
-/// Bir Seyir düğümü (Faz 1: tek düğüm). Cell'i devralır; motoru, dispatch ve alarm işleyicilerini ve lane'leri
-/// kurar. gRPC uç noktaları <see cref="ReadyAsync"/> ile hazır olmayı bekler. Cell kaybedilirse yeniden devralır.
+/// Bir Seyir düğümü. Kümeye katılır (üyelik), cell sayısını küme ayarlarından okur, kendine düşen cell'leri
+/// çalıştırır (<see cref="CellController"/>) ve düğüm genelindeki lane'leri tutar. gRPC uç noktaları flow'un
+/// motoruna <see cref="EngineForAsync"/> ile ulaşır. Kapanırken önce cell'leri bırakır, sonra üyelikten ayrılır.
 /// </summary>
-public sealed class SeyirNode(ICellLeaseStore leases, IFlowStore flows, IJournalStore journal, ICellQueueStore queue, ILaneStore laneStore,
-    SeyirNodeOptions options, INodeEvents? events = null) : BackgroundService
+public sealed class SeyirNode(
+    ICellLeaseStore leases,
+    IFlowStore flows,
+    IJournalStore journal,
+    ICellQueueStore queue,
+    ILaneStore laneStore,
+    IMembershipStore membership,
+    IClusterSettingsStore settings,
+    SeyirNodeOptions options,
+    INodeEvents? events = null) : BackgroundService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
-    private volatile TaskCompletionSource<Running> _ready = NewReady();
-    private volatile Running? _running;
+    private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private volatile Runtime? _runtime;
 
     public SeyirNodeOptions Options => options;
 
     /// <summary>Çalışan düğüm bileşenleri.</summary>
-    public sealed record Running(CellContext Cell, FlowEngine Engine, LaneRegistry Lanes);
+    private sealed record Runtime(CellRouter Router, LaneRegistry Lanes, CellController Cells, MembershipAgent Membership);
+
+    /// <summary>Düğüm hazır olunca (cell sayısı okunup bileşenler kurulunca) döner; düğüm duruyorsa <see cref="NodeUnavailableException"/>.</summary>
+    private async ValueTask<Runtime> ReadyAsync(CancellationToken ct) => _runtime ?? await _ready.Task.WaitAsync(ct);
+
+    /// <summary>Düğüm genelindeki lane'ler.</summary>
+    public async ValueTask<LaneRegistry> LanesAsync(CancellationToken ct) => (await ReadyAsync(ct)).Lanes;
+
+    /// <summary>Flow'un cell'i.</summary>
+    public async ValueTask<CellId> CellOfAsync(RealmId realm, string flowId, CancellationToken ct) => (await ReadyAsync(ct)).Router.Route(realm, flowId);
+
+    /// <summary>Bu düğümde çalışan cell'ler.</summary>
+    public IReadOnlyList<CellId> HostedCells => _runtime?.Cells.HostedCells() ?? [];
 
     /// <summary>
-    /// Düğüm hazır olunca (cell devralınınca) döner. Cell kaybedilip yeniden devralınırken bekler; düğüm duruyorsa
-    /// <see cref="NodeUnavailableException"/> fırlatır (uç nokta bunu Unavailable'a çevirir, istemci yeniden dener).
+    /// Flow'un motoru. Cell bu düğüme düşüyorsa devralınana kadar bekler; başka düğüme düşüyorsa
+    /// <see cref="CellNotOwnedException"/> (düğümler arası yönlendirme Faz 2c).
     /// </summary>
-    public async ValueTask<Running> ReadyAsync(CancellationToken ct)
+    public async ValueTask<FlowEngine> EngineForAsync(RealmId realm, string flowId, CancellationToken ct)
     {
-        if (_running is { } running && running.Cell.IsOwned)
+        ArgumentException.ThrowIfNullOrEmpty(flowId);
+        var runtime = await ReadyAsync(ct);
+        var cell = runtime.Router.Route(realm, flowId);
+        if (runtime.Cells.HostOf(cell) is { } host)
         {
-            return running;
+            return await host.EngineAsync(ct);
         }
-        return await _ready.Task.WaitAsync(ct);
+        throw new CellNotOwnedException(cell, runtime.Membership.View.Ring.OwnerOf(cell)?.Address);
     }
-
-    private static TaskCompletionSource<Running> NewReady() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
         {
-            await RunAsync(stoppingToken);
+            int cellCount = await ReadCellCountAsync(stoppingToken);
+            var router = new CellRouter(cellCount);
+            CellController? cells = null;
+            FlowEngine? EngineIfRunning(FlowRef flow) => cells?.HostOf(router.Route(flow.Realm, flow.FlowId))?.EngineIfRunning;
+            using var lanes = new LaneRegistry(laneStore, new FlowTaskStarter(EngineIfRunning), options.Lanes with { Time = options.Time });
+            var services = new CellHostServices(leases, flows, journal, queue, lanes, _events, options.Engine, options.Queues, options.Time);
+            cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
+            var agent = new MembershipAgent(membership, new MembershipOptions
+            {
+                NodeId = options.NodeId,
+                Address = options.Address,
+                SchemaVersion = options.SchemaVersion,
+                HeartbeatInterval = options.HeartbeatInterval,
+                Ttl = options.MembershipTtl,
+                Events = _events,
+                Time = options.Time,
+            });
+
+            var runtime = new Runtime(router, lanes, cells, agent);
+            _runtime = runtime;
+            _ready.TrySetResult(runtime);
+            try
+            {
+                await Task.WhenAll(agent.RunAsync(stoppingToken), cells.RunAsync(agent, stoppingToken));
+            }
+            finally
+            {
+                _runtime = null;
+                await cells.DisposeAsync(); // önce cell'ler bırakılır...
+                await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
         }
         finally
         {
-            _running = null;
             _ready.TrySetException(new NodeUnavailableException("Node is shutting down."));
         }
     }
 
-    private async Task RunAsync(CancellationToken stoppingToken)
+    /// <summary>Küme ayarlarından cell sayısı; veritabanı hazır olana kadar geri çekilerek dener.</summary>
+    private async Task<int> ReadCellCountAsync(CancellationToken ct)
     {
         var backoff = TimeSpan.FromSeconds(1);
-        while (!stoppingToken.IsCancellationRequested)
+        while (true)
         {
-            CellContext? cell;
             try
             {
-                cell = await CellContext.AcquireAsync(options.Cell, leases, () => FlowCodec.Encode(new CellState()),
-                    new CellContextOptions { Time = options.Time }, stoppingToken);
+                string value = await settings.GetOrInitAsync("cell_count", options.CellCount.ToString(CultureInfo.InvariantCulture), ct);
+                return int.Parse(value, CultureInfo.InvariantCulture);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
+            catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                cell = null; // geçici veritabanı hatası sunucuyu düşürmesin
-                _events.CellAcquireFailed(options.Cell, ex);
-            }
-            if (cell is null)
-            {
-                await Task.Delay(backoff, options.Time, stoppingToken); // başka biri devraldı ya da hata: sonra tekrar
+                _events.MembershipFailed(options.NodeId, ex);
+                await Task.Delay(backoff, options.Time, ct);
                 backoff = backoff * 2 < TimeSpan.FromSeconds(30) ? backoff * 2 : TimeSpan.FromSeconds(30);
-                continue;
-            }
-            backoff = TimeSpan.FromSeconds(1);
-            _events.CellAcquired(cell.Cell, cell.Epoch);
-
-            await using (cell)
-            {
-                var queues = options.Queues with { Time = options.Time, Events = _events };
-                var engine = new FlowEngine(cell, flows, journal, options.Engine with { Time = options.Time });
-                using var lanes = new LaneRegistry(laneStore, new FlowTaskStarter(_ => engine), options.Lanes with { Time = options.Time });
-                var dispatch = new DispatchProcessor(cell, queue, new LaneDispatchSink(lanes), queues);
-                var alarms = new AlarmProcessor(cell, queue, new FlowAlarmHandler(engine), queues);
-                engine.AfterCommit = () =>
-                {
-                    dispatch.Notify();
-                    alarms.Notify();
-                };
-
-                var running = new Running(cell, engine, lanes);
-                _running = running;
-                _ready.TrySetResult(running);
-                try
-                {
-                    // İkisi de cell bırakılınca (IsOwned = false) ya da durdurulunca döner.
-                    await Task.WhenAll(dispatch.RunAsync(stoppingToken), alarms.RunAsync(stoppingToken));
-                }
-                finally
-                {
-                    _running = null;
-                    _ready = NewReady(); // yeniden devralınana kadar istekler bekler
-                    if (!stoppingToken.IsCancellationRequested && !cell.IsOwned)
-                    {
-                        _events.CellLost(cell.Cell, cell.Epoch);
-                    }
-                }
             }
         }
     }

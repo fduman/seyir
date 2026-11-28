@@ -73,9 +73,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
         Require((request.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
 
-        var running = await ReadyAsync(context);
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var engine = await EngineAsync(realm, request.WorkflowId, context);
         var start = new FlowStartRequest(
-            RealmNames.IdOf(NamespaceOf(request.Namespace)),
+            realm,
             request.WorkflowId,
             string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId,
             request.WorkflowType!.Name,
@@ -85,7 +86,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             PositiveOrNull(request.WorkflowTaskTimeout) ?? TimeSpan.Zero,
             request.Identity,
             request.Header);
-        var result = await running.Engine.StartAsync(start, context.CancellationToken);
+        var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new StartWorkflowExecutionResponse
@@ -104,15 +105,15 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        var running = await ReadyAsync(context);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
             m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now);
 
         var execution = request.WorkflowExecution!;
         var result = string.IsNullOrEmpty(execution.RunId)
-            ? await running.Engine.UpdateCurrentAsync(realm, execution.WorkflowId, Op, context.CancellationToken)
-            : await running.Engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Op, context.CancellationToken);
+            ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, Op, context.CancellationToken)
+            : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Op, context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new SignalWorkflowExecutionResponse(),
@@ -139,8 +140,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             await IdleAsync(context);
             return new PollWorkflowTaskQueueResponse();
         }
-        var running = await ReadyAsync(context);
-        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn));
+        var lane = (await LanesAsync(context)).Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn));
         var started = await PollAsync(lane, request.Identity, context);
         if (started is not StartedTurn turn)
         {
@@ -169,13 +169,13 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        var running = await ReadyAsync(context);
+        var engine = await EngineAsync(FlowOf(token), context);
         var completion = new TurnCompletion([.. request.Commands], request.Identity)
         {
             SdkMetadata = request.SdkMetadata,
             MeteringMetadata = request.MeteringMetadata,
         };
-        var result = await running.Engine.UpdateAsync(FlowOf(token), (m, now) => m.CompleteTurn(token.StartedEventId, completion, now), context.CancellationToken);
+        var result = await engine.UpdateAsync(FlowOf(token), (m, now) => m.CompleteTurn(token.StartedEventId, completion, now), context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse(),
@@ -192,8 +192,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        var running = await ReadyAsync(context);
-        var result = await running.Engine.UpdateAsync(FlowOf(token),
+        var engine = await EngineAsync(FlowOf(token), context);
+        var result = await engine.UpdateAsync(FlowOf(token),
             (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now), context.CancellationToken);
         return result.Status == FlowCallStatus.Ok ? new RespondWorkflowTaskFailedResponse() : throw TaskFailure(result.Status, "Workflow task");
     }
@@ -206,8 +206,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        var running = await ReadyAsync(context);
-        var lane = running.Lanes.Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue!.Name, LaneKind.Step));
+        var lane = (await LanesAsync(context)).Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue!.Name, LaneKind.Step));
         if (await PollAsync(lane, request.Identity, context) is not StartedStep step)
         {
             return new PollActivityTaskQueueResponse();
@@ -269,8 +268,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, StepToken);
-        var running = await ReadyAsync(context);
-        var state = await running.Engine.ReadAsync(FlowOf(token),
+        var engine = await EngineAsync(FlowOf(token), context);
+        var state = await engine.ReadAsync(FlowOf(token),
             m => m.IsRunning && m.Steps.TryGetValue(token.ScheduledEventId, out var s) && s.StartedTime is not null
                 ? (Found: true, CancelRequested: s.CancelRequestedEventId != 0)
                 : (Found: false, CancelRequested: false),
@@ -294,13 +293,13 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
-        var running = await ReadyAsync(context);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var execution = request.Execution!;
+        var engine = await EngineAsync(realm, execution.WorkflowId, context);
         Guid runId;
         if (string.IsNullOrEmpty(execution.RunId))
         {
-            var current = await running.Engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
+            var current = await engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
                 ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
             runId = current.RunId;
         }
@@ -319,7 +318,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
                 wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
             }
             var deadline = node.Options.Time.GetUtcNow() + wait;
-            while (await running.Engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
+            while (await engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
             {
                 if (node.Options.Time.GetUtcNow() >= deadline)
                 {
@@ -329,7 +328,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
             }
         }
 
-        var events = await running.Engine.ReadHistoryAsync(flow, 1, context.CancellationToken)
+        var events = await engine.ReadHistoryAsync(flow, 1, context.CancellationToken)
             ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
         var history = new History();
         if (closeOnly)
@@ -423,8 +422,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
 
     private async ValueTask UpdateStepAsync(TaskToken token, Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
-        var running = await ReadyAsync(context);
-        var result = await running.Engine.UpdateAsync(FlowOf(token), op, context.CancellationToken);
+        var engine = await EngineAsync(FlowOf(token), context);
+        var result = await engine.UpdateAsync(FlowOf(token), op, context.CancellationToken);
         if (result.Status != FlowCallStatus.Ok)
         {
             throw TaskFailure(result.Status, "Activity task");
@@ -501,11 +500,29 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         }
     }
 
-    private async ValueTask<SeyirNode.Running> ReadyAsync(ServerCallContext context)
+    private ValueTask<FlowEngine> EngineAsync(FlowRef flow, ServerCallContext context) => EngineAsync(flow.Realm, flow.FlowId, context);
+
+    /// <summary>
+    /// Flow'un motoru. Düğüm kapanıyorsa ya da cell başka düğümdeyse Unavailable: istemci yeniden dener
+    /// (düğümler arası yönlendirme Faz 2c'de gelir).
+    /// </summary>
+    private async ValueTask<FlowEngine> EngineAsync(RealmId realm, string flowId, ServerCallContext context)
     {
         try
         {
-            return await node.ReadyAsync(context.CancellationToken);
+            return await node.EngineForAsync(realm, flowId, context.CancellationToken);
+        }
+        catch (Exception ex) when (ex is NodeUnavailableException or CellNotOwnedException)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
+    private async ValueTask<LaneRegistry> LanesAsync(ServerCallContext context)
+    {
+        try
+        {
+            return await node.LanesAsync(context.CancellationToken);
         }
         catch (NodeUnavailableException ex)
         {

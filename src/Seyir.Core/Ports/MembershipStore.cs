@@ -39,3 +39,13 @@ public interface IMembershipStore
     /// <summary>Süresi en az <paramref name="expiredFor"/> önce dolmuş kayıtları siler; silinen kayıt sayısını döner.</summary>
     ValueTask<int> PruneAsync(TimeSpan expiredFor, CancellationToken ct);
 }
+
+/// <summary>
+/// Küme kurulurken bir kez yazılan, sonra değişmeyen ayarlar (Temporal: cluster_metadata; ör. cell sayısı:
+/// değişirse flow'lar başka cell'lere yönlenir ve mevcut kayıtlar bulunamaz).
+/// </summary>
+public interface IClusterSettingsStore
+{
+    /// <summary>Ayar kayıtlıysa kayıtlı değeri, değilse <paramref name="proposed"/>'ı yazıp onu döner (yarışta ilk yazan kazanır).</summary>
+    ValueTask<string> GetOrInitAsync(string name, string proposed, CancellationToken ct);
+}

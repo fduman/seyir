@@ -33,6 +33,8 @@ public static class SeyirHost
                 builder.Services.AddSingleton<IJournalStore, SqliteJournalStore>();
                 builder.Services.AddSingleton<ICellQueueStore, SqliteCellQueueStore>();
                 builder.Services.AddSingleton<ILaneStore, SqliteLaneStore>();
+                builder.Services.AddSingleton<IMembershipStore>(sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
+                builder.Services.AddSingleton<IClusterSettingsStore, SqliteClusterSettingsStore>();
                 break;
             case "postgres":
                 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
@@ -42,6 +44,8 @@ public static class SeyirHost
                 builder.Services.AddSingleton<IJournalStore, PostgresJournalStore>();
                 builder.Services.AddSingleton<ICellQueueStore, PostgresCellQueueStore>();
                 builder.Services.AddSingleton<ILaneStore, PostgresLaneStore>();
+                builder.Services.AddSingleton<IMembershipStore, PostgresMembershipStore>();
+                builder.Services.AddSingleton<IClusterSettingsStore, PostgresClusterSettingsStore>();
                 break;
             default:
                 throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
@@ -66,7 +70,16 @@ public static class SeyirHost
             }
         });
 
-        builder.Services.AddSingleton(new SeyirNodeOptions());
+        int schemaVersion = new MigrationRunner(store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps, TimeProvider.System).LatestVersion;
+        var nodeOptions = new SeyirNodeOptions { SchemaVersion = schemaVersion };
+        nodeOptions = nodeOptions with
+        {
+            NodeId = config["Seyir:NodeId"] ?? nodeOptions.NodeId,
+            // Diğer düğümlerin bu düğüme ulaştığı adres; tek düğümde yerel adres yeter.
+            Address = config["Seyir:Address"] ?? $"localhost:{port}",
+            CellCount = int.TryParse(config["Seyir:CellCount"], System.Globalization.CultureInfo.InvariantCulture, out int cells) ? cells : nodeOptions.CellCount,
+        };
+        builder.Services.AddSingleton(nodeOptions);
         builder.Services.AddSingleton<SeyirMetrics>();
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         builder.Services.AddSingleton<SeyirNode>();

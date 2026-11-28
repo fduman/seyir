@@ -185,3 +185,54 @@ public sealed class SqliteMembershipStoreTests : MembershipStoreContract
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Küme ayarları sözleşmesi SQLite'ta (bellekte).</summary>
+public sealed class SqliteClusterSettingsStoreTests : ClusterSettingsStoreContract
+{
+    private SqliteDatabase? _db;
+
+    protected override async Task<IClusterSettingsStore> CreateStoreAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=settings-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        return new SqliteClusterSettingsStore(_db);
+    }
+
+    [Fact]
+    public async Task Phase_one_database_keeps_a_single_cell()
+    {
+        // Faz 1 veritabanı: sürüm 3'e kadar migrate edilmiş, cell 1 kullanılmış. Sürüm 4 cell sayısını 1'e sabitler.
+        await using var db = new SqliteDatabase($"Data Source=phase1-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using var conn = await db.OpenAsync(Ct);
+        var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            await runner.MigrateAsync(session, 3, contractGateOpen: true, Ct);
+        }
+        await using (var insert = conn.CreateCommand())
+        {
+            insert.CommandText = "INSERT INTO cell_lease (cell_no, epoch, owner_token, state_blob, state_codec, state_ver) VALUES (1, 1, x'00', x'00', 1, 1);";
+            await insert.ExecuteNonQueryAsync(Ct);
+        }
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+
+        Assert.Equal("1", await new SqliteClusterSettingsStore(db).GetOrInitAsync("cell_count", "16", Ct));
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}
