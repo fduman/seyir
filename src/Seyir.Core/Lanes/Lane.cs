@@ -1,6 +1,8 @@
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
+using Temporalio.Api.Query.V1;
 
 namespace Seyir.Core.Lanes;
 
@@ -62,6 +64,8 @@ public sealed record LaneOptions
 /// <summary>
 /// Bir lane'in eşleştiricisi (Temporal: matching task queue partition manager, tek bölüm).
 /// - Senkron eşleşme: iş geldiğinde bekleyen bir poller varsa iş store'a yazılmadan doğrudan ona verilir.
+/// - Query: kalıcı değildir; bekleyen bir poller'a verilir (yoksa ilk gelen poller'a, backlog'dan önce) ve runner'ın
+///   cevabı (<see cref="AnswerQuery"/>) beklenir (Temporal: matching QueryWorkflow ve RespondQueryTaskCompleted).
 /// - Backlog: bekleyen poller yoksa iş önce kalıcı olarak yazılır (ancak ondan sonra dispatch kaydı silinir), sonra
 ///   poll'lara sırayla verilir; verilen ya da bayat çıkan iş silinir.
 /// - Long poll: poller iş gelene, süre dolana ya da iptal edilene kadar bekler.
@@ -84,6 +88,8 @@ public sealed class Lane : IDisposable
 
     private readonly LinkedList<Waiter> _waiters = new();
     private readonly LinkedList<LaneTask> _backlog = new();
+    private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
+    private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     private readonly List<long> _pendingDeletes = [];
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
@@ -116,6 +122,7 @@ public sealed class Lane : IDisposable
     public void Dispose()
     {
         List<Waiter> released = [];
+        List<PendingQuery> queries;
         lock (_lock)
         {
             _disposed = true;
@@ -124,10 +131,17 @@ public sealed class Lane : IDisposable
                 _waiters.Remove(node);
                 released.Add(node.Value);
             }
+            queries = [.. _queriesById.Values];
+            _queriesById.Clear();
+            _queries.Clear();
         }
         foreach (var w in released)
         {
             w.Complete(null);
+        }
+        foreach (var q in queries)
+        {
+            q.Answer.TrySetException(new LaneUnavailableException($"Lane {_key} is no longer hosted on this node."));
         }
     }
 
@@ -217,6 +231,93 @@ public sealed class Lane : IDisposable
         await AppendToBacklogAsync(record, ct);
     }
 
+    // ------------------------------------------------------------------ query
+
+    /// <summary>
+    /// Query'yi bir poller'a verir ve runner'ın cevabını bekler. Kalıcı değildir: poller gelmez ya da cevap gelmezse
+    /// iptale (çağıranın süresi) kadar bekler. Lane kapanırsa <see cref="LaneUnavailableException"/>.
+    /// </summary>
+    public async ValueTask<WorkflowQueryResult> QueryAsync(FlowRef flow, QueryTask task, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        var pending = new PendingQuery(new StartedQuery(flow, _key, task));
+        Waiter? waiter;
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                throw new LaneUnavailableException($"Lane {_key} is no longer hosted on this node.");
+            }
+            if (!_queriesById.TryAdd(task.QueryId, pending))
+            {
+                throw new InvalidOperationException($"Query {task.QueryId} is already pending.");
+            }
+            waiter = TakeWaiterLocked();
+            if (waiter is null)
+            {
+                _queries.AddLast(pending.Node);
+            }
+        }
+        waiter?.Complete(pending.Task);
+        try
+        {
+            return await pending.Answer.Task.WaitAsync(ct);
+        }
+        finally
+        {
+            lock (_lock)
+            {
+                _queriesById.Remove(task.QueryId);
+                if (pending.Node.List is not null)
+                {
+                    _queries.Remove(pending.Node);
+                }
+            }
+        }
+    }
+
+    /// <summary>Runner'ın query cevabı. Query bilinmiyorsa (süresi doldu, lane el değiştirdi) false.</summary>
+    public bool AnswerQuery(string queryId, WorkflowQueryResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        PendingQuery? pending;
+        lock (_lock)
+        {
+            // Henüz bir poller'a verilmemiş query'nin cevabı olamaz.
+            if (!_queriesById.TryGetValue(queryId, out pending) || pending.Node.List is not null)
+            {
+                return false;
+            }
+            _queriesById.Remove(queryId);
+        }
+        return pending.Answer.TrySetResult(result);
+    }
+
+    /// <summary>Gözlem: cevabı beklenen query sayısı.</summary>
+    public int PendingQueries
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _queriesById.Count;
+            }
+        }
+    }
+
+    private sealed class PendingQuery
+    {
+        public PendingQuery(StartedQuery task)
+        {
+            Task = task;
+            Node = new LinkedListNode<PendingQuery>(this);
+        }
+
+        public StartedQuery Task { get; }
+        public LinkedListNode<PendingQuery> Node { get; }
+        public TaskCompletionSource<WorkflowQueryResult> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
     // ------------------------------------------------------------------ poll tarafı
 
     /// <summary>
@@ -237,8 +338,16 @@ public sealed class Lane : IDisposable
         {
             while (true)
             {
+                if (TakeQuery() is { } query)
+                {
+                    return query; // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
+                }
                 await EnsureBacklogLoadedAsync(ct);
-                var (task, waiter, reload) = TakeTaskOrWait(poll, ct);
+                var (task, queued, waiter, reload) = TakeTaskOrWait(poll, ct);
+                if (queued is not null)
+                {
+                    return queued;
+                }
                 if (reload)
                 {
                     continue; // bellek boş ama store'da iş olabilir: önce yükle
@@ -502,27 +611,47 @@ public sealed class Lane : IDisposable
         }
     }
 
-    /// <summary>Backlog'dan bir iş alır; yoksa (ve yüklenecek bir şey yoksa) poller'ı bekleyenlere ekler.</summary>
-    private (LaneTask? Task, Waiter? Waiter, bool Reload) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
+    /// <summary>Poller bekleyen ilk query (yoksa null).</summary>
+    private StartedQuery? TakeQuery()
     {
         lock (_lock)
         {
+            if (_queries.First is not { } first)
+            {
+                return null;
+            }
+            _queries.RemoveFirst();
+            return first.Value.Task;
+        }
+    }
+
+    /// <summary>Backlog'dan bir iş alır; yoksa (ve yüklenecek bir şey yoksa) poller'ı bekleyenlere ekler.</summary>
+    /// <remarks>Query kuyruğu aynı kilit altında bakılır: poller bekleyenlere eklenirken gelen query kaçmaz.</remarks>
+    private (LaneTask? Task, StartedQuery? Query, Waiter? Waiter, bool Reload) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            if (_queries.First is { } query)
+            {
+                _queries.RemoveFirst();
+                return (null, query.Value.Task, null, false);
+            }
             if (_backlog.First is { } first)
             {
                 _backlog.RemoveFirst();
-                return (first.Value, null, false);
+                return (first.Value, null, null, false);
             }
             if (_disposed)
             {
-                return (null, null, false); // kapandı: boş dön
+                return (null, null, null, false); // kapandı: boş dön
             }
             if (_storeMayHaveMore)
             {
-                return (null, null, true);
+                return (null, null, null, true);
             }
             var waiter = new Waiter(poll, ct);
             _waiters.AddLast(waiter.Node);
-            return (null, waiter, false);
+            return (null, null, waiter, false);
         }
     }
 

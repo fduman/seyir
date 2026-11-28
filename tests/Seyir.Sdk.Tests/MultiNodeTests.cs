@@ -119,6 +119,48 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Queries_reach_workers_when_the_task_queue_and_the_flows_live_on_different_nodes()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+
+        // Lane node-b'de: node-a'daki flow'un query'si iç OfferQuery ile node-b'deki lane'e gider; worker'ın cevabı
+        // (node-a'ya gelir) jetondaki lane'e, node-b'ye iletilir. node-b'deki flow'un query'si ise node-b'ye iletilir.
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        string? queue = null;
+        for (int i = 0; queue is null && i < 200; i++)
+        {
+            string candidate = $"query-{i}";
+            if ((await nodeA.RouteLaneAsync(LanePartitions.KeyOf(realm, candidate, LaneKind.Turn, 0), Ct)).OwnerAddress is not null)
+            {
+                queue = candidate;
+            }
+        }
+        Assert.NotNull(queue);
+        var router = new CellRouter(Cells);
+        string[] ids =
+        [
+            Enumerable.Range(0, 400).Select(i => $"query-flow-{i}").First(x => nodeA.HostedCells.Contains(router.Route(realm, x))),
+            Enumerable.Range(0, 400).Select(i => $"query-flow-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x))),
+        ];
+
+        var client = await a.ConnectAsync();
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<QueryableWorkflow>());
+        string[] states = [];
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handles = await Task.WhenAll(ids.Select(id => client.StartWorkflowAsync((QueryableWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, queue))));
+            await Task.WhenAll(handles.Select(h => h.QueryAsync(wf => wf.State))); // ilk turn'ler
+            states = await Task.WhenAll(handles.Select(h => h.QueryAsync(wf => wf.State)));
+            await Task.WhenAll(handles.Select(h => h.SignalAsync(wf => wf.FinishAsync())));
+            await Task.WhenAll(handles.Select(h => h.GetResultAsync())).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }), Ct);
+
+        Assert.Equal(new[] { "bekliyor", "bekliyor" }, states);
+    }
+
+    [Fact]
     public async Task Workflow_signals_a_workflow_owned_by_another_node()
     {
         await using var a = await StartNodeAsync("node-a");

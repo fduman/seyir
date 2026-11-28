@@ -22,7 +22,7 @@ namespace Seyir.Features.WorkflowApi;
 /// başlatıp worker ile çalıştırması, activity yürütmesi, signal göndermesi ve sonucu beklemesi için gerekenler.
 /// Desteklenmeyen RPC'ler taban sınıfın Unimplemented yanıtını döner.
 /// </summary>
-public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) : WorkflowService.WorkflowServiceBase
+public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) : WorkflowService.WorkflowServiceBase
 {
     private const int TurnToken = 1;
     private const int StepToken = 2;
@@ -369,6 +369,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             return response; // başka düğüme iletildi ya da sahip bilinmiyor
         }
+        if (started is StartedQuery query)
+        {
+            return QueryTaskResponse(ns, query, request.TaskQueue.Name);
+        }
         if (started is not StartedTurn turn)
         {
             return new PollWorkflowTaskQueueResponse(); // süre doldu: boş yanıt (SDK yeniden poll eder)
@@ -376,7 +380,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
 
         var history = new History();
         history.Events.AddRange(turn.History);
-        return new PollWorkflowTaskQueueResponse
+        var task = new PollWorkflowTaskQueueResponse
         {
             TaskToken = Token(ns, turn.Flow, TurnToken, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt),
             WorkflowExecution = Execution(turn.Flow),
@@ -389,6 +393,11 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
+        foreach (var (id, buffered) in turn.Queries ?? Empty)
+        {
+            task.Queries.Add(id, buffered);
+        }
+        return task;
     }
 
     public override Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context) =>
@@ -405,7 +414,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             SdkMetadata = request.SdkMetadata,
             MeteringMetadata = request.MeteringMetadata,
         };
-        var result = await engine.UpdateAsync(FlowOf(token), (m, now) => m.CompleteTurn(token.StartedEventId, completion, now), context.CancellationToken);
+        var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse(),

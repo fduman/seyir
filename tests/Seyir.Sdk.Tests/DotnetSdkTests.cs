@@ -381,6 +381,43 @@ public sealed class DotnetSdkTests
         Assert.Equal("tamam | failed: sipariş geçersiz | duplicate", result);
     }
 
+    [Fact]
+    public async Task Queries_read_the_workflow_state_while_it_runs_and_after_it_closes()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((QueryableWorkflow wf) => wf.RunAsync(), Options("query"));
+            Assert.Equal("bekliyor", await handle.QueryAsync(wf => wf.State)); // ilk turn'ü bekler ya da doğrudan gider
+            Assert.Equal("bekliyor", await handle.QueryAsync(wf => wf.State)); // bekleyen turn yok: doğrudan runner'a
+            var failed = await Assert.ThrowsAsync<Temporalio.Exceptions.WorkflowQueryFailedException>(() => handle.QueryAsync(wf => wf.Fail()));
+            Assert.Contains("sorgu hatası", failed.Message, StringComparison.Ordinal);
+
+            // Signal'ın açtığı turn sürerken gelen query o turn'ün (ya da kapanmış run'ın) durumunu görür.
+            await handle.SignalAsync(wf => wf.FinishAsync());
+            Assert.Equal("bitti", await handle.QueryAsync(wf => wf.State));
+            Assert.Equal("bitti", await handle.GetResultAsync());
+
+            Assert.Equal("bitti", await handle.QueryAsync(wf => wf.State)); // kapanmış run: history'den replay
+            var rejected = await Assert.ThrowsAsync<Temporalio.Exceptions.WorkflowQueryRejectedException>(
+                () => handle.QueryAsync(wf => wf.State, RejectIfNotOpen()));
+            Assert.Equal("Completed", rejected.WorkflowStatus.ToString());
+        }), Ct);
+    }
+
+    /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
+    private static WorkflowQueryOptions RejectIfNotOpen()
+    {
+        var options = new WorkflowQueryOptions();
+        var property = typeof(WorkflowQueryOptions).GetProperty(nameof(WorkflowQueryOptions.RejectCondition))!;
+        var type = Nullable.GetUnderlyingType(property.PropertyType) ?? property.PropertyType;
+        property.SetValue(options, Enum.Parse(type, "NotOpen"));
+        return options;
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -400,6 +437,7 @@ public sealed class DotnetSdkTests
         .AddWorkflow<CancelerWorkflow>()
         .AddWorkflow<ParentWorkflow>()
         .AddWorkflow<AbandoningParentWorkflow>()
+        .AddWorkflow<QueryableWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -655,6 +693,35 @@ public class CancelerWorkflow
 }
 
 /// <summary>Bir saatlik timer bekler: iptalde timer da aynı turn'de iptal edilir.</summary>
+/// <summary>Durumunu query ile gösterir; signal gelince biter.</summary>
+[Workflow]
+public class QueryableWorkflow
+{
+    private bool _finish;
+
+    [WorkflowQuery]
+    public string State { get; private set; } = "başladı";
+
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        State = "bekliyor";
+        await Workflow.WaitConditionAsync(() => _finish);
+        State = "bitti";
+        return State;
+    }
+
+    [WorkflowQuery]
+    public string Fail() => throw new InvalidOperationException("sorgu hatası");
+
+    [WorkflowSignal]
+    public Task FinishAsync()
+    {
+        _finish = true;
+        return Task.CompletedTask;
+    }
+}
+
 [Workflow]
 public class WaitingWorkflow
 {

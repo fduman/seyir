@@ -236,7 +236,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             StartTaskResponse.StartedOneofCase.Turn => new Core.Lanes.StartedTurn(flow, response.Turn.WorkflowType,
                 response.Turn.ScheduledEventId, response.Turn.StartedEventId, response.Turn.Attempt, response.Turn.PreviousStartedEventId,
-                response.Turn.ScheduledTime.ToDateTimeOffset(), response.Turn.StartedTime.ToDateTimeOffset(), response.Turn.History),
+                response.Turn.ScheduledTime.ToDateTimeOffset(), response.Turn.StartedTime.ToDateTimeOffset(), response.Turn.History)
+            {
+                Queries = response.Turn.Queries.Count > 0 ? response.Turn.Queries : null,
+            },
             StartTaskResponse.StartedOneofCase.Step => new Core.Lanes.StartedStep(flow, response.Step.WorkflowType,
                 response.Step.Step, response.Step.StartedTime.ToDateTimeOffset()),
             _ => null,
@@ -258,6 +261,30 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         return response.Outcome is DeliverOutcome.Delivered or DeliverOutcome.NotFound or DeliverOutcome.SignalLimitExceeded or DeliverOutcome.AlreadyStarted
             ? response
             : throw new InvalidOperationException($"Unknown delivery outcome {response.Outcome} from {address}.");
+    }
+
+    /// <summary>
+    /// Query'yi <paramref name="address"/>'teki lane sahibine verir ve runner'ın cevabını bekler (çağıranın süresi kadar).
+    /// Sahip ulaşılamıyorsa ya da lane'i tutmuyorsa <see cref="LaneUnavailableException"/>; süre dolarsa
+    /// DeadlineExceeded olduğu gibi yükselir.
+    /// </summary>
+    public async ValueTask<Temporalio.Api.Query.V1.WorkflowQueryResult> QueryAsync(string address, OfferQueryRequest request, DateTime deadline, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        OfferQueryResponse response;
+        try
+        {
+            response = await PeerOf(address).Node.OfferQueryAsync(request, new CallOptions(_internalHeaders, deadline, ct));
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded || ct.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "No worker answered the query in time."));
+        }
+        catch (Exception ex) when (IsUnreachable(ex, ct))
+        {
+            throw new LaneUnavailableException($"The owner of task queue {request.TaskQueue} is not reachable.", ex);
+        }
+        return response.Result ?? throw new InvalidOperationException($"Empty query result from {address}.");
     }
 
     /// <summary>İç çağrı seçenekleri: süre sınırı, iptal ve iletildi işareti (karşı taraf yeniden iletmez).</summary>

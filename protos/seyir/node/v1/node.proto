@@ -9,6 +9,7 @@ option csharp_namespace = "Seyir.Protocol.Node";
 import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/query/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
 
 service NodeService {
@@ -24,6 +25,34 @@ service NodeService {
   // SignalWorkflowExecution / RequestCancelWorkflowExecution, ExternalWorkflowExecution ile). Aynı istek kimliğiyle
   // yeniden denemek idempotenttir.
   rpc Deliver(Delivery) returns (DeliverResponse);
+
+  // Query'yi lane'in sahibinde bekleyen bir poller'a verir ve runner'ın cevabını bekler (Temporal: matching
+  // QueryWorkflow). Kalıcı değildir: süre içinde poller gelmezse ya da cevap gelmezse çağrı süre aşımıyla biter.
+  rpc OfferQuery(OfferQueryRequest) returns (OfferQueryResponse);
+}
+
+message OfferQueryRequest {
+  string realm_id = 1;
+  string task_queue = 2;
+  int32 partition = 3;
+  QueryTask task = 4;
+}
+
+// Runner'a verilecek query görevi (Temporal: query için PollWorkflowTaskQueueResponse). History flow'un sahibinde,
+// query anındaki son olaya kadar okunur; runner baştan replay edip query'yi cevaplar.
+message QueryTask {
+  string query_id = 1;
+  string realm_name = 2;
+  string flow_id = 3;
+  string run_id = 4;
+  string workflow_type = 5;
+  int64 previous_started_event_id = 6;
+  temporal.api.query.v1.WorkflowQuery query = 7;
+  repeated temporal.api.history.v1.HistoryEvent history = 8;
+}
+
+message OfferQueryResponse {
+  temporal.api.query.v1.WorkflowQueryResult result = 1;
 }
 
 // Bir flow'dan diğerine teslim. Hedef run ID'si boşsa güncel run.
@@ -127,6 +156,8 @@ message StartedTurn {
   google.protobuf.Timestamp started_time = 7;
   // Başlatma olayına kadar (dahil) bütün journal.
   repeated temporal.api.history.v1.HistoryEvent history = 8;
+  // Bu turn'le cevaplanacak bekletilmiş (tutarlı) query'ler (Temporal: PollWorkflowTaskQueueResponse.queries).
+  map<string, temporal.api.query.v1.WorkflowQuery> queries = 9;
 }
 
 message StartedStep {

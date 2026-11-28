@@ -181,6 +181,7 @@ public sealed class CellHost : IAsyncDisposable
             finally
             {
                 Unpublish();
+                engine.ReleaseQueries(); // turn'ü bekleyen query'ler yeni sahipte yeniden denensin
                 if (!stop.IsCancellationRequested && !cell.IsOwned)
                 {
                     _services.Events.CellLost(cell.Cell, cell.Epoch);

@@ -34,6 +34,15 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         }
     }
 
+    /// <summary>Açık lane (yoksa null; yenisi açılmaz). Query cevabı gibi yalnızca var olan lane'i ilgilendiren işler için.</summary>
+    public Lane? TryGet(LaneKey key)
+    {
+        lock (_lock)
+        {
+            return _lanes.GetValueOrDefault(key);
+        }
+    }
+
     /// <summary>Lane'i kapatıp çıkarır; yeniden istenirse store'dan baştan yüklenir.</summary>
     public void Remove(LaneKey key)
     {

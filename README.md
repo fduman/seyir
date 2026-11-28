@@ -129,7 +129,14 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   Kapanış işleri kapanmış run'da da ertelenip yeniden denenir. Ebeveyn, başlatma sonucu yazılmadan kapanırsa kapanış
   politikası o child'a da uygulanır (child'ın ilk turn'ü başlatmayla açıldığı için). Child workflow kullanmadan önce
   kümedeki bütün düğümler bu sürüme yükseltilmeli: eski düğümler kapanış işlerini ve child başlatmayı tanımaz.
-- **Eksik özellikler (Faz 3):** query, update, Nexus.
+- **Query:** `QueryWorkflow` Temporal gibi çalışır. Bekleyen ya da çalışan workflow task yoksa query, workflow'un task
+  queue'sunda bekleyen bir worker'a kalıcı olmadan verilir (worker bütün geçmişi replay edip cevaplar; cevap
+  `RespondQueryTaskCompleted` ile görevi veren düğüme yönlendirilir). Workflow task bekliyor ya da çalışıyorsa query o
+  task'la cevaplanır (tutarlı query; run başına en fazla bir bekleyen query, fazlası `ResourceExhausted`).
+  `QueryRejectCondition` desteklenir. Bekleyen query'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable`
+  alır ve yeniden dener. İstemci süre vermediyse query en fazla bir dakika bekler. Sticky kuyruk olmadığı için her query
+  bütün geçmişi taşır. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli (iç `OfferQuery` çağrısı).
+- **Eksik özellikler (Faz 3):** update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

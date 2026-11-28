@@ -1,6 +1,8 @@
 using Seyir.Core.Flows;
+using Seyir.Core.Ports;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.History.V1;
+using Temporalio.Api.Query.V1;
 
 namespace Seyir.Core.Lanes;
 
@@ -14,7 +16,17 @@ public sealed record StartedTurn(
     long PreviousStartedEventId,
     DateTimeOffset ScheduledTime,
     DateTimeOffset StartedTime,
-    IReadOnlyList<HistoryEvent> History) : StartedTask(Flow);
+    IReadOnlyList<HistoryEvent> History) : StartedTask(Flow)
+{
+    /// <summary>Bu turn'le cevaplanacak bekletilmiş query'ler (kimlik → query); yoksa null.</summary>
+    public IReadOnlyDictionary<string, WorkflowQuery>? Queries { get; init; }
+}
+
+/// <summary>
+/// Runner'a verilen query görevi (kalıcı değil, motorda başlatılmaz). <paramref name="Lane"/>: cevabın beklendiği
+/// lane; görev jetonuna yazılır, cevap oraya yönlendirilir.
+/// </summary>
+public sealed record StartedQuery(FlowRef Flow, LaneKey Lane, Protocol.Node.QueryTask Task) : StartedTask(Flow);
 
 /// <summary>Başlatılmış step: poll yanıtı (PollActivityTaskQueueResponse) bundan üretilir.</summary>
 public sealed record StartedStep(
@@ -102,7 +114,8 @@ public sealed class FlowTaskStarter(
             // zaten başlatılmış" olarak döner.
             throw new TaskStartUnavailableException(flow, ex);
         }
-        return started with { History = history };
+        // Turn'ü bekleyen query'ler bu turn'le cevaplanır (her denemede yeniden gönderilir).
+        return started with { History = history, Queries = engine.BufferedQueries(flow) };
     }
 
     private static async ValueTask<StartedTask?> StartStepAsync(FlowEngine engine, FlowRef flow, StepDispatch dispatch, PollRequest poll, CancellationToken ct)

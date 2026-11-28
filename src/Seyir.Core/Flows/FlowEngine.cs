@@ -2,6 +2,7 @@ using Seyir.Core.Cells;
 using Seyir.Core.Ports;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
+using Temporalio.Api.Query.V1;
 
 namespace Seyir.Core.Flows;
 
@@ -29,6 +30,9 @@ public sealed record FlowEngineOptions
     /// gönderilmiş bir yazının iptali sonucu belirsiz bırakır ve cell kirasının yenilenmesini (drain) gerektirirdi.
     /// </summary>
     public TimeSpan WriteTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>Run başına turn'ü bekleyen en fazla query (Temporal: history.MaxBufferedQueryCount, varsayılan 1).</summary>
+    public int MaxBufferedQueries { get; init; } = 1;
 
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
@@ -97,6 +101,7 @@ public sealed class FlowEngine
     private readonly FlowEngineOptions _options;
     private readonly Dictionary<FlowRef, Entry> _entries = [];
     private readonly Lock _entriesLock = new();
+    private readonly FlowQueryBuffer _queries = new();
 
     public FlowEngine(CellContext cell, IFlowStore flows, IJournalStore journal, FlowEngineOptions? options = null)
     {
@@ -310,7 +315,15 @@ public sealed class FlowEngine
     /// Bir çalıştırmaya işlem uygular. <paramref name="operation"/> saf olmalı: koşul hatasında durum yeniden
     /// yüklenip tekrar çağrılabilir.
     /// </summary>
-    public async ValueTask<FlowCallResult> UpdateAsync(FlowRef flow, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct)
+    public ValueTask<FlowCallResult> UpdateAsync(FlowRef flow, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct) =>
+        UpdateAsync(flow, operation, null, ct);
+
+    /// <summary>
+    /// <paramref name="committed"/>: yazı commit edildikten sonra, flow'un kilidi bırakılmadan çağrılır (işlemin sonucu ve
+    /// makineyle). Hızlı ve atmayan olmalı.
+    /// </summary>
+    private async ValueTask<FlowCallResult> UpdateAsync(FlowRef flow, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation,
+        Action<FlowMachine, FlowOpResult>? committed, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(operation);
         var entry = Acquire(flow);
@@ -357,6 +370,13 @@ public sealed class FlowEngine
                         switch (await WriteAsync(entry, machine, changes, next, mode, ct))
                         {
                             case WriteResult.Committed:
+                                committed?.Invoke(machine, result);
+                                // Bekleyen ya da çalışan turn kalmadı (ve ilk turn gecikmesinde değil): turn'ü bekleyen
+                                // query'ler doğrudan gönderilsin (Temporal: turn'ün tamamlanmasında Unblocked).
+                                if (machine.Info.Turn is null && (machine.Info.LastCompletedTurnStartedId > 0 || !machine.IsRunning) && _queries.Has(flow))
+                                {
+                                    _queries.Unblock(flow);
+                                }
                                 AfterCommit?.Invoke();
                                 if (next is not null)
                                 {
@@ -440,6 +460,93 @@ public sealed class FlowEngine
         }
         return successor.Request with { Input = started.Input, Header = started.Header, Continuation = continuation };
     }
+
+    // ------------------------------------------------------------------ query
+
+    /// <summary>
+    /// Turn'ü tamamlar ve turn'le gelen query cevaplarını (Temporal: RespondWorkflowTaskCompleted.query_results)
+    /// yazı commit edildikten sonra bekletilmiş query'lere verir. Reddedilen turn'ün cevapları kullanılmaz.
+    /// </summary>
+    public ValueTask<FlowCallResult> CompleteTurnAsync(FlowRef flow, long startedEventId, TurnCompletion completion,
+        IReadOnlyDictionary<string, WorkflowQueryResult>? queryResults, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(completion);
+        return UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion, now),
+            queryResults is { Count: > 0 }
+                ? (_, result) =>
+                {
+                    if (result == FlowOpResult.Ok)
+                    {
+                        _queries.Answer(flow, queryResults, _options.MachineLimits.MaxPayloadBytes);
+                    }
+                }
+                : null,
+            ct);
+    }
+
+    /// <summary>
+    /// Query'nin nasıl cevaplanacağına karar verir (Temporal: history QueryWorkflow). Turn bekliyor ya da çalışıyorsa
+    /// query bekletilir ve <see cref="QueryPlan.Buffered"/> döner: çağıran sonucu bekler, sonra
+    /// <see cref="RemoveQuery"/> ile kaydı siler. <paramref name="direct"/>: serbest bırakılmış query yeniden
+    /// bekletilmez (Temporal: Unblocked sonrası doğrudan gönderim). <paramref name="deadline"/>: çağıranın son anı
+    /// (yoksa null); ilk turn gecikmesi bu ana kadar bitmeyecekse query reddedilir.
+    /// </summary>
+    public async ValueTask<QueryPlan> PlanQueryAsync(FlowRef flow, WorkflowQuery query, QueryRejectCondition reject, DateTimeOffset? deadline,
+        bool direct, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return await ReadAsync(flow, m => PlanQuery(m, flow, query, reject, deadline, direct), ct);
+    }
+
+    private QueryPlan PlanQuery(FlowMachine m, FlowRef flow, WorkflowQuery query, QueryRejectCondition reject, DateTimeOffset? deadline, bool direct)
+    {
+        var info = m.Info;
+        var status = (WorkflowExecutionStatus)info.Status;
+        bool running = m.IsRunning;
+        if (!running && (reject == QueryRejectCondition.NotOpen || (reject == QueryRejectCondition.NotCompletedCleanly && status != WorkflowExecutionStatus.Completed)))
+        {
+            return new QueryPlan(QueryPlanKind.Rejected, Status: status);
+        }
+        bool completedAnyTurn = info.LastCompletedTurnStartedId > 0;
+        if (!running && !completedAnyTurn)
+        {
+            return new QueryPlan(QueryPlanKind.NotReady, Message: "Workflow execution closed before WorkflowTaskStarted event");
+        }
+        var turn = info.Turn;
+        if (running && turn is null && !completedAnyTurn
+            && (deadline is null || info.FirstTurnTime is null || info.FirstTurnTime.ToDateTimeOffset() > deadline))
+        {
+            // İlk turn gecikmesi (başlatma gecikmesi ya da zincirdeki geri çekilme) çağıranın süresinden uzun.
+            return new QueryPlan(QueryPlanKind.NotReady, Message: "Workflow task is not scheduled yet.");
+        }
+        if (turn is { Attempt: >= 3 })
+        {
+            return new QueryPlan(QueryPlanKind.NotReady, Message: "Unable to query workflow due to Workflow Task in failed state.");
+        }
+        if (completedAnyTurn && (direct || !running || turn is null))
+        {
+            return new QueryPlan(QueryPlanKind.Direct, new QueryTarget(flow, info.RealmName, info.TaskQueue, info.WorkflowType,
+                info.LastCompletedTurnStartedId, m.NextEventId));
+        }
+        var buffered = _queries.TryAdd(flow, query, _options.MaxBufferedQueries);
+        return buffered is null ? new QueryPlan(QueryPlanKind.BufferFull) : new QueryPlan(QueryPlanKind.Buffered, Buffered: buffered);
+    }
+
+    /// <summary>Başlatılan turn'e eklenecek bekletilmiş query'ler (kimlik → query); yoksa null.</summary>
+    public IReadOnlyDictionary<string, WorkflowQuery>? BufferedQueries(FlowRef flow) => _queries.Pending(flow);
+
+    /// <summary>Sonucu beklenen (ya da beklenmekten vazgeçilen) query'nin kaydını siler.</summary>
+    public void RemoveQuery(BufferedQuery query)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        _queries.Remove(query);
+    }
+
+    /// <summary>
+    /// Motor bırakılıyor (cell başka düğüme geçti ya da düğüm kapanıyor): bekletilmiş query'ler
+    /// <see cref="BufferedQueryState.Cleared"/> ile biter, yenileri hemen öyle döner.
+    /// </summary>
+    public void ReleaseQueries() => _queries.Clear();
 
     /// <summary>Flow ID'sinin güncel çalıştırması (yoksa null).</summary>
     public ValueTask<CurrentRun?> GetCurrentAsync(RealmId realm, string flowId, CancellationToken ct) =>

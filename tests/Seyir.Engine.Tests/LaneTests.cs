@@ -255,4 +255,88 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.Equal("Charge", step.Step.Scheduled.ActivityType.Name);
         Assert.NotNull(await _engine.ReadAsync(flow, m => m.Steps[step.Step.ScheduledEventId].StartedTime, Ct));
     }
+
+    // ------------------------------------------------------------------ query
+
+    private static Protocol.Node.QueryTask QueryTask(string id = "q-1") => new()
+    {
+        QueryId = id,
+        FlowId = "order-1",
+        RunId = Guid.NewGuid().ToString(),
+        WorkflowType = "OrderFlow",
+        Query = new Temporalio.Api.Query.V1.WorkflowQuery { QueryType = "state" },
+    };
+
+    private static Temporalio.Api.Query.V1.WorkflowQueryResult Answered(string text) => new()
+    {
+        ResultType = QueryResultType.Answered,
+        Answer = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8(text) } } },
+    };
+
+    [Fact]
+    public async Task Query_goes_to_a_waiting_poller_and_returns_its_answer()
+    {
+        var lane = _lanes.Get(Turns("queries"));
+        var poll = lane.PollAsync(Poll(), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(lane.WaitingPollers == 1));
+
+        var flow = new FlowRef(Realm, "order-1", Guid.NewGuid());
+        var query = lane.QueryAsync(flow, QueryTask(), Ct).AsTask();
+        var given = Assert.IsType<StartedQuery>(await poll);
+        Assert.Equal("q-1", given.Task.QueryId);
+        Assert.Equal(Turns("queries"), given.Lane);
+        Assert.False(query.IsCompleted);
+
+        Assert.True(lane.AnswerQuery("q-1", Answered("hazır")));
+        Assert.Equal("hazır", (await query).Answer.Payloads_[0].Data.ToStringUtf8());
+        Assert.False(lane.AnswerQuery("q-1", Answered("tekrar"))); // cevaplanmış query'ye ikinci cevap yok
+        Assert.Equal(0, lane.PendingQueries);
+    }
+
+    [Fact]
+    public async Task Query_waits_for_the_next_poller_before_the_backlog()
+    {
+        await _engine.StartAsync(Request(), Ct);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+        var lane = _lanes.Get(Turns());
+
+        var query = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), Ct).AsTask();
+        Assert.False(lane.AnswerQuery("q-1", Answered("erken"))); // henüz bir poller'a verilmedi
+        Assert.IsType<StartedQuery>(await lane.PollAsync(Poll("p1"), LongPoll, Ct)); // backlog'daki turn'den önce
+        Assert.IsType<StartedTurn>(await lane.PollAsync(Poll("p2"), LongPoll, Ct));
+        Assert.True(lane.AnswerQuery("q-1", Answered("tamam")));
+        await query;
+    }
+
+    [Fact]
+    public async Task Unanswered_query_ends_with_its_caller_and_a_closed_lane_fails_it()
+    {
+        var lane = _lanes.Get(Turns("queries"));
+        using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            var waiting = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask(), cancel.Token).AsTask();
+            await cancel.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        }
+        Assert.Equal(0, lane.PendingQueries);
+        Assert.Null(await lane.PollAsync(Poll(), ShortPoll, Ct)); // süresi dolan query poller'a verilmez
+
+        var pending = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask("q-2"), Ct).AsTask();
+        _lanes.Remove(Turns("queries")); // lane başka düğüme geçti
+        await Assert.ThrowsAsync<LaneUnavailableException>(() => pending);
+    }
+
+    [Fact]
+    public async Task Turn_carries_the_queries_waiting_for_it()
+    {
+        var run = await _engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        var plan = await _engine.PlanQueryAsync(flow, new Temporalio.Api.Query.V1.WorkflowQuery { QueryType = "state" },
+            QueryRejectCondition.None, deadline: null, direct: false, Ct);
+        Assert.Equal(QueryPlanKind.Buffered, plan.Kind);
+
+        var turn = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
+        Assert.Equal("state", Assert.Single(turn.Queries!).Value.QueryType);
+        _engine.RemoveQuery(plan.Buffered!);
+    }
 }

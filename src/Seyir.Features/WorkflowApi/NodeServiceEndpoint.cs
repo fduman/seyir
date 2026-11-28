@@ -111,6 +111,38 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         }
     }
 
+    public override async Task<OfferQueryResponse> OfferQuery(OfferQueryRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || request.Task is null || string.IsNullOrEmpty(request.Task.QueryId)
+            || !Guid.TryParse(request.Task.RunId, System.Globalization.CultureInfo.InvariantCulture, out var runId)
+            || !LanePartitions.IsValidName(request.TaskQueue) || !LanePartitions.IsValidPartition(request.Partition))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid query offer."));
+        }
+        var key = LanePartitions.KeyOf(new Core.RealmId(realm), request.TaskQueue, LaneKind.Turn, request.Partition);
+        try
+        {
+            if (!(await node.RouteLaneAsync(key, context.CancellationToken)).IsLocal)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
+            }
+            var flow = new Core.FlowRef(new Core.RealmId(realm), request.Task.FlowId, runId);
+            var result = await (await node.LanesAsync(context.CancellationToken)).Get(key).QueryAsync(flow, request.Task, context.CancellationToken);
+            return new OfferQueryResponse { Result = result };
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "No worker answered the query in time."));
+        }
+        catch (Exception ex) when (IsTransient(ex))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
     private static WireTurn ToWire(Core.Lanes.StartedTurn turn)
     {
         var wire = new WireTurn
@@ -124,6 +156,10 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
         wire.History.AddRange(turn.History);
+        foreach (var (id, query) in turn.Queries ?? new Dictionary<string, Temporalio.Api.Query.V1.WorkflowQuery>())
+        {
+            wire.Queries.Add(id, query);
+        }
         return wire;
     }
 

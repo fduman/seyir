@@ -12,9 +12,12 @@ message TaskToken {
   string realm_id = 2;
   string flow_id = 3;
   string run_id = 4;
-  // 1 = turn (workflow task), 2 = step (activity task).
+  // 1 = turn (workflow task), 2 = step (activity task), 3 = query (Temporal: QueryTask jetonu).
   int32 kind = 5;
   int64 scheduled_event_id = 6;
   int64 started_event_id = 7;
   int32 attempt = 8;
+  // Yalnızca query: cevabın beklendiği lane'in adı (bölümün adı; bölüm 0 için task queue'nun kendisi) ve query'nin kimliği.
+  string lane_name = 9;
+  string query_id = 10;
 }
