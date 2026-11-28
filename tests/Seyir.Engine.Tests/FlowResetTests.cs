@@ -199,6 +199,45 @@ public sealed class FlowResetTests : IAsyncLifetime
         Assert.Equal((5L, 1), await fresh.ReadAsync(newRun, m => (m.Info.Turn!.ScheduledEventId, m.Info.Turn.Attempt), Ct));
     }
 
+    [Fact]
+    public async Task Pending_activity_and_timer_at_the_reset_point_are_queued_for_the_new_run()
+    {
+        var flow = await StartAsync("order-7");
+        var activity = new Command
+        {
+            CommandType = CommandType.ScheduleActivityTask,
+            ScheduleActivityTaskCommandAttributes = new ScheduleActivityTaskCommandAttributes
+            {
+                ActivityId = "a",
+                ActivityType = new Temporalio.Api.Common.V1.ActivityType { Name = "Charge" },
+                StartToCloseTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+            },
+        };
+        var timer = new Command
+        {
+            CommandType = CommandType.StartTimer,
+            StartTimerCommandAttributes = new StartTimerCommandAttributes
+            {
+                TimerId = "t1",
+                StartToFireTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromHours(1)),
+            },
+        };
+        await CompleteTurnAsync(flow, activity, timer); // 4 Completed, 5 ActivityScheduled, 6 TimerStarted
+        await SignalAsync(flow, "sig-1");                // 7 Signaled, 8 Scheduled
+        await CompleteTurnAsync(flow);                   // 9 Started, 10 Completed
+        var reset = await ResetAsync(flow, 10);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+
+        var fresh = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions { Time = _time });
+        var newRun = flow with { RunId = reset.RunId };
+        Assert.Equal((5L, "t1"), await fresh.ReadAsync(newRun, m => (m.Steps.Keys.Single(), m.Alarms.Keys.Single()), Ct));
+        var queue = new SqliteCellQueueStore(_db);
+        var dispatches = (await queue.ReadAsync(Cell, Seyir.Core.Queues.CellQueueKind.Dispatch, Seyir.Core.Queues.QueueKey.Min,
+            Seyir.Core.Queues.QueueKey.Max, 100, Ct)).Tasks.Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser)).ToList();
+        Assert.Contains(dispatches, d => d.RunId == reset.RunId.ToString() && d.Step?.ScheduledEventId == 5);
+        Assert.Contains(dispatches, d => d.RunId == reset.RunId.ToString() && d.Turn?.ScheduledEventId == 11); // 10 Failed, 11 Scheduled
+    }
+
     [Theory]
     [InlineData(1)]   // ilk olay
     [InlineData(2)]   // düğüm ortası (Started ile Scheduled aynı yazıda)

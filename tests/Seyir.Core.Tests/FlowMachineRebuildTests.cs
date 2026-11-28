@@ -159,6 +159,45 @@ public sealed class FlowMachineRebuildTests
     }
 
     [Fact]
+    public void Rebuilt_state_matches_after_failures_cancels_and_a_retried_turn()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        r.CompleteTurn(T0.AddSeconds(1), Activity("fails"), Activity("canceled"), Timer("t1", 30));
+        var ids = r.Machine.Steps.Keys.Order().ToArray();
+        long fails = ids[0], canceled = ids[1];
+        // Yeniden denenmeyen hata: ActivityTaskFailed yazılır.
+        r.Do(m => m.RecordStepStarted(fails, "p1", "worker", T0.AddSeconds(2)));
+        r.Do(m => m.FailStep(fails, new Temporalio.Api.Failure.V1.Failure
+        {
+            Message = "kart reddedildi",
+            ApplicationFailureInfo = new Temporalio.Api.Failure.V1.ApplicationFailureInfo { NonRetryable = true },
+        }, "worker", T0.AddSeconds(3)));
+        r.Do(m => m.RecordStepStarted(canceled, "p2", "worker", T0.AddSeconds(3)));
+        r.Do(m => m.RequestCancel("artık gerek yok", "client", T0.AddSeconds(4)));
+        r.StartTurn(T0.AddSeconds(5));
+        // Başlamış step'in iptali istenir (CancelRequested yazılır, step sürer).
+        r.CompleteTurn(T0.AddSeconds(6), new Command
+        {
+            CommandType = CommandType.RequestCancelActivityTask,
+            RequestCancelActivityTaskCommandAttributes = new RequestCancelActivityTaskCommandAttributes { ScheduledEventId = canceled },
+        });
+        r.Do(m => m.Signal("dürt", null, null, "client", "sig-2", T0.AddSeconds(7)));
+        r.StartTurn(T0.AddSeconds(8));
+        // Runner turn'ü başarısız bildirir: 2. denemeyle yeniden zamanlanır; R onun başlamasından sonra.
+        r.Do(m => m.FailTurnByRunner(m.Info.Turn.StartedEventId, WorkflowTaskFailedCause.WorkflowWorkerUnhandledFailure,
+            new Temporalio.Api.Failure.V1.Failure { Message = "panik" }, "worker", T0.AddSeconds(9)));
+        r.StartTurn(T0.AddSeconds(10));
+        var rebuilt = r.RebuildHere(T0.AddSeconds(11));
+
+        Assert.Equal(2, rebuilt.Info.Turn!.Attempt);
+        Assert.True(rebuilt.Info.CancelRequested);
+        Assert.Equal([canceled], rebuilt.Steps.Keys);
+        Assert.True(rebuilt.Steps[canceled].CancelRequestedEventId > 0);
+        Assert.Single(rebuilt.Alarms);
+    }
+
+    [Fact]
     public void Rebuild_refreshes_tasks_from_now_and_keeps_the_history()
     {
         var r = new Recorder();

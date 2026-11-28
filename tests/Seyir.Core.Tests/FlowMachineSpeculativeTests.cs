@@ -306,6 +306,61 @@ public sealed class FlowMachineSpeculativeTests
     }
 
     [Fact]
+    public void Terminating_drops_an_unstarted_speculative_turn_and_writes_a_started_one()
+    {
+        var unstarted = Idle();
+        Assert.Equal(FlowOpResult.Ok, unstarted.RequestTurnForUpdate(T0));
+        Assert.Equal(FlowOpResult.Ok, unstarted.Terminate("elle", null, "client", T0));
+        Assert.Equal([EventType.WorkflowExecutionTerminated], unstarted.TakeChanges().Events.Select(e => e.EventType));
+        Assert.False(unstarted.HasSpeculativeTurn);
+
+        var started = StartedSpeculative();
+        Assert.Equal(FlowOpResult.Ok, started.Terminate("elle", null, "client", T0));
+        // Runner turn'ü gördü: olayları yazılır, ForceCloseCommand ile kapanır.
+        Assert.Equal([EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted, EventType.WorkflowTaskFailed, EventType.WorkflowExecutionTerminated],
+            started.TakeChanges().Events.Select(e => e.EventType));
+        Assert.False(started.HasSpeculativeTurn);
+    }
+
+    [Fact]
+    public void Run_timeout_during_a_started_speculative_turn_closes_the_run()
+    {
+        var m = StartedSpeculative();
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(new AlarmRecord { RunId = m.Info.RunId, RunTimeout = new RunTimeout() }, T0.AddMinutes(1)));
+        Assert.False(m.IsRunning);
+        Assert.False(m.HasSpeculativeTurn);
+        Assert.Equal(EventType.WorkflowExecutionTimedOut, m.TakeChanges().Events[^1].EventType);
+    }
+
+    [Fact]
+    public void Continue_as_new_from_a_speculative_turn_writes_its_events_and_the_successor()
+    {
+        var m = StartedSpeculative();
+        var command = new Temporalio.Api.Command.V1.Command
+        {
+            CommandType = CommandType.ContinueAsNewWorkflowExecution,
+            ContinueAsNewWorkflowExecutionCommandAttributes = new Temporalio.Api.Command.V1.ContinueAsNewWorkflowExecutionCommandAttributes(),
+        };
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion() with { Commands = [command] }, T0));
+        Assert.Equal([EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted, EventType.WorkflowTaskCompleted, EventType.WorkflowExecutionContinuedAsNew],
+            m.TakeChanges().Events.Select(e => e.EventType));
+        Assert.NotNull(m.TakeSuccessor());
+        Assert.False(m.HasSpeculativeTurn);
+    }
+
+    [Fact]
+    public void Extending_a_speculative_turn_returns_the_new_turn_inline()
+    {
+        var m = StartedSpeculative();
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion() with { ForceNewTurn = true, ReturnNewTurn = true }, T0));
+        Assert.True(m.LastTurnStartedInline);
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted, EventType.WorkflowTaskCompleted,
+            EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted], changes.Events.Select(e => e.EventType));
+        Assert.DoesNotContain(changes.Tasks, t => t.Kind == CellQueueKind.Dispatch);
+    }
+
+    [Fact]
     public void A_speculative_turn_can_never_be_written()
     {
         var m = Idle();
