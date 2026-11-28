@@ -1629,7 +1629,8 @@ public sealed class FlowMachine
             ParentClosePolicy = policy,
             Control = a.Control,
             WorkflowTaskCompletedEventId = completedEventId,
-            WorkflowIdReusePolicy = a.WorkflowIdReusePolicy,
+            // Temporal: verilmeyen yeniden kullanım politikası AllowDuplicate yazılır.
+            WorkflowIdReusePolicy = a.WorkflowIdReusePolicy == WorkflowIdReusePolicy.Unspecified ? WorkflowIdReusePolicy.AllowDuplicate : a.WorkflowIdReusePolicy,
             RetryPolicy = a.RetryPolicy,
             CronSchedule = a.CronSchedule,
             Header = a.Header,
@@ -1650,11 +1651,15 @@ public sealed class FlowMachine
     private FlowOpResult RecordChildStartOutcome(LinkInfo link, DeliverOutcome outcome, string? runId, DateTimeOffset now, Header? header = null)
     {
         long id = link.InitiatedEventId;
-        if (outcome == DeliverOutcome.Delivered && !string.IsNullOrEmpty(runId))
+        if (link.StartedRunId.Length > 0)
         {
-            if (link.StartedRunId.Length > 0)
+            return FlowOpResult.Stale; // başlama zaten yazıldı: her sonuç bir tekrardır
+        }
+        if (outcome == DeliverOutcome.Delivered)
+        {
+            if (string.IsNullOrEmpty(runId))
             {
-                return FlowOpResult.Stale; // tekrar (kapanış bildirimi başlatma sonucundan önce gelmiş olabilir)
+                return FlowOpResult.Invalid;
             }
             link.StartedRunId = runId;
             link.Execution.RunId = runId;
@@ -1804,10 +1809,11 @@ public sealed class FlowMachine
     private void AddCloseLink()
     {
         bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null;
+        // Başlaması henüz yazılmamış child'lar da: başlatma teslim edilmiş olabilir (child'ın ilk turn'ü başlatmayla açılır).
         bool policies = false;
         foreach (var link in _links.Values)
         {
-            policies |= link.Kind == LinkKind.Child && link.StartedRunId.Length > 0 && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon;
+            policies |= link.Kind == LinkKind.Child && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon;
         }
         if (!notifyParent && !policies)
         {
@@ -1818,6 +1824,7 @@ public sealed class FlowMachine
         {
             InitiatedEventId = closeEventId,
             Kind = LinkKind.Close,
+            NotifyParent = notifyParent,
             RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{closeEventId}"),
             InitiatedEventBatchId = _newEvents.Count > 0 ? _batchFirstEventId : closeEventId,
         };
@@ -1826,7 +1833,7 @@ public sealed class FlowMachine
         AddRelayTask(closeEventId, Info.CloseTime?.ToDateTimeOffset() ?? DateTimeOffset.UtcNow);
     }
 
-        private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
+    private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
     {
         RealmId = Info.RealmId,
         FlowId = Info.FlowId,
@@ -2262,7 +2269,7 @@ public sealed class FlowMachine
             return new TurnRejection(WorkflowTaskFailedCause.PendingRequestCancelLimitExceeded,
                 $"More than {_limits.MaxPendingExternalCancels} pending external cancel requests.");
         }
-        if (PendingLinks(LinkKind.Child) + childrenInBatch.Count > _limits.MaxPendingChildren)
+        if (PendingLinks(LinkKind.Child) + commands.Count(c => c.CommandType == CommandType.StartChildWorkflowExecution) > _limits.MaxPendingChildren)
         {
             return new TurnRejection(WorkflowTaskFailedCause.PendingChildWorkflowsLimitExceeded, $"More than {_limits.MaxPendingChildren} pending child workflows.");
         }
@@ -3028,6 +3035,10 @@ public sealed class FlowMachine
             foreach (var link in _links.Values)
             {
                 reasons |= link.Kind == LinkKind.Child ? WaitReason.ChildWorkflow : WaitReason.ExternalCall;
+                if ((reasons & (WaitReason.ChildWorkflow | WaitReason.ExternalCall)) == (WaitReason.ChildWorkflow | WaitReason.ExternalCall))
+                {
+                    break;
+                }
             }
         }
         if ((int)reasons != Info.WaitReasons)

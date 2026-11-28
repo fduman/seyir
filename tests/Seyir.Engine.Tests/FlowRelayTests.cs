@@ -374,6 +374,50 @@ public sealed class FlowRelayTests : IAsyncLifetime
         Assert.Equal((StartChildWorkflowExecutionFailedCause.WorkflowAlreadyExists, "busy"), (failed.Cause, failed.WorkflowId));
     }
 
+    [Fact]
+    public async Task Parent_that_continues_as_new_terminates_its_child_from_the_closed_run()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+        var childRun = Guid.Parse((await HistoryAsync(parent)).Single(e => e.EventType == EventType.ChildWorkflowExecutionStarted)
+            .ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.RunId);
+
+        var cont = new Command { CommandType = CommandType.ContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecutionCommandAttributes = new() };
+        await CompleteTurnAsync(parent, cont);
+        await DrainRelayAsync(handler); // eski run artık current değil: yazı current'a dokunmadan yapılır
+        await DrainRelayAsync(handler);
+
+        Assert.Equal(EventType.WorkflowExecutionTerminated, (await HistoryAsync(new FlowRef(Realm, "child", childRun)))[^1].EventType);
+        Assert.Empty((await _engine.ReadAsync(parent, m => m.Links.Values.Where(l => l.Kind == LinkKind.Close).ToList(), Ct))!);
+    }
+
+    [Fact]
+    public async Task Repeated_child_start_after_the_child_continued_as_new_returns_the_same_chain()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        await DrainRelayAsync(new FlowRelayHandler(_engine, new LocalTransport(_engine)));
+        var history = await HistoryAsync(parent);
+        var initiated = history.Single(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated);
+        var firstRun = history.Single(e => e.EventType == EventType.ChildWorkflowExecutionStarted).ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.RunId;
+
+        var child = new FlowRef(Realm, "child", Guid.Parse(firstRun));
+        var cont = new Command { CommandType = CommandType.ContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecutionCommandAttributes = new() };
+        await CompleteTurnAsync(child, cont);
+
+        // Yanıtı kaybolmuş başlatmanın tekrarı (yeni run'ın istek kimliği farklı): yine aynı zincir, yeni bir child değil.
+        var link = (await _engine.ReadAsync(parent, m => m.Links[initiated.EventId].Clone(), Ct))!;
+        var again = await RelayTarget.ApplyAsync(_engine, new Delivery
+        {
+            RealmId = Realm.ToString(), FlowId = "child", RequestId = link.RequestId, SourceRealmId = Realm.ToString(),
+            Source = new WorkflowExecution { WorkflowId = "parent", RunId = parent.RunId.ToString() }, SourceInitiatedEventId = initiated.EventId,
+            Start = new DeliverStart { Attributes = initiated.StartChildWorkflowExecutionInitiatedEventAttributes },
+        }, Ct);
+        Assert.Equal((DeliverOutcome.Delivered, firstRun), (again.Outcome, again.RunId));
+    }
+
     private sealed class UnreachableFor(string flowId, IRelayTransport inner) : IRelayTransport
     {
         public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) =>

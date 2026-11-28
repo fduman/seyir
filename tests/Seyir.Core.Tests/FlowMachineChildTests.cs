@@ -100,6 +100,7 @@ public sealed class FlowMachineChildTests
             started.ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.RunId));
         Assert.Equal(started.EventId, m.Links[id].StartedEventId);
         Assert.Equal(FlowOpResult.Stale, m.RecordChildStarted(id, runId, null, T0)); // tekrar
+        Assert.Equal(FlowOpResult.Stale, m.RecordLinkOutcome(id, DeliverOutcome.AlreadyStarted, T0)); // başladıktan sonra her sonuç tekrardır
 
         var child = new WorkflowExecution { WorkflowId = "child-1", RunId = runId };
         Assert.Equal(FlowOpResult.Stale, m.RecordChildClosed(id, child, Guid.NewGuid().ToString(), CompletedEvent("x"), T0)); // başka zincir
@@ -236,7 +237,7 @@ public sealed class FlowMachineChildTests
     }
 
     [Fact]
-    public void Parent_close_keeps_work_only_for_started_children_whose_policy_is_not_abandon()
+    public void Parent_close_keeps_work_for_children_whose_policy_is_not_abandon()
     {
         var m = Running();
         Complete(m, StartChild("t", ParentClosePolicy.Terminate), StartChild("a", ParentClosePolicy.Abandon), StartChild("n"));
@@ -258,5 +259,28 @@ public sealed class FlowMachineChildTests
         Complete(abandonOnly, CompleteCommand());
         Assert.DoesNotContain(abandonOnly.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay);
         Assert.NotEmpty(closing.Tasks);
+    }
+
+    [Fact]
+    public void Retrying_child_does_not_report_its_close_but_still_applies_the_close_policy()
+    {
+        var parent = new FlowParent(Realm.ToString(), "orders-ns", "parent", Guid.NewGuid().ToString(), InitiatedEventId: 5);
+        var request = Request("child-1", parent) with { RetryPolicy = new RetryPolicy { MaximumAttempts = 3 } };
+        var m = Running(request);
+        Complete(m, StartChild("grandchild"));
+        m.RecordChildStarted(m.Links.Keys.Single(), Guid.NewGuid().ToString(), null, T0);
+        StartTurn(m);
+        m.TakeChanges();
+
+        var fail = new Command
+        {
+            CommandType = CommandType.FailWorkflowExecution,
+            FailWorkflowExecutionCommandAttributes = new() { Failure = new Temporalio.Api.Failure.V1.Failure { Message = "tekrar dene" } },
+        };
+        Complete(m, fail);
+        m.TakeChanges();
+        Assert.NotNull(m.TakeSuccessor()); // zincir sürüyor
+        var close = m.Links.Values.Single(l => l.Kind == LinkKind.Close);
+        Assert.False(close.NotifyParent); // ebeveyne ardılın kapanışı bildirilir
     }
 }

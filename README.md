@@ -126,7 +126,9 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   cron dahil) bitince sonuç ebeveyne bildirilir (`ChildWorkflowExecution{Completed,Failed,Canceled,TimedOut,Terminated}`);
   ebeveyn kapanınca başlamış child'lara `ParentClosePolicy` uygulanır (varsayılan Terminate). Temporal'dan farkı: child'ın
   ilk turn'ü başlatmayla aynı yazıda açılır (Temporal bunu ebeveyn Started'ı yazdıktan sonra ayrı bir çağrıyla yapar).
-  Kapanış işleri kapanmış run'da da ertelenip yeniden denenir.
+  Kapanış işleri kapanmış run'da da ertelenip yeniden denenir. Ebeveyn, başlatma sonucu yazılmadan kapanırsa kapanış
+  politikası o child'a da uygulanır (child'ın ilk turn'ü başlatmayla açıldığı için). Child workflow kullanmadan önce
+  kümedeki bütün düğümler bu sürüme yükseltilmeli: eski düğümler kapanış işlerini ve child başlatmayı tanımaz.
 - **Eksik özellikler (Faz 3):** query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).

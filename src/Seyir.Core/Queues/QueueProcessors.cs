@@ -516,32 +516,33 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         }
 
         var link = work.Link;
+        if (link.Kind == LinkKind.Child && link.StartedRunId.Length > 0)
+        {
+            return true; // başlama zaten yazıldı (kayıt silinmeden önce yeniden okundu): yeniden başlatılmaz
+        }
+        DeliverResponse response;
         try
         {
-            switch (link.Kind)
+            // Yalnızca teslim: hedefe şu an ulaşılamıyorsa iş ertelenir. Sonucun kaynak run'a yazılamaması ayrı bir durumdur.
+            response = link.Kind switch
             {
-                case LinkKind.Close:
-                    await CloseAsync(source, work, initiated, ct);
-                    return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, DeliverOutcome.Delivered, now), ct), record);
-                case LinkKind.Child:
-                    var start = await transport.DeliverAsync(DeliveryOf(source, work, link, initiated), ct);
-                    var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
-                    return Recorded(await engine.UpdateAsync(source, (m, now) => start.Outcome == DeliverOutcome.Delivered
-                        ? m.RecordChildStarted(id, start.RunId, header, now)
-                        : m.RecordLinkOutcome(id, start.Outcome, now), ct), record);
-                default:
-                    // Kendine gönderilen signal ya da iptal, Temporal'daki gibi hedefe gitmeden "bulunamadı" (run ID'si farklı olsa bile).
-                    var outcome = link.NamespaceId == source.Realm.ToString() && link.Execution.WorkflowId == source.FlowId
-                        ? DeliverOutcome.NotFound
-                        : (await transport.DeliverAsync(DeliveryOf(source, work, link, initiated), ct)).Outcome;
-                    return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, outcome, now), ct), record);
-            }
+                LinkKind.Close => await CloseAsync(source, work, initiated, ct),
+                // Kendine gönderilen signal ya da iptal, Temporal'daki gibi hedefe gitmeden "bulunamadı" (run ID'si farklı olsa bile).
+                LinkKind.Signal or LinkKind.Cancel when link.NamespaceId == source.Realm.ToString() && link.Execution.WorkflowId == source.FlowId =>
+                    new DeliverResponse { Outcome = DeliverOutcome.NotFound },
+                _ => await transport.DeliverAsync(DeliveryOf(source, work, link, initiated), ct),
+            };
         }
         catch (RelayUnavailableException)
         {
             // Hedefe şu an ulaşılamıyor: iş geri çekilmeyle yeniden kuyruğa alınır, arkadaki teslimler beklemez.
             return Recorded(await engine.UpdateAsync(source, (m, now) => m.DeferLink(id, now), ct), record);
         }
+
+        var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
+        return Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind == LinkKind.Child && response.Outcome == DeliverOutcome.Delivered
+            ? m.RecordChildStarted(id, response.RunId, header, now)
+            : m.RecordLinkOutcome(id, response.Outcome, now), ct), record);
     }
 
     private static Work? Snapshot(FlowMachine m, long id)
@@ -555,7 +556,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         {
             foreach (var child in m.Links.Values)
             {
-                if (child.Kind == LinkKind.Child && child.StartedRunId.Length > 0 && child.ParentClosePolicy != (int)ParentClosePolicy.Abandon)
+                if (child.Kind == LinkKind.Child && child.ParentClosePolicy != (int)ParentClosePolicy.Abandon)
                 {
                     children.Add(child.Clone());
                 }
@@ -565,13 +566,14 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     }
 
     /// <summary>
-    /// Kapanış işleri (Temporal: processCloseExecution): ebeveyne bildirim ve başlamış child'lara kapanış politikası. Hepsi
-    /// idempotenttir: erteleme sonrası baştan tekrarlanır.
+    /// Kapanış işleri (Temporal: processCloseExecution): zincir bittiyse ebeveyne bildirim ve child'lara kapanış politikası.
+    /// Hepsi idempotenttir: erteleme sonrası baştan tekrarlanır. Child'lara teslim sınırlı eşzamanlılıkla yapılır. Başlaması
+    /// henüz yazılmamış child da hedeflenir (başlatma teslim edilmiş olabilir); ebeveyn denetimi yabancı bir workflow'u korur.
     /// </summary>
-    private async ValueTask CloseAsync(FlowRef source, Work work, HistoryEvent closeEvent, CancellationToken ct)
+    private async ValueTask<DeliverResponse> CloseAsync(FlowRef source, Work work, HistoryEvent closeEvent, CancellationToken ct)
     {
         var self = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() };
-        if (work.Parent is { } parent && !string.IsNullOrEmpty(parent.RealmId))
+        if (work.Link.NotifyParent && work.Parent is { } parent && !string.IsNullOrEmpty(parent.RealmId))
         {
             await transport.DeliverAsync(new Delivery
             {
@@ -590,29 +592,36 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
                 },
             }, ct); // ebeveyn kapanmış ya da yoksa bildirim atılır (Temporal ile aynı)
         }
-        foreach (var child in work.Children)
+        const int parallelism = 16;
+        for (int i = 0; i < work.Children.Count; i += parallelism)
         {
-            var delivery = new Delivery
-            {
-                RealmId = child.NamespaceId,
-                FlowId = child.Execution.WorkflowId,
-                FirstRunId = child.StartedRunId, // continue-as-new yapmış child'ın güncel run'ı da hedeflenir
-                Source = self,
-                SourceRealmId = source.Realm.ToString(),
-                SourceRealmName = work.RealmName,
-                ChildWorkflowOnly = true,
-                RequestId = child.RequestId,
-            };
-            if (child.ParentClosePolicy == (int)ParentClosePolicy.RequestCancel)
-            {
-                delivery.Cancel = new DeliverCancel();
-            }
-            else
-            {
-                delivery.Terminate = new DeliverTerminate { Reason = "by parent close policy" };
-            }
-            await transport.DeliverAsync(delivery, ct);
+            await Task.WhenAll(work.Children.Skip(i).Take(parallelism).Select(child => transport.DeliverAsync(PolicyDelivery(source, work, self, child), ct).AsTask()));
         }
+        return new DeliverResponse { Outcome = DeliverOutcome.Delivered };
+    }
+
+    private static Delivery PolicyDelivery(FlowRef source, Work work, Temporalio.Api.Common.V1.WorkflowExecution self, LinkInfo child)
+    {
+        var delivery = new Delivery
+        {
+            RealmId = child.NamespaceId,
+            FlowId = child.Execution.WorkflowId,
+            FirstRunId = child.StartedRunId, // continue-as-new yapmış child'ın güncel run'ı da hedeflenir
+            Source = self,
+            SourceRealmId = source.Realm.ToString(),
+            SourceRealmName = work.RealmName,
+            ChildWorkflowOnly = true,
+            RequestId = child.RequestId,
+        };
+        if (child.ParentClosePolicy == (int)ParentClosePolicy.RequestCancel)
+        {
+            delivery.Cancel = new DeliverCancel();
+        }
+        else
+        {
+            delivery.Terminate = new DeliverTerminate { Reason = "by parent close policy" };
+        }
+        return delivery;
     }
 
     /// <summary>Kaynak run'a yazının sonucu: true işlendi, false cell kaybedildi; geçici yazı hatası yeniden denenir.</summary>

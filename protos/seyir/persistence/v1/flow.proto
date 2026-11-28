@@ -164,6 +164,9 @@ message LinkInfo {
   int32 parent_close_policy = 11;
   string started_run_id = 12;
   int64 started_event_id = 13;
+
+  // Yalnızca CLOSE: zincir bitti, kapanış ebeveyne bildirilecek (continue-as-new, retry ve cron'da false: ardıl bildirir).
+  bool notify_parent = 14;
 }
 
 // LinkInfo türleri. CLOSE: run kapandı; ebeveyne bildirim ve child'lara kapanış politikası bekliyor (key = kapanış olayı).

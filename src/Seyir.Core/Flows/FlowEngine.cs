@@ -329,6 +329,7 @@ public sealed class FlowEngine
                     try
                     {
                         var now = _options.Time.GetUtcNow();
+                        bool wasClosed = !machine.IsRunning;
                         var result = operation(machine, now);
                         var changes = machine.TakeChanges();
                         // Kapanışla aynı yazıda doğan ardıl run (continue-as-new).
@@ -346,7 +347,14 @@ public sealed class FlowEngine
                         }
 
                         var rejection = result == FlowOpResult.Rejected ? machine.LastRejection : null;
-                        switch (await WriteAsync(entry, machine, changes, next, ct))
+                        // Kapanmış run'a yazı (kapanış işleri): run artık current olmayabilir (continue-as-new, retry,
+                        // TerminateExisting, ID'nin yeniden kullanımı); o zaman current'a dokunmadan yazılır.
+                        var mode = FlowUpdateMode.UpdateCurrent;
+                        if (wasClosed && next is null && (await _flows.GetCurrentAsync(_cell.Cell, flow.Realm, flow.FlowId, ct))?.RunId != flow.RunId)
+                        {
+                            mode = FlowUpdateMode.BypassCurrent;
+                        }
+                        switch (await WriteAsync(entry, machine, changes, next, mode, ct))
                         {
                             case WriteResult.Committed:
                                 AfterCommit?.Invoke();
@@ -521,7 +529,8 @@ public sealed class FlowEngine
     /// Çağıran, herhangi bir istisnada önbelleği atar. <paramref name="next"/>: aynı yazıda doğan ardıl run; journal'ı
     /// kendi ağacına yazılır, kaydı ve task'ları flow yazısıyla aynı transaction'dadır, current ona taşınır.
     /// </summary>
-    private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, FlowMachine? next, CancellationToken ct)
+    private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, FlowMachine? next, FlowUpdateMode mode,
+        CancellationToken ct)
     {
         var nextChanges = next?.TakeChanges();
         IReadOnlyList<JournalNodeBatch>? nextNodes = nextChanges is null ? [] : FlowCodec.SplitEvents(nextChanges.Events, _options.MaxEventBatchBytes);
@@ -556,7 +565,7 @@ public sealed class FlowEngine
                 : FlowCodec.ToSnapshot(next, FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count));
             try
             {
-                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation, nextSnapshot), write.Token);
+                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, mode, mutation, nextSnapshot), write.Token);
             }
             catch (Exception ex) when (ex is not StateTooLargeException)
             {

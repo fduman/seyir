@@ -107,6 +107,17 @@ public static class RelayTarget
         static TimeSpan? Positive(Google.Protobuf.WellKnownTypes.Duration? d) =>
             d is not null && d.ToTimeSpan() is var t && t > TimeSpan.Zero ? t : null;
         string realmName = a.Namespace;
+        // Temporal: eski TerminateIfRunning = çakışmada TerminateExisting + kapanmışta AllowDuplicate.
+        var reuse = a.WorkflowIdReusePolicy;
+        var conflict = WorkflowIdConflictPolicy.Fail;
+#pragma warning disable CS0612 // eski değer, SDK'lar hâlâ gönderebilir
+        bool terminateIfRunning = reuse == WorkflowIdReusePolicy.TerminateIfRunning;
+#pragma warning restore CS0612
+        if (terminateIfRunning)
+        {
+            reuse = WorkflowIdReusePolicy.AllowDuplicate;
+            conflict = WorkflowIdConflictPolicy.TerminateExisting;
+        }
         var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
             Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero, FlowMachine.ServerIdentity, a.Header)
         {
@@ -114,13 +125,21 @@ public static class RelayTarget
             Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,
             RetryPolicy = a.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? null : a.CronSchedule,
-            ReusePolicy = a.WorkflowIdReusePolicy,
-            ConflictPolicy = WorkflowIdConflictPolicy.Fail,
+            ReusePolicy = reuse,
+            ConflictPolicy = conflict,
+            FromTerminateIfRunning = terminateIfRunning,
             RealmName = realmName,
             Parent = new FlowParent(delivery.SourceRealmId, delivery.SourceRealmName, delivery.Source.WorkflowId, delivery.Source.RunId,
                 delivery.SourceInitiatedEventId),
         };
         var result = await engine.StartAsync(request, ct);
+        if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected
+            && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, result.RunId), m =>
+                m.IsChildOf(delivery.Source) && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId ? m.FirstRunId : null, ct) is { } firstRun)
+        {
+            // Bu başlatmanın kendisi (yanıtı kayboldu; child arada continue-as-new yaptı ya da kapandı): zincirin ilk run'ı.
+            return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = firstRun };
+        }
         return result.Status switch
         {
             FlowCallStatus.Ok => new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = result.RunId.ToString() },
