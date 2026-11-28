@@ -22,7 +22,7 @@ namespace Seyir.Features.WorkflowApi;
 /// başlatıp worker ile çalıştırması, activity yürütmesi, signal göndermesi ve sonucu beklemesi için gerekenler.
 /// Desteklenmeyen RPC'ler taban sınıfın Unimplemented yanıtını döner.
 /// </summary>
-public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) : WorkflowService.WorkflowServiceBase
+public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers, ClusterFormat format) : WorkflowService.WorkflowServiceBase
 {
     private const int TurnToken = 1;
     private const int StepToken = 2;
@@ -184,6 +184,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             }
             Require(PositiveOrNull(f.StartDelay) is null, "CronSchedule and WorkflowStartDelay cannot be used together.");
         }
+        // İlk turn gecikmesi (başlatma gecikmesi, cron, retry geri çekilmesi) eski düğümlerin tanımadığı bir alarmla bekler.
+        if (PositiveOrNull(f.StartDelay) is not null || !string.IsNullOrEmpty(f.CronSchedule) || f.RetryPolicy is not null)
+        {
+            RequireFormat(ClusterFormat.Faz3, "WorkflowStartDelay, CronSchedule and RetryPolicy");
+        }
 
         // Temporal: TerminateIfRunning (eski) = çakışmada TerminateExisting + kapanmışta AllowDuplicate.
         var reuse = f.ReusePolicy;
@@ -313,6 +318,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.RequestId), "RequestId is not set."); // Temporal: errRequestIDNotSet
+        RequireFormat(ClusterFormat.Faz3, "ResetWorkflowExecution"); // eski düğümler journal atalarını okumaz
         if (request.PostResetOperations.Count > 0)
         {
             throw new RpcException(new Status(StatusCode.Unimplemented, "PostResetOperations are not supported."));
@@ -379,6 +385,19 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// Temporal: kapanmış çalıştırmaya iptal ya da sonlandırma "already completed"; bulunamayan ya da
     /// <c>first_execution_run_id</c> zincirine ait olmayan çalıştırma "not found" (ikisi de NotFound).
     /// </summary>
+    /// <summary>
+    /// Özellik, kümedeki bütün düğümler onu tanıyana kadar kapalı (<see cref="ClusterFormat"/>): kademeli yükseltme
+    /// sürerken eski bir düğüm yazılanı yanlış okurdu.
+    /// </summary>
+    private void RequireFormat(int level, string feature)
+    {
+        if (!format.Supports(level))
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                $"{feature} is unavailable until every node in the cluster is upgraded (cluster format {format.AppliedVersion}, needs {level})."));
+        }
+    }
+
     private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
     {
         FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),

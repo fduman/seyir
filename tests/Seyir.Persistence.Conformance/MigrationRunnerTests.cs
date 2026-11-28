@@ -137,8 +137,9 @@ public sealed class MigrationRunnerTests
 }
 
 /// <summary>
-/// Faz 0 inceleme koşulları (Fable): küme çapında sürüm kapısı (Faz 2) gelene kadar depoya contract adımı eklenmez;
-/// INVALID index kontrolü gelene kadar _notx adımı eklenmez. Bu test, koşul kalkınca bilinçli olarak güncellenir.
+/// Faz 0 inceleme koşulları (Fable): INVALID index kontrolü gelene kadar _notx adımı eklenmez. Küme çapında sürüm
+/// kapısı (Faz 2) geldi; contract adımları artık yalnızca şemayı değiştirmeyen küme biçimi işaretleridir (Faz 3,
+/// <c>contract_format_*</c>). Yıkıcı bir contract adımı eklenince bu test bilinçli olarak güncellenir.
 /// </summary>
 public sealed class SchemaPolicyTests
 {
@@ -146,10 +147,11 @@ public sealed class SchemaPolicyTests
 
     [Theory]
     [MemberData(nameof(Adapters))]
-    public void No_contract_or_notx_steps_until_their_safeguards_exist(string adapter)
+    public void Contract_steps_are_format_markers_and_no_notx_steps_exist(string adapter)
     {
         var steps = adapter == "sqlite" ? Sqlite.SqliteSchema.Steps : Postgres.PostgresSchema.Steps;
-        Assert.All(steps, s => Assert.Equal(MigrationPhase.Expand, s.Phase));
+        Assert.All(steps.Where(s => s.Phase == MigrationPhase.Contract),
+            s => Assert.StartsWith("contract_format_", s.Name, StringComparison.Ordinal));
         Assert.All(steps, s => Assert.True(s.Transactional, $"{s.Name}: _notx step needs the INVALID index check first"));
     }
 }

@@ -93,6 +93,8 @@ public static class SeyirHost
             StickyExecution = !bool.TryParse(config["Seyir:StickyExecution"], out bool sticky) || sticky,
         };
         builder.Services.AddSingleton(nodeOptions);
+        var format = new ClusterFormat();
+        builder.Services.AddSingleton(format);
         builder.Services.AddSingleton<SeyirMetrics>();
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
@@ -113,24 +115,35 @@ public static class SeyirHost
         // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
         bool operatorOpenedGate = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
         var members = app.Services.GetRequiredService<IMembershipStore>();
+        MigrationRunner runner;
+        Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open;
         if (store == "sqlite")
         {
             var db = app.Services.GetRequiredService<SqliteDatabase>();
-            await MigrateAsync(new MigrationRunner(SqliteSchema.Steps, TimeProvider.System), async ct =>
+            runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            open = async ct =>
             {
                 var conn = await db.OpenAsync(ct);
                 return (conn, new SqliteSchemaSession(conn));
-            }, members, nodeOptions, operatorOpenedGate, app.Logger);
+            };
         }
         else
         {
             var db = app.Services.GetRequiredService<NpgsqlDataSource>();
-            await MigrateAsync(new MigrationRunner(PostgresSchema.Steps, TimeProvider.System), async ct =>
+            runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
+            open = async ct =>
             {
                 var conn = await db.OpenConnectionAsync(ct);
                 return (conn, new PostgresSchemaSession(conn));
-            }, members, nodeOptions, operatorOpenedGate, app.Logger);
+            };
         }
+        format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true));
+        // Bekleyen contract adımı eski düğümler ayrılınca uygulanır (yeniden başlatma beklemeden); bilinmeyen bir
+        // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
+        var watch = TimeSpan.TryParse(config["Seyir:Migration:WatchInterval"], System.Globalization.CultureInfo.InvariantCulture, out var w) && w > TimeSpan.Zero
+            ? w : TimeSpan.FromSeconds(30);
+        app.Lifetime.ApplicationStarted.Register(() =>
+            _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger));
 
         // Kapanış: sunucu bağlantıları boşaltmadan önce long poll'lar bırakılır (yoksa kapanış süresi dolana kadar
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
@@ -168,9 +181,10 @@ public static class SeyirHost
     /// ayrıldıktan sonraki ilk açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
     /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
     /// </summary>
-    private static async Task MigrateAsync(MigrationRunner runner,
+    /// <returns>Uygulanmış en yüksek şema sürümü (küme biçimi).</returns>
+    private static async Task<int> MigrateAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
-        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log)
+        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log, bool logWaits)
     {
         await RunAsync(MigrationRunner.ContractGateClosed);
         IReadOnlyList<MemberRecord>? others = null;
@@ -186,15 +200,16 @@ public static class SeyirHost
         int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen
             : others is null ? MigrationRunner.ContractGateClosed
             : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
-        if (others is not null && UnreachableAddress(node.Address, others))
+        if (logWaits && others is not null && UnreachableAddress(node.Address, others))
         {
             ClusterLog.UnreachableAddress(log, node.NodeId, node.Address);
         }
         var plan = await RunAsync(gate);
-        if (plan.BlockedBy is { } blocked)
+        if (logWaits && plan.BlockedBy is { } blocked)
         {
             MigrationLog.ContractStepWaits(log, blocked.Version, blocked.Name, gate);
         }
+        return plan.Pending.Count > 0 ? Math.Max(plan.CurrentVersion, plan.Pending[^1].Version) : plan.CurrentVersion;
 
         async Task<MigrationPlan> RunAsync(int contractGate)
         {
@@ -204,6 +219,58 @@ public static class SeyirHost
             {
                 return await runner.MigrateAsync(session, runner.LatestVersion, contractGate, CancellationToken.None);
             }
+        }
+    }
+    /// <summary>
+    /// Açılıştan sonra düzenli: küme biçimi en yenide değilse migration yeniden denenir (eski düğümler ayrıldıysa bekleyen
+    /// contract adımı uygulanır, biçim yükselir); en yenideyse uyumluluk denetlenir ve bu sunucunun bilmediği bir
+    /// contract adımı görülürse (daha yeni bir sürüm biçimi yükseltti) düğüm kapanır.
+    /// </summary>
+    private static async Task WatchSchemaAsync(MigrationRunner runner,
+        Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
+        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ClusterFormat format, TimeSpan interval,
+        IHostApplicationLifetime lifetime, ILogger log)
+    {
+        var ct = lifetime.ApplicationStopping;
+        using var timer = new PeriodicTimer(interval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct))
+            {
+                try
+                {
+                    if (format.AppliedVersion < runner.LatestVersion)
+                    {
+                        int before = format.AppliedVersion;
+                        format.Observe(await MigrateAsync(runner, open, members, node, operatorOpenedGate, log, logWaits: false));
+                        if (format.AppliedVersion > before)
+                        {
+                            MigrationLog.FormatRaised(log, format.AppliedVersion);
+                        }
+                        continue;
+                    }
+                    var (connection, session) = await open(ct);
+                    await using (connection)
+                    await using (session)
+                    {
+                        await runner.PlanAsync(session, runner.LatestVersion, MigrationRunner.ContractGateClosed, ct);
+                    }
+                }
+                catch (SchemaIncompatibleException ex)
+                {
+                    MigrationLog.Incompatible(log, ex);
+                    lifetime.StopApplication();
+                    return;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                {
+                    MigrationLog.WatchFailed(log, ex);
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // kapanış
         }
     }
 }
@@ -224,4 +291,15 @@ internal static partial class MigrationLog
     [LoggerMessage(EventId = 1002, Level = LogLevel.Information,
         Message = "Contract migration step {Version} ({Name}) waits: the oldest live node knows schema version {Gate}. It is applied on a start after older nodes leave.")]
     public static partial void ContractStepWaits(ILogger logger, int version, string name, int gate);
+
+    [LoggerMessage(EventId = 1003, Level = LogLevel.Information,
+        Message = "Cluster format raised to schema version {Version}: features that need every node upgraded are now available.")]
+    public static partial void FormatRaised(ILogger logger, int version);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Critical,
+        Message = "The database moved to a schema this server does not know; stopping so a newer version takes over.")]
+    public static partial void Incompatible(ILogger logger, Exception error);
+
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Warning, Message = "Schema watch failed; it is retried.")]
+    public static partial void WatchFailed(ILogger logger, Exception error);
 }

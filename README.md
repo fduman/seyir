@@ -173,6 +173,13 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   bildirilmez (yeni run aynı child olarak sürer). İkisi tek yazıda olur. Aynı request ID'nin tekrarı aynı run'ı döner.
   Henüz yok: bekleyen child'ı olan noktaya reset (reddedilir), update'lerin yeniden uygulanması, reset sonrası işlemler,
   base'den sonraki continue-as-new run'larının signal'ları.
+- **Kademeli yükseltme:** kalıcı verisini eski sürüm düğümlerin yanlış okuyacağı özellikler (reset; başlatma
+  gecikmesi, cron ve workflow retry politikası) kümedeki bütün canlı düğümler yeni sürüme geçene kadar
+  `FailedPrecondition` ile reddedilir. Geçiş, şemadaki bir contract adımıyla (küme biçimi) kendiliğinden olur: eski
+  düğümler ayrılınca adım uygulanır (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`), sonra eski
+  sürüm düğümler açılmayı reddeder; daha yeni bir biçim gören eski düğüm kendini kapatır. Continue-as-new, child ve
+  workflow retry'ın kendi ürettiği gecikmeli başlangıçlar bu kapıya bakmaz: Faz 2'den yükseltirken önce bütün düğümler
+  yükseltilmeli.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 
