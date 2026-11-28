@@ -47,6 +47,9 @@ public enum UpdateAdmissionKind : byte
     /// <summary>Aynı anda bekleyen update sınırı (Temporal: ResourceExhausted, ConcurrentLimit).</summary>
     InFlightLimit,
 
+    /// <summary>Bekleyen isteklerin toplam boyut sınırı (Temporal: maxInFlightUpdatePayloads, ResourceExhausted).</summary>
+    InFlightSizeLimit,
+
     /// <summary>Run'ın toplam update sınırı (Temporal: FailedPrecondition).</summary>
     TotalLimit,
 
@@ -190,7 +193,7 @@ internal sealed class FlowUpdates
         }
     }
 
-    /// <summary>Kabul edilmemiş (sonucu kayda bağlı) update sayısı.</summary>
+    /// <summary>Sonucu beklenen (kabul edilmemiş ya da kabul edilip sonuçlanmamış) update sayısı.</summary>
     public int InFlight(FlowRef flow)
     {
         lock (_lock)
@@ -327,10 +330,38 @@ internal sealed class FlowUpdates
     }
 
     /// <summary>
-    /// Her commit'ten sonra: run kapandıysa bütün update'ler biter; turn'ü biten (başarısız, zaman aşımı) ve cevabı
-    /// gelmemiş gönderilmiş update'ler <see cref="FlowUpdateAbort.TurnFailed"/> ile biter (Temporal ile aynı).
+    /// Her commit'ten sonra: run kapandıysa bütün update'ler biter (zincir sürüyorsa kabul edilmemiş olanlar yeni run'a
+    /// yeniden verilsin diye <see cref="FlowUpdateAbort.Continuing"/>). Turn zaman aşımına uğrar ya da runner onu
+    /// başarısız bildirirse gönderilmiş update'ler bitmez: sonraki denemeyle yeniden gider (Temporal ile aynı).
     /// </summary>
     public void AfterCommit(FlowRef flow, FlowMachine machine, bool continuing)
+    {
+        if (machine.IsRunning)
+        {
+            return;
+        }
+        lock (_lock)
+        {
+            if (!_byFlow.Remove(flow, out var map))
+            {
+                return;
+            }
+            foreach (var u in map.Values)
+            {
+                if (u.Stage == FlowUpdateStage.Accepted)
+                {
+                    u.FailAccepted();
+                }
+                else
+                {
+                    u.Abort(continuing ? FlowUpdateAbort.Continuing : FlowUpdateAbort.Closed);
+                }
+            }
+        }
+    }
+
+    /// <summary>Reddedilen turn'le gönderilmiş update'ler <see cref="FlowUpdateAbort.TurnFailed"/> ile biter.</summary>
+    public void AbortSent(FlowRef flow, long turnStartedEventId)
     {
         lock (_lock)
         {
@@ -338,27 +369,20 @@ internal sealed class FlowUpdates
             {
                 return;
             }
-            long currentTurn = machine.Info.Turn?.StartedEventId ?? 0;
-            foreach (var u in map.Values.ToList())
+            foreach (var u in map.Values.Where(u => u.Stage == FlowUpdateStage.Sent && u.SentTurn == turnStartedEventId).ToList())
             {
-                if (!machine.IsRunning)
-                {
-                    if (u.Stage == FlowUpdateStage.Accepted)
-                    {
-                        u.FailAccepted();
-                    }
-                    else
-                    {
-                        u.Abort(continuing ? FlowUpdateAbort.Continuing : FlowUpdateAbort.Closed);
-                    }
-                    RemoveLocked(u);
-                }
-                else if (u.Stage == FlowUpdateStage.Sent && u.SentTurn != currentTurn)
-                {
-                    u.Abort(FlowUpdateAbort.TurnFailed);
-                    RemoveLocked(u);
-                }
+                u.Abort(FlowUpdateAbort.TurnFailed);
+                RemoveLocked(u);
             }
+        }
+    }
+
+    /// <summary>Bekleyen (kabul edilmemiş) isteklerin toplam boyutu (Temporal: maxInFlightUpdatePayloads).</summary>
+    public long PendingBytes(FlowRef flow)
+    {
+        lock (_lock)
+        {
+            return _byFlow.TryGetValue(flow, out var map) ? map.Values.Sum(u => (long)(u.Request?.CalculateSize() ?? 0)) : 0;
         }
     }
 

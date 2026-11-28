@@ -346,10 +346,13 @@ public sealed class FlowEngine
                         bool wasClosed = !machine.IsRunning;
                         var result = operation(machine, now);
                         var changes = machine.TakeChanges();
-                        // Kapanışla aynı yazıda doğan ardıl run (continue-as-new).
-                        var next = machine.TakeSuccessor() is { } successor
+                        // Kapanışla aynı yazıda doğan ardıl run (continue-as-new, retry, cron ya da TerminateExisting).
+                        var successor = machine.TakeSuccessor();
+                        var next = successor is not null
                             ? FlowMachine.Start(await CompleteSuccessorAsync(machine, successor, ct), successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
                             : null;
+                        // Zincir sürüyor mu (TerminateExisting'in yeni run'ı bağımsız bir zincirdir; Temporal'da kapanıştır).
+                        bool continuing = successor?.Request.Continuation is not null;
                         bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
                         if (!writes || changes.IsEmpty)
                         {
@@ -368,7 +371,21 @@ public sealed class FlowEngine
                         {
                             mode = FlowUpdateMode.BypassCurrent;
                         }
-                        switch (await WriteAsync(entry, machine, changes, next, mode, ct))
+                        WriteResult written;
+                        try
+                        {
+                            written = await WriteAsync(entry, machine, changes, next, mode, ct);
+                        }
+                        catch
+                        {
+                            // Yazının sonucu bilinmiyor: belki işlendi ve turn'ü bitirdi ya da update'i kabul etti.
+                            // Bekleyen query ve update'ler hiç sonuç almayabilir; Temporal gibi (context temizlenince
+                            // ErrBufferedQueryCleared, registryClearedErr) çağıranlar hemen yeniden denesin.
+                            _queries.Clear(flow);
+                            _updates.Clear(flow);
+                            throw;
+                        }
+                        switch (written)
                         {
                             case WriteResult.Committed:
                                 committed?.Invoke(machine, result);
@@ -378,7 +395,7 @@ public sealed class FlowEngine
                                 {
                                     _queries.Unblock(flow);
                                 }
-                                _updates.AfterCommit(flow, machine, continuing: next is not null);
+                                _updates.AfterCommit(flow, machine, continuing);
                                 AfterCommit?.Invoke();
                                 if (next is not null)
                                 {
@@ -398,10 +415,6 @@ public sealed class FlowEngine
                     {
                         // İşlem ya da yazı yarıda kaldı (iptal dahil): bellekteki durum kayıttan ileride olabilir.
                         entry.Forget();
-                        // Yazı belki işlendi ve turn'ü bitirdi: turn'ü bekleyen query'ler hiç serbest kalmayabilir.
-                        // Temporal gibi (context temizlenince ErrBufferedQueryCleared) çağıran hemen yeniden denesin.
-                        _queries.Clear(flow);
-                        _updates.Clear(flow);
                         throw;
                     }
                 }
@@ -494,6 +507,12 @@ public sealed class FlowEngine
                 {
                     _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning);
                 }
+                else if (result == FlowOpResult.Rejected && m.IsRunning)
+                {
+                    // Sunucu turn'ü reddetti (geçersiz komut ya da mesaj): bu turn'le gönderilen update'ler Temporal gibi
+                    // biter (workflowTaskFailErr); turn'ü görmemiş olanlar yeniden denenen turn'le gider.
+                    _updates.AbortSent(flow, startedEventId);
+                }
             },
             ct);
     }
@@ -577,7 +596,12 @@ public sealed class FlowEngine
         {
             return new UpdateAdmission(UpdateAdmissionKind.InFlightLimit);
         }
-        if (m.Updates.Count + inFlight >= limits.MaxUpdatesPerRun)
+        if (_updates.PendingBytes(flow) + request.CalculateSize() >= limits.MaxInFlightUpdateBytes)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.InFlightSizeLimit);
+        }
+        // Kabul edilmişler run'ın kaydında; bellekteki kabul edilmemişler onlara eklenir (iki kez sayılmaz).
+        if (m.Updates.Count + _updates.Unaccepted(flow).Count >= limits.MaxUpdatesPerRun)
         {
             return new UpdateAdmission(UpdateAdmissionKind.TotalLimit);
         }

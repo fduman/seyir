@@ -206,6 +206,9 @@ public sealed record FlowMachineLimits
     /// <summary>Aynı anda kabul ya da sonuç bekleyen en çok update (Temporal: history.maxInFlightUpdates).</summary>
     public int MaxInFlightUpdates { get; init; } = 10;
 
+    /// <summary>Bekleyen (kabul edilmemiş) update isteklerinin toplam boyutu (Temporal: history.maxInFlightUpdatePayloads).</summary>
+    public long MaxInFlightUpdateBytes { get; init; } = 20L * 1024 * 1024;
+
     /// <summary>
     /// İptal ve sonlandırma isteklerindeki serbest metinler (reason, identity) için üst sınır (UTF-8 bayt). Temporal
     /// identity'yi 1000 karakterle sınırlar; reason için ayrı bir sınır yok, ama geçmişi şişirmesin diye sınırlanır.

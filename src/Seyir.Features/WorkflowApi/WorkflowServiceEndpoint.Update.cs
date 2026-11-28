@@ -72,6 +72,10 @@ public sealed partial class WorkflowServiceEndpoint
                         throw Detailed(StatusCode.ResourceExhausted,
                             $"limit on number of concurrent in-flight updates has been reached ({limits.MaxInFlightUpdates})",
                             new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
+                    case UpdateAdmissionKind.InFlightSizeLimit:
+                        throw Detailed(StatusCode.ResourceExhausted,
+                            $"limit on total payload size of in-flight updates has been reached ({limits.MaxInFlightUpdateBytes} bytes)",
+                            new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
                     case UpdateAdmissionKind.TotalLimit:
                         throw new RpcException(new Status(StatusCode.FailedPrecondition,
                             $"The limit on the total number of distinct updates in this workflow has been reached ({limits.MaxUpdatesPerRun}). "

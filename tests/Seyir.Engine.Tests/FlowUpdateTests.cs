@@ -184,15 +184,57 @@ public sealed class FlowUpdateTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Failed_turn_aborts_the_updates_it_carried()
+    public async Task Update_on_a_failed_or_timed_out_turn_is_sent_again_with_the_next_attempt()
     {
         var flow = await IdleAsync();
         var update = await AdmitAsync(flow, "u1");
         var (started, _) = await StartTurnAsync(flow, "poll-2");
         Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) =>
             m.FailTurnByRunner(started, WorkflowTaskFailedCause.WorkflowWorkerUnhandledFailure, null, "worker", now), Ct)).Status);
-        var aborted = await Assert.ThrowsAsync<FlowUpdateAbortedException>(() => update.Accepted);
-        Assert.Equal(FlowUpdateAbort.TurnFailed, aborted.Reason);
+        Assert.False(update.Accepted.IsCompleted); // Temporal: runner'ın bildirdiği hata update'i bitirmez
+
+        var (retried, messages) = await StartTurnAsync(flow, "poll-3");
+        Assert.Equal("u1", Assert.Single(messages!).ProtocolInstanceId);
+        await CompleteAsync(flow, retried, [], Accept("u1"), Respond("u1", "ikinci"));
+        Assert.Equal("ikinci", (await update.Outcome).Success.Payloads_[0].Data.ToStringUtf8());
+    }
+
+    [Fact]
+    public async Task Turn_rejected_by_the_server_aborts_the_updates_it_carried()
+    {
+        var flow = await IdleAsync();
+        var update = await AdmitAsync(flow, "u1");
+        var (started, _) = await StartTurnAsync(flow, "poll-2");
+        var bad = new TurnCompletion([new Command { CommandType = CommandType.StartTimer, StartTimerCommandAttributes = new() }], "worker");
+        Assert.Equal(FlowCallStatus.Rejected, (await _engine.CompleteTurnAsync(flow, started, bad, null, Ct)).Status);
+        Assert.Equal(FlowUpdateAbort.TurnFailed, (await Assert.ThrowsAsync<FlowUpdateAbortedException>(() => update.Accepted)).Reason);
+    }
+
+    [Fact]
+    public async Task Terminate_existing_closes_pending_updates_instead_of_moving_them_to_the_new_workflow()
+    {
+        var flow = await IdleAsync();
+        var update = await AdmitAsync(flow, "u1");
+        var restart = new FlowStartRequest(Realm, "order-1", "req-2", "OtherFlow", "orders", Input: null, RunTimeout: null,
+            TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client") { ConflictPolicy = WorkflowIdConflictPolicy.TerminateExisting };
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.StartAsync(restart, Ct)).Status);
+        Assert.Equal(FlowUpdateAbort.Closed, (await Assert.ThrowsAsync<FlowUpdateAbortedException>(() => update.Accepted)).Reason);
+    }
+
+    [Fact]
+    public async Task Pending_update_payloads_are_limited_per_run()
+    {
+        var engine = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions
+        {
+            Time = _time,
+            MachineLimits = FlowMachineLimits.Default with { MaxInFlightUpdateBytes = 200 },
+        });
+        var request = new FlowStartRequest(Realm, "big-1", "req-big", "OrderFlow", "orders", Input: null, RunTimeout: null,
+            TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
+        var flow = new FlowRef(Realm, "big-1", (await engine.StartAsync(request, Ct)).RunId);
+        var big = UpdateRequest("u1");
+        big.Input.Args = new Payloads { Payloads_ = { new Payload { Data = ByteString.CopyFrom(new byte[300]) } } };
+        Assert.Equal(UpdateAdmissionKind.InFlightSizeLimit, (await engine.AdmitUpdateAsync(flow, big, null, Ct)).Kind);
     }
 
     [Fact]
