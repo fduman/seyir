@@ -1,0 +1,192 @@
+using Microsoft.Extensions.Time.Testing;
+using Seyir.Core;
+using Seyir.Core.Cells;
+using Seyir.Core.Flows;
+using Seyir.Persistence;
+using Seyir.Persistence.Sqlite;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+
+namespace Seyir.Engine.Tests;
+
+/// <summary>Reset: dal çatalı, durumun yeniden kurulması, güncel run'ın sonlandırılması ve tek yazı, gerçek SQLite store'larıyla.</summary>
+public sealed class FlowResetTests : IAsyncLifetime
+{
+    private static readonly CellId Cell = new(1);
+    private static readonly RealmId Realm = new(Guid.Parse("7a2c4e6f-1b3d-4f5a-8c9e-0d1f2a3b4c5d"));
+
+    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 11, 28, 9, 0, 0, TimeSpan.Zero));
+    private SqliteDatabase _db = null!;
+    private CellContext _cell = null!;
+    private FlowEngine _engine = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=reset-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        _cell = (await CellContext.AcquireAsync(Cell, new SqliteCellLeaseStore(_db), () => FlowCodec.Encode(new CellState()), null, Ct))!;
+        _engine = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions { Time = _time });
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _cell.DisposeAsync();
+        await _db.DisposeAsync();
+    }
+
+    private async Task<FlowRef> StartAsync(string flowId)
+    {
+        var started = await _engine.StartAsync(new FlowStartRequest(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, started.Status);
+        return new FlowRef(Realm, flowId, started.RunId);
+    }
+
+    private async Task StartTurnAsync(FlowRef flow)
+    {
+        long scheduled = await _engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, $"poll-{scheduled}", "worker", now), Ct)).Status);
+    }
+
+    private async Task CompleteTurnAsync(FlowRef flow, params Command[] commands)
+    {
+        await StartTurnAsync(flow);
+        long started = await _engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion(commands, "worker"), now), Ct)).Status);
+    }
+
+    private async Task SignalAsync(FlowRef flow, string requestId) =>
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", requestId, now), Ct)).Status);
+
+    private async Task<List<HistoryEvent>> HistoryAsync(FlowRef flow) => [.. (await _engine.ReadHistoryAsync(flow, 1, Ct))!];
+
+    private static Command Close() => new() { CommandType = CommandType.CompleteWorkflowExecution, CompleteWorkflowExecutionCommandAttributes = new() };
+
+    private ValueTask<FlowResetResult> ResetAsync(FlowRef flow, long finish, string requestId = "reset-1", Guid? baseRun = null, bool reapply = true) =>
+        _engine.ResetAsync(new FlowResetRequest(Realm, flow.FlowId, baseRun ?? flow.RunId, finish, "hatalı sürüm", requestId, reapply), Ct);
+
+    /// <summary>1 Started, 2-4 turn, 5 Signaled, 6-8 turn, 9 Completed.</summary>
+    private async Task<FlowRef> CompletedRunAsync(string flowId)
+    {
+        var flow = await StartAsync(flowId);
+        await CompleteTurnAsync(flow);
+        await SignalAsync(flow, "sig-1");
+        await CompleteTurnAsync(flow, Close());
+        return flow;
+    }
+
+    [Fact]
+    public async Task Reset_of_a_completed_run_forks_its_history_and_reapplies_signals()
+    {
+        var flow = await CompletedRunAsync("order-1");
+        var baseHistory = await HistoryAsync(flow);
+        Assert.Equal(EventType.WorkflowExecutionCompleted, baseHistory[^1].EventType);
+
+        var reset = await ResetAsync(flow, 4);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        var current = await _engine.GetCurrentAsync(Realm, flow.FlowId, Ct);
+        Assert.Equal(reset.RunId, current!.RunId);
+
+        var newRun = flow with { RunId = reset.RunId };
+        var history = await HistoryAsync(newRun);
+        // Ortak kısım base'in dalından okunur; R'den sonrası yeni dalda.
+        Assert.Equal(baseHistory.Take(3).Select(e => e.EventType), history.Take(3).Select(e => e.EventType));
+        Assert.Equal(baseHistory[1].EventTime, history[1].EventTime);
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowExecutionSignaled, EventType.WorkflowTaskScheduled],
+            history.Skip(3).Select(e => e.EventType));
+        var failed = history[3].WorkflowTaskFailedEventAttributes;
+        Assert.Equal((WorkflowTaskFailedCause.ResetWorkflow, flow.RunId.ToString(), reset.RunId.ToString(), "hatalı sürüm"),
+            (failed.Cause, failed.BaseRunId, failed.NewRunId, failed.Failure.Message));
+        Assert.NotNull(failed.Failure.ResetWorkflowFailureInfo);
+        Assert.Equal(1, history[5].WorkflowTaskScheduledEventAttributes.Attempt);
+        Assert.Equal((1L, true), await _engine.ReadAsync(newRun, m => (m.Info.SignalCount, m.IsSignalAccepted("sig-1")), Ct));
+
+        Assert.Equal(baseHistory.Select(e => e.EventType), (await HistoryAsync(flow)).Select(e => e.EventType)); // base değişmedi
+
+        // Yeni run çalışır: turn'ü tamamlanır, geçmiş yeni daldan uzar.
+        await CompleteTurnAsync(newRun, Close());
+        Assert.Equal(EventType.WorkflowExecutionCompleted, (await HistoryAsync(newRun))[^1].EventType);
+    }
+
+    [Fact]
+    public async Task Repeated_request_returns_the_same_run()
+    {
+        var flow = await CompletedRunAsync("order-2");
+        var first = await ResetAsync(flow, 4);
+        var again = await ResetAsync(flow, 4);
+        Assert.Equal((FlowCallStatus.Ok, first.RunId), (again.Status, again.RunId));
+        var other = await ResetAsync(flow, 4, requestId: "reset-2", baseRun: flow.RunId);
+        Assert.NotEqual(first.RunId, other.RunId);
+        Assert.Equal(other.RunId, (await _engine.GetCurrentAsync(Realm, flow.FlowId, Ct))!.RunId);
+    }
+
+    [Fact]
+    public async Task Reset_terminates_the_running_current_run()
+    {
+        var flow = await StartAsync("order-3");
+        await CompleteTurnAsync(flow);
+        await SignalAsync(flow, "sig-1");
+        await StartTurnAsync(flow);
+        await SignalAsync(flow, "sig-2"); // turn sürerken: gelen kutusunda bekler
+
+        var reset = await ResetAsync(flow, 4);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+
+        var old = await HistoryAsync(flow);
+        Assert.Equal(EventType.WorkflowExecutionTerminated, old[^1].EventType);
+        Assert.Equal(("history-resetter", "hatalı sürüm"),
+            (old[^1].WorkflowExecutionTerminatedEventAttributes.Identity, old[^1].WorkflowExecutionTerminatedEventAttributes.Reason));
+        Assert.Equal((int)WorkflowExecutionStatus.Terminated, await _engine.ReadAsync(flow, m => m.Info.Status, Ct));
+
+        var newRun = flow with { RunId = reset.RunId };
+        var signals = (await HistoryAsync(newRun)).Where(e => e.EventType == EventType.WorkflowExecutionSignaled)
+            .Select(e => e.WorkflowExecutionSignaledEventAttributes.RequestId);
+        Assert.Equal(["sig-1", "sig-2"], signals);
+        Assert.True(await _engine.ReadAsync(newRun, m => m.IsRunning, Ct));
+    }
+
+    [Fact]
+    public async Task Signals_are_not_reapplied_when_excluded()
+    {
+        var flow = await CompletedRunAsync("order-4");
+        var reset = await ResetAsync(flow, 4, reapply: false);
+        var history = await HistoryAsync(flow with { RunId = reset.RunId });
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowTaskScheduled], history.Skip(3).Select(e => e.EventType));
+    }
+
+    [Fact]
+    public async Task Reset_of_a_reset_run_reads_through_both_branches()
+    {
+        var flow = await CompletedRunAsync("order-5");
+        var first = await ResetAsync(flow, 4);
+        var middle = flow with { RunId = first.RunId };
+        await CompleteTurnAsync(middle, Close()); // 4 Failed, 5 Signaled, 6-8 turn, 9 Completed
+        var second = await ResetAsync(middle, 8, requestId: "reset-2");
+        Assert.Equal(FlowCallStatus.Ok, second.Status);
+        var history = await HistoryAsync(flow with { RunId = second.RunId });
+        Assert.Equal(Enumerable.Range(1, history.Count).Select(i => (long)i), history.Select(e => e.EventId));
+        Assert.Equal(EventType.WorkflowTaskFailed, history[3].EventType); // ilk reset'in olayı, ara daldan
+        Assert.Equal(EventType.WorkflowTaskFailed, history[7].EventType);
+        Assert.Equal(first.RunId.ToString(), history[7].WorkflowTaskFailedEventAttributes.BaseRunId);
+    }
+
+    [Theory]
+    [InlineData(1)]   // ilk olay
+    [InlineData(3)]   // WorkflowTaskStarted: önünde başlamış turn yok
+    [InlineData(99)]  // geçmişin ötesi
+    public async Task Invalid_reset_points_are_refused(long finish)
+    {
+        var flow = await CompletedRunAsync($"order-bad-{finish}");
+        var reset = await ResetAsync(flow, finish);
+        Assert.Equal(FlowCallStatus.Invalid, reset.Status);
+        Assert.False(string.IsNullOrEmpty(reset.Error));
+        Assert.Equal(flow.RunId, (await _engine.GetCurrentAsync(Realm, flow.FlowId, Ct))!.RunId);
+    }
+}

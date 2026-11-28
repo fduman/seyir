@@ -297,6 +297,38 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         };
     }
 
+    /// <summary>
+    /// Reset (Temporal: ResetWorkflowExecution): yeni run base'in geçmişinden turn sonu olayında çatallanır, güncel run
+    /// çalışıyorsa sonlandırılır. Signal'lar yeniden uygulanır (ResetReapplyType None ya da Signal hariç tutulmadıkça);
+    /// update'lerin yeniden uygulanması ve reset sonrası işlemler henüz yok.
+    /// </summary>
+    public override Task<ResetWorkflowExecutionResponse> ResetWorkflowExecution(ResetWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => ResetWorkflowExecutionLocalAsync(request, context), (client, options) => client.ResetWorkflowExecutionAsync(request, options));
+
+    private async Task<ResetWorkflowExecutionResponse> ResetWorkflowExecutionLocalAsync(ResetWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        Require(request.PostResetOperations.Count == 0, "PostResetOperations are not supported.");
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var execution = request.WorkflowExecution!;
+        var engine = await EngineAsync(realm, execution.WorkflowId, context);
+#pragma warning disable CS0612 // ResetReapplyType Temporal'da kullanımdan kalktı; eski istemciler yine gönderiyor
+        bool reapplySignals = request.ResetReapplyType != ResetReapplyType.None
+            && !request.ResetReapplyExcludeTypes.Contains(ResetReapplyExcludeType.Signal);
+#pragma warning restore CS0612
+        var result = await engine.ResetAsync(new FlowResetRequest(realm, execution.WorkflowId,
+            string.IsNullOrEmpty(execution.RunId) ? null : ParseRunId(execution.RunId), request.WorkflowTaskFinishEventId,
+            request.Reason, request.RequestId, reapplySignals), context.CancellationToken);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new ResetWorkflowExecutionResponse { RunId = result.RunId.ToString() },
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, result.Error ?? "Reset rejected.")),
+            _ => throw ExecutionFailure(result.Status),
+        };
+    }
+
     public override Task<DescribeWorkflowExecutionResponse> DescribeWorkflowExecution(DescribeWorkflowExecutionRequest request, ServerCallContext context) =>
         RoutedAsync(context, () => DescribeWorkflowExecutionLocalAsync(request, context), (client, options) => client.DescribeWorkflowExecutionAsync(request, options));
 

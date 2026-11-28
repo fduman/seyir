@@ -15,8 +15,8 @@ public sealed class ResetRefusedException(string message) : Exception(message);
 /// <summary>
 /// Reset için durumun yeniden kurulması (Temporal: StateRebuilder ve TaskRefresher). Geçmiş [1, R) düğüm düğüm
 /// katlanır; kayıtlar canlı yolun kurucularıyla oluşturulur (step, timer, dış iş), bitenler silinir. Temporal gibi
-/// bilinçli kayıplar: bekleyen step'ler ilk denemeden ve şimdiden yeniden zamanlanır, sticky kapanır, gelen kutusu boş,
-/// signal istek kimlikleri yok. Seyir ActivityTaskStarted'ı sonuçla yazdığı için "başlamış activity" durumu yoktur.
+/// bilinçli kayıplar: bekleyen step'ler ilk denemeden ve şimdiden yeniden zamanlanır, sticky kapanır, gelen kutusu boş.
+/// Signal istek kimlikleri olaylardan geri gelir (tekrar eden signal reset'ten sonra da bir kez yazılır). Seyir ActivityTaskStarted'ı sonuçla yazdığı için "başlamış activity" durumu yoktur.
 /// </summary>
 public sealed partial class FlowMachine
 {
@@ -249,7 +249,11 @@ public sealed partial class FlowMachine
                 break;
 
             case EventType.WorkflowExecutionSignaled:
-                Info.SignalCount++; // istek kimlikleri bilinçli olarak yok (Temporal da yeniden üretir)
+                Info.SignalCount++;
+                if (e.WorkflowExecutionSignaledEventAttributes.RequestId is { Length: > 0 } signalRequest && !Info.SignalRequestIds.Contains(signalRequest))
+                {
+                    Info.SignalRequestIds.Add(signalRequest);
+                }
                 break;
             case EventType.WorkflowExecutionCancelRequested:
                 Info.CancelRequested = true;

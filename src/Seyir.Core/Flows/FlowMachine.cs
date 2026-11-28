@@ -1912,7 +1912,8 @@ public sealed partial class FlowMachine
     /// </summary>
     private void AddCloseLink()
     {
-        bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null;
+        // Reset'in sonlandırdığı run bildirmez: yeni run aynı child olarak sürer (Temporal: IsTerminatedByResetter).
+        bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null && !_terminatedByReset;
         // Başlaması henüz yazılmamış child'lar da: başlatma teslim edilmiş olabilir (child'ın ilk turn'ü başlatmayla açılır).
         bool policies = false;
         foreach (var link in _links.Values)

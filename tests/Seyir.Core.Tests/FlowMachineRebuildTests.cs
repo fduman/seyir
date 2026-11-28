@@ -66,6 +66,7 @@ public sealed class FlowMachineRebuildTests
         Assert.Equal(live.NextEventId, rebuilt.NextEventId);
         Assert.Equal(live.Info.LastCompletedTurnStartedId, rebuilt.Info.LastCompletedTurnStartedId);
         Assert.Equal(live.Info.SignalCount, rebuilt.Info.SignalCount);
+        Assert.Equal(live.Info.SignalRequestIds, rebuilt.Info.SignalRequestIds);
         Assert.Equal(live.Info.CancelRequested, rebuilt.Info.CancelRequested);
         Assert.Equal(live.Info.HistorySizeBytes, rebuilt.Info.HistorySizeBytes);
         Assert.Equal((live.Info.Turn.ScheduledEventId, live.Info.Turn.StartedEventId, live.Info.Turn.Attempt),
@@ -190,7 +191,7 @@ public sealed class FlowMachineRebuildTests
         Assert.Contains(changes.Tasks, t => t.Kind == CellQueueKind.Relay);
         Assert.Contains(changes.Tasks, t => t.Record is AlarmRecord { RunTimeout: not null } && t.FireAt == now.AddHours(1));
         Assert.Equal(1, rebuilt.Info.SignalCount);
-        Assert.Empty(rebuilt.Info.SignalRequestIds);
+        Assert.Equal(["sig-1"], rebuilt.Info.SignalRequestIds);
     }
 
     [Fact]
@@ -244,5 +245,27 @@ public sealed class FlowMachineRebuildTests
         info.JournalAncestors.Add(new JournalAncestor { BranchId = Google.Protobuf.ByteString.CopyFrom(older.ToByteArray()), BeginNode = 1, EndNode = 3 });
         var rebuilt = FlowMachine.Rebuild(info, r.Nodes, r.Machine.NextEventId, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0);
         Assert.Equal(new[] { (1L, 3L), (3L, 4L) }, rebuilt.Info.JournalAncestors.Select(a => (a.BeginNode, a.EndNode)));
+    }
+
+    [Fact]
+    public void Run_terminated_for_reset_does_not_notify_its_parent()
+    {
+        FlowMachine Child() => FlowMachine.Start(new FlowStartRequest(Realm, "child-1", "req-1", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client") { Parent = new FlowParent(Realm.ToString(), "default", "parent", Guid.NewGuid().ToString(), 5) },
+            Guid.NewGuid(), Guid.NewGuid(), T0);
+
+        var terminated = Child();
+        terminated.TakeChanges();
+        Assert.Equal(FlowOpResult.Ok, terminated.Terminate("elle", null, "client", T0));
+        Assert.Contains(terminated.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay); // olağan sonlandırma bildirir
+
+        var reset = Child();
+        reset.TakeChanges();
+        var next = Child();
+        Assert.Equal(FlowOpResult.Ok, reset.TerminateForReset(next, "hatalı sürüm", T0));
+        Assert.False(reset.IsRunning);
+        Assert.DoesNotContain(reset.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay);
+        Assert.Same(next, reset.TakeResetSuccessor());
+        Assert.Null(reset.TakeResetSuccessor());
     }
 }

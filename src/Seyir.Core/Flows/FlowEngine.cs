@@ -99,7 +99,7 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 /// İşlem çağrıldıktan sonraki herhangi bir hata, iptal ya da belirsiz sonuçta bellekteki durum atılır ve bir sonraki
 /// istekte kayıttan yüklenir (bellekteki durum asla kayıttan ileride kalmaz).
 /// </summary>
-public sealed class FlowEngine
+public sealed partial class FlowEngine
 {
     private readonly CellContext _cell;
     private readonly IFlowStore _flows;
@@ -366,13 +366,15 @@ public sealed class FlowEngine
                         var changes = machine.TakeChanges();
                         // Kapanışla aynı yazıda doğan ardıl run (continue-as-new, retry, cron ya da TerminateExisting).
                         var successor = machine.TakeSuccessor();
-                        var next = successor is not null
+                        // Reset'in yeni run'ı hazır kurulmuş gelir (yeniden kurma, işlemin içinde).
+                        var next = machine.TakeResetSuccessor() is { } reset ? reset
+                            : successor is not null
                             ? FlowMachine.Start(await CompleteSuccessorAsync(machine, successor, ct), successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
                             : null;
                         // Zincir sürüyor mu (TerminateExisting'in yeni run'ı bağımsız bir zincirdir; Temporal'da kapanıştır).
                         bool continuing = successor?.Request.Continuation is not null;
                         bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
-                        if (!writes || changes.IsEmpty)
+                        if (!writes || (changes.IsEmpty && next is null)) // reset kapanmış run'da yalnızca current'ı taşır
                         {
                             if (!changes.IsEmpty)
                             {

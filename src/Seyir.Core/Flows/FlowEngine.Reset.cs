@@ -1,0 +1,120 @@
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.History.V1;
+
+namespace Seyir.Core.Flows;
+
+/// <summary>
+/// Reset isteği (Temporal: ResetWorkflowExecution). <see cref="BaseRunId"/> verilmemişse güncel run. <see cref="FinishEventId"/>:
+/// base'in bir turn sonu olayı (WorkflowTaskCompleted, Failed, TimedOut); yeni run bu olaydan önceki geçmişi paylaşır.
+/// <see cref="ReapplySignals"/>: base'in bu noktadan sonraki signal'ları yeni run'a yeniden uygulanır.
+/// </summary>
+public sealed record FlowResetRequest(RealmId Realm, string FlowId, Guid? BaseRunId, long FinishEventId, string Reason, string RequestId,
+    bool ReapplySignals = true);
+
+/// <summary><see cref="RunId"/>: yeni (ya da tekrarlanan istekte önceki) run. <see cref="Error"/>: reddin nedeni.</summary>
+public readonly record struct FlowResetResult(FlowCallStatus Status, Guid RunId = default, string? Error = null);
+
+public sealed partial class FlowEngine
+{
+    private sealed record ResetBase(FlowInfo Info, long NextEventId, long LastTxnId);
+
+    /// <summary>
+    /// Base run'ı R'ye (<see cref="FlowResetRequest.FinishEventId"/>) reset'ler (Temporal: workflowResetter): yeni run base'in
+    /// journal dalından R'de çatallanır (olaylar kopyalanmaz), durumu [1, R)'den yeniden kurulur, R'deki turn ResetWorkflow
+    /// ile başarısız yazılır, signal'lar yeniden uygulanır ve yeni turn zamanlanır. Güncel run çalışıyorsa sonlandırılır;
+    /// ikisi tek yazıda: yeni run current olur. Aynı istek kimliğinin tekrarı yeni run'ı döner.
+    /// </summary>
+    public async ValueTask<FlowResetResult> ResetAsync(FlowResetRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string requestId = string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId;
+        long finish = request.FinishEventId;
+        if (System.Text.Encoding.UTF8.GetByteCount(request.Reason) > _options.MachineLimits.MaxReasonBytes)
+        {
+            return new FlowResetResult(FlowCallStatus.Invalid, Error: "Reason exceeds size limit.");
+        }
+        for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
+        {
+            var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
+            if (current is null)
+            {
+                return new FlowResetResult(FlowCallStatus.NotFound);
+            }
+            if (current.CreateRequestId == requestId)
+            {
+                return new FlowResetResult(FlowCallStatus.Ok, current.RunId); // tekrar (Temporal: CreateRequestId ile)
+            }
+            var baseRun = request.BaseRunId ?? current.RunId;
+            bool baseIsCurrent = baseRun == current.RunId;
+            var snapshot = await ReadAsync(new FlowRef(request.Realm, request.FlowId, baseRun),
+                m => new ResetBase(m.Info.Clone(), m.NextEventId, m.Info.LastJournalTxnId), ct);
+            if (snapshot is null)
+            {
+                return new FlowResetResult(FlowCallStatus.NotFound);
+            }
+            if (finish <= 1 || finish >= snapshot.NextEventId)
+            {
+                return new FlowResetResult(FlowCallStatus.Invalid, Error: "Workflow task finish ID must be > 1 && <= workflow last event ID.");
+            }
+
+            // Kilit dışında okunur: base'in [1, NextEventId) aralığı commit edilmiş ve değişmez. Base güncel run'sa işlem
+            // içinde aynı uçta olduğu doğrulanır (araya yazı girdiyse yeniden).
+            var location = JournalLocation.Of(snapshot.Info);
+            List<JournalNode> nodes;
+            long anchor;
+            try
+            {
+                var read = await JournalReader.ReadNodesAsync(_journal, _cell.Cell, location, finish, ct);
+                (nodes, anchor) = (read.Nodes, read.LastTxnId ?? 0);
+            }
+            catch (ResetRefusedException ex)
+            {
+                return new FlowResetResult(FlowCallStatus.Invalid, Error: ex.Message);
+            }
+            IReadOnlyList<HistoryEvent> after = request.ReapplySignals
+                ? await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct)
+                : [];
+
+            Guid newRun = default;
+            string? refused = null;
+            FlowOpResult Op(FlowMachine m, DateTimeOffset now)
+            {
+                if (baseIsCurrent && (m.NextEventId != snapshot.NextEventId || m.Info.LastJournalTxnId != snapshot.LastTxnId))
+                {
+                    return FlowOpResult.Stale;
+                }
+                var run = Guid.NewGuid();
+                FlowMachine next;
+                try
+                {
+                    // Her deneme yeni dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
+                    next = FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor, run, Guid.NewGuid(), requestId, now, _options.MachineLimits);
+                }
+                catch (ResetRefusedException ex)
+                {
+                    refused = ex.Message;
+                    return FlowOpResult.Invalid;
+                }
+                // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
+                IReadOnlyList<HistoryEvent> reapply = baseIsCurrent && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
+                next.CompleteReset(baseRun, request.Reason, reapply, now);
+                newRun = run;
+                return m.TerminateForReset(next, request.Reason, now);
+            }
+
+            var result = await UpdateAsync(new FlowRef(request.Realm, request.FlowId, current.RunId), Op, ct);
+            switch (result.Status)
+            {
+                case FlowCallStatus.Ok:
+                    return new FlowResetResult(FlowCallStatus.Ok, newRun);
+                case FlowCallStatus.Invalid:
+                    return new FlowResetResult(FlowCallStatus.Invalid, Error: refused ?? "Reset rejected.");
+                case FlowCallStatus.Stale or FlowCallStatus.Conflict or FlowCallStatus.NotFound:
+                    continue; // araya yazı ya da yeni bir run girdi: güncel durumla yeniden
+                default:
+                    return new FlowResetResult(result.Status);
+            }
+        }
+        return new FlowResetResult(FlowCallStatus.Conflict);
+    }
+}
