@@ -221,7 +221,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         return await ReadCurrentAsync(conn, null, cell, realm, flowId, ct);
     }
 
-    private static async ValueTask<bool> EpochMatchesAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
+    internal static async ValueTask<bool> EpochMatchesAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
     {
         long? actual = await ScalarAsync<long>(conn, tx, "SELECT epoch FROM cell_lease WHERE cell_no = $cell;",
             c => c.Parameters.AddWithValue("$cell", cell.Value), ct);

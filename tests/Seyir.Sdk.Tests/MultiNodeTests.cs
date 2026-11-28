@@ -10,24 +10,39 @@ using Temporalio.Worker;
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
-/// İki düğüm aynı veritabanını paylaşır. İstemci yalnızca birine bağlanır; cell'i diğer düğümde olan workflow'un
+/// İki düğüm aynı veritabanını paylaşır (senaryolar SQLite ve PostgreSQL için aynıdır; alt sınıflar veritabanını verir). İstemci yalnızca birine bağlanır; cell'i diğer düğümde olan workflow'un
 /// başlatma, signal ve history istekleri sahibine iletilir; hatalar ayrıntılarıyla (AlreadyStarted) geri döner.
 /// Task queue'nun lane'i, workflow'ların cell'leri ve worker'ın bağlandığı düğüm farklı olsa da işler eşleşir.
 /// </summary>
-public sealed class MultiNodeTests
+public abstract class MultiNodeTests : IAsyncLifetime
 {
     private const int Cells = 8;
 
-    [Fact]
-    public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
+    /// <summary>Bu testin veritabanına bağlı yeni bir düğüm başlatır.</summary>
+    protected abstract Task<TestServer> StartNodeAsync(string nodeId, params string[] extra);
+
+    public virtual ValueTask InitializeAsync() => ValueTask.CompletedTask;
+
+    public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    /// <summary>İki düğüm cell'leri bölüşene kadar bekler.</summary>
+    private static async Task<(SeyirNode A, SeyirNode B)> SplitAsync(TestServer a, TestServer b)
     {
-        string db = TestServer.NewDatabasePath();
-        await using var a = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false, "--Seyir:NodeId=node-a", $"--Seyir:CellCount={Cells}");
-        await using var b = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, "--Seyir:NodeId=node-b", $"--Seyir:CellCount={Cells}");
         var nodeA = a.Services.GetRequiredService<SeyirNode>();
         var nodeB = b.Services.GetRequiredService<SeyirNode>();
         await WaitUntilAsync(() => nodeA.HostedCells.Count > 0 && nodeB.HostedCells.Count > 0
             && nodeA.HostedCells.Count + nodeB.HostedCells.Count == Cells && !nodeA.HostedCells.Intersect(nodeB.HostedCells).Any());
+        return (nodeA, nodeB);
+    }
+
+    protected static string[] NodeArgs(string nodeId, string[] extra) => ["--Seyir:NodeId=" + nodeId, $"--Seyir:CellCount={Cells}", .. extra];
+
+    [Fact]
+    public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (_, nodeB) = await SplitAsync(a, b);
 
         // node-b'ye düşen bir workflow kimliği (varsayılan namespace).
         var router = new CellRouter(Cells);
@@ -35,34 +50,33 @@ public sealed class MultiNodeTests
             .First(x => nodeB.HostedCells.Contains(router.Route(RealmNames.IdOf(RealmNames.Default), x)));
 
         var client = await a.ConnectAsync(); // yalnızca node-a'ya bağlı
-        var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding"));
-        await handle.SignalAsync(wf => wf.GoAsync());
-
-        // Olay tipinin adı yazılmaz: Temporalio.Api.* hem SDK'da hem Seyir.Protocol'de var (CS0433).
-        bool started = false, signaled = false;
-        await foreach (var e in handle.FetchHistoryEventsAsync())
+        await Within(async () =>
         {
-            started |= e.WorkflowExecutionStartedEventAttributes is not null;
-            signaled |= e.WorkflowExecutionSignaledEventAttributes is not null;
-        }
-        Assert.True(started);
-        Assert.True(signaled);
+            var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding"));
+            await handle.SignalAsync(wf => wf.GoAsync());
 
-        // Karşı düğümün zengin hatası (grpc-status-details-bin) iletimden sonra da SDK'nın tanıdığı istisnadır.
-        await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() =>
-            client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding")));
+            // Olay tipinin adı yazılmaz: Temporalio.Api.* hem SDK'da hem Seyir.Protocol'de var (CS0433).
+            bool started = false, signaled = false;
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                started |= e.WorkflowExecutionStartedEventAttributes is not null;
+                signaled |= e.WorkflowExecutionSignaledEventAttributes is not null;
+            }
+            Assert.True(started);
+            Assert.True(signaled);
+
+            // Karşı düğümün zengin hatası (grpc-status-details-bin) iletimden sonra da SDK'nın tanıdığı istisnadır.
+            await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() =>
+                client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding")));
+        });
     }
 
     [Fact]
     public async Task Workflows_run_when_the_task_queue_and_the_flows_live_on_different_nodes()
     {
-        string db = TestServer.NewDatabasePath();
-        await using var a = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false, "--Seyir:NodeId=node-a", $"--Seyir:CellCount={Cells}");
-        await using var b = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, "--Seyir:NodeId=node-b", $"--Seyir:CellCount={Cells}");
-        var nodeA = a.Services.GetRequiredService<SeyirNode>();
-        var nodeB = b.Services.GetRequiredService<SeyirNode>();
-        await WaitUntilAsync(() => nodeA.HostedCells.Count > 0 && nodeB.HostedCells.Count > 0
-            && nodeA.HostedCells.Count + nodeB.HostedCells.Count == Cells && !nodeA.HostedCells.Intersect(nodeB.HostedCells).Any());
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
 
         // Lane'i node-b'de olan bir task queue: worker yalnızca node-a'ya bağlı, poll'ları node-b'ye iletilir.
         var realm = RealmNames.IdOf(RealmNames.Default);
@@ -92,13 +106,13 @@ public sealed class MultiNodeTests
             .AddWorkflow<GreetingWorkflow>()
             .AddActivity(GreetingActivities.Greet));
         string[] results = [];
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handles = await Task.WhenAll(ids.Select(id =>
                 client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync(id), new WorkflowOptions(id, queue))));
             await Task.WhenAll(handles.Select(h => h.SignalAsync(wf => wf.GoAsync())));
             results = await Task.WhenAll(handles.Select(h => h.GetResultAsync())).WaitAsync(TimeSpan.FromSeconds(60), Ct);
-        }, Ct);
+        }), Ct);
 
         Assert.Equal(ids.Select(id => $"Merhaba {id}!"), results);
     }
@@ -106,13 +120,9 @@ public sealed class MultiNodeTests
     [Fact]
     public async Task Running_workflow_continues_on_the_surviving_node_after_its_owner_leaves()
     {
-        string db = TestServer.NewDatabasePath();
-        await using var a = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, "--Seyir:NodeId=node-a", $"--Seyir:CellCount={Cells}");
-        var b = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false, "--Seyir:NodeId=node-b", $"--Seyir:CellCount={Cells}");
-        var nodeA = a.Services.GetRequiredService<SeyirNode>();
-        var nodeB = b.Services.GetRequiredService<SeyirNode>();
-        await WaitUntilAsync(() => nodeA.HostedCells.Count > 0 && nodeB.HostedCells.Count > 0
-            && nodeA.HostedCells.Count + nodeB.HostedCells.Count == Cells && !nodeA.HostedCells.Intersect(nodeB.HostedCells).Any());
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
 
         var realm = RealmNames.IdOf(RealmNames.Default);
         var router = new CellRouter(Cells);
@@ -123,7 +133,7 @@ public sealed class MultiNodeTests
             .AddWorkflow<GreetingWorkflow>()
             .AddActivity(GreetingActivities.Greet));
         string? result = null;
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "takeover"));
             await WaitForActivityCompletedAsync(handle); // workflow node-b'de, signal bekliyor
@@ -133,7 +143,7 @@ public sealed class MultiNodeTests
 
             await handle.SignalAsync(wf => wf.GoAsync());
             result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
-        }, Ct);
+        }), Ct);
 
         Assert.Equal("Merhaba Seyir!", result);
     }
@@ -164,4 +174,71 @@ public sealed class MultiNodeTests
         }
         Assert.True(condition(), "cells were not split between the nodes in time");
     }
+}
+
+/// <summary>İki düğüm aynı SQLite dosyasını paylaşır.</summary>
+public sealed class SqliteMultiNodeTests : MultiNodeTests
+{
+    private readonly string _db = TestServer.NewDatabasePath();
+
+    protected override Task<TestServer> StartNodeAsync(string nodeId, params string[] extra) =>
+        TestServer.StartAsync(_db, TestServer.FreePort(), deleteOnDispose: false, NodeArgs(nodeId, extra));
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        foreach (var suffix in new[] { "", "-wal", "-shm" })
+        {
+            File.Delete(_db + suffix);
+        }
+    }
+}
+
+/// <summary>
+/// İki düğüm aynı PostgreSQL veritabanını paylaşır (gerçek küme kurulumu): canlılık veritabanı saatiyle, kira devri ve
+/// lane epoch fence'i uçtan uca. Testcontainers, Docker gerekir.
+/// </summary>
+[Collection(SdkPostgresCollection.Name)]
+public sealed class PostgresMultiNodeTests(SdkPostgresFixture postgres) : MultiNodeTests
+{
+    private string _connectionString = "";
+
+    public override async ValueTask InitializeAsync()
+    {
+        await base.InitializeAsync();
+        _connectionString = await postgres.CreateDatabaseAsync();
+    }
+
+    protected override Task<TestServer> StartNodeAsync(string nodeId, params string[] extra) =>
+        TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: false,
+            NodeArgs(nodeId, ["--Seyir:Store=postgres", $"--Seyir:Postgres:ConnectionString={_connectionString}", .. extra]));
+}
+
+/// <summary>SDK testleri için tek PostgreSQL konteyneri; her test kendi boş veritabanını alır (migration'ı sunucu yapar).</summary>
+public sealed class SdkPostgresFixture : IAsyncLifetime
+{
+    private readonly Testcontainers.PostgreSql.PostgreSqlContainer _container =
+        new Testcontainers.PostgreSql.PostgreSqlBuilder("postgres:17-alpine").Build();
+
+    public async ValueTask InitializeAsync() => await _container.StartAsync();
+
+    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+
+    public async Task<string> CreateDatabaseAsync()
+    {
+        string name = $"seyir_{Guid.NewGuid():N}";
+        await using (var admin = Npgsql.NpgsqlDataSource.Create(_container.GetConnectionString()))
+        await using (var create = admin.CreateCommand($"CREATE DATABASE {name}"))
+        {
+            await create.ExecuteNonQueryAsync(Ct);
+        }
+        return new Npgsql.NpgsqlConnectionStringBuilder(_container.GetConnectionString()) { Database = name }.ConnectionString;
+    }
+}
+
+[CollectionDefinition(Name)]
+public sealed class SdkPostgresCollection : ICollectionFixture<SdkPostgresFixture>
+{
+    public const string Name = "sdk-postgres";
 }

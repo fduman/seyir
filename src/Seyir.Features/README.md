@@ -3,19 +3,45 @@
 Temporal API uç noktaları ve düğüm. Uç noktalar yalnızca çekirdeği (`Seyir.Core`) ve onun store portlarını
 kullanır; hangi veritabanının bağlanacağına `Seyir.Server` karar verir (mimari testle zorlanır).
 
-- `Node/` — `SeyirNode`: cell'i devralır; motoru, dispatch ve alarm işleyicilerini ve lane'leri kurar, cell
-  kaybedilince yeniden devralır. Taşıma katmanını bilmez: kapanırken `NodeUnavailableException` fırlatır,
-  uç nokta bunu gRPC `Unavailable`'a çevirir. İşletim olaylarını `INodeEvents` portuna bildirir.
-- `WorkflowApi/` — `WorkflowServiceEndpoint`: Temporal `WorkflowService`'in Faz 1 alt kümesi (aşağıda).
-  Desteklenmeyen RPC'ler taban sınıfın `Unimplemented` yanıtını döner.
+- `Node/` — düğüm. Taşıma katmanını bilmez (mimari testle zorlanır): kapanırken `NodeUnavailableException`,
+  sahip başka düğümdeyse `CellNotOwnedException` fırlatır; uç noktalar bunları gRPC'ye çevirir. İşletim olaylarını
+  `INodeEvents` portuna bildirir.
+  - `SeyirNode`: kümeye katılır, cell sayısını küme ayarlarından okur, bileşenleri kurar. Kapanışta önce cell'leri
+    bırakır, sonra üyelikten ayrılır.
+  - `CellController` / `CellHost`: üyelik görüntüsüne göre bu düğüme düşen cell'leri devralır, başkasına geçenleri
+    bırakır. Cell kaybedilince motoru hemen geri çeker.
+  - `LaneRouting`: dispatch'i lane'in sahibine teslim eder (`RoutedDispatchSink`). Üyelik değişince başka düğüme
+    düşen lane'leri kapatır, kalanların sahipliğini yeniden doğrulatır, düzenli aralıklarla store'u yeniden okutur
+    (`LaneController`). Diğer düğümlere çağrılar `IPeerNodes` portu üzerindendir.
+- `WorkflowApi/` — gRPC.
+  - `WorkflowServiceEndpoint`: Temporal `WorkflowService`'in desteklenen alt kümesi (aşağıda). Desteklenmeyen
+    RPC'ler taban sınıfın `Unimplemented` yanıtını döner.
+  - `PeerClients`: düğüm başına paylaşılan kanal (Grpc.Net.Client); `IPeerNodes`'u uygular.
+  - `NodeServiceEndpoint`: düğümler arası iç servis (`OfferTask`, `StartTask`).
 
-## Faz 1'de desteklenen RPC'ler
+## Düğümler arası iletim kuralları
+
+- Flow'a bağlı RPC'ler cell'in sahibine, poll'lar lane'in sahibine iletilir. Yönlendirme her handler'da yerel yan
+  etkiden önce yapılır.
+- Düğümler birbirine iç porttan (`Seyir:InternalPort`) bağlanır. İç servis ve `seyir-*` başlıkları yalnızca o porttan
+  gelen isteklerde geçerlidir; SDK portundan gelen `seyir-*` başlıkları yok sayılır, iç servis çağrısı
+  `PermissionDenied` döner.
+- İletilen istek `seyir-forwarded-by` başlığını taşır ve bir daha iletilmez (döngü yok): alan düğüm sahip değilse
+  `Unavailable` (poll'da kısa bekleyip boş yanıt) döner, istemci yeniden dener.
+- Poll'un bölümünü ilk düğüm seçer ve `seyir-partition` başlığıyla taşır.
+- Süre sınırı, iptal ve uygulama başlıkları korunur. Karşı düğümün hatası durum kodu ve ayrıntı trailer'larıyla
+  (ör. `WorkflowExecutionAlreadyStarted`) aynen döner.
+- İç servis: `OfferTask` dispatch kaydını lane sahibine teslim eder; kayıt ancak lane kabul edince silinir.
+  `StartTask` işi flow sahibinde başlatır ve aynı poll kimliğiyle yeniden denenmesi idempotenttir. Sahiplik ya da
+  erişilebilirlik sorunları `Unavailable` döner; dispatch bunları geçici sayar, park etmez.
+
+## Desteklenen RPC'ler
 
 | RPC | Not |
 | --- | --- |
 | `GetSystemInfo`, `DescribeNamespace` | Her namespace adı geçerlidir (realm kimliği addan türetilir). |
 | `StartWorkflowExecution` | Request ID ile idempotent. Yalnızca varsayılan ID politikaları (AllowDuplicate, Fail). |
-| `SignalWorkflowExecution` | Run ID'li ya da güncel çalıştırmaya. |
+| `SignalWorkflowExecution` | Run ID'li ya da güncel çalıştırmaya; aynı request ID ile yinelenen signal bir kez kaydedilir. |
 | `PollWorkflowTaskQueue`, `RespondWorkflowTaskCompleted/Failed` | Sticky kuyruklar boş döner (her turn tam history ile). |
 | `PollActivityTaskQueue`, `RespondActivityTaskCompleted/Failed/Canceled`, `RecordActivityTaskHeartbeat` | Task token ile. |
 | `GetWorkflowExecutionHistory` | Sayfalı; `WaitNewEvent` ile kapanış olayı için long poll. |

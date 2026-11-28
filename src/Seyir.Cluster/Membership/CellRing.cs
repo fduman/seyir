@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Buffers.Binary;
 using System.Collections.Frozen;
 using System.IO.Hashing;
 using System.Text;
@@ -49,8 +50,9 @@ public sealed class CellRing
     /// <summary>Cell'in sahibi olması gereken düğüm. Küme boşsa null.</summary>
     public ClusterMember? OwnerOf(CellId cell)
     {
+        // Halka düğümler arası bir sözleşme: bayt sırası işlemciden bağımsız (little-endian) sabittir.
         Span<byte> key = stackalloc byte[4];
-        BitConverter.TryWriteBytes(key, cell.Value);
+        BinaryPrimitives.WriteInt32LittleEndian(key, cell.Value);
         return OwnerOfPoint(XxHash64.HashToUInt64(key));
     }
 

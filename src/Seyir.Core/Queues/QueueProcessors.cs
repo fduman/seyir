@@ -98,7 +98,7 @@ public sealed class DispatchProcessor
         _queue = queue;
         _sink = sink;
         _options = options ?? new QueueProcessorOptions();
-        _pages = new PageProcessor(cell.Cell, queue, CellQueueKind.Dispatch, _options);
+        _pages = new PageProcessor(cell, queue, CellQueueKind.Dispatch, _options);
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
@@ -166,7 +166,7 @@ public sealed class AlarmProcessor
         _queue = queue;
         _handler = handler;
         _options = options ?? new QueueProcessorOptions();
-        _pages = new PageProcessor(cell.Cell, queue, CellQueueKind.Alarm, _options);
+        _pages = new PageProcessor(cell, queue, CellQueueKind.Alarm, _options);
     }
 
     /// <summary>Yeni bir yazı commit edildi (yeni ve belki daha erken bir alarm).</summary>
@@ -245,7 +245,7 @@ public sealed class AlarmProcessor
 ///   boyunca başarısız olduysa, arkasındaki task'lar denenir: biri bile başarılıysa sorun o task'tadır ve park edilir
 ///   (silinmez, park kuyruğuna taşınır); hepsi başarısızsa sorun sistemiktir, kimse park edilmez.
 /// </summary>
-internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions options)
+internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions options)
 {
     private QueueKey? _failingKey;
     private int _failures;
@@ -287,14 +287,15 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
                         continue;
                     }
                     othersWork = true;
-                    await queue.RangeCompleteAsync(cell, kind, tasks[j].Key, After(tasks[j].Key), ct);
+                    var completed = tasks[j].Key;
+                    await FencedAsync(epoch => queue.RangeCompleteAsync(cell.Cell, epoch, kind, completed, After(completed), ct));
                 }
                 if (!othersWork)
                 {
                     throw; // sistemik: kimseyi park etme
                 }
-                await queue.ParkAsync(cell, kind, task.Key, ct);
-                options.Events.TaskParked(cell, kind, task.Key, ex);
+                await FencedAsync(epoch => queue.ParkAsync(cell.Cell, epoch, kind, task.Key, ct));
+                options.Events.TaskParked(cell.Cell, kind, task.Key, ex);
                 ResetFailure();
                 return (After(task.Key), true); // arkadaki başarısızlar kuyrukta kaldı, yeniden okunur
             }
@@ -317,7 +318,7 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
     public int ConsecutiveFailures => _failures;
 
     private static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
-        or CommitOutcomeUnknownException or Lanes.LaneLostException or Lanes.LaneUnavailableException
+        or CommitOutcomeUnknownException or CellLostException or Lanes.LaneLostException or Lanes.LaneUnavailableException
         or Lanes.TaskStartUnavailableException;
 
     /// <summary>true: eşik doldu (deneme sayısı ve süre).</summary>
@@ -344,7 +345,27 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
     {
         if (to > from)
         {
-            await queue.RangeCompleteAsync(cell, kind, from, to, ct);
+            await FencedAsync(epoch => queue.RangeCompleteAsync(cell.Cell, epoch, kind, from, to, ct));
+        }
+    }
+
+    /// <summary>
+    /// Cell epoch'uyla fence'li kuyruk işlemi. Reddedilirse: kendi kira yenilememiz araya girdiyse yeni epoch'la
+    /// yeniden dener; değilse cell bırakılır ve <see cref="CellLostException"/> (işleyici durur).
+    /// </summary>
+    private async ValueTask FencedAsync(Func<Epoch, ValueTask<bool>> operation)
+    {
+        while (true)
+        {
+            var epoch = cell.Epoch;
+            if (await operation(epoch))
+            {
+                return;
+            }
+            if (await cell.MarkLostAsync(epoch))
+            {
+                throw new CellLostException(cell.Cell);
+            }
         }
     }
 

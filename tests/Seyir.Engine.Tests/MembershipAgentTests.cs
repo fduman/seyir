@@ -174,7 +174,7 @@ public sealed class MembershipAgentTests : IAsyncLifetime
         var a = Agent("node-a");
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var run = a.RunAsync(stop.Token);
-        await a.WaitForChangeAsync(0, Ct); // ilk heartbeat
+        await a.WaitForChangeAsync(0, Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Ct); // ilk heartbeat
         await stop.CancelAsync();
         await run;
 

@@ -14,14 +14,20 @@ public interface ICellQueueStore
     /// </summary>
     ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct);
 
-    /// <summary>Aralık <see cref="QueueRange.Validate"/> ile doğrulanır; sınırsız ya da boş aralık reddedilir, hiçbir şey silinmez.</summary>
-    ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct);
+    /// <summary>
+    /// Aralığı siler; yalnızca cell'in kirası hâlâ <paramref name="epoch"/> ise (aksi halde false, hiçbir şey silinmez).
+    /// Fence şarttır: cell'i kaybettiğini henüz bilmeyen eski sahip, yeni sahibin yazdığı alarmları okuyup kendi
+    /// bayat durumuna göre "işlendi" sayarak silmemeli. Aralık <see cref="QueueRange.Validate"/> ile doğrulanır;
+    /// sınırsız ya da boş aralık reddedilir.
+    /// </summary>
+    ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct);
 
     /// <summary>
-    /// Task'ı tek transaction'da <see cref="ParkedQueueKind.Of"/> türüne taşır (silmez). Task yoksa ya da zaten park
-    /// edildiyse hiçbir şey yapmaz (tekrarı zararsız).
+    /// Task'ı tek transaction'da <see cref="ParkedQueueKind.Of"/> türüne taşır (silmez); yalnızca kira hâlâ
+    /// <paramref name="epoch"/> ise (aksi halde false). Task yoksa ya da zaten park edildiyse hiçbir şey yapmaz
+    /// (tekrarı zararsız).
     /// </summary>
-    ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct);
+    ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct);
 }
 
 /// <summary><see cref="NextKey"/>: sayfa doluysa bir sonraki okumanın başlangıcı, değilse null.</summary>

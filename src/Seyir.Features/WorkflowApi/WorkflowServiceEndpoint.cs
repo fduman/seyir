@@ -161,20 +161,12 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             await IdleAsync(context);
             return new PollWorkflowTaskQueueResponse();
         }
-        Require(LanePartitions.IsValidName(request.TaskQueue.Name), "TaskQueue name is reserved.");
-        int partition = PeerClients.ForwardedPartition(context) ?? LanePartitions.Pick();
-        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn, partition);
-        var route = await RouteLaneAsync(key, context);
-        if (!route.IsLocal)
+        var (response, started) = await PollLaneAsync(ns, request.TaskQueue.Name, LaneKind.Turn, request.Identity, context,
+            (client, options) => client.PollWorkflowTaskQueueAsync(request, options));
+        if (response is not null)
         {
-            if (route.OwnerAddress is { } owner && !PeerClients.IsForwarded(context))
-            {
-                return await peers.ForwardAsync(owner, context, (client, options) => client.PollWorkflowTaskQueueAsync(request, options), partition);
-            }
-            await IdleAsync(context, NotOwnedPollWait);
-            return new PollWorkflowTaskQueueResponse();
+            return response; // başka düğüme iletildi ya da sahip bilinmiyor
         }
-        var started = await PollAsync((await LanesAsync(context)).Get(key), request.Identity, context);
         if (started is not StartedTurn turn)
         {
             return new PollWorkflowTaskQueueResponse(); // süre doldu: boş yanıt (SDK yeniden poll eder)
@@ -245,20 +237,13 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        Require(LanePartitions.IsValidName(request.TaskQueue!.Name), "TaskQueue name is reserved.");
-        int partition = PeerClients.ForwardedPartition(context) ?? LanePartitions.Pick();
-        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Step, partition);
-        var route = await RouteLaneAsync(key, context);
-        if (!route.IsLocal)
+        var (response, started) = await PollLaneAsync(ns, request.TaskQueue!.Name, LaneKind.Step, request.Identity, context,
+            (client, options) => client.PollActivityTaskQueueAsync(request, options));
+        if (response is not null)
         {
-            if (route.OwnerAddress is { } owner && !PeerClients.IsForwarded(context))
-            {
-                return await peers.ForwardAsync(owner, context, (client, options) => client.PollActivityTaskQueueAsync(request, options), partition);
-            }
-            await IdleAsync(context, NotOwnedPollWait);
-            return new PollActivityTaskQueueResponse();
+            return response;
         }
-        if (await PollAsync((await LanesAsync(context)).Get(key), request.Identity, context) is not StartedStep step)
+        if (started is not StartedStep step)
         {
             return new PollActivityTaskQueueResponse();
         }
@@ -424,17 +409,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(2);
         }
-        if (wait <= TimeSpan.Zero)
+        if (wait <= TimeSpan.Zero || node.IsDraining)
         {
             return;
         }
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, node.Draining);
         try
         {
-            await Task.Delay(wait, node.Options.Time, context.CancellationToken);
+            await Task.Delay(wait, node.Options.Time, cancel.Token);
         }
-        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            // istemci gitti
+            // istemci gitti ya da düğüm kapanıyor
         }
     }
 
@@ -466,16 +452,53 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         return new RpcException(new Status(StatusCode.AlreadyExists, message), trailers);
     }
 
+    /// <summary>
+    /// Poll'u task queue bölümünün sahibine yönlendirir. Lane bu düğümdeyse iş bekler ve (null, iş) döner; başka
+    /// düğümdeyse poll'u iletir ve (yanıt, null) döner. Sahip bilinmiyorsa, iletilmiş poll'u bu düğüm sahiplenmiyorsa
+    /// ya da düğüm kapanıyorsa kısa bekleyip boş yanıt döner (SDK sıcak döngüye girmeden yeniden poll eder).
+    /// </summary>
+    private async Task<(TResponse? Response, StartedTask? Started)> PollLaneAsync<TResponse>(string ns, string taskQueue, LaneKind kind,
+        string identity, ServerCallContext context, Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> forward)
+        where TResponse : class, new()
+    {
+        Require(LanePartitions.IsValidName(taskQueue), "TaskQueue name is reserved.");
+        if (node.IsDraining)
+        {
+            return (new TResponse(), null); // kapanış: poll'lar hemen boş döner, düğüm beklemeden durabilsin
+        }
+        int partition = peers.ForwardedPartition(context) ?? LanePartitions.Pick();
+        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), taskQueue, kind, partition);
+        var route = await RouteLaneAsync(key, context);
+        if (route.IsLocal)
+        {
+            return (null, await PollAsync((await LanesAsync(context)).Get(key), identity, context));
+        }
+        if (route.OwnerAddress is { } owner && !peers.IsForwarded(context))
+        {
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, node.Draining);
+            try
+            {
+                return (await peers.ForwardAsync(owner, context, forward, partition, cancel.Token), null);
+            }
+            catch (RpcException) when (node.Draining.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
+            {
+                return (new TResponse(), null); // bu düğüm kapanıyor: iletilmiş poll'u bırak
+            }
+        }
+        await IdleAsync(context, NotOwnedPollWait);
+        return (new TResponse(), null);
+    }
+
     private async ValueTask<StartedTask?> PollAsync(Lane lane, string identity, ServerCallContext context)
     {
         // Poll isteği başına yeni istek ID'si: aynı turn'ü başka bir poll'a ikinci kez vermez.
-        var poll = new PollRequest(identity, Guid.NewGuid().ToString());
         var timeout = node.Options.LongPollTimeout;
         var remaining = context.Deadline == DateTime.MaxValue ? timeout : context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
         if (remaining < timeout)
         {
             timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
+        var poll = new PollRequest(identity, Guid.NewGuid().ToString(), DateTime.UtcNow + timeout);
         try
         {
             return await lane.PollAsync(poll, timeout, context.CancellationToken);
@@ -484,8 +507,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             return null; // istemci gitti
         }
-        catch (Exception ex) when (ex is TaskStartUnavailableException or LaneLostException or LaneUnavailableException)
+        catch (Exception ex) when (ex is TaskStartUnavailableException or LaneLostException or LaneUnavailableException or RpcException)
         {
+            // RpcException: başka düğümün iç hatası; iç ayrıntı SDK'ya sızmasın, worker kalıcı hatayla durmasın.
             // İş backlog'da kaldı (flow'un sahibine ulaşılamadı ya da lane devredildi): SDK geri çekilip yeniden poll eder.
             throw new RpcException(new Status(StatusCode.Unavailable, "Task could not be delivered yet; retry."));
         }
@@ -584,7 +608,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             return await node.EngineForAsync(realm, flowId, context.CancellationToken);
         }
-        catch (CellNotOwnedException ex) when (ex.OwnerAddress is not null && !PeerClients.IsForwarded(context))
+        catch (CellNotOwnedException ex) when (ex.OwnerAddress is not null && !peers.IsForwarded(context))
         {
             throw new ForwardToOwnerException(ex.OwnerAddress);
         }

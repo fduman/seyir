@@ -509,6 +509,11 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Closed;
         }
+        // Aynı istek zaten kabul edildi (yanıtı kaybolmuş, istemci yeniden denedi: iletim, cell devri): yazmadan Ok.
+        if (!string.IsNullOrEmpty(requestId) && Info.SignalRequestIds.Contains(requestId))
+        {
+            return FlowOpResult.Ok;
+        }
         if (TooLarge(input) || TooLarge(header))
         {
             return FlowOpResult.Invalid;
@@ -527,6 +532,10 @@ public sealed class FlowMachine
             return FlowOpResult.LimitExceeded;
         }
         Info.SignalCount++;
+        if (!string.IsNullOrEmpty(requestId))
+        {
+            Info.SignalRequestIds.Add(requestId);
+        }
         var signaled = NewEvent(EventType.WorkflowExecutionSignaled, now);
         signaled.WorkflowExecutionSignaledEventAttributes = new WorkflowExecutionSignaledEventAttributes
         {

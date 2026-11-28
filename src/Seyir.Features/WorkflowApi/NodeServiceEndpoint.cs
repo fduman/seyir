@@ -15,12 +15,17 @@ namespace Seyir.Features.WorkflowApi;
 /// çağırır. Bu düğüm istenen lane'in ya da cell'in sahibi değilse (halkalar henüz yakınsamadı) istek yerine
 /// getirilmez ve Unavailable döner: çağıran işi kuyrukta tutup yeniden dener; burada bir daha iletilmez.
 /// </summary>
-public sealed class NodeServiceEndpoint(SeyirNode node) : NodeService.NodeServiceBase
+/// <remarks>Yalnızca iç porttan gelen istekler kabul edilir (SDK portundan gelen çağrı PermissionDenied).</remarks>
+public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : NodeService.NodeServiceBase
 {
+    /// <summary>Motorda başlatmanın üst sınırı.</summary>
+    private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(10);
+
     public override async Task<OfferTaskResponse> OfferTask(OfferTaskRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
         if (request.Record is null)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
@@ -50,6 +55,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node) : NodeService.NodeServic
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
         if (request.Record is null)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
@@ -58,7 +64,9 @@ public sealed class NodeServiceEndpoint(SeyirNode node) : NodeService.NodeServic
         {
             var flow = FlowTaskStarter.FlowOf(request.Record);
             var engine = await node.EngineForAsync(flow.Realm, flow.FlowId, context.CancellationToken);
-            var started = await FlowTaskStarter.StartAsync(engine, request.Record, new PollRequest(request.Identity, request.RequestId), context.CancellationToken);
+            // Başlatma çağıranın iptaline bağlanmaz (motorda başlamış işin yanıtı yarıda kalmasın); kendi sınırı var.
+            using var bounded = new CancellationTokenSource(StartLimit);
+            var started = await FlowTaskStarter.StartAsync(engine, request.Record, new PollRequest(request.Identity, request.RequestId), bounded.Token);
             return started switch
             {
                 Core.Lanes.StartedTurn turn => new StartTaskResponse { Turn = ToWire(turn) },
@@ -94,6 +102,14 @@ public sealed class NodeServiceEndpoint(SeyirNode node) : NodeService.NodeServic
         };
         wire.History.AddRange(turn.History);
         return wire;
+    }
+
+    private void RequireInternal(ServerCallContext context)
+    {
+        if (!peers.IsInternal(context))
+        {
+            throw new RpcException(new Status(StatusCode.PermissionDenied, "The node service is only served on the internal port."));
+        }
     }
 
     /// <summary>

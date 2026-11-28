@@ -37,11 +37,12 @@ public abstract class MembershipStoreContract : IAsyncLifetime
     [Fact]
     public async Task Record_expires_by_the_store_clock()
     {
-        Assert.True(await Store.HeartbeatAsync(Beat("short", Guid.NewGuid(), TimeSpan.FromMilliseconds(300)), Ct));
+        // Kısa TTL yine de yüklü bir CI'da iki gidiş-dönüşe yetecek kadar uzun (gerçek saatli PostgreSQL).
+        Assert.True(await Store.HeartbeatAsync(Beat("short", Guid.NewGuid(), TimeSpan.FromSeconds(2)), Ct));
         Assert.True(await Store.HeartbeatAsync(Beat("long", Guid.NewGuid(), Long), Ct));
         Assert.Equal(2, (await Store.ListLiveAsync(Ct)).Count);
 
-        await AdvanceAsync(TimeSpan.FromMilliseconds(600));
+        await AdvanceAsync(TimeSpan.FromMilliseconds(2_500));
         Assert.Equal(["long"], (await Store.ListLiveAsync(Ct)).Select(m => m.NodeId));
     }
 

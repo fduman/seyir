@@ -12,11 +12,19 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
 {
     private readonly Dictionary<LaneKey, Lane> _lanes = [];
     private readonly Lock _lock = new();
+    private bool _closed;
 
     public Lane Get(LaneKey key)
     {
         lock (_lock)
         {
+            if (_closed)
+            {
+                // Düğüm kapanıyor: kapalı bir lane (poll hemen boş döner, teklif LaneUnavailableException ile reddedilir).
+                var closed = new Lane(key, store, starter, options);
+                closed.Dispose();
+                return closed;
+            }
             if (!_lanes.TryGetValue(key, out var lane))
             {
                 lane = new Lane(key, store, starter, options);
@@ -35,6 +43,25 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             _lanes.Remove(key, out removed);
         }
         removed?.Dispose();
+    }
+
+    /// <summary>
+    /// Bütün lane'leri kapatır ve yenilerinin açılmasını engeller (düğüm kapanışı): bekleyen poll'lar boş döner,
+    /// sonrakiler beklemez.
+    /// </summary>
+    public void Close()
+    {
+        List<Lane> closing;
+        lock (_lock)
+        {
+            _closed = true;
+            closing = [.. _lanes.Values];
+            _lanes.Clear();
+        }
+        foreach (var lane in closing)
+        {
+            lane.Dispose();
+        }
     }
 
     /// <summary>Gözlem için anlık liste.</summary>

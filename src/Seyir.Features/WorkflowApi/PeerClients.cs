@@ -14,11 +14,15 @@ namespace Seyir.Features.WorkflowApi;
 /// Diğer düğümlere açık gRPC kanalları (Grpc.Net.Client). Kanal adres başına bir kez kurulur ve paylaşılır: HTTP/2
 /// bağlantıları havuzda kalır, her istek yeni bağlantı açmaz. Aynı kanal hem SDK isteklerinin iletilmesini
 /// (<see cref="ForwardAsync{TResponse}"/>) hem iç servisi (<see cref="IPeerNodes"/>) taşır. Düğümler arası iletişim
-/// düz metin HTTP/2'dir (TLS Faz 2 sonunda gelir).
+/// düz metin HTTP/2'dir (TLS henüz yok).
+/// Düğümler birbirine yalnızca iç porttan bağlanır (üyelikteki adres iç porttur). İç servis ve iç işaret başlıkları
+/// (iletildi, bölüm) yalnızca o porttan gelen isteklerde geçerlidir: SDK portu dışarıya açık olsa bile iç port
+/// güvenlik duvarıyla küme ağına kapatılabilir (Temporal'daki ayrı history/matching portları gibi).
 /// </summary>
 /// <param name="nodeId">Bu düğümün adı (iletilen isteklere işaret olarak eklenir).</param>
+/// <param name="internalPort">Düğümler arası trafiğin dinlendiği port.</param>
 /// <param name="liveAddresses">Canlı üyelerin adresleri; artık üye olmayanların kanalları kapatılır.</param>
-public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAddresses) : IPeerNodes, IDisposable
+public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlySet<string>> liveAddresses) : IPeerNodes, IDisposable
 {
     /// <summary>
     /// Lane'e teslim süre sınırı. Senkron eşleşmede teslim içinden başlatma çağrılır; bu yüzden
@@ -28,6 +32,9 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
 
     /// <summary>Başlatma süre sınırı: erişilemeyen bir sahip poll'u uzun süre tutmasın.</summary>
     private static readonly TimeSpan StartTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>Başlatma yanıtının poll yanıtına dönüşüp istemciye ulaşması için bırakılan pay.</summary>
+    private static readonly TimeSpan StartSafetyMargin = TimeSpan.FromSeconds(2);
 
     /// <summary>İletilen poll'un bölümü (seçimi ilk düğüm yapar, alıcı yeniden seçmez).</summary>
     public const string PartitionHeader = "seyir-partition";
@@ -42,11 +49,18 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
     private sealed record Peer(GrpcChannel Channel, WorkflowService.WorkflowServiceClient Workflow, NodeService.NodeServiceClient Node);
 
     /// <summary>
-    /// İletilmiş isteğin bölümü; iletilmemişse ya da başlık yoksa/geçersizse null. Not: iç işaret başlıkları
-    /// (iletildi, bölüm) şimdilik kimlik doğrulamasız; düğümler arası TLS ile birlikte yalnızca küme düğümlerinden
-    /// kabul edilecek.
+    /// İstek iç porttan mı geldi (bağlantının gerçek yerel portuna bakılır; istemcinin yazdığı Host/authority'ye
+    /// değil). Not: iç port şimdilik kimlik doğrulamasız; düğümler arası mTLS ile yalnızca küme düğümleri kabul
+    /// edilecek.
     /// </summary>
-    public static int? ForwardedPartition(ServerCallContext context)
+    public bool IsInternal(ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        return context.GetHttpContext().Connection.LocalPort == internalPort;
+    }
+
+    /// <summary>İletilmiş isteğin bölümü; iletilmemişse ya da başlık yoksa/geçersizse null.</summary>
+    public int? ForwardedPartition(ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
         return IsForwarded(context)
@@ -56,13 +70,9 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
             : null;
     }
 
-    public static bool IsForwarded(ServerCallContext context)
-    {
-        ArgumentNullException.ThrowIfNull(context);
-        return context.RequestHeaders.Get(ForwardedHeader) is not null;
-    }
-
-    public GrpcChannel ChannelTo(string address) => PeerOf(address).Channel;
+    /// <summary>Başka bir düğümün ilettiği istek mi: iç porttan geldi ve iletildi işaretini taşıyor.</summary>
+    public bool IsForwarded(ServerCallContext context) =>
+        IsInternal(context) && context.RequestHeaders.Get(ForwardedHeader) is not null;
 
     private Peer PeerOf(string address)
     {
@@ -98,18 +108,29 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
         return new Peer(channel, new WorkflowService.WorkflowServiceClient(channel), new NodeService.NodeServiceClient(channel));
     }
 
-    /// <summary>Artık üye olmayan düğümlerin kanallarını kapatır.</summary>
+    /// <summary>
+    /// Artık üye olmayan düğümlerin kanallarını havuzdan çıkarır. Kanal hemen kapatılmaz: üstünde uçuştaki çağrılar
+    /// (en uzunu long poll, ≈70 sn) <see cref="StatusCode.Cancelled"/> ile kesilip istemciye hata olarak dönmesin.
+    /// </summary>
     private void Retain(IReadOnlySet<string> live)
     {
         ArgumentNullException.ThrowIfNull(live);
-        foreach (var (address, peer) in _peers)
+        foreach (var entry in _peers)
         {
-            if (!live.Contains(address) && _peers.TryRemove(address, out _) && peer.IsValueCreated)
+            // Değeriyle birlikte silinir: yarışta aynı adrese yeni eklenen kanal silinip sızmasın.
+            if (!live.Contains(entry.Key) && _peers.TryRemove(entry) && entry.Value.IsValueCreated)
             {
-                peer.Value.Channel.Dispose();
+                var channel = entry.Value.Value.Channel;
+                _ = Task.Delay(RetiredChannelGrace).ContinueWith(_ => channel.Dispose(), TaskScheduler.Default);
             }
         }
     }
+
+    /// <summary>Havuzdan çıkarılan kanalın kapatılmadan önce uçuştaki çağrılarını bitirmesi için süre.</summary>
+    private static readonly TimeSpan RetiredChannelGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>İstemci süre sınırı göndermediyse iletimin üst sınırı (asılı bir karşı düğüm isteği sonsuza dek tutmasın).</summary>
+    private static readonly TimeSpan DefaultForwardDeadline = TimeSpan.FromMinutes(2);
 
     /// <summary>
     /// İsteği <paramref name="address"/>'teki düğüme iletir: süre sınırı, iptal ve istemcinin uygulama başlıkları korunur.
@@ -117,7 +138,8 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
     /// istemciye olduğu gibi döner; bağlantı kurulamazsa Unavailable (istemci yeniden dener).
     /// </summary>
     public async Task<TResponse> ForwardAsync<TResponse>(string address, ServerCallContext context,
-        Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> call, int? partition = null)
+        Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> call, int? partition = null,
+        CancellationToken? cancellation = null)
     {
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(call);
@@ -133,10 +155,16 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
                 headers.Add(entry);
             }
         }
-        var callOptions = new CallOptions(headers, context.Deadline == DateTime.MaxValue ? null : context.Deadline, context.CancellationToken);
+        var deadline = context.Deadline == DateTime.MaxValue ? DateTime.UtcNow + DefaultForwardDeadline : context.Deadline;
+        var callOptions = new CallOptions(headers, deadline, cancellation ?? context.CancellationToken);
         try
         {
             return await call(PeerOf(address).Workflow, callOptions);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && !context.CancellationToken.IsCancellationRequested)
+        {
+            // İstemci iptal etmedi: kanal ya da bağlantı bu taraftan kesildi. İstemci yeniden deneyebilsin.
+            throw new RpcException(new Status(StatusCode.Unavailable, "Forwarded call was interrupted; retry."));
         }
         catch (RpcException ex)
         {
@@ -177,13 +205,24 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(poll);
         var flow = FlowTaskStarter.FlowOf(record);
+        // Poll'un kalan süresine sığmayan başlatma denenmez: iş backlog'da kalır, sonraki poll'a verilir.
+        var timeout = StartTimeout;
+        if (poll.Remaining is { } remaining)
+        {
+            remaining -= StartSafetyMargin;
+            if (remaining <= TimeSpan.Zero)
+            {
+                throw new TaskStartUnavailableException(flow);
+            }
+            timeout = remaining < timeout ? remaining : timeout;
+        }
         StartTaskResponse response;
         try
         {
             // Poller'ın iptali geçilmez (yalnızca süre sınırı): sahipte başlamış iş yarıda bırakılmasın. Yanıt
             // gelmeden poller gitmişse iş, yerel yoldaki gibi zaman aşımıyla yeniden denenir.
             response = await PeerOf(address).Node.StartTaskAsync(
-                new StartTaskRequest { Record = record, Identity = poll.Identity, RequestId = poll.RequestId }, InternalCall(StartTimeout, CancellationToken.None));
+                new StartTaskRequest { Record = record, Identity = poll.Identity, RequestId = poll.RequestId }, InternalCall(timeout, CancellationToken.None));
         }
         catch (Exception ex) when (IsUnreachable(ex, CancellationToken.None))
         {
@@ -229,8 +268,9 @@ public sealed class PeerClients(string nodeId, Func<IReadOnlySet<string>> liveAd
     private static bool IsApplicationHeader(string key) =>
         !key.StartsWith(':')
         && !key.StartsWith("grpc-", StringComparison.Ordinal)
+        && !key.StartsWith("seyir-", StringComparison.Ordinal) // iç işaretler istemciden gelemez, yalnızca bu düğüm koyar
         && key is not ("content-type" or "content-length" or "te" or "user-agent" or "host" or "accept-encoding"
-            or "date" or "server" or "traceparent" or "tracestate" or "baggage" or ForwardedHeader);
+            or "date" or "server" or "traceparent" or "tracestate" or "baggage");
 
     public void Dispose()
     {

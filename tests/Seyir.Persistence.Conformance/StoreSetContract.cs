@@ -257,8 +257,8 @@ public abstract class StoreSetContract : IAsyncLifetime
         var poison = new QueuedTask(CellQueueKind.Alarm, new QueueKey(400, 12), B(7));
         await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("park", tasks: [keep, poison])), Ct);
 
-        await Stores.Queue.ParkAsync(Cell, CellQueueKind.Alarm, poison.Key, Ct);
-        await Stores.Queue.ParkAsync(Cell, CellQueueKind.Alarm, poison.Key, Ct); // tekrarı zararsız
+        Assert.True(await Stores.Queue.ParkAsync(Cell, Epoch, CellQueueKind.Alarm, poison.Key, Ct));
+        Assert.True(await Stores.Queue.ParkAsync(Cell, Epoch, CellQueueKind.Alarm, poison.Key, Ct)); // tekrarı zararsız
 
         Assert.Equal(new[] { keep.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
         var parked = (await ReadQueue(ParkedQueueKind.Of(CellQueueKind.Alarm))).Tasks.Single();
@@ -299,10 +299,27 @@ public abstract class StoreSetContract : IAsyncLifetime
         await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("rc", tasks: tasks)), Ct);
 
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
-            () => Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, default, Ct).AsTask());
-        await Stores.Queue.RangeCompleteAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 3), Ct);
+            () => Stores.Queue.RangeCompleteAsync(Cell, Epoch, CellQueueKind.Dispatch, QueueKey.Min, default, Ct).AsTask());
+        Assert.True(await Stores.Queue.RangeCompleteAsync(Cell, Epoch, CellQueueKind.Dispatch, QueueKey.Min, new QueueKey(0, 3), Ct));
 
         Assert.Equal(new long[] { 3 }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key.TaskId));
+    }
+
+    [Fact]
+    public async Task Queue_deletes_by_a_previous_owner_are_fenced()
+    {
+        // Fable Faz 2: cell'i kaybettiğini bilmeyen eski sahip, yeni sahibin alarmlarını silmemeli ya da park etmemeli.
+        var alarm = new QueuedTask(CellQueueKind.Alarm, new QueueKey(100, 5), B(1));
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("fenced-queue", tasks: [alarm])), Ct);
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct); // başka bir düğüm devraldı
+
+        Assert.False(await Stores.Queue.RangeCompleteAsync(Cell, Epoch, CellQueueKind.Alarm, QueueKey.Min, new QueueKey(1_000, 0), Ct));
+        Assert.False(await Stores.Queue.ParkAsync(Cell, Epoch, CellQueueKind.Alarm, alarm.Key, Ct));
+        Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+        Assert.Empty((await ReadQueue(ParkedQueueKind.Of(CellQueueKind.Alarm))).Tasks);
+
+        Assert.True(await Stores.Queue.RangeCompleteAsync(Cell, Epoch.Next(), CellQueueKind.Alarm, QueueKey.Min, new QueueKey(1_000, 0), Ct));
+        Assert.Empty((await ReadQueue(CellQueueKind.Alarm)).Tasks);
     }
 
     // ---------- Journal ----------

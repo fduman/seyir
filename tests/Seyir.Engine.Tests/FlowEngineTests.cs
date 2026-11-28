@@ -237,6 +237,48 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Retried_signal_with_the_same_request_id_is_recorded_once()
+    {
+        // Fable Faz 2: commit edilmiş ama yanıtı kaybolmuş signal'ın yeniden denemesi ikinci kez yazılmamalı.
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("go", null, null, "c", "req-1", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("go", null, null, "c", "req-1", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("go", null, null, "c", "req-2", now), Ct)).Status);
+
+        var history = await engine.ReadHistoryAsync(flow, 1, Ct);
+        Assert.Equal(2, history!.Count(e => e.EventType == EventType.WorkflowExecutionSignaled));
+        Assert.Equal(2, await engine.ReadAsync(flow, m => m.Info.SignalCount, Ct));
+    }
+
+    [Fact]
+    public async Task Stale_owner_cannot_delete_the_alarms_of_the_new_owner()
+    {
+        // Fable Faz 2: eski sahip cell'i kaybettiğini bilmiyor; bayat durumuna göre alarmı "işlendi" sayıp silmeye
+        // çalışınca silme fence'lenir, alarm yeni sahip için kalır ve eski sahip cell'i bırakır.
+        var engine = NewEngine();
+        await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct);
+        await using var thief = await CellContext.AcquireAsync(Cell, _leases, () => FlowCodec.Encode(new CellState()), null, Ct);
+        Assert.NotNull(thief);
+        Assert.True(_cell.IsOwned); // henüz bilmiyor
+        _time.Advance(TimeSpan.FromMinutes(3));
+
+        var alarms = new AlarmProcessor(_cell, _queue, new AlwaysHandled(),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.Zero });
+        await Task.Run(() => alarms.RunAsync(Ct), Ct).WaitAsync(TimeSpan.FromSeconds(10), Ct); // cell bırakılınca döner
+
+        Assert.False(_cell.IsOwned);
+        Assert.Equal(1, await QueueLengthAsync(CellQueueKind.Alarm));
+    }
+
+    private sealed class AlwaysHandled : IAlarmHandler
+    {
+        public ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct) => ValueTask.FromResult(true);
+    }
+
+    [Fact]
     public async Task Alarm_processor_fires_due_timers_through_the_engine()
     {
         var engine = NewEngine();

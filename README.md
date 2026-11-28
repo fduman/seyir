@@ -7,9 +7,8 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 
 ## Durum
 
-Faz 1 (tek düğüm, tek cell, workflow + activity + timer + signal) kapanış aşamasında. Faz sonu inceleme
-düzeltmeleri yazıldı; son derlenen ve testleri geçen commit `962e10c`'dir, sonrakiler macOS'ta derlenip
-doğrulanacak. Faz 1 etiketi (`faz-1`) SDK kapı testleri geçince atılır.
+- Faz 1 (tek düğüm, workflow + activity + timer + signal) kapandı: etiket `faz-1`.
+- Faz 2 (küme) kapanış incelemesinde. Faz sonu düzeltmeleri macOS'ta derlenip testleri geçince `faz-2` etiketi atılır.
 
 ## Katmanlar (hafifletilmiş Clean Architecture)
 
@@ -19,8 +18,8 @@ doğrulanacak. Faz 1 etiketi (`faz-1`) SDK kapı testleri geçince atılır.
 | `Seyir.Core` | Saf çekirdek: flow durum makinesi (`FlowMachine`), motor (`FlowEngine`), cell context (epoch fencing, okuma sınırları, kira yenileme), dispatch ve alarm kuyruk işleyicileri, lane'ler (eşleşme), store ve işletim olayı portları. Altyapı paketi yok. |
 | `Seyir.Persistence` | Adapter'lar arası ortak parçalar: sürüm atlayan, checksum'lı, expand/contract migration çatısı. |
 | `Seyir.Persistence.Sqlite` / `.Postgres` | Store adapter'ları ve şemalar. |
-| `Seyir.Cluster` | Üyelik, consistent hashing halkası (`CellRing`), cell denetleyici, yönlendirme (Faz 2). Orleans yok. |
-| `Seyir.Features` | Düğüm ve Temporal API uç noktaları ([ayrıntı](src/Seyir.Features/README.md)). |
+| `Seyir.Cluster` | Veritabanı tabanlı üyelik (`MembershipAgent`) ve cell'leri ve lane'leri düğümlere dağıtan consistent hashing halkası (`CellRing`). Orleans yok. |
+| `Seyir.Features` | Düğüm (cell denetleyici, lane yönlendirme), Temporal API uç noktaları, düğümler arası iletim ve iç servis ([ayrıntı](src/Seyir.Features/README.md)). |
 | `Seyir.Observability` | Metrikler ve trace'ler (allocation'sız TagList), OTLP. |
 | `Seyir.Server` | Composition root: adapter seçimi, açılışta migration, gRPC (h2c, 7233), işletim olaylarının ILogger ve metriklere bağlanması. |
 | `Seyir.Ui` | Blazor UI (Faz 4). |
@@ -45,32 +44,59 @@ Temporal varsayılanlarıyla aynıdır ve `FlowMachineLimits` ile ayarlanır:
 | Turn sırasında bekleyen olay | 1 000 | Signal `ResourceExhausted` (geçici; istemci yeniden dener). |
 | Journal düğümü | 8 MB | Tek olay sığmazsa yazı reddedilir; payload sınırı bunu önler. |
 
-## Bilinen eksikler (Faz 1)
+## Küme (Faz 2)
 
-- Faz 2 sürüyor: düğümler üyelikle kümeye katılır ve cell'leri paylaşır (2a-2b). Düğümler arası yönlendirme (2c) ve
-  dağıtık lane'ler (2d) gelene kadar bir task queue'yu birden çok düğümden poll etmek desteklenmez; cell'i başka
-  düğümde olan istekler `Unavailable` döner.
-- Cell sayısı küme kurulurken bir kez sabitlenir (`Seyir:CellCount`, varsayılan 16) ve sonra değiştirilemez. Faz 1
-  veritabanları tek cell'de kalır.
-- Activity ve workflow retry politikası yok: activity hatası doğrudan geçmişe yazılır (Faz 3). Başlatmada
-  `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes`, varsayılan dışı ID
-  politikaları `Unimplemented` ile reddedilir; `UserMetadata`, `Priority`, `VersioningOverride` yok sayılır.
-- Child workflow, continue-as-new, external signal/cancel, workflow cancel/terminate API'leri, query, update,
-  Nexus yok (Faz 3).
-- Sticky yürütme yok: her turn tam geçmişle gelir (SDK baştan replay eder).
-- Activity heartbeat zaman aşımı uygulanmıyor; heartbeat kabul edilir ve iptal isteği bildirilir.
-- Signal tekilleştirme yok: aynı request ID ile tekrarlanan signal iki kez kaydedilir (Temporal da yalnızca
-  sınırlı bir pencerede tekilleştirir; Faz 3'te request ID kümesiyle).
-- Görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok (Faz 2–5). TLS ve kimlik doğrulama Faz 2.
+Her düğüm aynı rolü üstlenir: cell çalıştırır, lane (task queue) tutar, SDK isteklerini kabul eder. Düğümler aynı
+veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
+
+- **Üyelik:** düğümler veritabanına heartbeat yazar. Canlılık veritabanının saatiyle hesaplanır, düğüm saatleri
+  karışmaz. Halka (consistent hashing) her cell'i ve lane'i bir düğüme düşürür.
+- **Sahiplik:** epoch ile fence'lenir. Halkalar bir an ayrışsa bile yanlış sahibin yazıları (flow, journal, kuyruk,
+  lane) reddedilir.
+- **Yönlendirme:** istemci herhangi bir düğüme bağlanabilir. Flow'a bağlı istekler cell'in sahibine, poll'lar lane'in
+  sahibine iletilir (Grpc.Net.Client). İş, lane sahibinden flow sahibine iç servisle (`NodeService`) başlatılır.
+- **Migration:** contract adımları yalnızca en eski canlı düğümün bildiği şema sürümüne kadar uygulanır; bekleyen
+  contract adımı eski düğümler ayrıldıktan sonraki ilk açılışta uygulanır.
+
+| Ayar | Anlamı |
+| --- | --- |
+| `Seyir:NodeId` | Düğümün kalıcı adı (yeniden başlatmada aynı kalmalı). Varsayılan: makine adı. |
+| `Seyir:Port` | SDK'ların bağlandığı port (varsayılan 7233). |
+| `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
+| `Seyir:Address` | Diğer düğümlerin bu düğümün **iç portuna** ulaştığı `host:port`. Varsayılan `localhost:{InternalPort}`: **çok makinede mutlaka verilmeli**. |
+| `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez. |
+| `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
+
+## Bilinen eksikler
+
+- **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis
+  (`NodeService`) ve iletim işaretleri yalnızca iç porttan kabul edilir; iç portu güvenlik duvarıyla küme ağına
+  kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek.
+- **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
+- **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
+  cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
+- **Cell sayısı:** küme kurulurken sabitlenir. Faz 1 veritabanları tek cell'de kalır.
+- **Retry politikası:** activity ve workflow retry politikası yok, activity hatası doğrudan geçmişe yazılır (Faz 3).
+- **Başlatma seçenekleri:** `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes` ve
+  varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
+  yok sayılır.
+- **Eksik özellikler (Faz 3):** child workflow, continue-as-new, external signal/cancel, workflow cancel/terminate
+  API'leri, query, update, Nexus.
+- **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
+- **Activity heartbeat:** zaman aşımı uygulanmıyor. Heartbeat kabul edilir ve iptal isteği bildirilir.
+- **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
+- **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 
 ## Testler
 
 - `Seyir.Core.Tests`: durum makinesi, codec, cell context (okuma sınırları, kira), journal zinciri.
-- `Seyir.Engine.Tests`: motor ve eşleşme uçtan uca, gerçek SQLite store'larıyla.
+- `Seyir.Engine.Tests`: motor ve eşleşme uçtan uca, gerçek SQLite store'larıyla; üyelik, halka, lane yönlendirme ve
+  iki düğümlü cell bölüşme/devralma.
 - `Seyir.Persistence.Conformance`: her adapter'ın geçmesi gereken sözleşme ve migration korumaları (SQLite her
   zaman; PostgreSQL Testcontainers ile, Docker gerekir).
 - `Seyir.Architecture.Tests`: katman kuralları (çekirdek altyapı bilmez, Features adapter bilmez, düğüm taşıma bilmez).
-- `Seyir.Sdk.Tests`: resmî Temporal .NET SDK'sı gerçek bir Seyir sunucusunda workflow çalıştırır (tel uyumunun kanıtı).
+- `Seyir.Sdk.Tests`: resmî Temporal .NET SDK'sı gerçek bir Seyir sunucusunda workflow çalıştırır (tel uyumunun
+  kanıtı). İki düğümlü testler: iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca devralma.
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser.
 
 ## Çalıştırma

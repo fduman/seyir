@@ -66,7 +66,7 @@ public sealed class ClusterNodeTests : IAsyncLifetime
         await b.StartAsync(Ct);
         await WaitUntilAsync(() => SplitsAllCells(a, b), "cell split");
 
-        // Her flow cell'ine sahip düğümde başlar; diğer düğüm "sahip değilim" der (yönlendirme Faz 2c).
+        // Her flow cell'ine sahip düğümde başlar; diğer düğüm "sahip değilim" der (uç nokta isteği iletir).
         string flowId = Enumerable.Range(0, 100).Select(i => $"order-{i}")
             .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
         var engine = await b.EngineForAsync(Realm, flowId, Ct);

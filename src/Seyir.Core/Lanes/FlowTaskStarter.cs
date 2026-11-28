@@ -124,7 +124,8 @@ public sealed class FlowTaskStarter(
     private static StartedTask? Stale(FlowRef flow, FlowCallStatus status) => status switch
     {
         FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => null,
-        FlowCallStatus.CellLost => throw new TaskStartUnavailableException(flow), // cell başka düğüme geçti: yeni sahipte yeniden denenir
+        // Geçici: cell başka düğüme geçti (yeni sahipte yeniden denenir), eşzamanlı yazı ya da geçici sınır.
+        FlowCallStatus.CellLost or FlowCallStatus.Conflict or FlowCallStatus.LimitExceeded => throw new TaskStartUnavailableException(flow),
         _ => throw new InvalidOperationException($"Task could not be started: {status}."),
     };
 }

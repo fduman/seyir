@@ -53,20 +53,32 @@ public static class SeyirHost
 
         builder.Services.AddSingleton(TimeProvider.System);
 
-        // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS Faz 2'de.
+        // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS henüz yok.
         int port = int.TryParse(config["Seyir:Port"], System.Globalization.CultureInfo.InvariantCulture, out int p) ? p : 7233;
+        // Düğümler arası trafik (iç servis, iletilen istekler) ayrı portta: güvenlik duvarıyla küme ağına kapatılabilsin.
+        int internalPort = int.TryParse(config["Seyir:InternalPort"], System.Globalization.CultureInfo.InvariantCulture, out int ip) ? ip : port + 1;
+        if (internalPort == port)
+        {
+            throw new InvalidOperationException("Seyir:InternalPort must differ from Seyir:Port.");
+        }
         builder.WebHost.ConfigureKestrel(k =>
         {
             // Bir worker bütün long poll'larını tek bağlantıdan açar; varsayılan 100 akış sınırı yanıtları poll'ların
             // arkasına düşürürdü.
             k.Limits.Http2.MaxStreamsPerConnection = 10_000;
-            if (config["Seyir:Bind"] == "loopback")
+            // Yarı açık bağlantıları (worker kayboldu) fark et: yoksa o bağlantıdaki poll iş alıp kimseye veremezdi.
+            k.Limits.Http2.KeepAlivePingDelay = TimeSpan.FromSeconds(30);
+            k.Limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(20);
+            foreach (int listenPort in new[] { port, internalPort })
             {
-                k.ListenLocalhost(port, listen => listen.Protocols = HttpProtocols.Http2);
-            }
-            else
-            {
-                k.ListenAnyIP(port, listen => listen.Protocols = HttpProtocols.Http2);
+                if (config["Seyir:Bind"] == "loopback")
+                {
+                    k.ListenLocalhost(listenPort, listen => listen.Protocols = HttpProtocols.Http2);
+                }
+                else
+                {
+                    k.ListenAnyIP(listenPort, listen => listen.Protocols = HttpProtocols.Http2);
+                }
             }
         });
 
@@ -75,15 +87,15 @@ public static class SeyirHost
         nodeOptions = nodeOptions with
         {
             NodeId = config["Seyir:NodeId"] ?? nodeOptions.NodeId,
-            // Diğer düğümlerin bu düğüme ulaştığı adres; tek düğümde yerel adres yeter.
-            Address = config["Seyir:Address"] ?? $"localhost:{port}",
+            // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
+            Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             CellCount = int.TryParse(config["Seyir:CellCount"], System.Globalization.CultureInfo.InvariantCulture, out int cells) ? cells : nodeOptions.CellCount,
         };
         builder.Services.AddSingleton(nodeOptions);
         builder.Services.AddSingleton<SeyirMetrics>();
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
-        builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, () => sp.GetRequiredService<SeyirNode>().LiveAddresses));
+        builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses));
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
@@ -107,7 +119,7 @@ public static class SeyirHost
             {
                 var conn = await db.OpenAsync(ct);
                 return (conn, new SqliteSchemaSession(conn));
-            }, members, nodeOptions.NodeId, operatorOpenedGate, app.Logger);
+            }, members, nodeOptions, operatorOpenedGate, app.Logger);
         }
         else
         {
@@ -116,14 +128,36 @@ public static class SeyirHost
             {
                 var conn = await db.OpenConnectionAsync(ct);
                 return (conn, new PostgresSchemaSession(conn));
-            }, members, nodeOptions.NodeId, operatorOpenedGate, app.Logger);
+            }, members, nodeOptions, operatorOpenedGate, app.Logger);
         }
+
+        // Kapanış: sunucu bağlantıları boşaltmadan önce long poll'lar bırakılır (yoksa kapanış süresi dolana kadar
+        // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
+        var node = app.Services.GetRequiredService<SeyirNode>();
+        app.Lifetime.ApplicationStopping.Register(node.BeginDrain);
 
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
         app.MapGrpcService<WorkflowServiceEndpoint>();
-        // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma).
+        // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma); yalnızca iç porttan kabul edilir.
         app.MapGrpcService<NodeServiceEndpoint>();
         return app;
+    }
+
+    /// <summary>
+    /// Yayımlanan adres diğer düğümlere ulaşılmaz görünüyor mu: başka bir canlı düğüm aynı adresi kullanıyor ya da
+    /// adres yerel (loopback) iken diğer düğümler başka makinede. Aynı makinedeki birden çok düğüm (yerel adres,
+    /// farklı port) geçerlidir.
+    /// </summary>
+    private static bool UnreachableAddress(string address, IReadOnlyList<MemberRecord> others) =>
+        others.Any(m => string.Equals(m.Address, address, StringComparison.OrdinalIgnoreCase))
+        || (IsLoopback(address) && others.Any(m => !IsLoopback(m.Address)));
+
+    private static bool IsLoopback(string address)
+    {
+        int colon = address.LastIndexOf(':');
+        string host = (colon > 0 ? address[..colon] : address).Trim('[', ']');
+        return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
     }
 
     /// <summary>
@@ -135,22 +169,25 @@ public static class SeyirHost
     /// </summary>
     private static async Task MigrateAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
-        IMembershipStore members, string nodeId, bool operatorOpenedGate, ILogger log)
+        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log)
     {
         await RunAsync(MigrationRunner.ContractGateClosed);
-        int gate = MigrationRunner.ContractGateOpen;
-        if (!operatorOpenedGate)
+        IReadOnlyList<MemberRecord>? others = null;
+        try
         {
-            try
-            {
-                var live = await members.ListLiveAsync(CancellationToken.None);
-                gate = MigrationRunner.ContractGateFor(live.Where(m => m.NodeId != nodeId).Select(m => m.SchemaVersion));
-            }
-            catch (Exception ex) when (ex is not OutOfMemoryException)
-            {
-                MigrationLog.MembersUnreadable(log, ex); // kapı kapalı kalır: güvenli taraf
-                gate = MigrationRunner.ContractGateClosed;
-            }
+            others = [.. (await members.ListLiveAsync(CancellationToken.None)).Where(m => m.NodeId != node.NodeId)];
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            MigrationLog.MembersUnreadable(log, ex);
+        }
+        // Üyelik okunamadıysa kapı kapalı kalır (güvenli taraf); operatör açtıysa açık.
+        int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen
+            : others is null ? MigrationRunner.ContractGateClosed
+            : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
+        if (others is not null && UnreachableAddress(node.Address, others))
+        {
+            ClusterLog.UnreachableAddress(log, node.NodeId, node.Address);
         }
         var plan = await RunAsync(gate);
         if (plan.BlockedBy is { } blocked)
@@ -168,6 +205,13 @@ public static class SeyirHost
             }
         }
     }
+}
+
+internal static partial class ClusterLog
+{
+    [LoggerMessage(EventId = 1101, Level = LogLevel.Warning,
+        Message = "Node {NodeId} advertises address {Address}, which other live nodes cannot reach (another node uses it, or it is a loopback address while other nodes are remote). Set Seyir:Address to an address the other nodes can reach.")]
+    public static partial void UnreachableAddress(ILogger logger, string nodeId, string address);
 }
 
 internal static partial class MigrationLog

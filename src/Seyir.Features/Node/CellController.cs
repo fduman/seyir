@@ -65,13 +65,6 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
         }
     }
 
-    /// <summary>
-    /// Görüntü değiştikçe ve her <paramref name="recheck"/> aralığında uzlaştırır; iptal edilince döner. Host'lar
-    /// <see cref="DisposeAsync"/> ile durur.
-    /// </summary>
-    public Task RunAsync(MembershipAgent membership, TimeSpan recheck, CancellationToken ct) =>
-        MembershipWatch.RunAsync(membership, recheck, Reconcile, ct);
-
     public async ValueTask DisposeAsync()
     {
         List<Task> stops;

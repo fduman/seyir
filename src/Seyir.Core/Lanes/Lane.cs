@@ -6,7 +6,15 @@ namespace Seyir.Core.Lanes;
 
 /// <summary>Bir poll isteği (Temporal: PollWorkflowTaskQueueRequest / PollActivityTaskQueueRequest'in eşleşme kısmı).</summary>
 /// <param name="RequestId">Sunucunun poll başına ürettiği kimlik; aynı poll'un yeniden denemesi idempotenttir.</param>
-public sealed record PollRequest(string Identity, string RequestId);
+/// <param name="Deadline">
+/// Poll'un yanıt vermesi gereken son an (UTC; <c>default</c>: sınır yok). Başka düğümde başlatma bu süreyi aşmamalı:
+/// aşarsa iş sahibinde başlar ama poller gitmiştir, iş zaman aşımına kadar kimseye verilmez.
+/// </param>
+public sealed record PollRequest(string Identity, string RequestId, DateTime Deadline = default)
+{
+    /// <summary>Kalan süre; sınır yoksa null.</summary>
+    public TimeSpan? Remaining => Deadline == default ? null : Deadline - DateTime.UtcNow;
+}
 
 /// <summary>Bir runner'a verilen ve motorda başlatılmış iş (yanıt hazırlamak için gereken her şey).</summary>
 public abstract record StartedTask(FlowRef Flow);
@@ -238,6 +246,11 @@ public sealed class Lane : IDisposable
 
                 if (task is { } t)
                 {
+                    if (poll.Remaining is { } left && left <= TimeSpan.Zero)
+                    {
+                        ReturnToBacklog(t, front: true); // poller gitmek üzere: başlatılıp kimseye verilmeyen iş olmasın
+                        return null;
+                    }
                     StartedTask? delivered;
                     try
                     {

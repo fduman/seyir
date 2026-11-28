@@ -120,29 +120,38 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         return new QueuePage(tasks, next);
     }
 
-    public async ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct)
+    public async ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct)
     {
         QueueRange.Validate(inclusiveMin, exclusiveMax);
+        // Tek ifade: kira satırı FOR SHARE (devralmanın epoch artışı bu silme bitene kadar bekler, sonra gelen silme
+        // reddedilir); epoch tutmazsa hiçbir şey silinmez. Tekrar çalıştırılması zararsız.
         await using var delete = db.CreateCommand(
-            "DELETE FROM cell_queue WHERE cell_no = $1 AND queue_kind = $2 AND (fire_at, task_no) >= ($3, $4) AND (fire_at, task_no) < ($5, $6)");
+            "WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $7 FOR SHARE), " +
+            "gone AS (DELETE FROM cell_queue WHERE EXISTS (SELECT 1 FROM lease) AND cell_no = $1 AND queue_kind = $2 " +
+            "AND (fire_at, task_no) >= ($3, $4) AND (fire_at, task_no) < ($5, $6) RETURNING 1) " +
+            "SELECT EXISTS (SELECT 1 FROM lease)");
         AddRange(delete.Parameters, cell, kind, inclusiveMin, exclusiveMax);
-        await delete.ExecuteNonQueryAsync(ct); // tekrar çalıştırılması zararsız: belirsiz sonuç yeniden denenebilir
+        delete.Parameters.Add(new NpgsqlParameter<long> { TypedValue = epoch.Value });
+        return (bool)(await delete.ExecuteScalarAsync(ct))!;
     }
 
-    public async ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct)
+    public async ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct)
     {
-        // Tek ifade: taşıma atomik; tekrar çalıştırılması zararsız.
+        // Tek ifade: fence, taşıma atomik; tekrar çalıştırılması zararsız.
         await using var move = db.CreateCommand(
-            "WITH moved AS (DELETE FROM cell_queue WHERE cell_no = $1 AND queue_kind = $2 AND fire_at = $3 AND task_no = $4 " +
-            "RETURNING cell_no, fire_at, task_no, payload, payload_codec, payload_ver) " +
-            "INSERT INTO cell_queue (cell_no, queue_kind, fire_at, task_no, payload, payload_codec, payload_ver) " +
-            "SELECT cell_no, $5, fire_at, task_no, payload, payload_codec, payload_ver FROM moved ON CONFLICT DO NOTHING");
+            "WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $6 FOR SHARE), " +
+            "moved AS (DELETE FROM cell_queue WHERE EXISTS (SELECT 1 FROM lease) AND cell_no = $1 AND queue_kind = $2 AND fire_at = $3 AND task_no = $4 " +
+            "RETURNING cell_no, fire_at, task_no, payload, payload_codec, payload_ver), " +
+            "ins AS (INSERT INTO cell_queue (cell_no, queue_kind, fire_at, task_no, payload, payload_codec, payload_ver) " +
+            "SELECT cell_no, $5, fire_at, task_no, payload, payload_codec, payload_ver FROM moved ON CONFLICT DO NOTHING RETURNING 1) " +
+            "SELECT EXISTS (SELECT 1 FROM lease)");
         move.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
         move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)kind });
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.FireAtTicks });
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.TaskId });
         move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ParkedQueueKind.Of(kind) });
-        await move.ExecuteNonQueryAsync(ct);
+        move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = epoch.Value });
+        return (bool)(await move.ExecuteScalarAsync(ct))!;
     }
 
     private static void AddRange(NpgsqlParameterCollection p, CellId cell, CellQueueKind kind, QueueKey min, QueueKey max)

@@ -398,12 +398,19 @@ public sealed class CellContext : IAsyncDisposable
     /// okuma sınırları donar, işleyiciler durur (eski sahip yeni sahibin task'larını işleyip silmesin).
     /// </summary>
     /// <returns>false: araya kendi yenilememiz girmiş (bilet artık eski epoch'lu); çağıran yeniden denemeli.</returns>
-    public async ValueTask<bool> MarkLostAsync(WriteTicket rejected)
+    public ValueTask<bool> MarkLostAsync(WriteTicket rejected) => MarkLostAsync(rejected.Epoch);
+
+    /// <summary>
+    /// <paramref name="rejected"/> epoch'uyla yapılan bir fence'li işlem (ör. kuyruk silmesi) reddedildi. Kendi
+    /// yenilememiz araya girdiyse false (yeni epoch'la yeniden denenmeli; yenileme kapıyı tutarken epoch'u
+    /// güncellediği için kapı alındığında görülür); değilse cell bırakılır ve true.
+    /// </summary>
+    public async ValueTask<bool> MarkLostAsync(Epoch rejected)
     {
         await _gate.WaitAsync(CancellationToken.None);
         try
         {
-            if (rejected.Epoch != Epoch && IsOwned)
+            if (rejected != Epoch && IsOwned)
             {
                 return false;
             }

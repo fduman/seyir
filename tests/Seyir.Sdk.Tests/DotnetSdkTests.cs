@@ -19,14 +19,26 @@ public sealed class DotnetSdkTests
         using var worker = NewWorker(client);
 
         string? result = null;
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), Options("greeting"));
             await handle.SignalAsync(wf => wf.GoAsync());
             result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
-        }, Ct);
+        }), Ct);
 
         Assert.Equal("Merhaba Seyir!", result);
+    }
+
+    [Fact]
+    public async Task Node_service_is_refused_on_the_sdk_port()
+    {
+        // İç servis yalnızca iç porttan: SDK portuna ulaşan biri workflow geçmişini okuyamaz, backlog'a yazamaz.
+        await using var server = await TestServer.StartAsync();
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var client = new Seyir.Protocol.Node.NodeService.NodeServiceClient(channel);
+        var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => client.StartTaskAsync(
+            new Seyir.Protocol.Node.StartTaskRequest { Record = new Seyir.Protocol.Persistence.DispatchRecord() }, cancellationToken: Ct).ResponseAsync);
+        Assert.Equal(Grpc.Core.StatusCode.PermissionDenied, error.StatusCode);
     }
 
     [Fact]
@@ -37,11 +49,11 @@ public sealed class DotnetSdkTests
         using var worker = NewWorker(client);
 
         string? result = null;
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), Options("timer"));
             result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
-        }, Ct);
+        }), Ct);
 
         Assert.Equal("uyandı", result);
     }
@@ -54,11 +66,11 @@ public sealed class DotnetSdkTests
         using var worker = NewWorker(client);
 
         string? result = null;
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((FailingActivityWorkflow wf) => wf.RunAsync(), Options("activity-failure"));
             result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
-        }, Ct);
+        }), Ct);
 
         Assert.Equal("yakalandı: kart reddedildi", result);
     }
@@ -71,11 +83,11 @@ public sealed class DotnetSdkTests
         using var worker = NewWorker(client);
 
         Exception? error = null;
-        await worker.ExecuteAsync(async () =>
+        await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((FailingWorkflow wf) => wf.RunAsync(), Options("workflow-failure"));
             error = await Record.ExceptionAsync(() => handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct));
-        }, Ct);
+        }), Ct);
 
         var failed = Assert.IsType<Temporalio.Exceptions.WorkflowFailedException>(error);
         var cause = Assert.IsType<Temporalio.Exceptions.ApplicationFailureException>(failed.InnerException);
@@ -94,11 +106,11 @@ public sealed class DotnetSdkTests
         {
             var client = await first.ConnectAsync();
             using var worker = NewWorker(client);
-            await worker.ExecuteAsync(async () =>
+            await worker.ExecuteAsync(() => Within(async () =>
             {
                 var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, TaskQueue));
                 await WaitForActivityCompletedAsync(handle);
-            }, Ct);
+            }), Ct);
         }
 
         // 2. Sunucu: aynı veritabanı, soğuk başlangıç. Signal gelir, worker baştan replay edip tamamlar.
@@ -148,11 +160,12 @@ public sealed class DotnetSdkTests
 }
 
 /// <summary>Testin kendi Seyir sunucusu: boş port, geçici SQLite dosyası.</summary>
-internal sealed class TestServer : IAsyncDisposable
+public sealed class TestServer : IAsyncDisposable
 {
     private readonly Microsoft.AspNetCore.Builder.WebApplication _app;
     private readonly string _db;
     private readonly bool _deleteOnDispose;
+    private int _disposed;
 
     private TestServer(Microsoft.AspNetCore.Builder.WebApplication app, string db, int port, bool deleteOnDispose)
     {
@@ -170,7 +183,8 @@ internal sealed class TestServer : IAsyncDisposable
 
     public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose, params string[] extra)
     {
-        var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra]);
+        var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", $"--Seyir:InternalPort={FreePort()}", "--Seyir:Bind=loopback",
+            $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra]);
         await app.StartAsync(Ct);
         return new TestServer(app, db, port, deleteOnDispose);
     }
@@ -186,8 +200,13 @@ internal sealed class TestServer : IAsyncDisposable
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
+    /// <summary>Birden çok kez çağrılabilir (test ortasında kapatılan düğüm, sonra <c>await using</c>).</summary>
     public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) == 1)
+        {
+            return;
+        }
         await _app.StopAsync(CancellationToken.None);
         await _app.DisposeAsync();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();

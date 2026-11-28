@@ -134,11 +134,15 @@ public sealed class SqliteCellQueueStore(SqliteDatabase db) : ICellQueueStore
         return new QueuePage(tasks, next);
     }
 
-    public async ValueTask RangeCompleteAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct)
+    public async ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct)
     {
         QueueRange.Validate(inclusiveMin, exclusiveMax);
-        await db.WriteAsync(async (conn, tx, token) =>
+        return await db.WriteAsync(async (conn, tx, token) =>
         {
+            if (!await SqliteFlowStore.EpochMatchesAsync(conn, tx, cell, epoch, token))
+            {
+                return false; // kira başkasında ya da yenilendi: hiçbir şey silinmez
+            }
             await using var delete = conn.CreateCommand();
             delete.Transaction = tx;
             delete.CommandText =
@@ -155,10 +159,14 @@ public sealed class SqliteCellQueueStore(SqliteDatabase db) : ICellQueueStore
         }, ct);
     }
 
-    public async ValueTask ParkAsync(CellId cell, CellQueueKind kind, QueueKey key, CancellationToken ct)
+    public async ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct)
     {
-        await db.WriteAsync(async (conn, tx, token) =>
+        return await db.WriteAsync(async (conn, tx, token) =>
         {
+            if (!await SqliteFlowStore.EpochMatchesAsync(conn, tx, cell, epoch, token))
+            {
+                return false;
+            }
             await using var move = conn.CreateCommand();
             move.Transaction = tx;
             move.CommandText =

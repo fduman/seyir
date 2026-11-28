@@ -81,6 +81,7 @@ public sealed class SeyirNode(
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile Runtime? _runtime;
     private volatile bool _stopped;
+    private readonly CancellationTokenSource _draining = new();
 
     public SeyirNodeOptions Options => options;
 
@@ -91,6 +92,27 @@ public sealed class SeyirNode(
     private async ValueTask<Runtime> ReadyAsync(CancellationToken ct) =>
         _stopped ? throw new NodeUnavailableException("Node is shutting down.")
         : _runtime ?? await _ready.Task.WaitAsync(ct);
+
+    /// <summary>Düğüm kapanmaya başladı (<see cref="BeginDrain"/>): yeni poll'lar beklemeden boş döner.</summary>
+    public bool IsDraining => _draining.IsCancellationRequested;
+
+    /// <summary>Kapanış başlayınca iptal edilir; long poll ve iletilmiş poll'lar buna bağlanır.</summary>
+    public CancellationToken Draining => _draining.Token;
+
+    /// <summary>
+    /// Kapanışın ilk adımı (uygulama durmaya başlarken, sunucu bağlantıları boşaltmadan önce çağrılır): lane'ler
+    /// kapanır ve bekleyen poll'lar boş döner. Böylece sunucu açık long poll'ları beklemez ve cell'ler kapanış süresi
+    /// dolmadan bırakılıp üyelikten ayrılınır. Yanıt (Respond*) çağrıları kabul edilmeye devam eder.
+    /// </summary>
+    public void BeginDrain()
+    {
+        if (_draining.IsCancellationRequested)
+        {
+            return;
+        }
+        _draining.Cancel();
+        _runtime?.Lanes.Close();
+    }
 
     /// <summary>Düğüm genelindeki lane'ler.</summary>
     public async ValueTask<LaneRegistry> LanesAsync(CancellationToken ct) => (await ReadyAsync(ct)).Lanes;
@@ -127,7 +149,7 @@ public sealed class SeyirNode(
 
     /// <summary>
     /// Flow'un motoru. Cell bu düğüme düşüyorsa devralınana kadar bekler; başka düğüme düşüyorsa
-    /// <see cref="CellNotOwnedException"/> (düğümler arası yönlendirme Faz 2c).
+    /// <see cref="CellNotOwnedException"/> (uç nokta isteği sahibine iletir).
     /// </summary>
     public async ValueTask<FlowEngine> EngineForAsync(RealmId realm, string flowId, CancellationToken ct)
     {
@@ -296,7 +318,7 @@ public sealed class NodeUnavailableException(string message) : Exception(message
 
 /// <summary>
 /// Realm (Temporal namespace) adları. Faz 1: realm kimliği addan türetilir (SHA-256'nın ilk 16 baytı), her ad
-/// geçerlidir; kayıt, saklama süresi ve arşiv ayarları Faz 2'de realm kataloğuyla gelir.
+/// geçerlidir; kayıt, saklama süresi ve arşiv ayarları ileride realm kataloğuyla gelecek.
 /// </summary>
 public static class RealmNames
 {

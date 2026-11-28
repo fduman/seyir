@@ -48,6 +48,10 @@ message FlowInfo {
   // Journal'a yazılmış olayların toplam (protobuf) boyutu ve kabul edilen signal sayısı: geçmiş ve signal sınırları için.
   int64 history_size_bytes = 21;
   int64 signal_count = 22;
+
+  // Kabul edilmiş signal'ların istek kimlikleri (Temporal: signal_requested_ids): yanıtı kaybolan bir signal'ın
+  // yeniden denemesi ikinci kez yazılmaz. Çalıştırma başına signal sınırıyla sınırlıdır.
+  repeated string signal_request_ids = 23;
 }
 
 message TurnInfo {
