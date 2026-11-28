@@ -25,6 +25,13 @@ public sealed partial class FlowMachine
     {
         ArgumentNullException.ThrowIfNull(reapply);
         var turn = Info.Turn ?? throw new InvalidOperationException("A rebuilt run must have a workflow task.");
+        var signals = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null).ToList();
+        // Sınırı aşan reset reddedilir: yoksa yeni run doğduğu yazıda sonlandırılırdı (Temporal bunu denetlemez).
+        if (Info.SignalCount + signals.Count > _limits.MaxSignalsPerRun
+            || NextEventId - 1 + signals.Count + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
+        {
+            throw new ResetRefusedException("Reapplying the signals after the reset point would exceed the run's signal or history limit.");
+        }
         if (turn.StartedEventId == 0)
         {
             // Temporal: dağıtılmayan, hemen başarısız yazılan yapay başlatma.
@@ -53,12 +60,9 @@ public sealed partial class FlowMachine
         };
         Append(failed);
         Info.Turn = null;
-        foreach (var e in reapply)
+        foreach (var e in signals)
         {
-            if (e.WorkflowExecutionSignaledEventAttributes is not { } s)
-            {
-                continue;
-            }
+            var s = e.WorkflowExecutionSignaledEventAttributes;
             Info.SignalCount++;
             if (!string.IsNullOrEmpty(s.RequestId) && !Info.SignalRequestIds.Contains(s.RequestId))
             {

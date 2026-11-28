@@ -46,6 +46,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 InternalErrorDifferentiation = true,
                 EncodedFailureAttributes = true,
                 SdkMetadata = true,
+                // Başarısız activity'nin son heartbeat ayrıntıları saklanır, sonraki denemeye verilir.
+                ActivityFailureIncludeHeartbeat = true,
             },
         });
 

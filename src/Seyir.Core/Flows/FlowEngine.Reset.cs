@@ -93,15 +93,15 @@ public sealed partial class FlowEngine
                 {
                     // Her deneme yeni dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
                     next = FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor, run, Guid.NewGuid(), requestId, now, _options.MachineLimits);
+                    // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
+                    IReadOnlyList<HistoryEvent> reapply = baseIsCurrent && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
+                    next.CompleteReset(baseRun, request.Reason, reapply, now);
                 }
                 catch (ResetRefusedException ex)
                 {
                     refused = ex.Message;
                     return FlowOpResult.Invalid;
                 }
-                // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
-                IReadOnlyList<HistoryEvent> reapply = baseIsCurrent && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
-                next.CompleteReset(baseRun, request.Reason, reapply, now);
                 newRun = run;
                 return m.TerminateForReset(next, request.Reason, now);
             }

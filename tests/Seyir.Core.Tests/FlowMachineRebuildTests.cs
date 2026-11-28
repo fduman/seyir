@@ -293,4 +293,18 @@ public sealed class FlowMachineRebuildTests
         Assert.Equal(FlowOpResult.Ok, running.TerminateForReset(Child("parent-run-a"), "hatalı sürüm", T0)); // base başka ebeveynin
         Assert.Contains(running.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay);
     }
+
+    [Fact]
+    public void Reapplying_signals_beyond_the_limit_is_refused()
+    {
+        var r = new Recorder(); // 1 Started, 2 Scheduled
+        var limits = new FlowMachineLimits { MaxSignalsPerRun = 2 };
+        var rebuilt = FlowMachine.Rebuild(r.Machine.Info, r.Nodes, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0, limits);
+        Temporalio.Api.History.V1.HistoryEvent Signaled(string id) => new()
+        {
+            EventType = EventType.WorkflowExecutionSignaled,
+            WorkflowExecutionSignaledEventAttributes = new() { SignalName = "dürt", RequestId = id },
+        };
+        Assert.Throws<ResetRefusedException>(() => rebuilt.CompleteReset(Guid.NewGuid(), "r", [Signaled("a"), Signaled("b"), Signaled("c")], T0));
+    }
 }

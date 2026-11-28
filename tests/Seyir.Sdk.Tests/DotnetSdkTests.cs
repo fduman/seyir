@@ -562,6 +562,23 @@ public sealed class DotnetSdkTests
         Assert.Equal(("pong", "Merhaba yerel: attempt 3"), (pong, result));
     }
 
+    [Fact]
+    public async Task Failed_activity_attempt_passes_its_last_heartbeat_to_the_retry()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((ResumingWorkflow wf) => wf.RunAsync(), Options("resume"));
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("kaldığı yerden: adım-1", result);
+    }
+
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
     private static WorkflowQueryOptions RejectIfNotOpen()
     {
@@ -594,6 +611,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<QueryableWorkflow>()
         .AddWorkflow<UpdatableWorkflow>()
         .AddWorkflow<LocalActivityWorkflow>()
+        .AddWorkflow<ResumingWorkflow>()
+        .AddActivity(GreetingActivities.ResumeAsync)
         .AddActivity(GreetingActivities.SlowAsync)
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
@@ -723,6 +742,19 @@ public static class GreetingActivities
         return "yavaş";
     }
 
+    /// <summary>İlk denemede ilerlemesini heartbeat'le bildirip düşer; ikinci deneme oradan sürer.</summary>
+    [Activity]
+    public static async Task<string> ResumeAsync()
+    {
+        var info = ActivityExecutionContext.Current.Info;
+        if (info.Attempt == 1)
+        {
+            ActivityExecutionContext.Current.Heartbeat("adım-1");
+            throw new InvalidOperationException("yarıda kaldı");
+        }
+        return $"kaldığı yerden: {await info.HeartbeatDetailAtAsync<string>(0)}";
+    }
+
     [Activity]
     public static string Charge() =>
         throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
@@ -750,6 +782,18 @@ public class LocalActivityWorkflow
 
     [WorkflowUpdate]
     public Task<string> PingAsync() => Task.FromResult("pong");
+}
+
+[Workflow]
+public class ResumingWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Workflow.ExecuteActivityAsync(() => GreetingActivities.ResumeAsync(),
+        new ActivityOptions
+        {
+            StartToCloseTimeout = TimeSpan.FromSeconds(30),
+            RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(100) },
+        });
 }
 
 [Workflow]
