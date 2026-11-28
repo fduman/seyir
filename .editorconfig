@@ -8,9 +8,29 @@ dotnet_diagnostic.IDE0161.severity = error # file-scoped namespace, komut satır
 dotnet_diagnostic.CA1032.severity = none    # domain exception'ları bilinçli olarak tek kurucu
 dotnet_diagnostic.CA1716.severity = none    # VB anahtar kelimeleriyle (Step, Next) çakışma: yalnızca C# tüketicisi var
 
+# Kod stili: Rider (ReSharper) ve derleyici aynı kuralları görsün. int, long, string, bool açık yazılır;
+# çok satırlı başlatıcılarda sondaki virgül kalır; dönüş tipinden belli new(...) serbest; protobuf enum
+# switch'lerinde bilinmeyen değerler default'a düşer; okunaklılık için bilinçli parantezler kalır.
+csharp_style_var_for_built_in_types = false:silent
+csharp_style_var_when_type_is_apparent = true:silent
+csharp_style_var_elsewhere = true:silent
+csharp_style_implicit_object_creation_when_type_is_apparent = true:silent
+resharper_trailing_comma_in_multiline_lists = true
+resharper_arrange_object_creation_when_type_not_evident_highlighting = none
+resharper_switch_statement_missing_some_enum_cases_no_default_highlighting = none
+resharper_switch_statement_handles_some_known_enum_values_with_default_highlighting = none
+resharper_invert_if_highlighting = none
+resharper_loop_can_be_converted_to_query_highlighting = none
+resharper_move_local_function_after_jump_statement_highlighting = none
+resharper_arrange_redundant_parentheses_highlighting = none
+
 [{tests,bench}/**.cs]
 dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.CA1707.severity = none    # test adlarında alt çizgi
 dotnet_diagnostic.CA1861.severity = none    # testlerde sabit dizi argümanları okunaklılık için
 dotnet_diagnostic.CA1711.severity = none    # xunit [CollectionDefinition] sınıfları ...Collection adını taşır
 dotnet_diagnostic.CA1816.severity = none    # xunit v3 IAsyncLifetime.DisposeAsync: test sınıflarında finalizer yok
+
+# Temporal workflow sınıflarının run metotları örnek metodu olmak zorunda (SDK örnek oluşturur).
+[tests/Seyir.Sdk.Tests/**.cs]
+dotnet_diagnostic.CA1822.severity = none

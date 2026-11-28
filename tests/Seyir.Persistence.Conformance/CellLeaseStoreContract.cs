@@ -109,7 +109,7 @@ public abstract class CellLeaseStoreContract : IAsyncLifetime
     {
         var cell = new CellId(10);
         await Store.GetOrCreateAsync(cell, () => Empty, Ct);
-        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ =>
             Store.UpdateAsync(cell, new Epoch(0), new Epoch(1), Guid.NewGuid(), Empty, Ct).AsTask()));
         Assert.Single(results, r => r.IsHeld);
     }

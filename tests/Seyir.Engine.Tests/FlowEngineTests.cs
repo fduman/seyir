@@ -83,7 +83,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
     private static async Task<long> StartTurnAsync(FlowEngine engine, FlowRef flow, string requestId = "poll-1")
     {
-        long scheduled = (await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct))!;
+        long scheduled = await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct);
         var result = await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, requestId, "worker", now), Ct);
         Assert.Equal(FlowCallStatus.Ok, result.Status);
         return await engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);

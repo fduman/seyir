@@ -233,7 +233,6 @@ public static class GreetingActivities
 }
 
 [Workflow]
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class TimerWorkflow
 {
     [WorkflowRun]
@@ -245,7 +244,6 @@ public class TimerWorkflow
 }
 
 [Workflow]
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class FailingActivityWorkflow
 {
     [WorkflowRun]
@@ -265,7 +263,6 @@ public class FailingActivityWorkflow
 }
 
 [Workflow]
-[System.Diagnostics.CodeAnalysis.SuppressMessage("Performance", "CA1822", Justification = "Temporal workflow run metodu örnek metodu olmalı.")]
 public class FailingWorkflow
 {
     [WorkflowRun]

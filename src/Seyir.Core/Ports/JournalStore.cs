@@ -113,6 +113,7 @@ public static class JournalPaging
 
     /// <param name="rawRows">Ham satırlar (node asc, txn desc).</param>
     /// <param name="rawPageFull">Ham okuma limitine ulaştı mı (tek düğüm tamamen okunduysa false).</param>
+    /// <param name="read">Bu sayfanın okuma isteği (sayfa boyu ve bağlantı noktası).</param>
     public static JournalPage Page(IReadOnlyList<JournalRow> rawRows, bool rawPageFull, JournalRead read)
     {
         ArgumentNullException.ThrowIfNull(rawRows);

@@ -1,6 +1,3 @@
-using Seyir.Core;
-using Seyir.Core.Queues;
-
 namespace Seyir.Core.Ports;
 
 // Store portları kaba tanelidir: bir use case = bir transaction = bir port çağrısı.
@@ -45,7 +42,7 @@ public interface ICellLeaseStore
     ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct);
 
     /// <summary>
-    /// Kirayı <paramref name="expected"/>'dan <paramref name="next"/>'e taşır. Kira kaybı beklenen bir sonuçtur,
+    /// Kirayı <paramref name="expected"/>'dan <paramref name="nextEpoch"/>'e taşır. Kira kaybı beklenen bir sonuçtur,
     /// istisna değil: kayıttaki epoch <paramref name="expected"/> değilse <see cref="LeaseOutcome.Lost"/> döner.
     /// </summary>
     /// <remarks>

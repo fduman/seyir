@@ -9,7 +9,6 @@ using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.Failure.V1;
-using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Tests;
 
@@ -98,7 +97,7 @@ public sealed class FlowMachineTests
     {
         var m = Started();
         long scheduled = m.Info.Turn.ScheduledEventId;
-        StartTurn(m, "poll-1");
+        StartTurn(m);
         var first = m.TakeChanges();
         Assert.Equal(new[] { EventType.WorkflowTaskStarted }, Types(first));
         Assert.Contains(first.Tasks, t => t.Kind == CellQueueKind.Alarm && ((AlarmRecord)t.Record).TurnTimeout is not null);
@@ -402,7 +401,7 @@ public sealed class FlowMachineTests
         var m = Started();
         long started = StartTurn(m);
         m.CompleteTurn(started, Turn(StartTimer("t1")), T0);
-        var alarm = (AlarmRecord)m.TakeChanges().Tasks.Single(t => ((AlarmRecord?)(t.Record as AlarmRecord))?.Timer is not null).Record;
+        var alarm = (AlarmRecord)m.TakeChanges().Tasks.Single(t => t.Record is AlarmRecord { Timer: not null }).Record;
 
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(30)));
         var c = m.TakeChanges();

@@ -130,7 +130,7 @@ public sealed class SchemaPolicyTests
     [MemberData(nameof(Adapters))]
     public void No_contract_or_notx_steps_until_their_safeguards_exist(string adapter)
     {
-        var steps = adapter == "sqlite" ? Seyir.Persistence.Sqlite.SqliteSchema.Steps : Seyir.Persistence.Postgres.PostgresSchema.Steps;
+        var steps = adapter == "sqlite" ? Sqlite.SqliteSchema.Steps : Postgres.PostgresSchema.Steps;
         Assert.All(steps, s => Assert.Equal(MigrationPhase.Expand, s.Phase));
         Assert.All(steps, s => Assert.True(s.Transactional, $"{s.Name}: _notx step needs the INVALID index check first"));
     }

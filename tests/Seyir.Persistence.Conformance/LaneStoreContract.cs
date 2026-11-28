@@ -58,8 +58,8 @@ public abstract class LaneStoreContract : IAsyncLifetime
     public async Task Append_and_complete_are_idempotent()
     {
         var epoch = await Store.AcquireAsync(Lane, Ct);
-        Assert.True(await Store.AppendAsync(Lane, epoch, [T(5, 1)], Ct));
-        Assert.True(await Store.AppendAsync(Lane, epoch, [T(5, 1)], Ct)); // belirsiz sonuç sonrası tekrar
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(5)], Ct));
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(5)], Ct)); // belirsiz sonuç sonrası tekrar
         Assert.Single(await Store.ReadAsync(Lane, 0, 10, Ct));
 
         Assert.True(await Store.CompleteAsync(Lane, epoch, 5, Ct));
