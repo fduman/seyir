@@ -150,6 +150,66 @@ public sealed class LaneTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Refreshed_lane_sees_work_that_another_owner_wrote_while_it_was_idle()
+    {
+        // Halkalar yakınsarken başka bir düğüm lane'e yazdı; bu lane'in belleği "store'da başka iş yok" diyor.
+        using var owner = NewRegistry();
+        Assert.Null(await owner.Get(Turns()).PollAsync(Poll("idle"), ShortPoll, Ct));
+        var waiting = owner.Get(Turns()).PollAsync(Poll("p1"), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(owner.Get(Turns()).WaitingPollers == 1));
+
+        await _engine.StartAsync(Request(), Ct); // dispatch diğer registry'deki lane'e yazar
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+        await Task.Delay(ShortPoll, Ct);
+        Assert.False(waiting.IsCompleted);
+
+        owner.Get(Turns()).Refresh(); // üyelik değişti: sahiplik yeniden doğrulanır, store yeniden okunur
+        Assert.IsType<StartedTurn>(await waiting);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 0);
+    }
+
+    [Fact]
+    public async Task Periodic_recheck_delivers_work_written_by_a_node_with_a_stale_ring()
+    {
+        // Fable 2d: bu lane üyeliği çoktan yenilemiş ve boşta; başka düğüm (eski halkayla) sonradan yazdı. Epoch'a
+        // dokunmayan düzenli yoklama işi görür; o düğüm epoch'u aldığı için ilk silme reddedilir, lane kendini sıfırlar.
+        using var owner = NewRegistry();
+        Assert.Null(await owner.Get(Turns()).PollAsync(Poll("idle"), ShortPoll, Ct));
+        var waiting = owner.Get(Turns()).PollAsync(Poll("p1"), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(owner.Get(Turns()).WaitingPollers == 1));
+
+        await _engine.StartAsync(Request(), Ct);
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+
+        owner.Get(Turns()).Recheck();
+        Assert.IsType<StartedTurn>(await waiting);
+    }
+
+    [Fact]
+    public async Task Removed_lane_releases_its_pollers_and_comes_back_cold()
+    {
+        var lane = _lanes.Get(Turns("moving"));
+        var waiting = lane.PollAsync(Poll(), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(lane.WaitingPollers == 1));
+
+        _lanes.Remove(Turns("moving")); // lane başka düğüme geçti
+        Assert.Null(await waiting);
+        Assert.NotSame(lane, _lanes.Get(Turns("moving")));
+    }
+
+    [Fact]
+    public void Task_queue_partitions_keep_the_first_partition_under_the_queue_name()
+    {
+        Assert.Equal(Turns(), LanePartitions.KeyOf(Realm, "orders", LaneKind.Turn, LanePartitions.Pick()));
+        Assert.Equal(0, LanePartitions.PartitionOf(Turns()));
+        Assert.True(LanePartitions.IsValidPartition(0));
+        Assert.False(LanePartitions.IsValidPartition(LanePartitions.Count));
+        Assert.True(LanePartitions.IsValidName("orders"));
+        Assert.False(LanePartitions.IsValidName("/_sys/orders/1"));
+        Assert.False(LanePartitions.IsValidName(""));
+    }
+
+    [Fact]
     public async Task Poll_with_nothing_to_do_times_out_empty()
     {
         var lane = _lanes.Get(Turns("idle"));

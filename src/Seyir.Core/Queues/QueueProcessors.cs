@@ -240,7 +240,7 @@ public sealed class AlarmProcessor
 /// <summary>
 /// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Bir task hata verirse işlenen önek silinir ve hata
 /// yeniden atılır (aralık geri çekilmeyle yeniden denenir). Park kararı sistemik hatalardan ayrılır:
-/// - geçici hatalar (iptal, zaman aşımı, belirsiz commit, sahiplik kaybı) sayılmaz;
+/// - geçici hatalar (iptal, zaman aşımı, belirsiz commit, sahiplik kaybı, lane ya da flow sahibine ulaşılamaması) sayılmaz;
 /// - bir task en az <see cref="QueueProcessorOptions.MaxTaskAttempts"/> kez ve <see cref="QueueProcessorOptions.MinParkAge"/>
 ///   boyunca başarısız olduysa, arkasındaki task'lar denenir: biri bile başarılıysa sorun o task'tadır ve park edilir
 ///   (silinmez, park kuyruğuna taşınır); hepsi başarısızsa sorun sistemiktir, kimse park edilmez.
@@ -317,7 +317,8 @@ internal sealed class PageProcessor(CellId cell, ICellQueueStore queue, CellQueu
     public int ConsecutiveFailures => _failures;
 
     private static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
-        or CommitOutcomeUnknownException or Lanes.LaneLostException;
+        or CommitOutcomeUnknownException or Lanes.LaneLostException or Lanes.LaneUnavailableException
+        or Lanes.TaskStartUnavailableException;
 
     /// <summary>true: eşik doldu (deneme sayısı ve süre).</summary>
     private bool RecordFailure(QueueKey key)

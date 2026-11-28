@@ -25,6 +25,12 @@ public interface ITaskStarter
 /// <summary>Lane'in sahipliği kaybedildi (başka bir düğüm devraldı); bellekteki durum sıfırlandı.</summary>
 public sealed class LaneLostException(string message) : Exception(message);
 
+/// <summary>
+/// Lane'in sahibi şu an bilinmiyor ya da ulaşılamıyor (üyelik yakınsıyor, sahip düğüm kapandı). Geçicidir: dispatch
+/// kaydı kuyrukta kalır ve yeniden denenir, park edilmez.
+/// </summary>
+public sealed class LaneUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
+
 public sealed record LaneOptions
 {
     /// <summary>Bellekte tutulan en fazla backlog işi; fazlası yalnızca store'da durur ve sırası gelince okunur.</summary>
@@ -58,6 +64,9 @@ public sealed class Lane : IDisposable
 {
     private const int TaskSeqBits = 32;
 
+    /// <summary>Bir poll'un, sahibine ulaşılamadığı için sona aldığı en çok iş; sonra Unavailable döner.</summary>
+    private const int MaxUnavailableSkips = 3;
+
     private readonly LaneKey _key;
     private readonly ILaneStore _store;
     private readonly ITaskStarter _starter;
@@ -73,6 +82,12 @@ public sealed class Lane : IDisposable
     private Epoch? _epoch;
     private long _nextSeq;
     private bool _disposed;
+
+    // Tazeleme nesilleri: istenen (_lock altında artar) ve uygulanan. Süren bir okuma ya da epoch alma, kendisi
+    // başladıktan sonra gelen tazelemeyi ezmesin diye bayrak yerine sayaç.
+    private int _reloadWanted;
+    private int _fenceWanted;
+    private int _fenceDone; // yalnızca _io altında
 
     public Lane(LaneKey key, ILaneStore store, ITaskStarter starter, LaneOptions? options = null)
     {
@@ -132,6 +147,40 @@ public sealed class Lane : IDisposable
         }
     }
 
+    /// <summary>
+    /// Lane'in sahipliği yeniden doğrulansın (üyelik değişti): sonraki store işlemi epoch'u yeniden alır (başka bir
+    /// düğüm arada devraldıysa onu fence'ler) ve backlog store'dan yeniden okunur.
+    /// </summary>
+    public void Refresh() => Recheck(fence: true);
+
+    /// <summary>
+    /// Store'u yeniden okut, epoch'a dokunma (düzenli yoklama): bayat halkalı bir düğüm bu arada lane'e yazdıysa iş
+    /// burada boşta beklemesin. O düğüm epoch'u almışsa bu lane'in ilk silmesi reddedilir ve lane kendini sıfırlar.
+    /// </summary>
+    public void Recheck() => Recheck(fence: false);
+
+    private void Recheck(bool fence)
+    {
+        List<Waiter> kicked = [];
+        lock (_lock)
+        {
+            _reloadWanted++;
+            if (fence)
+            {
+                _fenceWanted++;
+            }
+            _storeMayHaveMore = true;
+            while (TakeWaiterLocked() is { } w)
+            {
+                kicked.Add(w); // her bekleyen yeniden baksın: store'da birden çok iş olabilir
+            }
+        }
+        foreach (var w in kicked)
+        {
+            w.Kick();
+        }
+    }
+
     // ------------------------------------------------------------------ dispatch tarafı
 
     /// <summary>
@@ -141,6 +190,7 @@ public sealed class Lane : IDisposable
     public async ValueTask OfferAsync(DispatchRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
+        ThrowIfClosed();
         if (TakeWaiter() is { } waiter)
         {
             StartedTask? started;
@@ -174,6 +224,7 @@ public sealed class Lane : IDisposable
         }
         long deadline = time.GetTimestamp() + (long)(timeout.TotalSeconds * time.TimestampFrequency);
 
+        int unavailable = 0;
         try
         {
             while (true)
@@ -187,7 +238,16 @@ public sealed class Lane : IDisposable
 
                 if (task is { } t)
                 {
-                    if (await TryDeliverFromBacklogAsync(t, poll, ct) is { } delivered)
+                    StartedTask? delivered;
+                    try
+                    {
+                        delivered = await TryDeliverFromBacklogAsync(t, poll, ct);
+                    }
+                    catch (TaskStartUnavailableException) when (++unavailable < MaxUnavailableSkips)
+                    {
+                        continue; // flow'un sahibine şu an ulaşılamıyor: iş sona alındı, sıradakine bak
+                    }
+                    if (delivered is not null)
                     {
                         return delivered;
                     }
@@ -226,9 +286,16 @@ public sealed class Lane : IDisposable
         {
             started = await StartAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), poll, ct);
         }
+        catch (TaskStartUnavailableException)
+        {
+            // Flow'un sahibi yok ya da ulaşılamıyor (ör. düğüm öldü, kira henüz devralınmadı): iş sona gider ki o
+            // cell'in tek işi bütün lane'in başını tıkamasın.
+            ReturnToBacklog(task, front: false);
+            throw;
+        }
         catch
         {
-            ReturnToBacklog(task);
+            ReturnToBacklog(task, front: true);
             throw;
         }
 
@@ -260,7 +327,8 @@ public sealed class Lane : IDisposable
             {
                 return await _starter.TryStartAsync(record, poll, ct);
             }
-            catch (Exception ex) when (attempt < _options.StartAttempts && ex is not OperationCanceledException && ex is not OutOfMemoryException)
+            catch (Exception ex) when (attempt < _options.StartAttempts && ex is not OperationCanceledException
+                and not OutOfMemoryException and not TaskStartUnavailableException)
             {
                 // aynı PollRequest ile tekrar: yazı işlemişse turn/step "zaten bu poll'a başlatılmış" olarak döner
             }
@@ -274,6 +342,7 @@ public sealed class Lane : IDisposable
         await _io.WaitAsync(ct);
         try
         {
+            ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
             var epoch = await EnsureEpochIoAsync(ct);
             var task = new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(record));
             if (!await _store.AppendAsync(_key, epoch, [task], ct))
@@ -304,8 +373,9 @@ public sealed class Lane : IDisposable
             {
                 return;
             }
-            var loaded = await _store.ReadAsync(_key, LoadedUpTo(), _options.BacklogReadBatch, ct);
-            AddLoaded(loaded);
+            var (after, generation) = LoadPosition();
+            var loaded = await _store.ReadAsync(_key, after, _options.BacklogReadBatch, ct);
+            AddLoaded(loaded, generation);
         }
         finally
         {
@@ -347,11 +417,13 @@ public sealed class Lane : IDisposable
     /// <summary><see cref="_io"/> tutulurken çağrılır.</summary>
     private async ValueTask<Epoch> EnsureEpochIoAsync(CancellationToken ct)
     {
-        if (_epoch is { } epoch && _nextSeq < (1L << TaskSeqBits))
+        int fence = Volatile.Read(ref _fenceWanted);
+        if (_epoch is { } epoch && _nextSeq < (1L << TaskSeqBits) && fence == _fenceDone)
         {
             return epoch;
         }
         var acquired = await _store.AcquireAsync(_key, ct);
+        _fenceDone = fence; // ancak başarıdan sonra: alma hata verirse yeniden doğrulama kaybolmasın
         _epoch = acquired;
         _nextSeq = 0;
         return acquired;
@@ -367,16 +439,18 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private long LoadedUpTo()
+    private (long After, int Generation) LoadPosition()
     {
         lock (_lock)
         {
-            return _loadedUpTo;
+            return (_loadedUpTo, _reloadWanted);
         }
     }
 
-    private void AddLoaded(IReadOnlyList<LaneTask> loaded)
+    /// <summary>Okunan işleri belleğe alır ve iş başına bir bekleyeni (okuyan poller dışında) dürter.</summary>
+    private void AddLoaded(IReadOnlyList<LaneTask> loaded, int generation)
     {
+        List<Waiter> kicked = [];
         lock (_lock)
         {
             foreach (var task in loaded)
@@ -384,7 +458,16 @@ public sealed class Lane : IDisposable
                 _backlog.AddLast(task);
                 _loadedUpTo = task.TaskNo;
             }
-            _storeMayHaveMore = loaded.Count == _options.BacklogReadBatch;
+            // Okuma sürerken gelen tazeleme ezilmesin: o durumda store'a yeniden bakılır.
+            _storeMayHaveMore = loaded.Count == _options.BacklogReadBatch || generation != _reloadWanted;
+            for (int i = 1; i < loaded.Count && TakeWaiterLocked() is { } w; i++)
+            {
+                kicked.Add(w);
+            }
+        }
+        foreach (var w in kicked)
+        {
+            w.Kick();
         }
     }
 
@@ -430,12 +513,19 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private void ReturnToBacklog(LaneTask task)
+    private void ReturnToBacklog(LaneTask task, bool front)
     {
         Waiter? kick;
         lock (_lock)
         {
-            _backlog.AddFirst(task);
+            if (front)
+            {
+                _backlog.AddFirst(task);
+            }
+            else
+            {
+                _backlog.AddLast(task);
+            }
             kick = TakeWaiterLocked();
         }
         kick?.Kick();
@@ -477,6 +567,18 @@ public sealed class Lane : IDisposable
         foreach (var w in kicked)
         {
             w.Kick();
+        }
+    }
+
+    /// <summary>Lane kapandıysa (sahiplik başka düğüme geçti) <see cref="LaneUnavailableException"/>.</summary>
+    private void ThrowIfClosed()
+    {
+        lock (_lock)
+        {
+            if (_disposed)
+            {
+                throw new LaneUnavailableException($"Lane {_key} is no longer hosted on this node.");
+            }
         }
     }
 

@@ -5,8 +5,8 @@ using Seyir.Protocol.Persistence;
 namespace Seyir.Core.Lanes;
 
 /// <summary>
-/// Düğümdeki lane'ler (Temporal: matching engine). Lane ilk kullanımda oluşturulur. Faz 1: tek düğüm, her task
-/// queue tek bölüm; bölümleme ve lane sahipliğinin dağıtılması Faz 2.
+/// Düğümdeki lane'ler (Temporal: matching engine). Lane ilk kullanımda oluşturulur; sahipliği başka düğüme geçen
+/// lane <see cref="Remove"/> ile kapatılır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe yönlenir).
 /// </summary>
 public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOptions? options = null) : IDisposable
 {
@@ -24,6 +24,17 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             }
             return lane;
         }
+    }
+
+    /// <summary>Lane'i kapatıp çıkarır; yeniden istenirse store'dan baştan yüklenir.</summary>
+    public void Remove(LaneKey key)
+    {
+        Lane? removed;
+        lock (_lock)
+        {
+            _lanes.Remove(key, out removed);
+        }
+        removed?.Dispose();
     }
 
     /// <summary>Gözlem için anlık liste.</summary>
@@ -47,15 +58,18 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         }
     }
 
-    /// <summary>Dispatch kaydının lane'i: turn ise workflow lane'i, step ise activity lane'i.</summary>
-    public static LaneKey KeyOf(DispatchRecord record)
+    /// <summary>Dispatch kaydının lane'i, bölümü burada seçilerek: turn ise workflow lane'i, step ise activity lane'i.</summary>
+    public static LaneKey KeyOf(DispatchRecord record) => KeyOf(record, LanePartitions.Pick());
+
+    /// <summary>Dispatch kaydının verilen bölümdeki lane'i.</summary>
+    public static LaneKey KeyOf(DispatchRecord record, int partition)
     {
         ArgumentNullException.ThrowIfNull(record);
         var realm = new RealmId(Guid.ParseExact(record.RealmId, "N"));
         return record.WorkCase switch
         {
-            DispatchRecord.WorkOneofCase.Turn => new LaneKey(realm, record.TaskQueue, LaneKind.Turn),
-            DispatchRecord.WorkOneofCase.Step => new LaneKey(realm, record.TaskQueue, LaneKind.Step),
+            DispatchRecord.WorkOneofCase.Turn => LanePartitions.KeyOf(realm, record.TaskQueue, LaneKind.Turn, partition),
+            DispatchRecord.WorkOneofCase.Step => LanePartitions.KeyOf(realm, record.TaskQueue, LaneKind.Step, partition),
             _ => throw new ArgumentException($"Dispatch record has no work: {record.WorkCase}.", nameof(record)),
         };
     }

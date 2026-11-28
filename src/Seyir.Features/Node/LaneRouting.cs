@@ -1,0 +1,139 @@
+using Seyir.Cluster.Membership;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Protocol.Persistence;
+
+namespace Seyir.Features.Node;
+
+/// <summary>
+/// Diğer düğümlere yapılan iç çağrılar (Temporal: matching ve history istemcileri). Taşıma katmanı (gRPC) bu
+/// arayüzü uygular; düğüm taşımayı bilmez. Ulaşılamayan düğüm geçici hatadır ve iş kaybolmaz.
+/// </summary>
+public interface IPeerNodes
+{
+    /// <summary>
+    /// Dispatch kaydını <paramref name="address"/>'teki lane sahibine, gönderenin seçtiği bölüme
+    /// (<paramref name="lane"/>) teslim eder; döndüğünde kayıt silinebilir. Sahip ulaşılamıyorsa ya da kendini sahip
+    /// saymıyorsa <see cref="LaneUnavailableException"/>.
+    /// </summary>
+    ValueTask OfferAsync(string address, LaneKey lane, DispatchRecord record, CancellationToken ct);
+
+    /// <summary>
+    /// İşi <paramref name="address"/>'teki flow sahibinde başlatır. null: iş bayat. Sahip ulaşılamıyorsa ya da cell'i
+    /// artık tutmuyorsa <see cref="TaskStartUnavailableException"/>. Başlatma yalnızca süre sınırıyla kesilir, poller'ın
+    /// iptaliyle değil: sahipte başlamış bir iş yarıda bırakılırsa kimseye verilmeden zaman aşımına düşerdi.
+    /// </summary>
+    ValueTask<StartedTask?> StartAsync(string address, DispatchRecord record, PollRequest poll, CancellationToken ct);
+}
+
+/// <summary>Bir lane'in nerede çalıştığı: bu düğümde, başka bir düğümde (adresi) ya da henüz bilinmiyor.</summary>
+public readonly record struct LaneRoute(bool IsLocal, string? OwnerAddress)
+{
+    public static LaneRoute Local => new(true, null);
+
+    /// <summary>Sahip bilinmiyor (üyelik bayat ya da yakınsıyor): kısa süre sonra yeniden denenmeli.</summary>
+    public static LaneRoute Unknown => new(false, null);
+
+    public static LaneRoute Remote(string address) => new(false, address);
+}
+
+/// <summary>
+/// Dispatch işleyicisinin çıkışı: işi lane'in sahibine teslim eder (bu düğümse yerel lane'e, değilse
+/// <see cref="IPeerNodes.OfferAsync"/>). Dispatch kaydı ancak lane işi kabul edince silinir.
+/// </summary>
+internal sealed class RoutedDispatchSink(LaneRegistry lanes, Func<LaneKey, LaneRoute> route, IPeerNodes? peers) : IDispatchSink
+{
+    public async ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
+    {
+        var key = LaneRegistry.KeyOf(record);
+        var target = route(key);
+        if (target.IsLocal)
+        {
+            await lanes.Get(key).OfferAsync(record, ct);
+            return;
+        }
+        if (target.OwnerAddress is not { } address || peers is null)
+        {
+            throw new LaneUnavailableException($"The owner of lane {key.Name} is not known yet.");
+        }
+        await peers.OfferAsync(address, key, record, ct);
+    }
+}
+
+/// <summary>
+/// Lane denetleyici: üyelik değişince artık başka düğüme düşen lane'leri kapatır (bekleyen poller'lar boş döner,
+/// yeniden poll yeni sahibe yönlenir) ve kalanların sahipliğini yeniden doğrulatır (<see cref="Lane.Refresh"/>).
+/// Görüntü değişmese de her uzlaştırmada sahibi olmadığı lane'leri kapatır (yarışta açılmış bir lane kalmasın) ve
+/// <paramref name="recheckEvery"/> aralığında sahip olduklarına store'u yeniden okutur (<see cref="Lane.Recheck"/>):
+/// düğümler üyelik değişikliğini farklı anlarda görür; bayat halkalı bir düğümün o arada yazdığı iş burada boşta
+/// beklemesin. Üyelik bayatlayınca bütün lane'ler kapanır (bilinçli: sahipliği bilinmeyen lane iş vermemeli);
+/// poller'lar bu sürede kısa boş poll'larla bekler.
+/// </summary>
+internal sealed class LaneController(LaneRegistry lanes, Func<LaneKey, LaneRoute> route, TimeSpan recheckEvery, TimeProvider time)
+{
+    private long _version = -1;
+    private bool _fresh;
+    private long _lastRecheck = time.GetTimestamp();
+
+    public void Reconcile(MembershipView view, bool fresh)
+    {
+        ArgumentNullException.ThrowIfNull(view);
+        bool changed = view.Version != _version || fresh != _fresh;
+        _version = view.Version;
+        _fresh = fresh;
+        bool recheck = !changed && time.GetElapsedTime(_lastRecheck) >= recheckEvery;
+        if (changed || recheck)
+        {
+            _lastRecheck = time.GetTimestamp();
+        }
+        foreach (var lane in lanes.Snapshot())
+        {
+            if (!route(lane.Key).IsLocal)
+            {
+                lanes.Remove(lane.Key);
+            }
+            else if (changed)
+            {
+                lane.Refresh();
+            }
+            else if (recheck)
+            {
+                lane.Recheck();
+            }
+        }
+    }
+}
+
+/// <summary>Üyelik görüntüsü değiştikçe ve düzenli aralıklarla uzlaştırma çalıştırır.</summary>
+internal static class MembershipWatch
+{
+    /// <summary>
+    /// Görüntü değiştikçe ve her <paramref name="recheck"/> aralığında <paramref name="reconcile"/> çağırır (bayatlık
+    /// görüntüyü değiştirmez, zamanla anlaşılır); iptal edilince döner.
+    /// </summary>
+    public static async Task RunAsync(MembershipAgent membership, TimeSpan recheck, Action<MembershipView, bool> reconcile, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(membership);
+        ArgumentNullException.ThrowIfNull(reconcile);
+        var view = membership.View;
+        while (!ct.IsCancellationRequested)
+        {
+            reconcile(view, membership.IsFresh);
+            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wait.CancelAfter(recheck);
+            try
+            {
+                view = await membership.WaitForChangeAsync(view.Version, wait.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                view = membership.View; // aralık doldu: tazelik yeniden değerlendirilir
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+}

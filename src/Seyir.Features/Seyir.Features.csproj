@@ -6,4 +6,7 @@
     <ProjectReference Include="../Seyir.Cluster/Seyir.Cluster.csproj" />
     <PackageReference Include="Grpc.AspNetCore" />
   </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Seyir.Engine.Tests" />
+  </ItemGroup>
 </Project>

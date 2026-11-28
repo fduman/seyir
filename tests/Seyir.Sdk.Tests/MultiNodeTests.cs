@@ -1,14 +1,18 @@
 using Microsoft.Extensions.DependencyInjection;
 using Seyir.Core.Cells;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
 using Seyir.Features.Node;
 using Temporalio.Client;
 using Temporalio.Exceptions;
+using Temporalio.Worker;
 
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
 /// İki düğüm aynı veritabanını paylaşır. İstemci yalnızca birine bağlanır; cell'i diğer düğümde olan workflow'un
 /// başlatma, signal ve history istekleri sahibine iletilir; hatalar ayrıntılarıyla (AlreadyStarted) geri döner.
+/// Task queue'nun lane'i, workflow'ların cell'leri ve worker'ın bağlandığı düğüm farklı olsa da işler eşleşir.
 /// </summary>
 public sealed class MultiNodeTests
 {
@@ -47,6 +51,56 @@ public sealed class MultiNodeTests
         // Karşı düğümün zengin hatası (grpc-status-details-bin) iletimden sonra da SDK'nın tanıdığı istisnadır.
         await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() =>
             client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding")));
+    }
+
+    [Fact]
+    public async Task Workflows_run_when_the_task_queue_and_the_flows_live_on_different_nodes()
+    {
+        string db = TestServer.NewDatabasePath();
+        await using var a = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false, "--Seyir:NodeId=node-a", $"--Seyir:CellCount={Cells}");
+        await using var b = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, "--Seyir:NodeId=node-b", $"--Seyir:CellCount={Cells}");
+        var nodeA = a.Services.GetRequiredService<SeyirNode>();
+        var nodeB = b.Services.GetRequiredService<SeyirNode>();
+        await WaitUntilAsync(() => nodeA.HostedCells.Count > 0 && nodeB.HostedCells.Count > 0
+            && nodeA.HostedCells.Count + nodeB.HostedCells.Count == Cells && !nodeA.HostedCells.Intersect(nodeB.HostedCells).Any());
+
+        // Lane'i node-b'de olan bir task queue: worker yalnızca node-a'ya bağlı, poll'ları node-b'ye iletilir.
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        string? queue = null;
+        for (int i = 0; queue is null && i < 200; i++)
+        {
+            string candidate = $"split-{i}";
+            var turn = await nodeA.RouteLaneAsync(LanePartitions.KeyOf(realm, candidate, LaneKind.Turn, 0), Ct);
+            var step = await nodeA.RouteLaneAsync(LanePartitions.KeyOf(realm, candidate, LaneKind.Step, 0), Ct);
+            if (turn.OwnerAddress is not null && step.OwnerAddress is not null)
+            {
+                queue = candidate;
+            }
+        }
+        Assert.NotNull(queue);
+
+        // Her iki düğümün cell'lerinden workflow'lar: node-a'dakiler için işi node-b'deki lane node-a'da başlatır.
+        var router = new CellRouter(Cells);
+        string[] ids = [.. Enumerable.Range(0, 400).Select(i => $"split-flow-{i}")
+            .Where(x => nodeA.HostedCells.Contains(router.Route(realm, x))).Take(3),
+            .. Enumerable.Range(0, 400).Select(i => $"split-flow-{i}")
+            .Where(x => nodeB.HostedCells.Contains(router.Route(realm, x))).Take(3)];
+        Assert.Equal(6, ids.Length);
+
+        var client = await a.ConnectAsync();
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue)
+            .AddWorkflow<GreetingWorkflow>()
+            .AddActivity(GreetingActivities.Greet));
+        string[] results = [];
+        await worker.ExecuteAsync(async () =>
+        {
+            var handles = await Task.WhenAll(ids.Select(id =>
+                client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync(id), new WorkflowOptions(id, queue))));
+            await Task.WhenAll(handles.Select(h => h.SignalAsync(wf => wf.GoAsync())));
+            results = await Task.WhenAll(handles.Select(h => h.GetResultAsync())).WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal(ids.Select(id => $"Merhaba {id}!"), results);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

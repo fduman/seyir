@@ -1,0 +1,106 @@
+using Google.Protobuf.WellKnownTypes;
+using Grpc.Core;
+using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
+using Seyir.Features.Node;
+using Seyir.Protocol.Node;
+using WireStep = Seyir.Protocol.Node.StartedStep;
+using WireTurn = Seyir.Protocol.Node.StartedTurn;
+
+namespace Seyir.Features.WorkflowApi;
+
+/// <summary>
+/// Düğümler arası iç servis (Temporal: matching AddTask ve history RecordTaskStarted). Yalnızca diğer düğümler
+/// çağırır. Bu düğüm istenen lane'in ya da cell'in sahibi değilse (halkalar henüz yakınsamadı) istek yerine
+/// getirilmez ve Unavailable döner: çağıran işi kuyrukta tutup yeniden dener; burada bir daha iletilmez.
+/// </summary>
+public sealed class NodeServiceEndpoint(SeyirNode node) : NodeService.NodeServiceBase
+{
+    public override async Task<OfferTaskResponse> OfferTask(OfferTaskRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        if (request.Record is null)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
+        }
+        try
+        {
+            if (!LanePartitions.IsValidPartition(request.Partition))
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid partition."));
+            }
+            var key = LaneRegistry.KeyOf(request.Record, request.Partition);
+            if (!(await node.RouteLaneAsync(key, context.CancellationToken)).IsLocal)
+            {
+                // Lane'i burada açmak doğru sahibin epoch'unu fence'lerdi ve iş onun belleğindeki backlog'a hiç girmezdi.
+                throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
+            }
+            await (await node.LanesAsync(context.CancellationToken)).Get(key).OfferAsync(request.Record, context.CancellationToken);
+            return new OfferTaskResponse();
+        }
+        catch (Exception ex) when (IsTransient(ex))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
+    public override async Task<StartTaskResponse> StartTask(StartTaskRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        if (request.Record is null)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
+        }
+        try
+        {
+            var flow = FlowTaskStarter.FlowOf(request.Record);
+            var engine = await node.EngineForAsync(flow.Realm, flow.FlowId, context.CancellationToken);
+            var started = await FlowTaskStarter.StartAsync(engine, request.Record, new PollRequest(request.Identity, request.RequestId), context.CancellationToken);
+            return started switch
+            {
+                Core.Lanes.StartedTurn turn => new StartTaskResponse { Turn = ToWire(turn) },
+                Core.Lanes.StartedStep step => new StartTaskResponse
+                {
+                    Step = new WireStep
+                    {
+                        WorkflowType = step.WorkflowType,
+                        Step = step.Step,
+                        StartedTime = Timestamp.FromDateTimeOffset(step.StartedTime),
+                    },
+                },
+                _ => new StartTaskResponse(), // bayat
+            };
+        }
+        catch (Exception ex) when (IsTransient(ex))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
+    private static WireTurn ToWire(Core.Lanes.StartedTurn turn)
+    {
+        var wire = new WireTurn
+        {
+            WorkflowType = turn.WorkflowType,
+            ScheduledEventId = turn.ScheduledEventId,
+            StartedEventId = turn.StartedEventId,
+            Attempt = turn.Attempt,
+            PreviousStartedEventId = turn.PreviousStartedEventId,
+            ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
+            StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
+        };
+        wire.History.AddRange(turn.History);
+        return wire;
+    }
+
+    /// <summary>
+    /// Sahiplik, erişilebilirlik ya da belirsiz sonuç (zaman aşımı, commit'i bilinmeyen yazı): çağıran yeniden dener.
+    /// Yerel dispatch'in geçici saydıklarıyla aynı küme; yoksa uzak lane'deki geçici bir hata sağlıklı işi park ettirirdi.
+    /// </summary>
+    private static bool IsTransient(Exception ex) => ex is CellNotOwnedException or NodeUnavailableException or CellLostException
+        or LaneLostException or LaneUnavailableException or TaskStartUnavailableException
+        or TimeoutException or CommitOutcomeUnknownException or OperationCanceledException;
+}

@@ -1,7 +1,6 @@
 using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
-using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Persistence;
@@ -9,6 +8,7 @@ using Seyir.Protocol.Persistence;
 namespace Seyir.Features.Node;
 
 /// <summary>Cell'i çalıştırmak için gereken, düğüm genelinde paylaşılan bileşenler.</summary>
+/// <param name="Dispatch">Dispatch kayıtlarının teslim edildiği yer (lane'in sahibi; bu düğüm ya da başka biri).</param>
 /// <param name="ShouldOwn">Cell şu an bu düğüme mi düşüyor (taze üyelik, düğüm canlı, halkada sahip): devralmadan önce sorulur.</param>
 /// <param name="AcquireGate">Aynı anda devralınan cell sayısını sınırlar (açılışta veritabanına yığılma olmasın).</param>
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
@@ -17,7 +17,7 @@ public sealed record CellHostServices(
     IFlowStore Flows,
     IJournalStore Journal,
     ICellQueueStore Queue,
-    LaneRegistry Lanes,
+    IDispatchSink Dispatch,
     INodeEvents Events,
     FlowEngineOptions Engine,
     QueueProcessorOptions Queues,
@@ -146,7 +146,7 @@ public sealed class CellHost : IAsyncDisposable
         {
             var engine = new FlowEngine(cell, _services.Flows, _services.Journal, _services.Engine with { Time = _services.Time });
             var queues = _services.Queues with { Time = _services.Time, Events = _services.Events };
-            var dispatch = new DispatchProcessor(cell, _services.Queue, new LaneDispatchSink(_services.Lanes), queues);
+            var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues);
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
             engine.AfterCommit = () =>
             {

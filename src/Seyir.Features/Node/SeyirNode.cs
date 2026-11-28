@@ -10,6 +10,7 @@ using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Protocol.Persistence;
 
 namespace Seyir.Features.Node;
 
@@ -58,8 +59,11 @@ public sealed class CellNotOwnedException(CellId cell, string? ownerAddress)
 
 /// <summary>
 /// Bir Seyir düğümü. Kümeye katılır (üyelik), cell sayısını küme ayarlarından okur, kendine düşen cell'leri
-/// çalıştırır (<see cref="CellController"/>) ve düğüm genelindeki lane'leri tutar. gRPC uç noktaları flow'un
-/// motoruna <see cref="EngineForAsync"/> ile ulaşır. Kapanırken önce cell'leri bırakır, sonra üyelikten ayrılır.
+/// çalıştırır (<see cref="CellController"/>) ve halkada kendine düşen lane'leri tutar (<see cref="LaneController"/>).
+/// gRPC uç noktaları flow'un motoruna <see cref="EngineForAsync"/>, lane'in yerine <see cref="RouteLaneAsync"/> ile
+/// ulaşır. Lane ile flow farklı düğümlerdeyse iş <paramref name="peers"/> üzerinden teslim edilir ve başlatılır;
+/// verilmemişse (tek düğüm, testler) yalnızca yerel lane'ler ve cell'ler kullanılır. Kapanırken önce cell'leri
+/// bırakır, sonra üyelikten ayrılır.
 /// </summary>
 public sealed class SeyirNode(
     ICellLeaseStore leases,
@@ -70,7 +74,8 @@ public sealed class SeyirNode(
     IMembershipStore membership,
     IClusterSettingsStore settings,
     SeyirNodeOptions options,
-    INodeEvents? events = null) : BackgroundService
+    INodeEvents? events = null,
+    IPeerNodes? peers = null) : BackgroundService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -89,6 +94,26 @@ public sealed class SeyirNode(
 
     /// <summary>Düğüm genelindeki lane'ler.</summary>
     public async ValueTask<LaneRegistry> LanesAsync(CancellationToken ct) => (await ReadyAsync(ct)).Lanes;
+
+    /// <summary>
+    /// Lane'in nerede çalıştığı. Halka lane'i bu düğüme veriyor ama üyelik bayatsa ya da düğüm canlı üyeler arasında
+    /// değilse sahip bilinmiyor sayılır (lane'i yeni sahibinin elinden kapmamak için).
+    /// </summary>
+    public async ValueTask<LaneRoute> RouteLaneAsync(LaneKey lane, CancellationToken ct) => RouteLane((await ReadyAsync(ct)).Membership, lane);
+
+    private LaneRoute RouteLane(MembershipAgent agent, LaneKey lane)
+    {
+        var view = agent.View;
+        if (view.Ring.OwnerOf(lane) is not { } owner)
+        {
+            return LaneRoute.Unknown;
+        }
+        if (owner.NodeId != options.NodeId)
+        {
+            return LaneRoute.Remote(owner.Address);
+        }
+        return agent.IsFresh && view.SelfLive ? LaneRoute.Local : LaneRoute.Unknown;
+    }
 
     /// <summary>Flow'un cell'i.</summary>
     public async ValueTask<CellId> CellOfAsync(RealmId realm, string flowId, CancellationToken ct) => (await ReadyAsync(ct)).Router.Route(realm, flowId);
@@ -153,14 +178,26 @@ public sealed class SeyirNode(
                 agent.IsFresh && agent.View.SelfLive && agent.View.Ring.OwnerOf(cell)?.NodeId == options.NodeId;
 
             // Lane'ler cell host'larından önce kurulur (host'lar dispatch'i lane'lere teslim eder); işi başlatırken
-            // flow'un motoruna denetleyici üzerinden ulaşılır. Denetleyici kurulana kadar hiçbir host çalışmaz.
+            // flow'un motoruna denetleyici üzerinden ulaşılır, flow başka düğümdeyse iş orada başlatılır.
+            // Denetleyici kurulana kadar hiçbir host çalışmaz.
             var controller = new StrongBox<CellController?>();
+            async ValueTask<StartedTask?> StartRemoteAsync(FlowRef flow, DispatchRecord record, PollRequest poll, CancellationToken ct)
+            {
+                var owner = agent.View.Ring.OwnerOf(router.Route(flow.Realm, flow.FlowId));
+                if (peers is null || owner is not { } o || o.NodeId == options.NodeId)
+                {
+                    throw new TaskStartUnavailableException(flow); // sahip bilinmiyor ya da cell burada devralınıyor
+                }
+                return await peers.StartAsync(o.Address, record, poll, ct);
+            }
             using var lanes = new LaneRegistry(laneStore,
-                new FlowTaskStarter(flow => controller.Value?.HostOf(router.Route(flow.Realm, flow.FlowId))?.EngineIfRunning),
+                new FlowTaskStarter(flow => controller.Value?.HostOf(router.Route(flow.Realm, flow.FlowId))?.EngineIfRunning, StartRemoteAsync),
                 options.Lanes with { Time = options.Time });
+            LaneRoute Route(LaneKey lane) => RouteLane(agent, lane);
+            var laneController = new LaneController(lanes, Route, LaneRecheckInterval, options.Time);
             using var acquireGate = new SemaphoreSlim(AcquireConcurrency);
-            var services = new CellHostServices(leases, flows, journal, queue, lanes, _events, options.Engine, options.Queues,
-                ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time);
+            var services = new CellHostServices(leases, flows, journal, queue, new RoutedDispatchSink(lanes, Route, peers), _events,
+                options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 
@@ -170,7 +207,11 @@ public sealed class SeyirNode(
             try
             {
                 var heartbeat = agent.RunAsync(stoppingToken);
-                var control = cells.RunAsync(agent, options.HeartbeatInterval, options.Time, stoppingToken);
+                var control = MembershipWatch.RunAsync(agent, options.HeartbeatInterval, (view, fresh) =>
+                {
+                    cells.Reconcile(view, fresh);
+                    laneController.Reconcile(view, fresh);
+                }, stoppingToken);
                 var first = await Task.WhenAny(heartbeat, control);
                 await first; // istisnayı yüzeye çıkar
                 if (!stoppingToken.IsCancellationRequested)
@@ -204,6 +245,9 @@ public sealed class SeyirNode(
 
     /// <summary>Devralınmakta olan bir cell için isteğin en çok bekleyeceği süre.</summary>
     private static readonly TimeSpan HostWaitTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>Sahip olunan lane'lerin store'u yeniden okuma aralığı (bayat halkalı düğümlerin yazdıkları için).</summary>
+    private static readonly TimeSpan LaneRecheckInterval = TimeSpan.FromSeconds(10);
 
     /// <summary>Aynı anda devralınan en çok cell (Temporal: AcquireShardConcurrency).</summary>
     private const int AcquireConcurrency = 4;

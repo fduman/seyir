@@ -24,23 +24,44 @@ public sealed record StartedStep(
     DateTimeOffset StartedTime) : StartedTask(Flow);
 
 /// <summary>
-/// İşleri motorda başlatır. Turn için yanıt, başlatma olayına kadar (dahil) bütün journal'ı taşır (Faz 1: sticky
-/// ve kısmi history yok; SDK her turn'de baştan replay eder).
+/// İşleri motorda başlatır. Turn için yanıt, başlatma olayına kadar (dahil) bütün journal'ı taşır (sticky ve kısmi
+/// history yok; SDK her turn'de baştan replay eder). Flow'un cell'i bu düğümde değilse <paramref name="remote"/>
+/// işi cell'in sahibinde başlatır (Temporal: matching'ten history'ye RecordWorkflowTaskStarted); verilmemişse ya da
+/// sahip bilinmiyorsa iş backlog'da kalır.
 /// </summary>
-public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITaskStarter
+/// <param name="engineFor">Flow'un cell'i bu düğümde çalışıyorsa motoru, değilse null.</param>
+/// <param name="remote">Flow'u başka düğümde başlatır; flow'un sahibi bilinmiyorsa <see cref="TaskStartUnavailableException"/>.</param>
+public sealed class FlowTaskStarter(
+    Func<FlowRef, FlowEngine?> engineFor,
+    Func<FlowRef, DispatchRecord, PollRequest, CancellationToken, ValueTask<StartedTask?>>? remote = null) : ITaskStarter
 {
     public async ValueTask<StartedTask?> TryStartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(poll);
-        var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
-        if (engineFor(flow) is not { } engine)
+        var flow = FlowOf(record);
+        if (engineFor(flow) is { } engine)
         {
-            // Flow'un cell'i bu düğümde çalışmıyor (başka düğümde ya da devralınıyor). İş silinmez, backlog'a döner.
-            // Faz 2d'ye kadar bir task queue'yu birden çok düğümün poll etmesi desteklenmez: işi cell'in sahibine
-            // başlattıracak düğümler arası çağrı orada gelir.
-            throw new TaskStartUnavailableException(flow);
+            return await StartAsync(engine, record, poll, ct);
         }
+        // Flow'un cell'i bu düğümde çalışmıyor (başka düğümde ya da devralınıyor). İş silinmez, backlog'a döner.
+        return remote is not null ? await remote(flow, record, poll, ct) : throw new TaskStartUnavailableException(flow);
+    }
+
+    /// <summary>Dispatch kaydının flow'u.</summary>
+    public static FlowRef FlowOf(DispatchRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>İşi bu düğümdeki motorda başlatır (flow'un cell'i burada çalışıyor). null: iş bayat.</summary>
+    public static async ValueTask<StartedTask?> StartAsync(FlowEngine engine, DispatchRecord record, PollRequest poll, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(engine);
+        ArgumentNullException.ThrowIfNull(record);
+        ArgumentNullException.ThrowIfNull(poll);
+        var flow = FlowOf(record);
         return record.WorkCase switch
         {
             DispatchRecord.WorkOneofCase.Turn => await StartTurnAsync(engine, flow, record.Turn, poll, ct),
@@ -65,12 +86,22 @@ public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITas
         }, ct);
         if (result.Status != FlowCallStatus.Ok || started is null)
         {
-            return Stale(result.Status);
+            return Stale(flow, result.Status);
         }
         // Turn motorda başladı: yanıt artık çağıranın iptaline bağlı değil (yarıda kalırsa turn zaman aşımına düşerdi).
         // Üst sınır WorkflowTaskStarted: araya giren olaylar (zaman aşımı, terminate) bu turn'ün history'sine girmez.
         using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30));
-        var history = await engine.ReadHistoryAsync(flow, 1, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
+        IReadOnlyList<HistoryEvent> history;
+        try
+        {
+            history = await engine.ReadHistoryAsync(flow, 1, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
+        }
+        catch (CellLostException ex)
+        {
+            // Okurken cell başka düğüme geçti: aynı poll kimliğiyle yeniden denenince yeni sahip turn'ü "bu poll'a
+            // zaten başlatılmış" olarak döner.
+            throw new TaskStartUnavailableException(flow, ex);
+        }
         return started with { History = history };
     }
 
@@ -86,20 +117,21 @@ public sealed class FlowTaskStarter(Func<FlowRef, FlowEngine?> engineFor) : ITas
             }
             return r;
         }, ct);
-        return result.Status == FlowCallStatus.Ok && started is not null ? started : Stale(result.Status);
+        return result.Status == FlowCallStatus.Ok && started is not null ? started : Stale(flow, result.Status);
     }
 
     /// <summary>Bayat (null) ya da yeniden denenmesi gereken (istisna) sonuç.</summary>
-    private static StartedTask? Stale(FlowCallStatus status) => status switch
+    private static StartedTask? Stale(FlowRef flow, FlowCallStatus status) => status switch
     {
         FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => null,
+        FlowCallStatus.CellLost => throw new TaskStartUnavailableException(flow), // cell başka düğüme geçti: yeni sahipte yeniden denenir
         _ => throw new InvalidOperationException($"Task could not be started: {status}."),
     };
 }
 
-/// <summary>İş şu an bu düğümde başlatılamıyor (flow'un cell'i burada çalışmıyor); geçicidir, iş backlog'da kalır.</summary>
-public sealed class TaskStartUnavailableException(FlowRef flow)
-    : Exception($"Flow {flow.FlowId} is not hosted on this node; its task stays in the backlog.")
+/// <summary>İş şu an başlatılamıyor (flow'un sahibi bilinmiyor ya da ulaşılamıyor); geçicidir, iş backlog'da kalır.</summary>
+public sealed class TaskStartUnavailableException(FlowRef flow, Exception? inner = null)
+    : Exception($"The owner of flow {flow.FlowId} is not reachable; its task stays in the backlog.", inner)
 {
     public FlowRef Flow { get; } = flow;
 }

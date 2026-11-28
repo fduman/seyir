@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Collections.Frozen;
 using System.IO.Hashing;
 using System.Text;
 using Seyir.Core;
+using Seyir.Core.Ports;
 
 namespace Seyir.Cluster.Membership;
 
@@ -13,7 +15,7 @@ namespace Seyir.Cluster.Membership;
 public readonly record struct ClusterMember(string NodeId, string Address, Guid SessionId = default);
 
 /// <summary>
-/// Cell'leri düğümlere dağıtan consistent hashing halkası. Her düğüm halkaya birçok sanal noktayla girer;
+/// Cell'leri ve lane'leri düğümlere dağıtan consistent hashing halkası. Her düğüm halkaya birçok sanal noktayla girer;
 /// düğüm eklenip çıktığında yalnızca o düğümün komşu aralıklarındaki cell'ler yer değiştirir.
 /// Değişmez (immutable): üyelik değişince yeni halka kurulur, okuyucular kilitsiz çalışır.
 /// Sahiplik tavsiyedir; doğruluk veritabanındaki epoch fence'tedir.
@@ -47,13 +49,48 @@ public sealed class CellRing
     /// <summary>Cell'in sahibi olması gereken düğüm. Küme boşsa null.</summary>
     public ClusterMember? OwnerOf(CellId cell)
     {
+        Span<byte> key = stackalloc byte[4];
+        BitConverter.TryWriteBytes(key, cell.Value);
+        return OwnerOfPoint(XxHash64.HashToUInt64(key));
+    }
+
+    /// <summary>
+    /// Lane'in (task queue bölümünün) sahibi olması gereken düğüm (Temporal: matching halkası). Lane'ler cell'lerden
+    /// bağımsız dağılır: anahtar uzayları ayrıdır. Küme boşsa null.
+    /// </summary>
+    public ClusterMember? OwnerOf(LaneKey lane)
+    {
         if (_points.Length == 0)
         {
             return null;
         }
-        Span<byte> key = stackalloc byte[4];
-        BitConverter.TryWriteBytes(key, cell.Value);
-        ulong h = XxHash64.HashToUInt64(key);
+        // 'L' | realm (16) | tür (1) | ad (UTF-8)
+        int length = 18 + Encoding.UTF8.GetByteCount(lane.Name);
+        byte[]? rented = null;
+        Span<byte> key = length <= 256 ? stackalloc byte[256] : (rented = ArrayPool<byte>.Shared.Rent(length));
+        try
+        {
+            key[0] = (byte)'L';
+            lane.Realm.Value.TryWriteBytes(key[1..17]);
+            key[17] = (byte)lane.Kind;
+            Encoding.UTF8.GetBytes(lane.Name, key[18..]);
+            return OwnerOfPoint(XxHash64.HashToUInt64(key[..length]));
+        }
+        finally
+        {
+            if (rented is not null)
+            {
+                ArrayPool<byte>.Shared.Return(rented);
+            }
+        }
+    }
+
+    private ClusterMember? OwnerOfPoint(ulong h)
+    {
+        if (_points.Length == 0)
+        {
+            return null;
+        }
         int i = Array.BinarySearch(_points, h);
         if (i < 0)
         {

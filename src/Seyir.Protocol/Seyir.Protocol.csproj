@@ -16,8 +16,8 @@
   <ItemGroup>
     <!-- google.rpc.Status: zengin gRPC hata ayrıntıları. -->
     <Protobuf Include="../../protos/googlerpc/**/*.proto" ProtoRoot="../../protos/googlerpc" GrpcServices="None" Access="Public" />
-    <!-- Seyir'in kendi saklama mesajları; Temporal proto'larını import eder. -->
-    <Protobuf Include="../../protos/seyir/**/*.proto" ProtoRoot="../../protos" AdditionalImportDirs="../../protos/temporal" GrpcServices="None" Access="Public" />
+    <!-- Seyir'in kendi mesajları (saklama, jeton) ve düğümler arası iç servis; Temporal proto'larını import eder. -->
+    <Protobuf Include="../../protos/seyir/**/*.proto" ProtoRoot="../../protos" AdditionalImportDirs="../../protos/temporal" GrpcServices="Both" Access="Public" />
     <Protobuf Include="../../protos/temporal/temporal/**/*.proto;../../protos/temporal/google/api/*.proto;../../protos/temporal/nexusannotations/**/*.proto"
               ProtoRoot="../../protos/temporal" GrpcServices="Both" Access="Public" />
   </ItemGroup>

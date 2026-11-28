@@ -28,6 +28,12 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
     private const int StepToken = 2;
     private static readonly TimeSpan HistoryLongPoll = TimeSpan.FromSeconds(20);
 
+    /// <summary>
+    /// Lane'in sahibi bilinmiyorsa (üyelik yakınsıyor) ya da iletilmiş poll'u bu düğüm sahiplenmiyorsa poll bu kadar
+    /// bekleyip boş döner: SDK sıcak döngüye girmeden yeniden poll eder ve o arada halka yakınsar.
+    /// </summary>
+    private static readonly TimeSpan NotOwnedPollWait = TimeSpan.FromSeconds(1);
+
     // ------------------------------------------------------------------ küme ve realm
 
     public override Task<GetSystemInfoResponse> GetSystemInfo(GetSystemInfoRequest request, ServerCallContext context) =>
@@ -79,6 +85,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         Require(!string.IsNullOrEmpty(request.WorkflowId), "WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
+        Require(LanePartitions.IsValidName(request.TaskQueue!.Name), "TaskQueue name is reserved.");
         RejectUnsupportedStartOptions(request);
         int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
         Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
@@ -154,8 +161,20 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             await IdleAsync(context);
             return new PollWorkflowTaskQueueResponse();
         }
-        var lane = (await LanesAsync(context)).Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn));
-        var started = await PollAsync(lane, request.Identity, context);
+        Require(LanePartitions.IsValidName(request.TaskQueue.Name), "TaskQueue name is reserved.");
+        int partition = PeerClients.ForwardedPartition(context) ?? LanePartitions.Pick();
+        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Turn, partition);
+        var route = await RouteLaneAsync(key, context);
+        if (!route.IsLocal)
+        {
+            if (route.OwnerAddress is { } owner && !PeerClients.IsForwarded(context))
+            {
+                return await peers.ForwardAsync(owner, context, (client, options) => client.PollWorkflowTaskQueueAsync(request, options), partition);
+            }
+            await IdleAsync(context, NotOwnedPollWait);
+            return new PollWorkflowTaskQueueResponse();
+        }
+        var started = await PollAsync((await LanesAsync(context)).Get(key), request.Identity, context);
         if (started is not StartedTurn turn)
         {
             return new PollWorkflowTaskQueueResponse(); // süre doldu: boş yanıt (SDK yeniden poll eder)
@@ -226,8 +245,20 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        var lane = (await LanesAsync(context)).Get(new LaneKey(RealmNames.IdOf(ns), request.TaskQueue!.Name, LaneKind.Step));
-        if (await PollAsync(lane, request.Identity, context) is not StartedStep step)
+        Require(LanePartitions.IsValidName(request.TaskQueue!.Name), "TaskQueue name is reserved.");
+        int partition = PeerClients.ForwardedPartition(context) ?? LanePartitions.Pick();
+        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), request.TaskQueue.Name, LaneKind.Step, partition);
+        var route = await RouteLaneAsync(key, context);
+        if (!route.IsLocal)
+        {
+            if (route.OwnerAddress is { } owner && !PeerClients.IsForwarded(context))
+            {
+                return await peers.ForwardAsync(owner, context, (client, options) => client.PollActivityTaskQueueAsync(request, options), partition);
+            }
+            await IdleAsync(context, NotOwnedPollWait);
+            return new PollActivityTaskQueueResponse();
+        }
+        if (await PollAsync((await LanesAsync(context)).Get(key), request.Identity, context) is not StartedStep step)
         {
             return new PollActivityTaskQueueResponse();
         }
@@ -386,9 +417,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
 
     // ------------------------------------------------------------------ yardımcılar
 
-    private async ValueTask IdleAsync(ServerCallContext context)
+    private async ValueTask IdleAsync(ServerCallContext context, TimeSpan? max = null)
     {
-        var wait = node.Options.LongPollTimeout;
+        var wait = max ?? node.Options.LongPollTimeout;
         if (context.Deadline != DateTime.MaxValue && context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(2) < wait)
         {
             wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(2);
@@ -452,6 +483,11 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
         {
             return null; // istemci gitti
+        }
+        catch (Exception ex) when (ex is TaskStartUnavailableException or LaneLostException or LaneUnavailableException)
+        {
+            // İş backlog'da kaldı (flow'un sahibine ulaşılamadı ya da lane devredildi): SDK geri çekilip yeniden poll eder.
+            throw new RpcException(new Status(StatusCode.Unavailable, "Task could not be delivered yet; retry."));
         }
     }
 
@@ -589,6 +625,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
     private sealed class ForwardToOwnerException(string address) : Exception($"Forward to {address}.")
     {
         public string Address { get; } = address;
+    }
+
+    private async ValueTask<LaneRoute> RouteLaneAsync(LaneKey lane, ServerCallContext context)
+    {
+        try
+        {
+            return await node.RouteLaneAsync(lane, context.CancellationToken);
+        }
+        catch (NodeUnavailableException ex)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
     }
 
     private async ValueTask<LaneRegistry> LanesAsync(ServerCallContext context)

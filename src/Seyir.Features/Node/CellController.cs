@@ -66,33 +66,11 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
     }
 
     /// <summary>
-    /// Görüntü değiştikçe ve her <paramref name="recheck"/> aralığında uzlaştırır (bayatlık görüntüyü değiştirmez,
-    /// zamanla anlaşılır); iptal edilince döner. Host'lar <see cref="DisposeAsync"/> ile durur.
+    /// Görüntü değiştikçe ve her <paramref name="recheck"/> aralığında uzlaştırır; iptal edilince döner. Host'lar
+    /// <see cref="DisposeAsync"/> ile durur.
     /// </summary>
-    public async Task RunAsync(MembershipAgent membership, TimeSpan recheck, TimeProvider time, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(membership);
-        ArgumentNullException.ThrowIfNull(time);
-        var view = membership.View;
-        while (!ct.IsCancellationRequested)
-        {
-            Reconcile(view, membership.IsFresh);
-            using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            wait.CancelAfter(recheck);
-            try
-            {
-                view = await membership.WaitForChangeAsync(view.Version, wait.Token);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                view = membership.View; // aralık doldu: tazelik yeniden değerlendirilir
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-        }
-    }
+    public Task RunAsync(MembershipAgent membership, TimeSpan recheck, CancellationToken ct) =>
+        MembershipWatch.RunAsync(membership, recheck, Reconcile, ct);
 
     public async ValueTask DisposeAsync()
     {

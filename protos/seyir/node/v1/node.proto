@@ -1,0 +1,62 @@
+// Düğümler arası iç servis (Temporal: matching ve history servislerinin iç RPC'leri). Yalnızca küme düğümleri
+// çağırır; SDK'lar görmez. Kural: alan numaraları asla yeniden kullanılmaz; kaldırılan alan "reserved" olur.
+syntax = "proto3";
+
+package seyir.node.v1;
+
+option csharp_namespace = "Seyir.Protocol.Node";
+
+import "google/protobuf/timestamp.proto";
+import "temporal/api/history/v1/message.proto";
+import "seyir/persistence/v1/flow.proto";
+
+service NodeService {
+  // Dispatch kaydını lane'in sahibine teslim eder (Temporal: matching AddWorkflowTask / AddActivityTask). Yanıt
+  // döndüğünde iş ya bir poller'a verilip başlatılmış, ya bayat bulunmuş, ya da lane'in kalıcı backlog'una yazılmıştır.
+  rpc OfferTask(OfferTaskRequest) returns (OfferTaskResponse);
+
+  // İşi flow'un cell sahibinde başlatır (Temporal: history RecordWorkflowTaskStarted / RecordActivityTaskStarted).
+  // Aynı istek kimliğiyle yeniden denemek idempotenttir.
+  rpc StartTask(StartTaskRequest) returns (StartTaskResponse);
+}
+
+message OfferTaskRequest {
+  seyir.persistence.v1.DispatchRecord record = 1;
+  // Gönderenin seçtiği bölüm (0 = task queue'nun kendisi); alıcı yeniden seçmez.
+  int32 partition = 2;
+}
+
+message OfferTaskResponse {
+}
+
+message StartTaskRequest {
+  seyir.persistence.v1.DispatchRecord record = 1;
+  string identity = 2;
+  string request_id = 3;
+}
+
+message StartTaskResponse {
+  // Hiçbiri yoksa iş bayattır (zaten başladı, bitti ya da flow kapandı) ve atılır.
+  oneof started {
+    StartedTurn turn = 1;
+    StartedStep step = 2;
+  }
+}
+
+message StartedTurn {
+  string workflow_type = 1;
+  int64 scheduled_event_id = 2;
+  int64 started_event_id = 3;
+  int32 attempt = 4;
+  int64 previous_started_event_id = 5;
+  google.protobuf.Timestamp scheduled_time = 6;
+  google.protobuf.Timestamp started_time = 7;
+  // Başlatma olayına kadar (dahil) bütün journal.
+  repeated temporal.api.history.v1.HistoryEvent history = 8;
+}
+
+message StartedStep {
+  string workflow_type = 1;
+  seyir.persistence.v1.StepInfo step = 2;
+  google.protobuf.Timestamp started_time = 3;
+}

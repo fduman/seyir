@@ -82,8 +82,10 @@ public static class SeyirHost
         builder.Services.AddSingleton(nodeOptions);
         builder.Services.AddSingleton<SeyirMetrics>();
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
+        // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
+        builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, () => sp.GetRequiredService<SeyirNode>().LiveAddresses));
+        builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
-        builder.Services.AddSingleton<PeerClients>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddGrpc();
         builder.Services.AddOpenTelemetry()
@@ -115,6 +117,8 @@ public static class SeyirHost
 
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
         app.MapGrpcService<WorkflowServiceEndpoint>();
+        // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma).
+        app.MapGrpcService<NodeServiceEndpoint>();
         return app;
     }
 }

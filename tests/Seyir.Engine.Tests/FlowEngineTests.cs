@@ -2,6 +2,7 @@ using Microsoft.Extensions.Time.Testing;
 using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Persistence;
@@ -287,6 +288,44 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(new[] { "a", "b" }, sink.Records.Select(r => r.FlowId).Order());
         var remaining = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
         Assert.Empty(remaining.Tasks);
+    }
+
+    [Fact]
+    public async Task Unreachable_lane_owner_is_retried_and_never_parks_the_dispatch()
+    {
+        // Fable 2d: lane sahibine ulaşılamaması geçicidir; arkadaki işler başarılı olsa bile ilk iş park edilmez.
+        var engine = NewEngine();
+        await engine.StartAsync(Request("a", "r-a"), Ct);
+        await engine.StartAsync(Request("b", "r-b"), Ct);
+        var events = new ParkRecorder();
+        var sink = new UnreachableFor("a", new RecordingSink());
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions
+        {
+            // Gerçek saat ve küçük bekleme: sıfır beklemeyle işleyici senkron dönüp testin iş parçacığını bırakmazdı.
+            IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.FromMilliseconds(5), MaxTaskAttempts = 2, MinParkAge = TimeSpan.Zero,
+            Events = events,
+        });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (events.Failures < 5 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+            dispatch.Notify();
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.True(events.Failures >= 5);
+        Assert.Equal(0, events.Parked);
+        Assert.Equal(2, await QueueLengthAsync(CellQueueKind.Dispatch)); // ikisi de kuyrukta, sırasıyla yeniden denenecek
+    }
+
+    private sealed class UnreachableFor(string flowId, IDispatchSink inner) : IDispatchSink
+    {
+        public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct) =>
+            record.FlowId == flowId ? throw new LaneUnavailableException("lane owner is down") : inner.DispatchAsync(record, ct);
     }
 
     private async Task<int> QueueLengthAsync(CellQueueKind kind) =>
