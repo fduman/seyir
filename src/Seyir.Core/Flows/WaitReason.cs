@@ -16,4 +16,7 @@ public enum WaitReason : ushort
     ChildWorkflow = 1 << 4,
     RetryBackoff = 1 << 5,
     Update = 1 << 6,
+
+    /// <summary>İlk turn bekletiliyor: başlatma gecikmesi ya da zincirdeki (continue-as-new, retry, cron) geri çekilme.</summary>
+    FirstTurnBackoff = 1 << 7,
 }

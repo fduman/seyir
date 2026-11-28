@@ -1,3 +1,4 @@
+using System.Globalization;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Queues;
@@ -23,7 +24,35 @@ public sealed record FlowStartRequest(
     TimeSpan? RunTimeout,
     TimeSpan TurnTimeout,
     string Identity,
-    Header? Header = null);
+    Header? Header = null)
+{
+    /// <summary>Zincirin (continue-as-new, retry, cron dahil) toplam süresi (Temporal: WorkflowExecutionTimeout).</summary>
+    public TimeSpan? ExecutionTimeout { get; init; }
+
+    /// <summary>İlk turn'den önce beklenecek süre (Temporal: WorkflowStartDelay, FirstWorkflowTaskBackoff).</summary>
+    public TimeSpan? FirstTurnDelay { get; init; }
+
+    public Memo? Memo { get; init; }
+
+    /// <summary>Boşsa yeni bir zincir başlar; doluysa önceki run'ın devamıdır.</summary>
+    public FlowContinuation? Continuation { get; init; }
+}
+
+/// <summary>
+/// Önceki run'dan devralınan zincir bilgisi (Temporal: WorkflowExecutionStartedEventAttributes'in continued_* alanları).
+/// Zincirin ilk run'ı ve bitiş anı değişmez.
+/// </summary>
+public sealed record FlowContinuation(
+    Guid PreviousRunId,
+    Guid FirstRunId,
+    DateTimeOffset? ExecutionExpiration,
+    ContinueAsNewInitiator Initiator,
+    int Attempt = 1,
+    Failure? ContinuedFailure = null,
+    Payloads? LastCompletionResult = null);
+
+/// <summary>Kapanan run'ın aynı yazıda doğacak ardılı (continue-as-new; ileride retry, cron, TerminateExisting).</summary>
+public sealed record FlowSuccessor(FlowStartRequest Request, Guid RunId);
 
 /// <summary>
 /// Runner'ın turn sonucu (Temporal: RespondWorkflowTaskCompletedRequest'in motorun kullandığı kısmı).
@@ -149,6 +178,9 @@ public sealed record FlowChanges(
 /// </summary>
 public sealed class FlowMachine
 {
+    /// <summary>Sistemin kullandığı task queue adlarının öneki (lane bölümleri); kullanıcı adı bununla başlayamaz.</summary>
+    public const string ReservedTaskQueuePrefix = "/_sys/";
+
     /// <summary>Bu denemeden itibaren başarısız turn'ler geri çekilmeyle yeniden dağıtılır (sonsuz sıcak döngü yok).</summary>
     public const int TurnBackoffFromAttempt = 3;
 
@@ -170,6 +202,7 @@ public sealed class FlowMachine
     private readonly HashSet<string> _deleteAlarms = [];
     private readonly List<PendingTask> _tasks = [];
     private bool _clearInbox;
+    private FlowSuccessor? _successor;
     private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
@@ -202,13 +235,28 @@ public sealed class FlowMachine
 
     // ------------------------------------------------------------------ oluşturma
 
-    /// <summary>Yeni bir çalıştırma: WorkflowExecutionStarted + ilk turn.</summary>
+    /// <summary>
+    /// Yeni bir çalıştırma: WorkflowExecutionStarted + ilk turn (gecikme varsa ilk turn gecikme bitince zamanlanır).
+    /// Run zaman aşımı gecikmeden sonra başlar ve zincirin bitiş anını aşamaz.
+    /// </summary>
     public static FlowMachine Start(FlowStartRequest request, Guid runId, Guid journalTreeId, DateTimeOffset now, FlowMachineLimits? limits = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var max = (limits ?? FlowMachineLimits.Default).MaxDuration;
-        var turnTimeout = request.TurnTimeout > TimeSpan.Zero ? request.TurnTimeout : DefaultTurnTimeout;
-        turnTimeout = turnTimeout < max ? turnTimeout : max; // çok büyük süre zaman hesabını taşırmasın
+        TimeSpan? Clamp(TimeSpan? t) => t is { } v && v > TimeSpan.Zero ? (v < max ? v : max) : null; // çok büyük süre zaman hesabını taşırmasın
+        var turnTimeout = Clamp(request.TurnTimeout) ?? DefaultTurnTimeout;
+        var delay = Clamp(request.FirstTurnDelay) ?? TimeSpan.Zero;
+        var executionTimeout = Clamp(request.ExecutionTimeout);
+        var continuation = request.Continuation;
+        DateTimeOffset? expiration = continuation is not null
+            ? continuation.ExecutionExpiration
+            : executionTimeout is { } total ? now + total : null; // Temporal: başlatma gecikmesi dahil değil
+        var runTimeout = Clamp(request.RunTimeout);
+        if (continuation is null && executionTimeout is { } chain && (runTimeout is null || runTimeout > chain))
+        {
+            runTimeout = chain; // Temporal: run süresi yoksa ya da daha uzunsa zincir süresine eşitlenir
+        }
+
         var info = new FlowInfo
         {
             RealmId = request.Realm.ToString(),
@@ -222,12 +270,14 @@ public sealed class FlowMachine
             CreateRequestId = request.RequestId,
             JournalTreeId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
             JournalBranchId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
+            FirstRunId = (continuation?.FirstRunId ?? runId).ToString(),
+            Attempt = continuation?.Attempt ?? 1,
+            Memo = request.Memo,
+            RunTimeout = ToDuration(runTimeout),
+            ExecutionTimeout = ToDuration(executionTimeout),
+            ExecutionExpirationTime = expiration is { } e ? Timestamp.FromDateTimeOffset(e) : null,
+            ExecutionTime = Timestamp.FromDateTimeOffset(now + delay),
         };
-        var runTimeout = request.RunTimeout is { } rt && rt > TimeSpan.Zero ? (rt < max ? rt : max) : (TimeSpan?)null;
-        if (runTimeout is { } limit)
-        {
-            info.RunTimeout = Duration.FromTimeSpan(limit);
-        }
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], limits ?? FlowMachineLimits.Default);
         var started = machine.NewEvent(EventType.WorkflowExecutionStarted, now);
@@ -236,23 +286,57 @@ public sealed class FlowMachine
             WorkflowType = new WorkflowType { Name = request.WorkflowType },
             TaskQueue = new TaskQueue { Name = request.TaskQueue, Kind = TaskQueueKind.Normal },
             Input = request.Input,
+            WorkflowExecutionTimeout = info.ExecutionTimeout,
             WorkflowRunTimeout = info.RunTimeout,
             WorkflowTaskTimeout = info.TurnTimeout,
+            WorkflowExecutionExpirationTime = info.ExecutionExpirationTime,
+            FirstWorkflowTaskBackoff = delay > TimeSpan.Zero ? Duration.FromTimeSpan(delay) : null,
             OriginalExecutionRunId = info.RunId,
-            FirstExecutionRunId = info.RunId,
+            FirstExecutionRunId = info.FirstRunId,
+            ContinuedExecutionRunId = continuation?.PreviousRunId.ToString() ?? "",
+            Initiator = continuation?.Initiator ?? ContinueAsNewInitiator.Unspecified,
+            ContinuedFailure = continuation?.ContinuedFailure,
+            LastCompletionResult = continuation?.LastCompletionResult,
             Identity = request.Identity,
-            Attempt = 1,
+            Attempt = info.Attempt,
             WorkflowId = request.FlowId,
             Header = request.Header,
+            Memo = request.Memo,
         };
         machine.Append(started);
-        if (runTimeout is { } timeout)
+
+        // Run'ın bitişi: gecikme + run süresi, zincirin bitişini aşamaz.
+        DateTimeOffset? runEnd = runTimeout is { } run ? now + delay + run : null;
+        if (expiration is { } chainEnd && (runEnd is null || chainEnd < runEnd))
         {
-            machine.AddAlarmTask(now + timeout, machine.NewAlarmRecord(r => r.RunTimeout = new RunTimeout()));
+            runEnd = chainEnd;
         }
-        machine.ScheduleTurn(now, attempt: 1);
+        if (runEnd is { } end)
+        {
+            machine.AddAlarmTask(end, machine.NewAlarmRecord(r => r.RunTimeout = new RunTimeout()));
+        }
+        if (delay > TimeSpan.Zero)
+        {
+            info.FirstTurnTime = Timestamp.FromDateTimeOffset(now + delay);
+            machine.AddAlarmTask(now + delay, machine.NewAlarmRecord(r => r.FirstTurn = new FirstTurn()));
+        }
+        else
+        {
+            machine.ScheduleTurn(now, attempt: 1);
+        }
         machine.UpdateWaitReasons(now);
         return machine;
+    }
+
+    /// <summary>
+    /// Kapanırken doğan ardıl run (continue-as-new): motor onu kapanışla aynı yazıda oluşturur. Alındıktan sonra
+    /// temizlenir.
+    /// </summary>
+    public FlowSuccessor? TakeSuccessor()
+    {
+        var successor = _successor;
+        _successor = null;
+        return successor;
     }
 
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
@@ -674,6 +758,7 @@ public sealed class FlowMachine
             AlarmRecord.WorkOneofCase.RunTimeout => TimeOutRun(now),
             AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
             AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
+            AlarmRecord.WorkOneofCase.FirstTurn => StartFirstTurn(now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -960,6 +1045,18 @@ public sealed class FlowMachine
         UpdateWaitReasons(now);
     }
 
+    private FlowOpResult StartFirstTurn(DateTimeOffset now)
+    {
+        if (Info.FirstTurnTime is null)
+        {
+            return FlowOpResult.Stale;
+        }
+        Info.FirstTurnTime = null;
+        ScheduleTurn(now, attempt: 1);
+        UpdateWaitReasons(now);
+        return FlowOpResult.Ok;
+    }
+
     private FlowOpResult TimeOutRun(DateTimeOffset now)
     {
         var timedOut = NewEvent(EventType.WorkflowExecutionTimedOut, now);
@@ -1030,7 +1127,8 @@ public sealed class FlowMachine
         else
         {
             Append(events);
-            if (!TurnPending)
+            // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır.
+            if (!TurnPending && Info.FirstTurnTime is null)
             {
                 ScheduleTurn(now, attempt: 1);
             }
@@ -1216,7 +1314,8 @@ public sealed class FlowMachine
     // ------------------------------------------------------------------ iç işler: komutlar
 
     private static bool IsCloseCommand(Command c) =>
-        c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution or CommandType.CancelWorkflowExecution;
+        c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution or CommandType.CancelWorkflowExecution
+            or CommandType.ContinueAsNewWorkflowExecution;
 
     /// <summary>Sıfır ya da negatif süre "ayarlanmamış" sayılır (SDK'lar ayarsız süreyi 0 gönderir).</summary>
     private static TimeSpan? Positive(Duration? d)
@@ -1272,6 +1371,7 @@ public sealed class FlowMachine
                 {
                     CommandType.CompleteWorkflowExecution => WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes,
                     CommandType.FailWorkflowExecution => WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes,
+                    CommandType.ContinueAsNewWorkflowExecution => WorkflowTaskFailedCause.BadContinueAsNewAttributes,
                     _ => WorkflowTaskFailedCause.BadCancelWorkflowExecutionAttributes,
                 };
                 return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
@@ -1378,6 +1478,9 @@ public sealed class FlowMachine
                     ? new(WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes, "FailWorkflowExecutionCommandAttributes.Failure exceeds size limit.", Terminates: true)
                     : null;
 
+            case CommandType.ContinueAsNewWorkflowExecution:
+                return ValidateContinueAsNew(command.ContinueAsNewWorkflowExecutionCommandAttributes);
+
             case CommandType.CancelWorkflowExecution:
                 return TooLarge(command.CancelWorkflowExecutionCommandAttributes?.Details)
                     ? new(WorkflowTaskFailedCause.BadCancelWorkflowExecutionAttributes, "CancelWorkflowExecutionCommandAttributes.Details exceeds size limit.", Terminates: true)
@@ -1460,6 +1563,9 @@ public sealed class FlowMachine
                 Append(failed);
                 Close(WorkflowExecutionStatus.Failed, now);
                 break;
+            case CommandType.ContinueAsNewWorkflowExecution:
+                ContinueAsNew(command.ContinueAsNewWorkflowExecutionCommandAttributes, completedEventId, now);
+                break;
             case CommandType.CancelWorkflowExecution:
                 var canceled = NewEvent(EventType.WorkflowExecutionCanceled, now);
                 canceled.WorkflowExecutionCanceledEventAttributes = new WorkflowExecutionCanceledEventAttributes
@@ -1471,6 +1577,87 @@ public sealed class FlowMachine
                 Close(WorkflowExecutionStatus.Canceled, now);
                 break;
         }
+    }
+
+    /// <summary>
+    /// Temporal: tip, task queue ve süreler boşsa önceki run'dan alınır; retry politikası ve cron henüz yok (Faz 3c).
+    /// Payload alanları boyut sınırına tabidir; aşan payload çalıştırmayı sonlandırır.
+    /// </summary>
+    private TurnRejection? ValidateContinueAsNew(ContinueAsNewWorkflowExecutionCommandAttributes? a)
+    {
+        const WorkflowTaskFailedCause bad = WorkflowTaskFailedCause.BadContinueAsNewAttributes;
+        if (a is null)
+        {
+            return new(bad, "ContinueAsNewWorkflowExecutionCommandAttributes are required.");
+        }
+        if (IsOutOfRange(a.WorkflowRunTimeout) || IsOutOfRange(a.WorkflowTaskTimeout) || IsOutOfRange(a.BackoffStartInterval))
+        {
+            return new(bad, "ContinueAsNew timeouts must be between zero and the maximum duration.");
+        }
+        if (a.TaskQueue is { Name: { Length: > 0 } queue } && queue.StartsWith(ReservedTaskQueuePrefix, StringComparison.Ordinal))
+        {
+            return new(bad, "TaskQueue name is reserved.");
+        }
+        if (a.RetryPolicy is not null || !string.IsNullOrEmpty(a.CronSchedule))
+        {
+            return new(WorkflowTaskFailedCause.FeatureDisabled, "ContinueAsNew with RetryPolicy or CronSchedule is not supported by this Seyir server yet.");
+        }
+        if (a.SearchAttributes is { IndexedFields.Count: > 0 })
+        {
+            return new(WorkflowTaskFailedCause.FeatureDisabled, "Search attributes are not supported by this Seyir server yet.");
+        }
+        // Alanlar tek tek ve toplamda sınırlı: ContinuedAsNew ve ardılın Started olayı bunların hepsini taşır, tek
+        // journal düğümüne sığmalı (aksi halde turn ne tamamlanır ne reddedilir).
+        long total = SizeOf(a.Input) + SizeOf(a.Header) + SizeOf(a.Memo ?? Info.Memo) + SizeOf(a.LastCompletionResult) + SizeOf(a.Failure);
+        return TooLarge(a.Input) || TooLarge(a.Header) || TooLarge(a.Memo) || TooLarge(a.LastCompletionResult) || TooLarge(a.Failure)
+               || total > 2L * _limits.MaxPayloadBytes
+            ? new(bad, "ContinueAsNewWorkflowExecutionCommandAttributes payload exceeds size limit.", Terminates: true)
+            : null;
+    }
+
+    /// <summary>
+    /// Run kapanır (ContinuedAsNew) ve ardılı aynı yazıda doğar: aynı flow ID, aynı zincir (ilk run ve bitiş anı),
+    /// deneme 1. Gelen kutusu kapanışta boştur (kapanış komutu gelen kutusu doluyken reddedilir).
+    /// </summary>
+    private void ContinueAsNew(ContinueAsNewWorkflowExecutionCommandAttributes a, long completedEventId, DateTimeOffset now)
+    {
+        var nextRunId = Guid.NewGuid();
+        string workflowType = string.IsNullOrEmpty(a.WorkflowType?.Name) ? Info.WorkflowType : a.WorkflowType.Name;
+        string taskQueue = string.IsNullOrEmpty(a.TaskQueue?.Name) ? Info.TaskQueue : a.TaskQueue.Name;
+        var runTimeout = Positive(a.WorkflowRunTimeout) is { } run ? Duration.FromTimeSpan(run) : Info.RunTimeout;
+        var turnTimeout = Positive(a.WorkflowTaskTimeout) is { } turn ? Duration.FromTimeSpan(turn) : Info.TurnTimeout;
+        var backoff = Positive(a.BackoffStartInterval);
+        var memo = a.Memo ?? Info.Memo;
+
+        var continued = NewEvent(EventType.WorkflowExecutionContinuedAsNew, now);
+        continued.WorkflowExecutionContinuedAsNewEventAttributes = new WorkflowExecutionContinuedAsNewEventAttributes
+        {
+            NewExecutionRunId = nextRunId.ToString(),
+            WorkflowType = new WorkflowType { Name = workflowType },
+            TaskQueue = new TaskQueue { Name = taskQueue, Kind = TaskQueueKind.Normal },
+            Input = a.Input,
+            WorkflowRunTimeout = runTimeout,
+            WorkflowTaskTimeout = turnTimeout,
+            WorkflowTaskCompletedEventId = completedEventId,
+            BackoffStartInterval = ToDuration(backoff),
+            Initiator = ContinueAsNewInitiator.Workflow,
+            LastCompletionResult = a.LastCompletionResult,
+            Header = a.Header,
+            Memo = memo,
+        };
+        Append(continued);
+        Close(WorkflowExecutionStatus.ContinuedAsNew, now);
+
+        var realm = new RealmId(Guid.ParseExact(Info.RealmId, "N"));
+        _successor = new FlowSuccessor(new FlowStartRequest(realm, Info.FlowId, Guid.NewGuid().ToString(), workflowType, taskQueue,
+            a.Input, runTimeout?.ToTimeSpan(), turnTimeout.ToTimeSpan(), Identity: "", a.Header)
+        {
+            ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
+            FirstTurnDelay = backoff,
+            Memo = memo,
+            Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId, CultureInfo.InvariantCulture),
+                Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
+        }, nextRunId);
     }
 
     /// <summary>
@@ -1787,6 +1974,8 @@ public sealed class FlowMachine
     /// <summary>Sunucunun kendi yazdığı olaylardaki kimlik (Temporal: consts.IdentityHistoryService).</summary>
     private const string ServerIdentity = "history-service";
 
+    private static long SizeOf(IMessage? payload) => payload?.CalculateSize() ?? 0;
+
     private bool TooLarge(IMessage? payload) => payload is not null && payload.CalculateSize() > _limits.MaxPayloadBytes;
 
     private static Failure ServerFailure(string message) => new()
@@ -1833,6 +2022,10 @@ public sealed class FlowMachine
             if (_alarms.Count > 0)
             {
                 reasons |= WaitReason.Timer;
+            }
+            if (Info.FirstTurnTime is not null)
+            {
+                reasons |= WaitReason.FirstTurnBackoff;
             }
         }
         if ((int)reasons != Info.WaitReasons)

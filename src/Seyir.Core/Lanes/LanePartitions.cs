@@ -12,7 +12,7 @@ namespace Seyir.Core.Lanes;
 public static class LanePartitions
 {
     /// <summary>Sistem bölümlerinin ad öneki; kullanıcı task queue adı bununla başlayamaz.</summary>
-    public const string SystemPrefix = "/_sys/";
+    public const string SystemPrefix = Flows.FlowMachine.ReservedTaskQueuePrefix;
 
     /// <summary>Task queue başına bölüm sayısı (sabit değil: çok bölüm açıldığında ayardan gelecek).</summary>
     public static readonly int Count = 1;

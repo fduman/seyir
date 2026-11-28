@@ -27,7 +27,8 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 ## Desteklenen workflow komutları
 
 `ScheduleActivityTask`, `RequestCancelActivityTask`, `StartTimer`, `CancelTimer`, `RecordMarker`,
-`CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`. Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
+`CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`
+(retry politikası ve cron olmadan). Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
 
 ## Sınırlar
@@ -80,14 +81,20 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   Heartbeat) Temporal gibi uygulanır; workflow retry politikası yok (Faz 3).
 - **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
   heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
-- **Başlatma seçenekleri:** `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes` ve
-  varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
+- **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo` ve ayrı `WorkflowExecutionTimeout` (zincir boyu) desteklenir.
+  `RetryPolicy`, `CronSchedule`, `SearchAttributes` ve varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
-  `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. Describe'da
-  execution ve run timeout ayrı tutulmadığı için yalnızca `WorkflowRunTimeout` dolar (Faz 3c). İsteklerdeki `links` yok
+  `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok
   sayılır; `reason` 32 KB, `identity` 1000 baytla sınırlıdır (`InvalidArgument`).
-- **Eksik özellikler (Faz 3):** child workflow, continue-as-new, external signal/cancel, query, update, Nexus.
+- **Continue-as-new:** kapanan run ile ardılı aynı transaction'da yazılır; zincirin ilk run'ı ve bitiş anı korunur.
+  İlk turn gecikmesi (başlatma gecikmesi, `BackoffStartInterval`) sırasında gelen signal ve iptal isteği journal'a
+  yazılır ama turn'ü erkene almaz (Temporal ile aynı).
+  Bilinen sınırlar: ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o journal sahipsiz kalır
+  (temizliği arşiv/GC işinde). Hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz. Faz 3b ve öncesinde
+  başlamış run'larda zincir boyu süre kayıtlı olmadığı için ardıllar yalnızca run süresiyle sınırlanır. Yeni alarm
+  türü (`FirstTurn`) eski sürüm düğümlerce tanınmaz: karışık sürümlü kümede kullanılmamalı.
+- **Eksik özellikler (Faz 3):** child workflow, external signal/cancel, query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

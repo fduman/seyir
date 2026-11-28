@@ -57,6 +57,18 @@ message FlowInfo {
 
   // Workflow iptali istendi (Temporal: cancel_requested). İstek idempotenttir: ikinci istek olay yazmaz.
   bool cancel_requested = 24;
+
+  // Çalıştırma zinciri (continue-as-new, retry, cron): zincirin ilk run'ı, zincir boyu süre ve bitiş anı, deneme.
+  string first_run_id = 26;
+  google.protobuf.Duration execution_timeout = 27;
+  google.protobuf.Timestamp execution_expiration_time = 28;
+  int32 attempt = 29;
+  temporal.api.common.v1.Memo memo = 30;
+  // İlk turn bu ana kadar bekletiliyor (başlatma gecikmesi ya da zincirdeki geri çekilme); boşsa beklenmiyor.
+  // Bu sürede gelen olaylar journal'a yazılır ama turn açmaz (Temporal: IsWorkflowPendingOnWorkflowTaskBackoff).
+  google.protobuf.Timestamp first_turn_time = 31;
+  // Run'ın fiilen başladığı an: başlangıç + ilk turn gecikmesi (Temporal: execution_time).
+  google.protobuf.Timestamp execution_time = 32;
 }
 
 message TurnInfo {
@@ -147,6 +159,7 @@ message AlarmRecord {
     RunTimeout run_timeout = 13;
     TurnRetry turn_retry = 14;
     StepRetry step_retry = 15;
+    FirstTurn first_turn = 16;
   }
 }
 
@@ -187,6 +200,10 @@ message StepTimeout {
 }
 
 message RunTimeout {
+}
+
+// Başlatma gecikmesi ya da zincir geri çekilmesi bitti: ilk turn zamanlanır.
+message FirstTurn {
 }
 
 // Gelen kutusu kaydı: turn çalışırken gelen ve henüz journal'a yazılmamış olaylar (tek yazıda bir ya da birkaç;

@@ -281,8 +281,13 @@ public sealed class FlowEngine
                     var machine = entry.Machine!;
                     try
                     {
-                        var result = operation(machine, _options.Time.GetUtcNow());
+                        var now = _options.Time.GetUtcNow();
+                        var result = operation(machine, now);
                         var changes = machine.TakeChanges();
+                        // Kapanışla aynı yazıda doğan ardıl run (continue-as-new).
+                        var next = machine.TakeSuccessor() is { } successor
+                            ? FlowMachine.Start(successor.Request, successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
+                            : null;
                         bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
                         if (!writes || changes.IsEmpty)
                         {
@@ -294,10 +299,14 @@ public sealed class FlowEngine
                         }
 
                         var rejection = result == FlowOpResult.Rejected ? machine.LastRejection : null;
-                        switch (await WriteAsync(entry, machine, changes, ct))
+                        switch (await WriteAsync(entry, machine, changes, next, ct))
                         {
                             case WriteResult.Committed:
                                 AfterCommit?.Invoke();
+                                if (next is not null)
+                                {
+                                    await RememberAsync(FlowCodec.RefOf(next.Info), next, stateVersion: 1);
+                                }
                                 return new FlowCallResult(Map(result), flow.RunId, rejection);
                             case WriteResult.CellLost:
                                 return new FlowCallResult(FlowCallStatus.CellLost);
@@ -333,14 +342,29 @@ public sealed class FlowEngine
         _flows.GetCurrentAsync(_cell.Cell, realm, flowId, ct);
 
     /// <summary>Flow ID'sinin güncel çalıştırmasına işlem uygular (signal gibi run ID'siz istekler).</summary>
+    /// <remarks>
+    /// Okunan current ile yazı arasında run kapanıp ardılı doğabilir (continue-as-new): sonuç <see cref="FlowCallStatus.Closed"/>
+    /// ve current değişmişse işlem yeni run'a yeniden uygulanır (sınırlı sayıda).
+    /// </remarks>
     public async ValueTask<FlowCallResult> UpdateCurrentAsync(RealmId realm, string flowId, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct)
     {
-        var current = await _flows.GetCurrentAsync(_cell.Cell, realm, flowId, ct);
-        if (current is null)
+        FlowCallResult result = new(FlowCallStatus.NotFound);
+        Guid? tried = null;
+        for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
         {
-            return new FlowCallResult(FlowCallStatus.NotFound);
+            var current = await _flows.GetCurrentAsync(_cell.Cell, realm, flowId, ct);
+            if (current is null || current.RunId == tried)
+            {
+                return result; // yok ya da current değişmedi: sonuç kesin
+            }
+            tried = current.RunId;
+            result = await UpdateAsync(new FlowRef(realm, flowId, current.RunId), operation, ct);
+            if (result.Status != FlowCallStatus.Closed)
+            {
+                return result;
+            }
         }
-        return await UpdateAsync(new FlowRef(realm, flowId, current.RunId), operation, ct);
+        return result;
     }
 
     /// <summary>Okuma: işlem bellekteki durumu değiştirmemeli (ör. turn için yanıt hazırlama).</summary>
@@ -397,15 +421,23 @@ public sealed class FlowEngine
         LimitExceeded,
     }
 
-    /// <summary>Çağıran, herhangi bir istisnada önbelleği atar.</summary>
-    private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, CancellationToken ct)
+    /// <summary>
+    /// Çağıran, herhangi bir istisnada önbelleği atar. <paramref name="next"/>: aynı yazıda doğan ardıl run; journal'ı
+    /// kendi ağacına yazılır, kaydı ve task'ları flow yazısıyla aynı transaction'dadır, current ona taşınır.
+    /// </summary>
+    private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, FlowMachine? next, CancellationToken ct)
     {
-        if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes)
+        var nextChanges = next?.TakeChanges();
+        IReadOnlyList<JournalNodeBatch>? nextNodes = nextChanges is null ? [] : FlowCodec.SplitEvents(nextChanges.Events, _options.MaxEventBatchBytes);
+        if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes || nextNodes is null)
         {
             entry.Forget();
             return WriteResult.LimitExceeded;
         }
-        var ticket = await _cell.BeginWriteAsync(Math.Max(1, nodes.Count + changes.Tasks.Count), FlowCodec.EarliestAlarm(changes.Tasks), ct);
+        IReadOnlyList<PendingTask> nextTasks = nextChanges?.Tasks ?? [];
+        int ids = nodes.Count + nextNodes.Count + changes.Tasks.Count + nextTasks.Count;
+        var earliest = FlowCodec.EarliestAlarm(changes.Tasks.Concat(nextTasks));
+        var ticket = await _cell.BeginWriteAsync(Math.Max(1, ids), earliest, ct);
         if (ticket is not { } t)
         {
             entry.Forget();
@@ -418,10 +450,17 @@ public sealed class FlowEngine
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
             await AppendJournalAsync(machine, nodes, t, write.Token);
-            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count));
+            if (next is not null)
+            {
+                await AppendJournalAsync(next, nextNodes, t, write.Token, firstNode: nodes.Count);
+            }
+            long firstTask = t.Start + nodes.Count + nextNodes.Count;
+            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, FlowCodec.AssignKeys(changes.Tasks, t, firstTask));
+            var nextSnapshot = next is null ? null
+                : FlowCodec.ToSnapshot(next, FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count));
             try
             {
-                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation), write.Token);
+                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, FlowUpdateMode.UpdateCurrent, mutation, nextSnapshot), write.Token);
             }
             catch (Exception ex) when (ex is not StateTooLargeException)
             {
@@ -456,7 +495,7 @@ public sealed class FlowEngine
     /// Düğümleri sırayla yazar (her biri biletten kendi txn'ini alır ve bir öncekine bağlanır) ve flow bilgisindeki
     /// zincir ucunu ilerletir.
     /// </summary>
-    private async ValueTask AppendJournalAsync(FlowMachine machine, IReadOnlyList<JournalNodeBatch> nodes, WriteTicket ticket, CancellationToken ct)
+    private async ValueTask AppendJournalAsync(FlowMachine machine, IReadOnlyList<JournalNodeBatch> nodes, WriteTicket ticket, CancellationToken ct, int firstNode = 0)
     {
         if (nodes.Count == 0)
         {
@@ -467,7 +506,7 @@ public sealed class FlowEngine
         var branch = new Guid(info.JournalBranchId.Span);
         for (int i = 0; i < nodes.Count; i++)
         {
-            long txn = FlowCodec.TxnIdOf(ticket, i);
+            long txn = FlowCodec.TxnIdOf(ticket, firstNode + i);
             await _journal.AppendAsync(new JournalAppend(_cell.Cell, tree, branch, nodes[i].NodeId, txn, info.LastJournalTxnId, info.LastWriteVersion, nodes[i].Events), ct);
             info.LastJournalNodeId = nodes[i].NodeId;
             info.LastJournalTxnId = txn;

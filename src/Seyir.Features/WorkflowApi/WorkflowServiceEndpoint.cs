@@ -90,6 +90,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
         Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
         Require((request.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
+        Require((request.Memo?.CalculateSize() ?? 0) <= maxPayload, "Memo exceeds size limit.");
 
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var engine = await EngineAsync(realm, request.WorkflowId, context);
@@ -100,10 +101,15 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             request.WorkflowType!.Name,
             request.TaskQueue!.Name,
             request.Input,
-            ShorterPositive(PositiveOrNull(request.WorkflowRunTimeout), PositiveOrNull(request.WorkflowExecutionTimeout)),
+            PositiveOrNull(request.WorkflowRunTimeout),
             PositiveOrNull(request.WorkflowTaskTimeout) ?? TimeSpan.Zero,
             request.Identity,
-            request.Header);
+            request.Header)
+        {
+            ExecutionTimeout = PositiveOrNull(request.WorkflowExecutionTimeout),
+            FirstTurnDelay = PositiveOrNull(request.WorkflowStartDelay),
+            Memo = request.Memo is { Fields.Count: > 0 } ? request.Memo : null,
+        };
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
         {
@@ -212,12 +218,16 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         // Temporal sırası: önce kapanış, sonra zincir denetimi.
         FlowOpResult Guarded(FlowMachine m, DateTimeOffset now) =>
             !m.IsRunning ? FlowOpResult.Closed
-            : first is { } f && Guid.Parse(m.Info.RunId, CultureInfo.InvariantCulture) != f ? FlowOpResult.Stale
+            : first is { } f && Guid.Parse(FirstRunOf(m.Info), CultureInfo.InvariantCulture) != f ? FlowOpResult.Stale
             : op(m, now);
         return string.IsNullOrEmpty(execution.RunId)
             ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, Guarded, context.CancellationToken)
             : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Guarded, context.CancellationToken);
     }
+
+    /// <summary>Zincirin ilk run'ı (eski kayıtlarda alan boş: run'ın kendisi).</summary>
+    private static string FirstRunOf(Seyir.Protocol.Persistence.FlowInfo info) =>
+        string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId;
 
     /// <summary>
     /// Temporal: kapanmış çalıştırmaya iptal ya da sonlandırma "already completed"; bulunamayan ya da
@@ -517,9 +527,6 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         return t > TimeSpan.Zero ? t : null;
     }
 
-    private static TimeSpan? ShorterPositive(TimeSpan? a, TimeSpan? b) =>
-        a is { } x && b is { } y ? (x < y ? x : y) : a ?? b;
-
     /// <summary>SDK'ların WorkflowAlreadyStarted hatası için beklediği zengin ayrıntı (grpc-status-details-bin).</summary>
     private static RpcException AlreadyStarted(string workflowId, Guid runId)
     {
@@ -672,9 +679,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             request.WorkflowIdReusePolicy is not (WorkflowIdReusePolicy.Unspecified or WorkflowIdReusePolicy.AllowDuplicate) ? "WorkflowIdReusePolicy"
             : request.WorkflowIdConflictPolicy is not (WorkflowIdConflictPolicy.Unspecified or WorkflowIdConflictPolicy.Fail) ? "WorkflowIdConflictPolicy"
             : !string.IsNullOrEmpty(request.CronSchedule) ? "CronSchedule"
-            : request.WorkflowStartDelay is { } delay && (delay.Seconds != 0 || delay.Nanos != 0) ? "WorkflowStartDelay"
             : request.RetryPolicy is not null ? "RetryPolicy"
-            : request.Memo is { Fields.Count: > 0 } ? "Memo"
             : request.SearchAttributes is { IndexedFields.Count: > 0 } ? "SearchAttributes"
             : request.ContinuedFailure is not null || request.LastCompletionResult is not null ? "ContinuedFailure/LastCompletionResult"
             : request.CompletionCallbacks.Count > 0 ? "CompletionCallbacks"

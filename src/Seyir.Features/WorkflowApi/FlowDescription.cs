@@ -28,15 +28,15 @@ internal static class FlowDescription
             Execution = execution,
             Type = new WorkflowType { Name = info.WorkflowType },
             StartTime = info.StartTime,
-            ExecutionTime = info.StartTime,
+            ExecutionTime = info.ExecutionTime ?? info.StartTime,
             CloseTime = info.CloseTime,
             Status = (WorkflowExecutionStatus)info.Status,
             HistoryLength = m.NextEventId - 1,
             HistorySizeBytes = info.HistorySizeBytes,
             TaskQueue = info.TaskQueue,
-            Memo = new Memo(),
+            Memo = info.Memo ?? new Memo(),
             SearchAttributes = new SearchAttributes(),
-            FirstRunId = info.RunId, // continue-as-new olmadan her çalıştırma zincirin ilkidir
+            FirstRunId = string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId,
             RootExecution = execution,
         };
         if (info.CloseTime is not null)
@@ -51,6 +51,7 @@ internal static class FlowDescription
             {
                 TaskQueue = taskQueue,
                 WorkflowRunTimeout = info.RunTimeout,
+                WorkflowExecutionTimeout = info.ExecutionTimeout,
                 DefaultWorkflowTaskTimeout = info.TurnTimeout,
             },
             WorkflowExecutionInfo = executionInfo,
@@ -58,9 +59,8 @@ internal static class FlowDescription
             {
                 CancelRequested = info.CancelRequested,
                 OriginalStartTime = info.StartTime,
-                RunExpirationTime = info.RunTimeout is { } run && run.ToTimeSpan() > TimeSpan.Zero
-                    ? Timestamp.FromDateTimeOffset(info.StartTime.ToDateTimeOffset() + run.ToTimeSpan())
-                    : null,
+                ExecutionExpirationTime = info.ExecutionExpirationTime,
+                RunExpirationTime = RunExpiration(info),
             },
         };
         if (!m.IsRunning)
@@ -84,6 +84,19 @@ internal static class FlowDescription
             };
         }
         return response;
+    }
+
+    /// <summary>Run'ın bitişi: fiilî başlangıç + run süresi, zincirin bitişini aşamaz.</summary>
+    private static Timestamp? RunExpiration(FlowInfo info)
+    {
+        DateTimeOffset? end = info.RunTimeout is { } run && run.ToTimeSpan() > TimeSpan.Zero
+            ? (info.ExecutionTime ?? info.StartTime).ToDateTimeOffset() + run.ToTimeSpan()
+            : null;
+        if (info.ExecutionExpirationTime?.ToDateTimeOffset() is { } chainEnd && (end is null || chainEnd < end))
+        {
+            end = chainEnd;
+        }
+        return end is { } e ? Timestamp.FromDateTimeOffset(e) : null;
     }
 
     private static PendingActivityInfo PendingActivity(StepInfo step)

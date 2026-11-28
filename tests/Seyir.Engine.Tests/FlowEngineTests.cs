@@ -140,6 +140,43 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Continue_as_new_closes_the_run_and_creates_its_successor_in_the_same_write()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        var command = new Command
+        {
+            CommandType = CommandType.ContinueAsNewWorkflowExecution,
+            ContinueAsNewWorkflowExecutionCommandAttributes = new ContinueAsNewWorkflowExecutionCommandAttributes(),
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([command], "worker"), now), Ct)).Status);
+
+        var closing = (await HistoryAsync(engine, flow))[^1].WorkflowExecutionContinuedAsNewEventAttributes;
+        var nextRun = Guid.Parse(closing.NewExecutionRunId, System.Globalization.CultureInfo.InvariantCulture);
+        var current = (await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct))!;
+        Assert.Equal(nextRun, current.RunId);
+        Assert.Equal(FlowRunStatus.Running, current.Status);
+
+        // Ardıl run kendi journal'ında başlar, zinciri devralır ve ilk turn'ü dağıtılır; soğuk motor da onu okur.
+        var next = new FlowRef(Realm, "order-1", nextRun);
+        var cold = NewEngine();
+        var history = await HistoryAsync(cold, next);
+        Assert.Equal(new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled }, history.Select(e => e.EventType));
+        var startedAttrs = history[0].WorkflowExecutionStartedEventAttributes;
+        Assert.Equal(first.RunId.ToString(), startedAttrs.ContinuedExecutionRunId);
+        Assert.Equal(first.RunId.ToString(), startedAttrs.FirstExecutionRunId);
+        Assert.Equal(ContinueAsNewInitiator.Workflow, startedAttrs.Initiator);
+        Assert.Equal("OrderFlow", startedAttrs.WorkflowType.Name);
+        Assert.True(await cold.ReadAsync(next, m => m.IsRunning, Ct));
+        Assert.Equal(WorkflowExecutionStatus.ContinuedAsNew, (WorkflowExecutionStatus)(await cold.ReadAsync(flow, m => m.Info.Status, Ct)));
+
+        var dispatch = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
+        Assert.Contains(dispatch.Tasks, t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser).RunId == nextRun.ToString());
+    }
+
+    [Fact]
     public async Task A_cold_engine_continues_exactly_where_the_previous_one_stopped()
     {
         var first = NewEngine();

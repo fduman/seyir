@@ -193,6 +193,76 @@ public sealed class DotnetSdkTests
         Assert.Equal("elle durduruldu", terminated.Message);
     }
 
+    [Fact]
+    public async Task Continue_as_new_chain_completes_and_the_client_follows_it()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        string? firstRunId = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((ContinuingWorkflow wf) => wf.RunAsync(1), Options("continue"));
+            firstRunId = handle.ResultRunId;
+            result = await handle.GetResultAsync(); // istemci ContinuedAsNew'u izleyip son run'ın sonucunu bekler
+            var latest = await client.GetWorkflowHandle(handle.Id).DescribeAsync();
+            Assert.NotEqual(firstRunId, latest.RunId);
+            Assert.Equal("Completed", latest.Status.ToString()); // tip adı yazılmaz (CS0433)
+        }), Ct);
+
+        Assert.Equal("run 3", result);
+    }
+
+    [Fact]
+    public async Task Start_handle_reaches_the_latest_run_after_continue_as_new()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        Exception? error = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            // Başlatma handle'ı FirstExecutionRunId taşır; zincir ilerlese de sonlandırma son run'a ulaşmalı.
+            var handle = await client.StartWorkflowAsync((ContinueThenWaitWorkflow wf) => wf.RunAsync(1), Options("continue-terminate"));
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            while ((await client.GetWorkflowHandle(handle.Id).DescribeAsync()).RunId == handle.ResultRunId && DateTime.UtcNow < deadline)
+            {
+                await Task.Delay(100, Ct);
+            }
+            await handle.TerminateAsync("yeter");
+            error = await Record.ExceptionAsync(() => handle.GetResultAsync());
+        }), Ct);
+
+        var failed = Assert.IsType<Temporalio.Exceptions.WorkflowFailedException>(error);
+        Assert.IsType<Temporalio.Exceptions.TerminatedFailureException>(failed.InnerException);
+    }
+
+    [Fact]
+    public async Task Start_delay_postpones_the_workflow_and_memo_is_described()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("delay");
+            options.StartDelay = TimeSpan.FromSeconds(1);
+            options.Memo = new Dictionary<string, object> { ["owner"] = "furkan" };
+            var started = DateTime.UtcNow;
+            var handle = await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), options);
+            Assert.Equal("uyandı", await handle.GetResultAsync());
+            Assert.True(DateTime.UtcNow - started >= TimeSpan.FromSeconds(2)); // 1 sn gecikme + 1 sn timer
+
+            var description = await handle.DescribeAsync();
+            Assert.Equal("furkan", await description.Memo["owner"].ToValueAsync<string>());
+            Assert.True(description.ExecutionTime > description.StartTime);
+        }), Ct);
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -204,6 +274,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<FailingWorkflow>()
         .AddWorkflow<RetryingWorkflow>()
         .AddWorkflow<WaitingWorkflow>()
+        .AddWorkflow<ContinuingWorkflow>()
+        .AddWorkflow<ContinueThenWaitWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -384,6 +456,32 @@ public class WaitingWorkflow
     [WorkflowRun]
     public async Task<string> RunAsync()
     {
+        await Workflow.DelayAsync(TimeSpan.FromHours(1));
+        return "beklenmedik bitiş";
+    }
+}
+
+/// <summary>Üçüncü run'a kadar kendini continue-as-new ile yeniden başlatır.</summary>
+[Workflow]
+public class ContinuingWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync(int run) => run < 3
+        ? throw Workflow.CreateContinueAsNewException((ContinuingWorkflow wf) => wf.RunAsync(run + 1))
+        : Task.FromResult($"run {run}");
+}
+
+/// <summary>Bir kez continue-as-new yapar, sonra bir saat bekler.</summary>
+[Workflow]
+public class ContinueThenWaitWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(int run)
+    {
+        if (run < 2)
+        {
+            throw Workflow.CreateContinueAsNewException((ContinueThenWaitWorkflow wf) => wf.RunAsync(run + 1));
+        }
         await Workflow.DelayAsync(TimeSpan.FromHours(1));
         return "beklenmedik bitiş";
     }
