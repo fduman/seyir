@@ -69,6 +69,10 @@ message FlowInfo {
   google.protobuf.Timestamp first_turn_time = 31;
   // Run'ın fiilen başladığı an: başlangıç + ilk turn gecikmesi (Temporal: execution_time).
   google.protobuf.Timestamp execution_time = 32;
+
+  // Workflow retry politikası (normalize edilmiş) ve cron ifadesi: run kapanırken ardılın doğup doğmayacağı bunlara göre.
+  temporal.api.common.v1.RetryPolicy retry_policy = 33;
+  string cron_schedule = 34;
 }
 
 message TurnInfo {

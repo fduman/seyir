@@ -263,6 +263,56 @@ public sealed class DotnetSdkTests
         }), Ct);
     }
 
+    [Fact]
+    public async Task Failed_workflow_is_retried_by_its_retry_policy()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("workflow-retry");
+            options.RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(200), MaximumAttempts = 3 };
+            var handle = await client.StartWorkflowAsync((FlakyWorkflow wf) => wf.RunAsync(), options);
+            result = await handle.GetResultAsync(); // istemci retry run'ını izler
+        }), Ct);
+
+        Assert.Equal("attempt 2", result);
+    }
+
+    [Fact]
+    public async Task Cron_workflow_runs_again_on_schedule()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("cron");
+            options.CronSchedule = "@every 1s";
+            var handle = await client.StartWorkflowAsync((TimerlessWorkflow wf) => wf.RunAsync(), options);
+            var latest = client.GetWorkflowHandle(handle.Id);
+            var deadline = DateTime.UtcNow.AddSeconds(30);
+            int runs = 0;
+            string? lastRun = null;
+            while (runs < 3 && DateTime.UtcNow < deadline)
+            {
+                var d = await latest.DescribeAsync();
+                if (d.RunId != lastRun)
+                {
+                    runs++;
+                    lastRun = d.RunId;
+                }
+                await Task.Delay(200, Ct);
+            }
+            Assert.True(runs >= 3, $"cron produced {runs} runs");
+            await latest.TerminateAsync("yeter");
+        }), Ct);
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -276,6 +326,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<WaitingWorkflow>()
         .AddWorkflow<ContinuingWorkflow>()
         .AddWorkflow<ContinueThenWaitWorkflow>()
+        .AddWorkflow<FlakyWorkflow>()
+        .AddWorkflow<TimerlessWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -485,4 +537,22 @@ public class ContinueThenWaitWorkflow
         await Workflow.DelayAsync(TimeSpan.FromHours(1));
         return "beklenmedik bitiş";
     }
+}
+
+/// <summary>İlk denemede başarısız olur; workflow retry politikası yeniden dener.</summary>
+[Workflow]
+public class FlakyWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Workflow.Info.Attempt < 2
+        ? throw new Temporalio.Exceptions.ApplicationFailureException("ilk deneme")
+        : Task.FromResult($"attempt {Workflow.Info.Attempt}");
+}
+
+/// <summary>Hemen tamamlanır (cron testi için).</summary>
+[Workflow]
+public class TimerlessWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Task.FromResult("tamam");
 }

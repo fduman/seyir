@@ -91,6 +91,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
         Require((request.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
         Require((request.Memo?.CalculateSize() ?? 0) <= maxPayload, "Memo exceeds size limit.");
+        if (FlowMachine.ValidateRetryPolicy(request.RetryPolicy, node.Options.Engine.MachineLimits) is { } badRetry)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, badRetry));
+        }
+        if (!string.IsNullOrEmpty(request.CronSchedule))
+        {
+            if (CronValidation.Validate(request.CronSchedule, node.Options.Time.GetUtcNow()) is { } cronError)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, cronError));
+            }
+            Require(PositiveOrNull(request.WorkflowStartDelay) is null, "CronSchedule and WorkflowStartDelay cannot be used together.");
+        }
 
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var engine = await EngineAsync(realm, request.WorkflowId, context);
@@ -109,6 +121,8 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
             ExecutionTimeout = PositiveOrNull(request.WorkflowExecutionTimeout),
             FirstTurnDelay = PositiveOrNull(request.WorkflowStartDelay),
             Memo = request.Memo is { Fields.Count: > 0 } ? request.Memo : null,
+            RetryPolicy = request.RetryPolicy,
+            CronSchedule = string.IsNullOrEmpty(request.CronSchedule) ? null : request.CronSchedule,
         };
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
@@ -678,8 +692,6 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         string? option =
             request.WorkflowIdReusePolicy is not (WorkflowIdReusePolicy.Unspecified or WorkflowIdReusePolicy.AllowDuplicate) ? "WorkflowIdReusePolicy"
             : request.WorkflowIdConflictPolicy is not (WorkflowIdConflictPolicy.Unspecified or WorkflowIdConflictPolicy.Fail) ? "WorkflowIdConflictPolicy"
-            : !string.IsNullOrEmpty(request.CronSchedule) ? "CronSchedule"
-            : request.RetryPolicy is not null ? "RetryPolicy"
             : request.SearchAttributes is { IndexedFields.Count: > 0 } ? "SearchAttributes"
             : request.ContinuedFailure is not null || request.LastCompletionResult is not null ? "ContinuedFailure/LastCompletionResult"
             : request.CompletionCallbacks.Count > 0 ? "CompletionCallbacks"

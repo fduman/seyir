@@ -34,6 +34,12 @@ public sealed record FlowStartRequest(
 
     public Memo? Memo { get; init; }
 
+    /// <summary>Workflow retry politikası (Temporal: run başarısız ya da zaman aşımına uğrarsa yeni deneme).</summary>
+    public RetryPolicy? RetryPolicy { get; init; }
+
+    /// <summary>Cron ifadesi (<see cref="WorkflowCron"/>): ilk run sonraki zamanlamada başlar, her kapanıştan sonra yenisi.</summary>
+    public string? CronSchedule { get; init; }
+
     /// <summary>Boşsa yeni bir zincir başlar; doluysa önceki run'ın devamıdır.</summary>
     public FlowContinuation? Continuation { get; init; }
 }
@@ -51,8 +57,27 @@ public sealed record FlowContinuation(
     Failure? ContinuedFailure = null,
     Payloads? LastCompletionResult = null);
 
-/// <summary>Kapanan run'ın aynı yazıda doğacak ardılı (continue-as-new; ileride retry, cron, TerminateExisting).</summary>
-public sealed record FlowSuccessor(FlowStartRequest Request, Guid RunId);
+/// <summary>
+/// Kapanan run'ın aynı yazıda doğacak ardılı (continue-as-new, retry, cron). <paramref name="CopyStartPayloads"/>:
+/// girdi ve header önceki run'ın başlangıç olayından alınır (makine bunları bellekte tutmaz; motor journal'dan okur).
+/// <paramref name="CopyLastCompletionResult"/>: son tamamlanma sonucu da oradan alınır (Temporal: retry ve hata ya da
+/// zaman aşımı sonrası cron; başarılı kapanışta komutun sonucu, boş olsa bile, aynen geçer).
+/// </summary>
+public sealed record FlowSuccessor(FlowStartRequest Request, Guid RunId, bool CopyStartPayloads = false, bool CopyLastCompletionResult = false);
+
+/// <summary>Cron ifadesinin doğrulaması (başlatma isteği ve continue-as-new için).</summary>
+public static class CronValidation
+{
+    /// <summary>Geçerli ve en az bir kez tetikleniyorsa null; değilse neden.</summary>
+    public static string? Validate(string schedule, DateTimeOffset now)
+    {
+        if (WorkflowCron.Parse(schedule, out string? error) is not { } cron)
+        {
+            return error;
+        }
+        return cron.Next(now) is null ? "Cron schedule never fires." : null;
+    }
+}
 
 /// <summary>
 /// Runner'ın turn sonucu (Temporal: RespondWorkflowTaskCompletedRequest'in motorun kullandığı kısmı).
@@ -246,6 +271,11 @@ public sealed class FlowMachine
         TimeSpan? Clamp(TimeSpan? t) => t is { } v && v > TimeSpan.Zero ? (v < max ? v : max) : null; // çok büyük süre zaman hesabını taşırmasın
         var turnTimeout = Clamp(request.TurnTimeout) ?? DefaultTurnTimeout;
         var delay = Clamp(request.FirstTurnDelay) ?? TimeSpan.Zero;
+        string cronSchedule = request.CronSchedule ?? "";
+        if (request.Continuation is null && cronSchedule.Length > 0 && WorkflowCron.Parse(cronSchedule, out _)?.Next(now) is { } firstTick)
+        {
+            delay = firstTick - now; // Temporal: ilk cron run'ı sonraki zamanlamada başlar
+        }
         var executionTimeout = Clamp(request.ExecutionTimeout);
         var continuation = request.Continuation;
         DateTimeOffset? expiration = continuation is not null
@@ -277,6 +307,8 @@ public sealed class FlowMachine
             ExecutionTimeout = ToDuration(executionTimeout),
             ExecutionExpirationTime = expiration is { } e ? Timestamp.FromDateTimeOffset(e) : null,
             ExecutionTime = Timestamp.FromDateTimeOffset(now + delay),
+            RetryPolicy = request.RetryPolicy is null ? null : NormalizeRetryPolicy(request.RetryPolicy),
+            CronSchedule = cronSchedule,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], limits ?? FlowMachineLimits.Default);
@@ -302,6 +334,8 @@ public sealed class FlowMachine
             WorkflowId = request.FlowId,
             Header = request.Header,
             Memo = request.Memo,
+            RetryPolicy = info.RetryPolicy,
+            CronSchedule = cronSchedule,
         };
         machine.Append(started);
 
@@ -1057,14 +1091,114 @@ public sealed class FlowMachine
         return FlowOpResult.Ok;
     }
 
+    /// <summary>
+    /// Run zaman aşımı: retry politikası ya da cron ardılı doğurabilir. Zincirin bitişi (execution timeout) geldiyse
+    /// ardıl yoktur.
+    /// </summary>
     private FlowOpResult TimeOutRun(DateTimeOffset now)
     {
+        bool chainEnded = Info.ExecutionExpirationTime?.ToDateTimeOffset() is { } end && now >= end;
+        var (retryState, next) = chainEnded
+            ? (RetryState.Timeout, null)
+            : SuccessorAfterFailure(TimeoutFailure(TimeoutType.StartToClose), now);
         var timedOut = NewEvent(EventType.WorkflowExecutionTimedOut, now);
-        timedOut.WorkflowExecutionTimedOutEventAttributes = new WorkflowExecutionTimedOutEventAttributes { RetryState = RetryState.Timeout };
+        timedOut.WorkflowExecutionTimedOutEventAttributes = new WorkflowExecutionTimedOutEventAttributes
+        {
+            RetryState = retryState,
+            NewExecutionRunId = next?.RunId.ToString() ?? "",
+        };
         Append(timedOut);
         Close(WorkflowExecutionStatus.TimedOut, now);
+        _successor = next;
         return FlowOpResult.Ok;
     }
+
+    private static Failure TimeoutFailure(TimeoutType type) => new()
+    {
+        Message = "workflow timeout",
+        TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type },
+    };
+
+    /// <summary>
+    /// Başarısız ya da zaman aşımına uğramış run: retry politikası izin veriyorsa yeni deneme (Temporal: önce retry),
+    /// yoksa cron'un sonraki run'ı. Dönen durum kapanış olayının RetryState'idir.
+    /// </summary>
+    private (RetryState State, FlowSuccessor? Next) SuccessorAfterFailure(Failure failure, DateTimeOffset now)
+    {
+        var state = WorkflowRetryState(failure, now, out var backoff);
+        if (state == RetryState.InProgress)
+        {
+            return (state, Successor(ContinueAsNewInitiator.Retry, Info.Attempt + 1, backoff, failure, lastCompletionResult: null, copyLastCompletion: true));
+        }
+        return (state, CronSuccessor(now, failure, lastCompletionResult: null, copyLastCompletion: true));
+    }
+
+    /// <summary>Temporal'ın workflow retry kararı (activity'ninkiyle aynı kurallar; deneme sayısı run zincirinden).</summary>
+    private RetryState WorkflowRetryState(Failure failure, DateTimeOffset now, out TimeSpan backoff)
+    {
+        backoff = TimeSpan.Zero;
+        if (Info.RetryPolicy is not { } policy)
+        {
+            return RetryState.RetryPolicyNotSet;
+        }
+        if (!IsRetryable(failure) || policy.NonRetryableErrorTypes.Contains(FailureTypeOf(failure)))
+        {
+            return RetryState.NonRetryableFailure;
+        }
+        int attempt = Math.Max(1, Info.Attempt);
+        if (policy.MaximumAttempts > 0 && attempt >= policy.MaximumAttempts)
+        {
+            return RetryState.MaximumAttemptsReached;
+        }
+        backoff = failure.ApplicationFailureInfo?.NextRetryDelay is { } explicitDelay && !IsOutOfRange(explicitDelay)
+                  && Positive(explicitDelay) is { } d
+            ? d
+            : RetryBackoff(policy, attempt);
+        if (backoff > DateTimeOffset.MaxValue - now
+            || (Info.ExecutionExpirationTime?.ToDateTimeOffset() is { } end && now + backoff > end))
+        {
+            return RetryState.Timeout;
+        }
+        return RetryState.InProgress;
+    }
+
+    /// <summary>Cron varsa sonraki zamanlamada başlayacak run (zincirin bitişini aşıyorsa yok).</summary>
+    private FlowSuccessor? CronSuccessor(DateTimeOffset now, Failure? continuedFailure, Payloads? lastCompletionResult, bool copyLastCompletion = false)
+    {
+        if (string.IsNullOrEmpty(Info.CronSchedule) || WorkflowCron.Parse(Info.CronSchedule, out _)?.Next(now) is not { } next)
+        {
+            return null;
+        }
+        if (Info.ExecutionExpirationTime?.ToDateTimeOffset() is { } end && next > end)
+        {
+            return null;
+        }
+        return Successor(ContinueAsNewInitiator.CronSchedule, attempt: 1, next - now, continuedFailure, lastCompletionResult, copyLastCompletion);
+    }
+
+    /// <summary>
+    /// Aynı zincirde yeni run (retry ya da cron): tip, task queue, süreler, retry politikası, cron ve memo aynen
+    /// sürer; girdi ve header motor tarafından önceki run'ın başlangıç olayından kopyalanır.
+    /// </summary>
+    private FlowSuccessor Successor(ContinueAsNewInitiator initiator, int attempt, TimeSpan backoff, Failure? failure, Payloads? lastCompletionResult,
+        bool copyLastCompletion)
+    {
+        var realm = new RealmId(Guid.ParseExact(Info.RealmId, "N"));
+        var request = new FlowStartRequest(realm, Info.FlowId, Guid.NewGuid().ToString(), Info.WorkflowType, Info.TaskQueue,
+            Input: null, Info.RunTimeout?.ToTimeSpan(), Info.TurnTimeout.ToTimeSpan(), Identity: "")
+        {
+            ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
+            FirstTurnDelay = backoff > TimeSpan.Zero ? backoff : null,
+            Memo = Info.Memo,
+            RetryPolicy = Info.RetryPolicy,
+            CronSchedule = Info.CronSchedule,
+            Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
+                Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
+        };
+        return new FlowSuccessor(request, Guid.NewGuid(), CopyStartPayloads: true, copyLastCompletion);
+    }
+
+    private string FirstRunId => string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId;
 
     // ------------------------------------------------------------------ iç işler: steps
 
@@ -1543,25 +1677,33 @@ public sealed class FlowMachine
                 Append(marker);
                 break;
             case CommandType.CompleteWorkflowExecution:
+                var result = command.CompleteWorkflowExecutionCommandAttributes?.Result;
+                var afterCompletion = CronSuccessor(now, continuedFailure: null, result);
                 var done = NewEvent(EventType.WorkflowExecutionCompleted, now);
                 done.WorkflowExecutionCompletedEventAttributes = new WorkflowExecutionCompletedEventAttributes
                 {
-                    Result = command.CompleteWorkflowExecutionCommandAttributes?.Result,
+                    Result = result,
                     WorkflowTaskCompletedEventId = completedEventId,
+                    NewExecutionRunId = afterCompletion?.RunId.ToString() ?? "",
                 };
                 Append(done);
                 Close(WorkflowExecutionStatus.Completed, now);
+                _successor = afterCompletion;
                 break;
             case CommandType.FailWorkflowExecution:
+                var failure = command.FailWorkflowExecutionCommandAttributes?.Failure ?? new Failure();
+                var (retryState, afterFailure) = SuccessorAfterFailure(failure, now);
                 var failed = NewEvent(EventType.WorkflowExecutionFailed, now);
                 failed.WorkflowExecutionFailedEventAttributes = new WorkflowExecutionFailedEventAttributes
                 {
                     Failure = command.FailWorkflowExecutionCommandAttributes?.Failure,
-                    RetryState = RetryState.RetryPolicyNotSet,
+                    RetryState = retryState,
                     WorkflowTaskCompletedEventId = completedEventId,
+                    NewExecutionRunId = afterFailure?.RunId.ToString() ?? "",
                 };
                 Append(failed);
                 Close(WorkflowExecutionStatus.Failed, now);
+                _successor = afterFailure;
                 break;
             case CommandType.ContinueAsNewWorkflowExecution:
                 ContinueAsNew(command.ContinueAsNewWorkflowExecutionCommandAttributes, completedEventId, now);
@@ -1598,9 +1740,13 @@ public sealed class FlowMachine
         {
             return new(bad, "TaskQueue name is reserved.");
         }
-        if (a.RetryPolicy is not null || !string.IsNullOrEmpty(a.CronSchedule))
+        if (InvalidRetryPolicy(a.RetryPolicy) is { } badRetry)
         {
-            return new(WorkflowTaskFailedCause.FeatureDisabled, "ContinueAsNew with RetryPolicy or CronSchedule is not supported by this Seyir server yet.");
+            return new(bad, badRetry);
+        }
+        if (!string.IsNullOrEmpty(a.CronSchedule) && CronValidation.Validate(a.CronSchedule, DateTimeOffset.UtcNow) is { } cronError)
+        {
+            return new(bad, cronError);
         }
         if (a.SearchAttributes is { IndexedFields.Count: > 0 })
         {
@@ -1655,7 +1801,10 @@ public sealed class FlowMachine
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
             FirstTurnDelay = backoff,
             Memo = memo,
-            Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId, CultureInfo.InvariantCulture),
+            // Temporal SDK'ları bunları komuta koyar; boşsa zincirinkiler sürer (cron'lu workflow'un continue-as-new'i cron'u kaybetmesin).
+            RetryPolicy = a.RetryPolicy ?? Info.RetryPolicy,
+            CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
+            Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
         }, nextRunId);
     }
@@ -1756,8 +1905,16 @@ public sealed class FlowMachine
     }
 
     /// <summary>Geçersiz retry politikası (Temporal: BadScheduleActivityAttributes / BadRetryPolicy).</summary>
-    private string? InvalidRetryPolicy(RetryPolicy? p)
+    private string? InvalidRetryPolicy(RetryPolicy? p) => ValidateRetryPolicy(p, _limits);
+
+    /// <summary>Retry politikasının en büyük boyutu (FlowInfo'ya ve her Started olayına yazılır).</summary>
+    private const int MaxRetryPolicyBytes = 64 * 1024;
+
+    /// <summary>Retry politikasının Temporal'daki doğrulaması (başlatma isteği için de); geçerliyse null.</summary>
+    public static string? ValidateRetryPolicy(RetryPolicy? p, FlowMachineLimits limits)
     {
+        ArgumentNullException.ThrowIfNull(limits);
+        bool IsOutOfRange(Duration? d) => IsNegative(d) || (d is not null && d.Seconds > (long)limits.MaxDuration.TotalSeconds);
         if (p is null)
         {
             return null;
@@ -1773,6 +1930,10 @@ public sealed class FlowMachine
         if (p.MaximumAttempts < 0)
         {
             return "RetryPolicy.MaximumAttempts cannot be negative.";
+        }
+        if (p.CalculateSize() > MaxRetryPolicyBytes)
+        {
+            return "RetryPolicy exceeds size limit.";
         }
         if (Positive(p.MaximumInterval) is { } max && max < (Positive(p.InitialInterval) ?? TimeSpan.FromSeconds(1)))
         {

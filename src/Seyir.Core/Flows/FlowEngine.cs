@@ -286,7 +286,7 @@ public sealed class FlowEngine
                         var changes = machine.TakeChanges();
                         // Kapanışla aynı yazıda doğan ardıl run (continue-as-new).
                         var next = machine.TakeSuccessor() is { } successor
-                            ? FlowMachine.Start(successor.Request, successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
+                            ? FlowMachine.Start(await CompleteSuccessorAsync(machine, successor, ct), successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
                             : null;
                         bool writes = result is FlowOpResult.Ok or FlowOpResult.Rejected; // reddedilen turn de yazılır
                         if (!writes || changes.IsEmpty)
@@ -335,6 +335,55 @@ public sealed class FlowEngine
         {
             Release(flow, entry);
         }
+    }
+
+    /// <summary>
+    /// Retry ve cron ardılı: girdi, header ve (verilmemişse) son tamamlanma sonucu kapanan run'ın başlangıç olayından
+    /// (journal'ın ilk olayı, çoktan commit edilmiş) alınır.
+    /// </summary>
+    private async ValueTask<FlowStartRequest> CompleteSuccessorAsync(FlowMachine closing, FlowSuccessor successor, CancellationToken ct)
+    {
+        if (!successor.CopyStartPayloads)
+        {
+            return successor.Request;
+        }
+        var info = closing.Info;
+        var first = await JournalReader.ReadAsync(_journal, _cell.Cell, new Guid(info.JournalTreeId.Span), new Guid(info.JournalBranchId.Span), 1, 2, ct);
+        var started = first.Count > 0 ? first[0].WorkflowExecutionStartedEventAttributes : null;
+        if (started is null)
+        {
+            throw new InvalidOperationException($"Run {info.RunId} has no WorkflowExecutionStarted event.");
+        }
+        var continuation = successor.Request.Continuation;
+        if (continuation is not null && successor.CopyLastCompletionResult)
+        {
+            continuation = continuation with { LastCompletionResult = started.LastCompletionResult };
+        }
+        // Ardılın Started olayı tek journal düğümüne sığmalı (aksi halde kapanış hiç yazılamaz): önce önceki hatanın
+        // ayrıntısı, sonra son tamamlanma sonucu kırpılır. Girdi, header ve memo başlatmada tek tek sınırlandı.
+        long budget = _options.MaxEventBatchBytes - 64 * 1024;
+        long Size() => (started.Input?.CalculateSize() ?? 0) + (started.Header?.CalculateSize() ?? 0)
+            + (successor.Request.Memo?.CalculateSize() ?? 0) + (continuation?.ContinuedFailure?.CalculateSize() ?? 0)
+            + (continuation?.LastCompletionResult?.CalculateSize() ?? 0);
+        if (continuation is not null && Size() > budget && continuation.ContinuedFailure is { } failure)
+        {
+            continuation = continuation with
+            {
+                ContinuedFailure = new Temporalio.Api.Failure.V1.Failure
+                {
+                    Message = failure.Message.Length > 4096 ? failure.Message[..4096] : failure.Message,
+                    Source = failure.Source,
+                    ApplicationFailureInfo = failure.ApplicationFailureInfo is { } app
+                        ? new Temporalio.Api.Failure.V1.ApplicationFailureInfo { Type = app.Type, NonRetryable = app.NonRetryable }
+                        : null,
+                },
+            };
+        }
+        if (continuation is not null && Size() > budget)
+        {
+            continuation = continuation with { LastCompletionResult = null };
+        }
+        return successor.Request with { Input = started.Input, Header = started.Header, Continuation = continuation };
     }
 
     /// <summary>Flow ID'sinin güncel çalıştırması (yoksa null).</summary>

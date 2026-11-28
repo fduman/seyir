@@ -27,8 +27,8 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 ## Desteklenen workflow komutları
 
 `ScheduleActivityTask`, `RequestCancelActivityTask`, `StartTimer`, `CancelTimer`, `RecordMarker`,
-`CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`
-(retry politikası ve cron olmadan). Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
+`CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`.
+Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
 
 ## Sınırlar
@@ -78,11 +78,23 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
 - **Cell sayısı:** küme kurulurken sabitlenir. Faz 1 veritabanları tek cell'de kalır.
 - **Retry politikası:** activity retry politikası ve dört zaman aşımı (ScheduleToStart, StartToClose, ScheduleToClose,
-  Heartbeat) Temporal gibi uygulanır; workflow retry politikası yok (Faz 3).
+  Heartbeat) Temporal gibi uygulanır. Workflow retry politikası: başarısız ya da run süresi dolmuş run, politika
+  izin veriyorsa aynı zincirde yeni denemeyle sürer (kapanış olayı `RetryState=InProgress` ve yeni run ID'si taşır);
+  zincirin süresi (execution timeout) dolduysa yeniden denenmez.
+- **Cron:** `CronSchedule` robfig/cron kurallarıyla ([Cronos](https://github.com/HangfireIO/Cronos) üzerinde): beş alan,
+  `@hourly` gibi kısaltmalar, `@every 1h30m` ve `CRON_TZ=` öneki; saat dilimi yoksa UTC. İlk run sonraki zamanlamada
+  başlar; tamamlanan, başarısız (retry'lar bittikten sonra) ya da süresi dolan run'dan sonra sıradaki zamanlamada yenisi
+  doğar. İptal ve sonlandırma cron'u durdurur. `WorkflowStartDelay` ile birlikte kullanılamaz.
+  Hiç tetiklenmeyen ifade reddedilir. Farklar: Cronos'un robfig'de olmayan sözdizimi (`L`, `W`, `#`, gün-hafta `7`)
+  kabul edilir; `CRON_TZ` ile yaz saati geçişinde atlanan an robfig gibi atlanmaz, sonraki geçerli ana kayar. Sıradaki
+  zamanlama zincirin bitişini (execution timeout) aşıyorsa yeni run doğmaz. Continue-as-new komutunda retry politikası
+  ya da cron boşsa zincirinkiler sürer. Retry/cron ardılının başlangıç olayı tek journal düğümüne sığmazsa önceki hatanın
+  ayrıntısı, gerekirse son tamamlanma sonucu kırpılır.
 - **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
   heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
-- **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo` ve ayrı `WorkflowExecutionTimeout` (zincir boyu) desteklenir.
-  `RetryPolicy`, `CronSchedule`, `SearchAttributes` ve varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
+- **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule` ve ayrı
+  `WorkflowExecutionTimeout` (zincir boyu) desteklenir. `SearchAttributes` ve varsayılan dışı ID politikaları
+  `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
   `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok

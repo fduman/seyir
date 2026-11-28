@@ -177,6 +177,36 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Retried_run_starts_with_the_input_of_the_failed_run()
+    {
+        var engine = NewEngine();
+        var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("order-42") } } };
+        var request = Request() with
+        {
+            Input = input,
+            RetryPolicy = new Temporalio.Api.Common.V1.RetryPolicy { InitialInterval = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(1)), MaximumAttempts = 3 },
+        };
+        var first = await engine.StartAsync(request, Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        var fail = new Command
+        {
+            CommandType = CommandType.FailWorkflowExecution,
+            FailWorkflowExecutionCommandAttributes = new FailWorkflowExecutionCommandAttributes { Failure = new Temporalio.Api.Failure.V1.Failure { Message = "boom" } },
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([fail], "worker"), now), Ct)).Status);
+
+        var current = (await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct))!;
+        Assert.NotEqual(first.RunId, current.RunId);
+        var retried = (await HistoryAsync(NewEngine(), new FlowRef(Realm, "order-1", current.RunId)))[0].WorkflowExecutionStartedEventAttributes;
+        Assert.Equal(input, retried.Input);
+        Assert.Equal(2, retried.Attempt);
+        Assert.Equal(ContinueAsNewInitiator.Retry, retried.Initiator);
+        Assert.Equal("boom", retried.ContinuedFailure.Message);
+        Assert.Equal(TimeSpan.FromSeconds(1), retried.FirstWorkflowTaskBackoff.ToTimeSpan());
+    }
+
+    [Fact]
     public async Task A_cold_engine_continues_exactly_where_the_previous_one_stopped()
     {
         var first = NewEngine();

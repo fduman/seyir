@@ -126,10 +126,15 @@ public sealed class FlowMachineContinueAsNewTests
         Assert.Equal(WorkflowTaskFailedCause.BadContinueAsNewAttributes, m.LastRejection!.Value.Cause);
 
         var n = Running();
-        var withCron = ContinueAsNew(a => a.CronSchedule = "* * * * *");
-        Assert.Equal(FlowOpResult.Rejected, n.CompleteTurn(n.Info.Turn.StartedEventId, new TurnCompletion([withCron], "w"), T0));
-        Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, n.LastRejection!.Value.Cause);
+        var badCron = ContinueAsNew(a => a.CronSchedule = "0 0 30 2 *"); // hiç tetiklenmez
+        Assert.Equal(FlowOpResult.Rejected, n.CompleteTurn(n.Info.Turn.StartedEventId, new TurnCompletion([badCron], "w"), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadContinueAsNewAttributes, n.LastRejection!.Value.Cause);
         Assert.Null(n.TakeSuccessor());
+
+        var o = Running();
+        var withSearch = ContinueAsNew(a => a.SearchAttributes = new SearchAttributes { IndexedFields = { ["k"] = new Payload() } });
+        Assert.Equal(FlowOpResult.Rejected, o.CompleteTurn(o.Info.Turn.StartedEventId, new TurnCompletion([withSearch], "w"), T0));
+        Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, o.LastRejection!.Value.Cause);
     }
 
     [Fact]
