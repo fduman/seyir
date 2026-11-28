@@ -24,10 +24,10 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 | `Seyir.Server` | Composition root: adapter seçimi, açılışta migration, gRPC (h2c, 7233), işletim olaylarının ILogger ve metriklere bağlanması. |
 | `Seyir.Ui` | Blazor UI (Faz 4). |
 
-## Faz 1'de desteklenen workflow komutları
+## Desteklenen workflow komutları
 
 `ScheduleActivityTask`, `RequestCancelActivityTask`, `StartTimer`, `CancelTimer`, `RecordMarker`,
-`CompleteWorkflowExecution`, `FailWorkflowExecution`. Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
+`CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`. Diğer komutlar turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
 
 ## Sınırlar
@@ -83,8 +83,11 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - **Başlatma seçenekleri:** `RetryPolicy`, `CronSchedule`, `WorkflowStartDelay`, `Memo`, `SearchAttributes` ve
   varsayılan dışı ID politikaları `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
-- **Eksik özellikler (Faz 3):** child workflow, continue-as-new, external signal/cancel, workflow cancel/terminate
-  API'leri, query, update, Nexus.
+- **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
+  `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. Describe'da
+  execution ve run timeout ayrı tutulmadığı için yalnızca `WorkflowRunTimeout` dolar (Faz 3c). İsteklerdeki `links` yok
+  sayılır; `reason` 32 KB, `identity` 1000 baytla sınırlıdır (`InvalidArgument`).
+- **Eksik özellikler (Faz 3):** child workflow, continue-as-new, external signal/cancel, query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

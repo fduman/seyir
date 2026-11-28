@@ -54,6 +54,9 @@ message FlowInfo {
   // Kabul edilmiş signal'ların istek kimlikleri (Temporal: signal_requested_ids): yanıtı kaybolan bir signal'ın
   // yeniden denemesi ikinci kez yazılmaz. Çalıştırma başına signal sınırıyla sınırlıdır.
   repeated string signal_request_ids = 23;
+
+  // Workflow iptali istendi (Temporal: cancel_requested). İstek idempotenttir: ikinci istek olay yazmaz.
+  bool cancel_requested = 24;
 }
 
 message TurnInfo {

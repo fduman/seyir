@@ -94,6 +94,13 @@ public sealed record FlowMachineLimits
 
     /// <summary>Bir çalıştırmanın kabul ettiği en çok signal (Temporal: MaximumSignalsPerExecution 10000).</summary>
     public int MaxSignalsPerRun { get; init; } = 10_000;
+
+    /// <summary>
+    /// İptal ve sonlandırma isteklerindeki serbest metinler (reason, identity) için üst sınır (UTF-8 bayt). Temporal
+    /// identity'yi 1000 karakterle sınırlar; reason için ayrı bir sınır yok, ama geçmişi şişirmesin diye sınırlanır.
+    /// </summary>
+    public int MaxIdentityBytes { get; init; } = 1_000;
+    public int MaxReasonBytes { get; init; } = 32 * 1024;
 }
 
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
@@ -339,7 +346,7 @@ public sealed class FlowMachine
         {
             if (error.Terminates)
             {
-                Terminate(error.Message, now, (turn, error.Cause, completion.Identity));
+                TerminateRun(error.Message, null, ServerIdentity, now, (turn, error.Cause, completion.Identity, new Failure { Message = error.Message }));
                 LastRejection = error;
                 return FlowOpResult.Rejected;
             }
@@ -595,6 +602,55 @@ public sealed class FlowMachine
             RequestId = requestId,
         };
         AddExternal(now, signaled);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Workflow iptal isteği (Temporal: RequestCancelWorkflowExecution): WorkflowExecutionCancelRequested olayı signal
+    /// gibi yazılır ve turn zamanlanır; workflow kendisi CancelWorkflowExecution komutuyla kapanır. İkinci istek
+    /// (aynı ya da farklı istek kimliğiyle) olay yazmaz ve Ok döner.
+    /// </summary>
+    public FlowOpResult RequestCancel(string reason, string identity, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (Info.CancelRequested)
+        {
+            return FlowOpResult.Ok;
+        }
+        if (!TextWithinLimits(reason, identity))
+        {
+            return FlowOpResult.Invalid;
+        }
+        Info.CancelRequested = true;
+        var requested = NewEvent(EventType.WorkflowExecutionCancelRequested, now);
+        requested.WorkflowExecutionCancelRequestedEventAttributes = new WorkflowExecutionCancelRequestedEventAttributes
+        {
+            Cause = reason,
+            Identity = identity,
+        };
+        AddExternal(now, requested);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// İstemcinin sonlandırması (Temporal: TerminateWorkflowExecution): başlamış turn başarısız yazılır
+    /// (ForceCloseCommand), gelen kutusu boşaltılır ve WorkflowExecutionTerminated ile çalıştırma kapanır.
+    /// </summary>
+    public FlowOpResult Terminate(string reason, Payloads? details, string identity, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (TooLarge(details) || !TextWithinLimits(reason, identity))
+        {
+            return FlowOpResult.Invalid;
+        }
+        // Temporal: başlamış turn isteği yapanın kimliğiyle, hatasız ForceCloseCommand olarak kapanır.
+        TerminateRun(reason, details, identity, now, StartedTurnToForceClose(identity, failure: null));
         return FlowOpResult.Ok;
     }
 
@@ -1160,7 +1216,7 @@ public sealed class FlowMachine
     // ------------------------------------------------------------------ iç işler: komutlar
 
     private static bool IsCloseCommand(Command c) =>
-        c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution;
+        c.CommandType is CommandType.CompleteWorkflowExecution or CommandType.FailWorkflowExecution or CommandType.CancelWorkflowExecution;
 
     /// <summary>Sıfır ya da negatif süre "ayarlanmamış" sayılır (SDK'lar ayarsız süreyi 0 gönderir).</summary>
     private static TimeSpan? Positive(Duration? d)
@@ -1212,9 +1268,12 @@ public sealed class FlowMachine
             var command = commands[i];
             if (IsCloseCommand(command) && i != commands.Count - 1)
             {
-                var cause = command.CommandType == CommandType.CompleteWorkflowExecution
-                    ? WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes
-                    : WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes;
+                var cause = command.CommandType switch
+                {
+                    CommandType.CompleteWorkflowExecution => WorkflowTaskFailedCause.BadCompleteWorkflowExecutionAttributes,
+                    CommandType.FailWorkflowExecution => WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes,
+                    _ => WorkflowTaskFailedCause.BadCancelWorkflowExecutionAttributes,
+                };
                 return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
             }
             int firedBefore = firedBuffered?.Count ?? 0;
@@ -1319,6 +1378,11 @@ public sealed class FlowMachine
                     ? new(WorkflowTaskFailedCause.BadFailWorkflowExecutionAttributes, "FailWorkflowExecutionCommandAttributes.Failure exceeds size limit.", Terminates: true)
                     : null;
 
+            case CommandType.CancelWorkflowExecution:
+                return TooLarge(command.CancelWorkflowExecutionCommandAttributes?.Details)
+                    ? new(WorkflowTaskFailedCause.BadCancelWorkflowExecutionAttributes, "CancelWorkflowExecutionCommandAttributes.Details exceeds size limit.", Terminates: true)
+                    : null;
+
             default:
                 // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
                 // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez (Faz 3'te eklenecek).
@@ -1395,6 +1459,16 @@ public sealed class FlowMachine
                 };
                 Append(failed);
                 Close(WorkflowExecutionStatus.Failed, now);
+                break;
+            case CommandType.CancelWorkflowExecution:
+                var canceled = NewEvent(EventType.WorkflowExecutionCanceled, now);
+                canceled.WorkflowExecutionCanceledEventAttributes = new WorkflowExecutionCanceledEventAttributes
+                {
+                    Details = command.CancelWorkflowExecutionCommandAttributes?.Details,
+                    WorkflowTaskCompletedEventId = completedEventId,
+                };
+                Append(canceled);
+                Close(WorkflowExecutionStatus.Canceled, now);
                 break;
         }
     }
@@ -1662,10 +1736,7 @@ public sealed class FlowMachine
         if (reason is not null)
         {
             var now = _newEvents[^1].EventTime.ToDateTimeOffset();
-            (TurnInfo, WorkflowTaskFailedCause, string)? failTurn = Info.Turn is { StartedEventId: > 0 } started
-                ? (started, WorkflowTaskFailedCause.ForceCloseCommand, ServerIdentity)
-                : null;
-            Terminate(reason, now, failTurn);
+            TerminateRun(reason, null, ServerIdentity, now, StartedTurnToForceClose(ServerIdentity, new Failure { Message = reason }));
         }
     }
 
@@ -1673,7 +1744,8 @@ public sealed class FlowMachine
     /// Çalıştırmayı sunucu tarafında sonlandırır. Başlamış bir turn varsa önce başarısız yazılır (yeniden zamanlanmaz);
     /// gelen kutusu journal'a boşaltılır, ardından WorkflowExecutionTerminated gelir (Temporal: TerminateWorkflow).
     /// </summary>
-    private void Terminate(string reason, DateTimeOffset now, (TurnInfo Turn, WorkflowTaskFailedCause Cause, string Identity)? failTurn)
+    private void TerminateRun(string reason, Payloads? details, string identity, DateTimeOffset now,
+        (TurnInfo Turn, WorkflowTaskFailedCause Cause, string Identity, Failure? Failure)? failTurn)
     {
         if (failTurn is { } f)
         {
@@ -1683,7 +1755,7 @@ public sealed class FlowMachine
                 ScheduledEventId = f.Turn.ScheduledEventId,
                 StartedEventId = f.Turn.StartedEventId,
                 Cause = f.Cause,
-                Failure = new Failure { Message = reason },
+                Failure = f.Failure,
                 Identity = f.Identity,
             };
             Append(failed);
@@ -1694,11 +1766,20 @@ public sealed class FlowMachine
         terminated.WorkflowExecutionTerminatedEventAttributes = new WorkflowExecutionTerminatedEventAttributes
         {
             Reason = reason,
-            Identity = ServerIdentity,
+            Details = details,
+            Identity = identity,
         };
         Append(terminated);
         Close(WorkflowExecutionStatus.Terminated, now);
     }
+
+    /// <summary>Başlamış turn varsa, kapanıştan önce ForceCloseCommand ile başarısız yazılacak turn.</summary>
+    private (TurnInfo, WorkflowTaskFailedCause, string, Failure?)? StartedTurnToForceClose(string identity, Failure? failure) =>
+        Info.Turn is { StartedEventId: > 0 } started ? (started, WorkflowTaskFailedCause.ForceCloseCommand, identity, failure) : null;
+
+    private bool TextWithinLimits(string reason, string identity) =>
+        System.Text.Encoding.UTF8.GetByteCount(reason) <= _limits.MaxReasonBytes
+        && System.Text.Encoding.UTF8.GetByteCount(identity) <= _limits.MaxIdentityBytes;
 
     /// <summary>Kabul edilen bir signal'ın geçmişe en fazla ekleyeceği olay: Signaled + turn'ün Scheduled, Started, Completed'ı.</summary>
     private const int SignalHistoryHeadroom = 4;

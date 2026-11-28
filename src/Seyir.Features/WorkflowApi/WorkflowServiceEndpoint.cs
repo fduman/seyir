@@ -146,6 +146,90 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         };
     }
 
+    // ------------------------------------------------------------------ iptal, sonlandırma ve durum
+
+    /// <summary>İptal isteği: workflow'a WorkflowExecutionCancelRequested olarak iletilir; kapanışı workflow'un kararıdır.</summary>
+    public override Task<RequestCancelWorkflowExecutionResponse> RequestCancelWorkflowExecution(RequestCancelWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RequestCancelWorkflowExecutionLocalAsync(request, context), (client, options) => client.RequestCancelWorkflowExecutionAsync(request, options));
+
+    private async Task<RequestCancelWorkflowExecutionResponse> RequestCancelWorkflowExecutionLocalAsync(RequestCancelWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var result = await UpdateExecutionAsync(request.Namespace, request.WorkflowExecution, request.FirstExecutionRunId,
+            (m, now) => m.RequestCancel(request.Reason, request.Identity, now), context);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new RequestCancelWorkflowExecutionResponse(),
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Reason or identity exceeds size limit.")),
+            _ => throw ExecutionFailure(result.Status),
+        };
+    }
+
+    public override Task<TerminateWorkflowExecutionResponse> TerminateWorkflowExecution(TerminateWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => TerminateWorkflowExecutionLocalAsync(request, context), (client, options) => client.TerminateWorkflowExecutionAsync(request, options));
+
+    private async Task<TerminateWorkflowExecutionResponse> TerminateWorkflowExecutionLocalAsync(TerminateWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var result = await UpdateExecutionAsync(request.Namespace, request.WorkflowExecution, request.FirstExecutionRunId,
+            (m, now) => m.Terminate(request.Reason, request.Details, request.Identity, now), context);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new TerminateWorkflowExecutionResponse(),
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Details, reason or identity exceeds size limit.")),
+            _ => throw ExecutionFailure(result.Status),
+        };
+    }
+
+    public override Task<DescribeWorkflowExecutionResponse> DescribeWorkflowExecution(DescribeWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => DescribeWorkflowExecutionLocalAsync(request, context), (client, options) => client.DescribeWorkflowExecutionAsync(request, options));
+
+    private async Task<DescribeWorkflowExecutionResponse> DescribeWorkflowExecutionLocalAsync(DescribeWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var engine = await EngineAsync(realm, request.Execution!.WorkflowId, context);
+        var flow = await ResolveRunAsync(engine, realm, request.Execution, context);
+        return await engine.ReadAsync(flow, FlowDescription.Of, context.CancellationToken)
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+    }
+
+    /// <summary>
+    /// Run ID'si verilmişse o çalıştırmaya, verilmemişse güncel çalıştırmaya işlem uygular. <paramref name="firstExecutionRunId"/>
+    /// verilmişse hedef o zincirin çalıştırması olmalı (Temporal); değilse sonuç <see cref="FlowCallStatus.Stale"/>.
+    /// </summary>
+    private async ValueTask<FlowCallResult> UpdateExecutionAsync(string ns, WorkflowExecution? execution, string firstExecutionRunId,
+        Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
+    {
+        Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        var realm = RealmNames.IdOf(NamespaceOf(ns));
+        var engine = await EngineAsync(realm, execution!.WorkflowId, context);
+        Guid? first = string.IsNullOrEmpty(firstExecutionRunId) ? null : ParseRunId(firstExecutionRunId);
+        // Temporal sırası: önce kapanış, sonra zincir denetimi.
+        FlowOpResult Guarded(FlowMachine m, DateTimeOffset now) =>
+            !m.IsRunning ? FlowOpResult.Closed
+            : first is { } f && Guid.Parse(m.Info.RunId, CultureInfo.InvariantCulture) != f ? FlowOpResult.Stale
+            : op(m, now);
+        return string.IsNullOrEmpty(execution.RunId)
+            ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, Guarded, context.CancellationToken)
+            : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Guarded, context.CancellationToken);
+    }
+
+    /// <summary>
+    /// Temporal: kapanmış çalıştırmaya iptal ya da sonlandırma "already completed"; bulunamayan ya da
+    /// <c>first_execution_run_id</c> zincirine ait olmayan çalıştırma "not found" (ikisi de NotFound).
+    /// </summary>
+    private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
+    {
+        FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),
+        FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
+        _ => Failure(status),
+    };
+
     // ------------------------------------------------------------------ workflow task'ları
 
     public override async Task<PollWorkflowTaskQueueResponse> PollWorkflowTaskQueue(PollWorkflowTaskQueueRequest request, ServerCallContext context)
@@ -352,18 +436,7 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
-        Guid runId;
-        if (string.IsNullOrEmpty(execution.RunId))
-        {
-            var current = await engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
-                ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
-            runId = current.RunId;
-        }
-        else
-        {
-            runId = ParseRunId(execution.RunId);
-        }
-        var flow = new FlowRef(realm, execution.WorkflowId, runId);
+        var flow = await ResolveRunAsync(engine, realm, execution, context);
 
         bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
         if (request.WaitNewEvent && closeOnly)
@@ -528,6 +601,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         {
             throw TaskFailure(result.Status, "Activity task");
         }
+    }
+
+    /// <summary>Run ID'si verilmişse o çalıştırma, verilmemişse güncel çalıştırma (yoksa NotFound).</summary>
+    private static async ValueTask<FlowRef> ResolveRunAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution, ServerCallContext context)
+    {
+        if (!string.IsNullOrEmpty(execution.RunId))
+        {
+            return new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId));
+        }
+        var current = await engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+        return new FlowRef(realm, execution.WorkflowId, current.RunId);
     }
 
     private static string NamespaceOf(string ns) => string.IsNullOrEmpty(ns) ? RealmNames.Default : ns;

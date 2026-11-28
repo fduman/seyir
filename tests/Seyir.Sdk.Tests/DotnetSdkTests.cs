@@ -145,6 +145,54 @@ public sealed class DotnetSdkTests
         Assert.Equal("Merhaba Seyir!", result);
     }
 
+    [Fact]
+    public async Task Canceled_workflow_surfaces_as_canceled_to_the_client()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        Exception? error = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(), Options("cancel"));
+            await handle.CancelAsync();
+            error = await Record.ExceptionAsync(() => handle.GetResultAsync());
+            var description = await handle.DescribeAsync();
+            Assert.Equal("Canceled", description.Status.ToString()); // tip adı yazılmaz (CS0433)
+        }), Ct);
+
+        var failed = Assert.IsType<Temporalio.Exceptions.WorkflowFailedException>(error);
+        Assert.IsType<Temporalio.Exceptions.CanceledFailureException>(failed.InnerException);
+    }
+
+    [Fact]
+    public async Task Terminated_workflow_surfaces_as_terminated_and_is_described()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        Exception? error = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(), Options("terminate"));
+            var running = await handle.DescribeAsync();
+            Assert.Equal("Running", running.Status.ToString()); // tip adı yazılmaz (CS0433)
+            Assert.Equal("WaitingWorkflow", running.WorkflowType);
+
+            await handle.TerminateAsync("elle durduruldu");
+            error = await Record.ExceptionAsync(() => handle.GetResultAsync());
+            var closed = await handle.DescribeAsync();
+            Assert.Equal("Terminated", closed.Status.ToString()); // tip adı yazılmaz (CS0433)
+            Assert.NotNull(closed.CloseTime);
+        }), Ct);
+
+        var failed = Assert.IsType<Temporalio.Exceptions.WorkflowFailedException>(error);
+        var terminated = Assert.IsType<Temporalio.Exceptions.TerminatedFailureException>(failed.InnerException);
+        Assert.Equal("elle durduruldu", terminated.Message);
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -155,6 +203,7 @@ public sealed class DotnetSdkTests
         .AddWorkflow<FailingActivityWorkflow>()
         .AddWorkflow<FailingWorkflow>()
         .AddWorkflow<RetryingWorkflow>()
+        .AddWorkflow<WaitingWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -326,4 +375,16 @@ public class RetryingWorkflow
         StartToCloseTimeout = TimeSpan.FromSeconds(30),
         RetryPolicy = new Temporalio.Common.RetryPolicy { InitialInterval = TimeSpan.FromMilliseconds(100), MaximumAttempts = 5 },
     });
+}
+
+/// <summary>Bir saatlik timer bekler: iptalde timer da aynı turn'de iptal edilir.</summary>
+[Workflow]
+public class WaitingWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        await Workflow.DelayAsync(TimeSpan.FromHours(1));
+        return "beklenmedik bitiş";
+    }
 }
