@@ -13,7 +13,7 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
     <!-- Resmî Temporal .NET SDK'sı (yalnızca SDK uyum testleri). Sürüm sabahki derlemede en güncel kararlıya çekilecek. -->
-    <PackageVersion Include="Temporalio" Version="1.0.0" />
+    <PackageVersion Include="Temporalio" Version="1.22.0" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />

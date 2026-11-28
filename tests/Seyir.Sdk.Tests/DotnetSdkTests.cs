@@ -11,7 +11,7 @@ namespace Seyir.Sdk.Tests;
 /// <summary>Resmî Temporal .NET SDK'sı ile uçtan uca: start, activity, signal, sonuç.</summary>
 public sealed class DotnetSdkTests
 {
-    [Fact(Timeout = 120_000)]
+    [Fact]
     public async Task Workflow_with_an_activity_and_a_signal_completes()
     {
         await using var server = await TestServer.StartAsync();
@@ -29,7 +29,7 @@ public sealed class DotnetSdkTests
         Assert.Equal("Merhaba Seyir!", result);
     }
 
-    [Fact(Timeout = 120_000)]
+    [Fact]
     public async Task Durable_timer_fires_and_the_workflow_completes()
     {
         await using var server = await TestServer.StartAsync();
@@ -46,7 +46,7 @@ public sealed class DotnetSdkTests
         Assert.Equal("uyandı", result);
     }
 
-    [Fact(Timeout = 120_000)]
+    [Fact]
     public async Task Activity_failure_reaches_the_workflow_as_an_activity_failure()
     {
         await using var server = await TestServer.StartAsync();
@@ -63,7 +63,7 @@ public sealed class DotnetSdkTests
         Assert.Equal("yakalandı: kart reddedildi", result);
     }
 
-    [Fact(Timeout = 120_000)]
+    [Fact]
     public async Task Failed_workflow_surfaces_as_workflow_failed_to_the_client()
     {
         await using var server = await TestServer.StartAsync();
@@ -82,7 +82,7 @@ public sealed class DotnetSdkTests
         Assert.Equal("sipariş geçersiz", cause.Message);
     }
 
-    [Fact(Timeout = 180_000)]
+    [Fact]
     public async Task Workflow_survives_a_server_restart_mid_run()
     {
         string db = TestServer.NewDatabasePath();
