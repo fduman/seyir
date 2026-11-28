@@ -95,24 +95,28 @@ public static class SeyirHost
         var app = builder.Build();
 
         // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
-        // TODO Faz 2: kapı küme çapında olmalı (üyelik tablosundaki en düşük düğüm sürümü); şimdilik operatör ayarı.
+        // Contract adımları küme çapında kapılıdır: diğer canlı düğümlerin bildiği en eski şema sürümüne kadar
+        // uygulanır. Operatör kapıyı elle açabilir (ör. eski düğümlerin kapandığından eminse).
         // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
-        bool contractGateOpen = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
+        bool operatorOpenedGate = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
+        var members = app.Services.GetRequiredService<IMembershipStore>();
         if (store == "sqlite")
         {
             var db = app.Services.GetRequiredService<SqliteDatabase>();
-            await using var conn = await db.OpenAsync(CancellationToken.None);
-            await using var session = new SqliteSchemaSession(conn);
-            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
-            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
+            await MigrateAsync(new MigrationRunner(SqliteSchema.Steps, TimeProvider.System), async ct =>
+            {
+                var conn = await db.OpenAsync(ct);
+                return (conn, new SqliteSchemaSession(conn));
+            }, members, nodeOptions.NodeId, operatorOpenedGate, app.Logger);
         }
         else
         {
             var db = app.Services.GetRequiredService<NpgsqlDataSource>();
-            await using var conn = await db.OpenConnectionAsync();
-            await using var session = new PostgresSchemaSession(conn);
-            var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
-            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen, CancellationToken.None);
+            await MigrateAsync(new MigrationRunner(PostgresSchema.Steps, TimeProvider.System), async ct =>
+            {
+                var conn = await db.OpenConnectionAsync(ct);
+                return (conn, new PostgresSchemaSession(conn));
+            }, members, nodeOptions.NodeId, operatorOpenedGate, app.Logger);
         }
 
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
@@ -121,4 +125,58 @@ public static class SeyirHost
         app.MapGrpcService<NodeServiceEndpoint>();
         return app;
     }
+
+    /// <summary>
+    /// İki geçişli migration: önce kapı kapalıyken (yalnızca ilk contract adımına kadarki expand adımları; üyelik
+    /// tablosu da bunların içinde), sonra diğer canlı düğümlerin yayımladığı şema sürümlerinden hesaplanan kapıyla.
+    /// Aynı adla kayıtlı eski bir süreç (yeniden başlatma) sayılmaz. Bekleyen contract adımı, eski düğümler
+    /// ayrıldıktan sonraki ilk açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
+    /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
+    /// </summary>
+    private static async Task MigrateAsync(MigrationRunner runner,
+        Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
+        IMembershipStore members, string nodeId, bool operatorOpenedGate, ILogger log)
+    {
+        await RunAsync(MigrationRunner.ContractGateClosed);
+        int gate = MigrationRunner.ContractGateOpen;
+        if (!operatorOpenedGate)
+        {
+            try
+            {
+                var live = await members.ListLiveAsync(CancellationToken.None);
+                gate = MigrationRunner.ContractGateFor(live.Where(m => m.NodeId != nodeId).Select(m => m.SchemaVersion));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                MigrationLog.MembersUnreadable(log, ex); // kapı kapalı kalır: güvenli taraf
+                gate = MigrationRunner.ContractGateClosed;
+            }
+        }
+        var plan = await RunAsync(gate);
+        if (plan.BlockedBy is { } blocked)
+        {
+            MigrationLog.ContractStepWaits(log, blocked.Version, blocked.Name, gate);
+        }
+
+        async Task<MigrationPlan> RunAsync(int contractGate)
+        {
+            var (connection, session) = await open(CancellationToken.None);
+            await using (connection)
+            await using (session)
+            {
+                return await runner.MigrateAsync(session, runner.LatestVersion, contractGate, CancellationToken.None);
+            }
+        }
+    }
+}
+
+internal static partial class MigrationLog
+{
+    [LoggerMessage(EventId = 1001, Level = LogLevel.Warning,
+        Message = "Cluster members could not be read; contract migration steps stay closed until the next start.")]
+    public static partial void MembersUnreadable(ILogger logger, Exception error);
+
+    [LoggerMessage(EventId = 1002, Level = LogLevel.Information,
+        Message = "Contract migration step {Version} ({Name}) waits: the oldest live node knows schema version {Gate}. It is applied on a start after older nodes leave.")]
+    public static partial void ContractStepWaits(ILogger logger, int version, string name, int gate);
 }

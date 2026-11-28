@@ -64,6 +64,24 @@ public sealed class MigrationRunnerTests
     }
 
     [Fact]
+    public async Task Cluster_gate_applies_contract_steps_only_up_to_the_oldest_live_node()
+    {
+        // Kademeli yükseltme: en eski canlı düğüm 2. sürümü biliyor; 2. contract uygulanır, 4. contract bekler.
+        var steps = new ISchemaStep[] { Step(1), Step(2, MigrationPhase.Contract), Step(3), Step(4, MigrationPhase.Contract), Step(5) };
+        int gate = MigrationRunner.ContractGateFor([3, 2, 5]);
+        Assert.Equal(2, gate);
+        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(new FakeSession(), 5, gate, Ct);
+        Assert.Equal(new[] { 1, 2, 3 }, plan.Pending.Select(s => s.Version));
+        Assert.Equal(4, plan.BlockedBy?.Version);
+    }
+
+    [Fact]
+    public void Cluster_gate_is_open_when_no_other_node_is_live()
+    {
+        Assert.Equal(MigrationRunner.ContractGateOpen, MigrationRunner.ContractGateFor([]));
+    }
+
+    [Fact]
     public async Task Failed_step_is_not_committed()
     {
         var steps = new ISchemaStep[] { Step(1), new FakeStep(2, MigrationPhase.Expand, fail: true) };

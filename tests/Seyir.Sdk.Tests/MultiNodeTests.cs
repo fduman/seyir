@@ -103,6 +103,58 @@ public sealed class MultiNodeTests
         Assert.Equal(ids.Select(id => $"Merhaba {id}!"), results);
     }
 
+    [Fact]
+    public async Task Running_workflow_continues_on_the_surviving_node_after_its_owner_leaves()
+    {
+        string db = TestServer.NewDatabasePath();
+        await using var a = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, "--Seyir:NodeId=node-a", $"--Seyir:CellCount={Cells}");
+        var b = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false, "--Seyir:NodeId=node-b", $"--Seyir:CellCount={Cells}");
+        var nodeA = a.Services.GetRequiredService<SeyirNode>();
+        var nodeB = b.Services.GetRequiredService<SeyirNode>();
+        await WaitUntilAsync(() => nodeA.HostedCells.Count > 0 && nodeB.HostedCells.Count > 0
+            && nodeA.HostedCells.Count + nodeB.HostedCells.Count == Cells && !nodeA.HostedCells.Intersect(nodeB.HostedCells).Any());
+
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        var router = new CellRouter(Cells);
+        string id = Enumerable.Range(0, 200).Select(i => $"takeover-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x)));
+
+        var client = await a.ConnectAsync();
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions("takeover")
+            .AddWorkflow<GreetingWorkflow>()
+            .AddActivity(GreetingActivities.Greet));
+        string? result = null;
+        await worker.ExecuteAsync(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "takeover"));
+            await WaitForActivityCompletedAsync(handle); // workflow node-b'de, signal bekliyor
+
+            await b.DisposeAsync(); // node-b kapanır: cell'leri bırakır ve üyelikten ayrılır
+            await WaitUntilAsync(() => nodeA.HostedCells.Count == Cells);
+
+            await handle.SignalAsync(wf => wf.GoAsync());
+            result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+        }, Ct);
+
+        Assert.Equal("Merhaba Seyir!", result);
+    }
+
+    private static async Task WaitForActivityCompletedAsync(WorkflowHandle handle)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(60);
+        while (DateTime.UtcNow < deadline)
+        {
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                if (e.ActivityTaskCompletedEventAttributes is not null)
+                {
+                    return;
+                }
+            }
+            await Task.Delay(100, Ct);
+        }
+        Assert.Fail("activity did not complete in time");
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);

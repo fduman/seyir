@@ -58,7 +58,8 @@ public sealed class SchemaIncompatibleException(string message) : Exception(mess
 /// - Veritabanında sunucunun bilmediği adımlar varsa: hepsi expand ise başlar (kademeli yükseltmede yeni düğüm
 ///   şemayı genişletmiştir, eski kod çalışmaya devam eder); içlerinde contract varsa başlamaz.
 /// - Geçmişte delik ya da geçersiz sürüm varsa başlamaz.
-/// - Küme sürüm kapısı kapalıyken ilk contract adımında durur; ondan sonraki adımlar da bekler (sıra bozulmaz).
+/// - Küme sürüm kapısı: contract adımı ancak kümedeki her canlı düğüm o adımın sürümünü biliyorsa uygulanır
+///   (<see cref="ContractGateFor"/>); kapıyı geçemeyen ilk contract adımında durur, sonraki adımlar da bekler (sıra bozulmaz).
 /// </summary>
 public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvider time)
 {
@@ -66,7 +67,35 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
 
     public int LatestVersion => _steps.Length == 0 ? 0 : _steps[^1].Version;
 
-    public async ValueTask<MigrationPlan> PlanAsync(ISchemaSession session, int targetVersion, bool contractGateOpen, CancellationToken ct)
+    /// <summary>Kapı tamamen kapalı: hiçbir contract adımı uygulanmaz.</summary>
+    public const int ContractGateClosed = 0;
+
+    /// <summary>Kapı tamamen açık (operatör kararı ya da tek düğüm).</summary>
+    public const int ContractGateOpen = int.MaxValue;
+
+    /// <summary>
+    /// Diğer canlı düğümlerin bildiği şema sürümlerinden kapı: contract adımı ancak en eski düğümün sürümüne kadar
+    /// uygulanabilir (o düğümün kodu bu adımın kaldırdığı şeylere artık ihtiyaç duymaz). Başka canlı düğüm yoksa açık.
+    /// </summary>
+    public static int ContractGateFor(IEnumerable<int> otherLiveSchemaVersions)
+    {
+        ArgumentNullException.ThrowIfNull(otherLiveSchemaVersions);
+        int gate = ContractGateOpen;
+        foreach (int v in otherLiveSchemaVersions)
+        {
+            gate = Math.Min(gate, v);
+        }
+        return gate;
+    }
+
+    public ValueTask<MigrationPlan> PlanAsync(ISchemaSession session, int targetVersion, bool contractGateOpen, CancellationToken ct) =>
+        PlanAsync(session, targetVersion, contractGateOpen ? ContractGateOpen : ContractGateClosed, ct);
+
+    public ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, bool contractGateOpen, CancellationToken ct) =>
+        MigrateAsync(session, targetVersion, contractGateOpen ? ContractGateOpen : ContractGateClosed, ct);
+
+    /// <param name="contractGate">Uygulanabilecek en yüksek contract adımı sürümü (<see cref="ContractGateFor"/>).</param>
+    public async ValueTask<MigrationPlan> PlanAsync(ISchemaSession session, int targetVersion, int contractGate, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(session);
         var applied = await session.GetAppliedAsync(ct);
@@ -84,7 +113,7 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
             {
                 continue;
             }
-            if (step.Phase == MigrationPhase.Contract && !contractGateOpen)
+            if (step.Phase == MigrationPhase.Contract && step.Version > contractGate)
             {
                 blockedBy = step;
                 break;
@@ -94,11 +123,12 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
         return new MigrationPlan(pending, current, targetVersion, blockedBy);
     }
 
-    public async ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, bool contractGateOpen, CancellationToken ct)
+    /// <param name="contractGate">Uygulanabilecek en yüksek contract adımı sürümü (<see cref="ContractGateFor"/>).</param>
+    public async ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, int contractGate, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(session);
         await session.AcquireLockAsync(ct);
-        var plan = await PlanAsync(session, targetVersion, contractGateOpen, ct);
+        var plan = await PlanAsync(session, targetVersion, contractGate, ct);
         foreach (var step in plan.Pending)
         {
             long started = time.GetTimestamp();
