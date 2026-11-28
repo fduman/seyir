@@ -92,9 +92,13 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   ayrıntısı, gerekirse son tamamlanma sonucu kırpılır.
 - **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
   heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
-- **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule` ve ayrı
-  `WorkflowExecutionTimeout` (zincir boyu) desteklenir. `SearchAttributes` ve varsayılan dışı ID politikaları
-  `Unimplemented` ile reddedilir. `UserMetadata`, `Priority`, `VersioningOverride`
+- **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule`, ayrı
+  `WorkflowExecutionTimeout` (zincir boyu), `WorkflowIdReusePolicy` (AllowDuplicate, AllowDuplicateFailedOnly,
+  RejectDuplicate, eski TerminateIfRunning) ve `WorkflowIdConflictPolicy` (Fail, UseExisting, TerminateExisting;
+  sonlandırma ve yeni run tek transaction'da) desteklenir. `SearchAttributes` `Unimplemented` ile reddedilir.
+- **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
+  hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
+  başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
   `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok

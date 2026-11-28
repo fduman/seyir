@@ -42,7 +42,22 @@ public sealed record FlowStartRequest(
 
     /// <summary>Boşsa yeni bir zincir başlar; doluysa önceki run'ın devamıdır.</summary>
     public FlowContinuation? Continuation { get; init; }
+
+    /// <summary>Kapanmış run'ın ID'si yeniden kullanılabilir mi (Temporal: WorkflowIdReusePolicy).</summary>
+    public WorkflowIdReusePolicy ReusePolicy { get; init; }
+
+    /// <summary>Aynı ID'yle çalışan run varsa ne olur (Temporal: WorkflowIdConflictPolicy).</summary>
+    public WorkflowIdConflictPolicy ConflictPolicy { get; init; }
+
+    /// <summary>Signal-with-start: yeni run'a başlangıçta, çalışan run'a doğrudan verilen signal.</summary>
+    public FlowSignal? InitialSignal { get; init; }
+
+    /// <summary>TerminateExisting eski TerminateIfRunning yeniden kullanım politikasından geldi (sonlandırma nedeni için).</summary>
+    public bool FromTerminateIfRunning { get; init; }
 }
+
+/// <summary>Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı).</summary>
+public sealed record FlowSignal(string Name, Payloads? Input, Header? Header, string Identity, string RequestId);
 
 /// <summary>
 /// Önceki run'dan devralınan zincir bilgisi (Temporal: WorkflowExecutionStartedEventAttributes'in continued_* alanları).
@@ -338,6 +353,16 @@ public sealed class FlowMachine
             CronSchedule = cronSchedule,
         };
         machine.Append(started);
+        if (request.InitialSignal is { } signal)
+        {
+            // Temporal: Started, Signaled, WorkflowTaskScheduled (signal ilk turn'le birlikte görülür).
+            machine.Info.SignalCount++;
+            if (!string.IsNullOrEmpty(signal.RequestId))
+            {
+                machine.Info.SignalRequestIds.Add(signal.RequestId);
+            }
+            machine.Append(machine.SignaledEvent(signal, now));
+        }
 
         // Run'ın bitişi: gecikme + run süresi, zincirin bitişini aşamaz.
         DateTimeOffset? runEnd = runTimeout is { } run ? now + delay + run : null;
@@ -710,16 +735,67 @@ public sealed class FlowMachine
         {
             Info.SignalRequestIds.Add(requestId);
         }
+        AddExternal(now, SignaledEvent(new FlowSignal(signalName, input, header, identity, requestId), now));
+        return FlowOpResult.Ok;
+    }
+
+    private HistoryEvent SignaledEvent(FlowSignal signal, DateTimeOffset now)
+    {
         var signaled = NewEvent(EventType.WorkflowExecutionSignaled, now);
         signaled.WorkflowExecutionSignaledEventAttributes = new WorkflowExecutionSignaledEventAttributes
         {
-            SignalName = signalName,
-            Input = input,
-            Header = header,
-            Identity = identity,
-            RequestId = requestId,
+            SignalName = signal.Name,
+            Input = signal.Input,
+            Header = signal.Header,
+            Identity = signal.Identity,
+            RequestId = signal.RequestId,
         };
-        AddExternal(now, signaled);
+        return signaled;
+    }
+
+    /// <summary>
+    /// Signal-with-start'ın çalışan run'a düşen kısmı: signal verilir; run başlatma gecikmesindeyse gecikme kalkar ve
+    /// ilk turn hemen açılır (Temporal: "another SignalWithStart before the delay dispatches the workflow task"). Zincir
+    /// geri çekilmeleri (retry, cron, continue-as-new) kalkmaz.
+    /// </summary>
+    public FlowOpResult SignalFromStart(FlowSignal signal, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(signal);
+        var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now);
+        bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
+        if (result == FlowOpResult.Ok && startDelay)
+        {
+            Info.ExecutionTime = Timestamp.FromDateTimeOffset(now); // run fiilen şimdi başlıyor
+            StartFirstTurn(now);
+        }
+        return result;
+    }
+
+    /// <summary>
+    /// Çakışma politikası TerminateExisting: bu run sonlandırılır ve yeni (bağımsız zincirli) run aynı yazıda doğar.
+    /// </summary>
+    public FlowOpResult TerminateForStart(FlowStartRequest request, Guid newRunId, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        // Temporal ile aynı neden, ayrıntı ve kimlik (sonlandırmayı sunucu yapar; yeni run ayrıntıda).
+        string reason = request.FromTerminateIfRunning ? "TerminateIfRunning WorkflowIdReusePolicy" : "TerminateExisting WorkflowIdConflictPolicy";
+        var details = new Payloads
+        {
+            Payloads_ =
+            {
+                new Payload
+                {
+                    Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") },
+                    Data = ByteString.CopyFromUtf8($"\"terminated by new runID: {newRunId}\""),
+                },
+            },
+        };
+        TerminateRun(reason, details, ServerIdentity, now, StartedTurnToForceClose(ServerIdentity, failure: null));
+        _successor = new FlowSuccessor(request with { Continuation = null }, newRunId);
         return FlowOpResult.Ok;
     }
 

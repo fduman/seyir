@@ -313,6 +313,25 @@ public sealed class DotnetSdkTests
         }), Ct);
     }
 
+    [Fact]
+    public async Task Signal_with_start_delivers_the_signal_to_a_new_run()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("signal-with-start");
+            options.SignalWithStart((GreetingWorkflow wf) => wf.GoAsync());
+            var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), options);
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("Merhaba Seyir!", result);
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);

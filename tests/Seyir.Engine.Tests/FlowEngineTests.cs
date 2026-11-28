@@ -206,6 +206,109 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(TimeSpan.FromSeconds(1), retried.FirstWorkflowTaskBackoff.ToTimeSpan());
     }
 
+    private static async Task CompleteRunAsync(FlowEngine engine, FlowRef flow)
+    {
+        long started = await StartTurnAsync(engine, flow);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, Complete(), now), Ct)).Status);
+    }
+
+    [Fact]
+    public async Task Reuse_policy_decides_whether_a_closed_id_can_start_again()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "r1"), Ct);
+        await CompleteRunAsync(engine, new FlowRef(Realm, "order-1", first.RunId));
+
+        var rejected = await engine.StartAsync(Request(requestId: "r2") with { ReusePolicy = WorkflowIdReusePolicy.RejectDuplicate }, Ct);
+        Assert.Equal((FlowCallStatus.ReuseRejected, first.RunId), (rejected.Status, rejected.RunId));
+        var failedOnly = await engine.StartAsync(Request(requestId: "r3") with { ReusePolicy = WorkflowIdReusePolicy.AllowDuplicateFailedOnly }, Ct);
+        Assert.Equal(FlowCallStatus.ReuseRejected, failedOnly.Status); // son run başarıyla bitti
+
+        // Sonlandırılmış run'dan sonra "yalnızca başarısızsa" izin verir.
+        var second = await engine.StartAsync(Request(requestId: "r4"), Ct);
+        await engine.UpdateAsync(new FlowRef(Realm, "order-1", second.RunId), (m, now) => m.Terminate("dur", null, "op", now), Ct);
+        var third = await engine.StartAsync(Request(requestId: "r5") with { ReusePolicy = WorkflowIdReusePolicy.AllowDuplicateFailedOnly }, Ct);
+        Assert.Equal(FlowCallStatus.Ok, third.Status);
+    }
+
+    [Fact]
+    public async Task Conflict_policy_uses_or_terminates_the_running_run()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "r1"), Ct);
+
+        var existing = await engine.StartAsync(Request(requestId: "r2") with { ConflictPolicy = WorkflowIdConflictPolicy.UseExisting }, Ct);
+        Assert.Equal((FlowCallStatus.Ok, first.RunId, false), (existing.Status, existing.RunId, existing.Started));
+
+        long turn = await StartTurnAsync(engine, new FlowRef(Realm, "order-1", first.RunId)); // turn sürerken sonlandırılır
+        var replaced = await engine.StartAsync(Request(requestId: "r3") with
+        {
+            ConflictPolicy = WorkflowIdConflictPolicy.TerminateExisting,
+            InitialSignal = new FlowSignal("go", null, null, "client", "r3"),
+        }, Ct);
+        Assert.Equal((FlowCallStatus.Ok, true), (replaced.Status, replaced.Started));
+        Assert.NotEqual(first.RunId, replaced.RunId);
+        Assert.Equal(replaced.RunId, (await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct))!.RunId);
+
+        var cold = NewEngine();
+        var old = await HistoryAsync(cold, new FlowRef(Realm, "order-1", first.RunId));
+        Assert.Equal(WorkflowTaskFailedCause.ForceCloseCommand, old[^2].WorkflowTaskFailedEventAttributes.Cause);
+        var terminated = old[^1].WorkflowExecutionTerminatedEventAttributes;
+        Assert.Equal("TerminateExisting WorkflowIdConflictPolicy", terminated.Reason); // Temporal ile aynı
+        Assert.Equal("history-service", terminated.Identity);
+        Assert.Contains(replaced.RunId.ToString(), terminated.Details.Payloads_[0].Data.ToStringUtf8());
+        Assert.Equal(FlowCallStatus.Closed, (await cold.UpdateAsync(new FlowRef(Realm, "order-1", first.RunId),
+            (m, now) => m.CompleteTurn(turn, Complete(), now), Ct)).Status); // eski turn'ün geç tamamlanması
+        var newHistory = await HistoryAsync(cold, new FlowRef(Realm, "order-1", replaced.RunId));
+        Assert.Equal(new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowExecutionSignaled, EventType.WorkflowTaskScheduled },
+            newHistory.Select(e => e.EventType));
+        Assert.Equal(replaced.RunId, (await engine.StartAsync(Request(requestId: "r3") with { ConflictPolicy = WorkflowIdConflictPolicy.TerminateExisting }, Ct)).RunId); // tekrar
+        var started = newHistory[0].WorkflowExecutionStartedEventAttributes;
+        Assert.Equal(replaced.RunId.ToString(), started.FirstExecutionRunId); // yeni zincir
+        Assert.Equal("", started.ContinuedExecutionRunId);
+    }
+
+    [Fact]
+    public async Task Signal_with_start_starts_with_the_signal_or_signals_the_running_run_once()
+    {
+        var engine = NewEngine();
+        FlowStartRequest WithSignal(string requestId) => Request(requestId: requestId) with
+        {
+            ConflictPolicy = WorkflowIdConflictPolicy.UseExisting,
+            InitialSignal = new FlowSignal("go", null, null, "client", requestId),
+        };
+        var created = await engine.StartAsync(WithSignal("s1"), Ct);
+        Assert.True(created.Started);
+        var flow = new FlowRef(Realm, "order-1", created.RunId);
+        Assert.Equal(
+            new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowExecutionSignaled, EventType.WorkflowTaskScheduled },
+            (await HistoryAsync(engine, flow)).Select(e => e.EventType));
+
+        var signaled = await engine.StartAsync(WithSignal("s2"), Ct);
+        Assert.Equal((created.RunId, false), (signaled.RunId, signaled.Started));
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(WithSignal("s2"), Ct)).Status); // yeniden deneme
+        var history = await HistoryAsync(engine, flow);
+        Assert.Equal(2, history.Count(e => e.EventType == EventType.WorkflowExecutionSignaled));
+    }
+
+    [Fact]
+    public async Task Signal_with_start_ends_the_start_delay_of_a_running_run()
+    {
+        var engine = NewEngine();
+        var delayed = await engine.StartAsync(Request(requestId: "d1") with { FirstTurnDelay = TimeSpan.FromHours(1) }, Ct);
+        var flow = new FlowRef(Realm, "order-1", delayed.RunId);
+        Assert.Null(await engine.ReadAsync(flow, m => m.Info.Turn, Ct));
+
+        var signaled = await engine.StartAsync(Request(requestId: "d2") with
+        {
+            ConflictPolicy = WorkflowIdConflictPolicy.UseExisting,
+            InitialSignal = new FlowSignal("go", null, null, "client", "d2"),
+        }, Ct);
+        Assert.Equal((delayed.RunId, false), (signaled.RunId, signaled.Started));
+        Assert.Equal(new[] { EventType.WorkflowExecutionStarted, EventType.WorkflowExecutionSignaled, EventType.WorkflowTaskScheduled },
+            (await HistoryAsync(engine, flow)).Select(e => e.EventType)); // gecikme kalktı
+    }
+
     [Fact]
     public async Task A_cold_engine_continues_exactly_where_the_previous_one_stopped()
     {

@@ -82,60 +82,153 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        Require(!string.IsNullOrEmpty(request.WorkflowId), "WorkflowId is required.");
-        Require(!string.IsNullOrEmpty(request.WorkflowType?.Name), "WorkflowType is required.");
-        Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        Require(LanePartitions.IsValidName(request.TaskQueue!.Name), "TaskQueue name is reserved.");
-        RejectUnsupportedStartOptions(request);
-        int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
-        Require((request.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
-        Require((request.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
-        Require((request.Memo?.CalculateSize() ?? 0) <= maxPayload, "Memo exceeds size limit.");
-        if (FlowMachine.ValidateRetryPolicy(request.RetryPolicy, node.Options.Engine.MachineLimits) is { } badRetry)
+        if (request.ContinuedFailure is not null || request.LastCompletionResult is not null || request.CompletionCallbacks.Count > 0)
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, badRetry));
+            throw new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult/CompletionCallbacks are not supported by this Seyir server yet."));
         }
-        if (!string.IsNullOrEmpty(request.CronSchedule))
-        {
-            if (CronValidation.Validate(request.CronSchedule, node.Options.Time.GetUtcNow()) is { } cronError)
-            {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, cronError));
-            }
-            Require(PositiveOrNull(request.WorkflowStartDelay) is null, "CronSchedule and WorkflowStartDelay cannot be used together.");
-        }
-
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
-        var engine = await EngineAsync(realm, request.WorkflowId, context);
-        var start = new FlowStartRequest(
-            realm,
-            request.WorkflowId,
-            string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId,
-            request.WorkflowType!.Name,
-            request.TaskQueue!.Name,
-            request.Input,
-            PositiveOrNull(request.WorkflowRunTimeout),
-            PositiveOrNull(request.WorkflowTaskTimeout) ?? TimeSpan.Zero,
-            request.Identity,
-            request.Header)
-        {
-            ExecutionTimeout = PositiveOrNull(request.WorkflowExecutionTimeout),
-            FirstTurnDelay = PositiveOrNull(request.WorkflowStartDelay),
-            Memo = request.Memo is { Fields.Count: > 0 } ? request.Memo : null,
-            RetryPolicy = request.RetryPolicy,
-            CronSchedule = string.IsNullOrEmpty(request.CronSchedule) ? null : request.CronSchedule,
-        };
+        var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
+            request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
+            request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay);
+        var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new StartWorkflowExecutionResponse
             {
                 RunId = result.RunId.ToString(),
-                Started = true,
-                Status = WorkflowExecutionStatus.Running,
+                Started = result.Started,
+                Status = result.RunStatus,
             },
-            FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result.RunId),
+            FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result),
+            FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
             _ => throw Failure(result.Status),
         };
+    }
+
+    /// <summary>
+    /// Signal-with-start: run çalışıyorsa signal ona verilir (varsayılan çakışma politikası UseExisting), yoksa yeni run
+    /// başlangıç olayının hemen ardından signal'la doğar.
+    /// </summary>
+    public override Task<SignalWithStartWorkflowExecutionResponse> SignalWithStartWorkflowExecution(SignalWithStartWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        if (string.IsNullOrEmpty(request.RequestId))
+        {
+            request.RequestId = Guid.NewGuid().ToString(); // iletimden önce: yeniden deneme idempotent kalsın
+        }
+        return RoutedAsync(context, () => SignalWithStartLocalAsync(request, context), (client, options) => client.SignalWithStartWorkflowExecutionAsync(request, options));
+    }
+
+    private async Task<SignalWithStartWorkflowExecutionResponse> SignalWithStartLocalAsync(SignalWithStartWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.SignalName), "SignalName is required.");
+        Require(request.WorkflowIdConflictPolicy != WorkflowIdConflictPolicy.Fail, "WorkflowIdConflictPolicy Fail is not supported by SignalWithStart.");
+        // Varsayılan (UseExisting) PrepareStartAsync'te uygulanır: açık bir politikayla eski TerminateIfRunning ayırt edilsin.
+        int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
+        Require((request.SignalInput?.CalculateSize() ?? 0) <= maxPayload, "SignalInput exceeds size limit.");
+        var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
+            request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
+            request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay);
+        // Signal'ın istek kimliği başlatmanınkiyle aynıdır: yeniden deneme signal'ı ikinci kez yazmaz.
+        var signal = new FlowSignal(request.SignalName, request.SignalInput, request.Header, request.Identity, request.RequestId);
+        var (engine, start) = await PrepareStartAsync(fields, signal, context);
+        var result = await engine.StartAsync(start, context.CancellationToken);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new SignalWithStartWorkflowExecutionResponse { RunId = result.RunId.ToString(), Started = result.Started },
+            FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument,
+                "Signal rejected: the execution's signal or history limit was reached.")),
+            FlowCallStatus.LimitExceeded => throw new RpcException(new Status(StatusCode.ResourceExhausted,
+                "Limit exceeded: too many pending signals, or the new run's history or state is too large.")),
+            _ => throw Failure(result.Status),
+        };
+    }
+
+    /// <summary>StartWorkflowExecution ve SignalWithStart'ın ortak başlatma alanları.</summary>
+    private sealed record StartFields(string Namespace, string WorkflowId, WorkflowType? WorkflowType, Temporalio.Api.TaskQueue.V1.TaskQueue? TaskQueue,
+        Payloads? Input, Duration? ExecutionTimeout, Duration? RunTimeout, Duration? TaskTimeout, string Identity, string RequestId,
+        WorkflowIdReusePolicy ReusePolicy, WorkflowIdConflictPolicy ConflictPolicy, RetryPolicy? RetryPolicy, string CronSchedule, Memo? Memo,
+        SearchAttributes? SearchAttributes, Header? Header, Duration? StartDelay);
+
+    /// <summary>Doğrulama (Temporal'ın başlatma kuralları) ve motor isteği; flow'un motoru da burada bulunur (yönlendirme).</summary>
+    private async ValueTask<(FlowEngine Engine, FlowStartRequest Start)> PrepareStartAsync(StartFields f, FlowSignal? signal, ServerCallContext context)
+    {
+        Require(!string.IsNullOrEmpty(f.WorkflowId), "WorkflowId is required.");
+        Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
+        Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
+        Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
+        if (f.SearchAttributes is { IndexedFields.Count: > 0 })
+        {
+            throw new RpcException(new Status(StatusCode.Unimplemented, "SearchAttributes is not supported by this Seyir server yet."));
+        }
+        int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
+        Require((f.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
+        Require((f.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
+        Require((f.Memo?.CalculateSize() ?? 0) <= maxPayload, "Memo exceeds size limit.");
+        if (FlowMachine.ValidateRetryPolicy(f.RetryPolicy, node.Options.Engine.MachineLimits) is { } badRetry)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, badRetry));
+        }
+        if (!string.IsNullOrEmpty(f.CronSchedule))
+        {
+            if (CronValidation.Validate(f.CronSchedule, node.Options.Time.GetUtcNow()) is { } cronError)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, cronError));
+            }
+            Require(PositiveOrNull(f.StartDelay) is null, "CronSchedule and WorkflowStartDelay cannot be used together.");
+        }
+
+        // Temporal: TerminateIfRunning (eski) = çakışmada TerminateExisting + kapanmışta AllowDuplicate.
+        var reuse = f.ReusePolicy;
+        var conflict = f.ConflictPolicy;
+        bool fromTerminateIfRunning = false;
+#pragma warning disable CS0612 // eski değer, SDK'lar hâlâ gönderebilir
+        if (reuse == WorkflowIdReusePolicy.TerminateIfRunning)
+#pragma warning restore CS0612
+        {
+            Require(conflict == WorkflowIdConflictPolicy.Unspecified,
+                "WorkflowIdReusePolicy TerminateIfRunning cannot be combined with a WorkflowIdConflictPolicy.");
+            reuse = WorkflowIdReusePolicy.AllowDuplicate;
+            conflict = WorkflowIdConflictPolicy.TerminateExisting;
+            fromTerminateIfRunning = true;
+        }
+        else if (conflict == WorkflowIdConflictPolicy.Unspecified && signal is not null)
+        {
+            conflict = WorkflowIdConflictPolicy.UseExisting; // signal-with-start'ın varsayılanı
+        }
+        Require(!(reuse == WorkflowIdReusePolicy.RejectDuplicate && conflict == WorkflowIdConflictPolicy.TerminateExisting),
+            "WorkflowIdReusePolicy RejectDuplicate cannot be combined with WorkflowIdConflictPolicy TerminateExisting.");
+
+        var realm = RealmNames.IdOf(NamespaceOf(f.Namespace));
+        var engine = await EngineAsync(realm, f.WorkflowId, context);
+        var start = new FlowStartRequest(
+            realm,
+            f.WorkflowId,
+            string.IsNullOrEmpty(f.RequestId) ? Guid.NewGuid().ToString() : f.RequestId,
+            f.WorkflowType!.Name,
+            f.TaskQueue!.Name,
+            f.Input,
+            PositiveOrNull(f.RunTimeout),
+            PositiveOrNull(f.TaskTimeout) ?? TimeSpan.Zero,
+            f.Identity,
+            f.Header)
+        {
+            ExecutionTimeout = PositiveOrNull(f.ExecutionTimeout),
+            FirstTurnDelay = PositiveOrNull(f.StartDelay),
+            Memo = f.Memo is { Fields.Count: > 0 } ? f.Memo : null,
+            RetryPolicy = f.RetryPolicy,
+            CronSchedule = string.IsNullOrEmpty(f.CronSchedule) ? null : f.CronSchedule,
+            ReusePolicy = reuse,
+            ConflictPolicy = conflict,
+            InitialSignal = signal,
+            FromTerminateIfRunning = fromTerminateIfRunning,
+        };
+        return (engine, start);
     }
 
     public override Task<SignalWorkflowExecutionResponse> SignalWorkflowExecution(SignalWorkflowExecutionRequest request, ServerCallContext context) =>
@@ -541,12 +634,18 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
         return t > TimeSpan.Zero ? t : null;
     }
 
-    /// <summary>SDK'ların WorkflowAlreadyStarted hatası için beklediği zengin ayrıntı (grpc-status-details-bin).</summary>
-    private static RpcException AlreadyStarted(string workflowId, Guid runId)
+    /// <summary>
+    /// SDK'ların WorkflowAlreadyStarted hatası için beklediği zengin ayrıntı (grpc-status-details-bin). <paramref name="reuse"/>:
+    /// çalışan run yok ama kapanmış run'ın ID'si politika gereği yeniden kullanılamıyor (Temporal ile aynı hata).
+    /// </summary>
+    private static RpcException AlreadyStarted(string workflowId, FlowCallResult existing, bool reuse = false)
     {
-        string message = $"Workflow execution is already running. WorkflowId: {workflowId}, RunId: {runId}.";
+        var runId = existing.RunId;
+        string message = reuse
+            ? $"Workflow execution already finished and its ID cannot be reused by the WorkflowIdReusePolicy. WorkflowId: {workflowId}, RunId: {runId}."
+            : $"Workflow execution is already running. WorkflowId: {workflowId}, RunId: {runId}.";
         var details = new Seyir.Protocol.Rpc.Status { Code = (int)StatusCode.AlreadyExists, Message = message };
-        details.Details.Add(Any.Pack(new WorkflowExecutionAlreadyStartedFailure { RunId = runId.ToString() }));
+        details.Details.Add(Any.Pack(new WorkflowExecutionAlreadyStartedFailure { RunId = runId.ToString(), StartRequestId = existing.StartRequestId ?? "" }));
         var trailers = new Metadata { { "grpc-status-details-bin", details.ToByteArray() } };
         return new RpcException(new Status(StatusCode.AlreadyExists, message), trailers);
     }
@@ -682,25 +781,6 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) :
     private static bool IsCloseEvent(EventType type) => type is EventType.WorkflowExecutionCompleted or EventType.WorkflowExecutionFailed
         or EventType.WorkflowExecutionTimedOut or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionTerminated
         or EventType.WorkflowExecutionContinuedAsNew;
-
-    /// <summary>
-    /// Faz 1'de uygulanmayan başlatma seçenekleri sessizce yok sayılmaz (yanlış davranış veri kaybından kötüdür):
-    /// Unimplemented ile reddedilir. Varsayılanlar (AllowDuplicate, Fail) Faz 1 davranışıyla aynıdır.
-    /// </summary>
-    private static void RejectUnsupportedStartOptions(StartWorkflowExecutionRequest request)
-    {
-        string? option =
-            request.WorkflowIdReusePolicy is not (WorkflowIdReusePolicy.Unspecified or WorkflowIdReusePolicy.AllowDuplicate) ? "WorkflowIdReusePolicy"
-            : request.WorkflowIdConflictPolicy is not (WorkflowIdConflictPolicy.Unspecified or WorkflowIdConflictPolicy.Fail) ? "WorkflowIdConflictPolicy"
-            : request.SearchAttributes is { IndexedFields.Count: > 0 } ? "SearchAttributes"
-            : request.ContinuedFailure is not null || request.LastCompletionResult is not null ? "ContinuedFailure/LastCompletionResult"
-            : request.CompletionCallbacks.Count > 0 ? "CompletionCallbacks"
-            : null;
-        if (option is not null)
-        {
-            throw new RpcException(new Status(StatusCode.Unimplemented, $"{option} is not supported by this Seyir server yet."));
-        }
-    }
 
     private ValueTask<FlowEngine> EngineAsync(FlowRef flow, ServerCallContext context) => EngineAsync(flow.Realm, flow.FlowId, context);
 

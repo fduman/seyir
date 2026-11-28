@@ -1,5 +1,6 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
+using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Flows;
@@ -61,13 +62,20 @@ public enum FlowCallStatus : byte
 
     /// <summary>Turn'ün komutları reddedildi; başarısızlık yazıldı (<see cref="FlowCallResult.Rejection"/>).</summary>
     Rejected = 10,
+
+    /// <summary>Kapanmış run'ın ID'si yeniden kullanım politikası gereği kullanılamaz (<see cref="FlowCallResult.RunId"/>: o run).</summary>
+    ReuseRejected = 11,
 }
 
 /// <summary>
 /// <see cref="RunId"/>: başlatmada yeni ya da (tekrar eden istekte) mevcut çalıştırma.
 /// <see cref="Rejection"/>: <see cref="FlowCallStatus.Rejected"/> sonucunun nedeni (flow kilidi altında alınır).
+/// <see cref="Started"/>: başlatmada yeni run doğdu mu (UseExisting'de false).
+/// <see cref="RunStatus"/>: başlatmada dönen run'ın durumu (aynı isteğin tekrarında run kapanmış olabilir).
+/// <see cref="StartRequestId"/>: çakışma ya da yeniden kullanım reddinde mevcut run'ın başlatma istek kimliği.
 /// </summary>
-public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId = default, TurnRejection? Rejection = null)
+public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId = default, TurnRejection? Rejection = null, bool Started = true,
+    string? StartRequestId = null, WorkflowExecutionStatus RunStatus = WorkflowExecutionStatus.Running)
 {
     public bool IsOk => Status == FlowCallStatus.Ok;
 }
@@ -143,9 +151,10 @@ public sealed class FlowEngine
 
     /// <summary>
     /// Yeni bir çalıştırma başlatır. Aynı istek ID'siyle tekrar gelirse mevcut çalıştırmayı döner (idempotent).
-    /// Faz 1 ID yeniden kullanım politikası (Temporal varsayılanı AllowDuplicate): kapanmış bir çalıştırmanın ID'si
-    /// yeniden kullanılabilir; çalışan varsa reddedilir. Karar yazmadan önce verilir: tekrar ya da çakışma journal'da
-    /// sahipsiz ağaç bırakmaz.
+    /// Kapanmış run'ın ID'si <see cref="FlowStartRequest.ReusePolicy"/>'ye, çalışan run'la çakışma
+    /// <see cref="FlowStartRequest.ConflictPolicy"/>'ye göre (Fail, UseExisting, TerminateExisting) ele alınır.
+    /// Signal-with-start: UseExisting'de signal çalışan run'a verilir. Karar yazmadan önce verilir: tekrar ya da
+    /// çakışma journal'da sahipsiz ağaç bırakmaz.
     /// </summary>
     public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct)
     {
@@ -160,11 +169,41 @@ public sealed class FlowEngine
             {
                 if (current.CreateRequestId == request.RequestId)
                 {
-                    return new FlowCallResult(FlowCallStatus.Ok, current.RunId); // aynı isteğin tekrarı
+                    return new FlowCallResult(FlowCallStatus.Ok, current.RunId, // aynı isteğin tekrarı (Temporal: Started = true)
+                        RunStatus: (WorkflowExecutionStatus)current.ExecutionStatus);
                 }
                 if (current.Status == FlowRunStatus.Running)
                 {
-                    return new FlowCallResult(FlowCallStatus.AlreadyRunning, current.RunId);
+                    var running = new FlowRef(request.Realm, request.FlowId, current.RunId);
+                    FlowCallResult result;
+                    Guid resultRun = current.RunId;
+                    switch (request.ConflictPolicy)
+                    {
+                        case WorkflowIdConflictPolicy.UseExisting when request.InitialSignal is { } signal:
+                            result = await UpdateAsync(running, (m, now) => m.SignalFromStart(signal, now), ct);
+                            break;
+                        case WorkflowIdConflictPolicy.UseExisting:
+                            return new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false);
+                        case WorkflowIdConflictPolicy.TerminateExisting:
+                            resultRun = Guid.NewGuid();
+                            var newRun = resultRun;
+                            result = await UpdateAsync(running, (m, now) => m.TerminateForStart(request, newRun, now), ct);
+                            break;
+                        default:
+                            return new FlowCallResult(FlowCallStatus.AlreadyRunning, current.RunId, StartRequestId: current.CreateRequestId);
+                    }
+                    if (result.Status is FlowCallStatus.Closed or FlowCallStatus.NotFound)
+                    {
+                        current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct); // araya kapanış girdi
+                        continue;
+                    }
+                    return result.Status == FlowCallStatus.Ok
+                        ? new FlowCallResult(FlowCallStatus.Ok, resultRun, Started: request.ConflictPolicy == WorkflowIdConflictPolicy.TerminateExisting)
+                        : result;
+                }
+                if (!ReuseAllowed(request.ReusePolicy, current))
+                {
+                    return new FlowCallResult(FlowCallStatus.ReuseRejected, current.RunId, StartRequestId: current.CreateRequestId);
                 }
                 mode = FlowCreateMode.ReplaceClosed;
                 previous = current.RunId;
@@ -188,6 +227,14 @@ public sealed class FlowEngine
         }
         return new FlowCallResult(FlowCallStatus.Conflict);
     }
+
+    /// <summary>Temporal: kapanmış run'ın ID'si politikaya göre yeniden kullanılabilir mi.</summary>
+    private static bool ReuseAllowed(WorkflowIdReusePolicy policy, CurrentRun closed) => policy switch
+    {
+        WorkflowIdReusePolicy.RejectDuplicate => false,
+        WorkflowIdReusePolicy.AllowDuplicateFailedOnly => closed.ExecutionStatus != (int)WorkflowExecutionStatus.Completed,
+        _ => true, // Unspecified, AllowDuplicate, TerminateIfRunning (uç noktada TerminateExisting'e çevrilir)
+    };
 
     private enum CreateStatus : byte
     {
