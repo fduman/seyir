@@ -1,0 +1,291 @@
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+
+namespace Seyir.Core.Flows;
+
+/// <summary>Journal'ın bir düğümü: ilk olayının kimliği ve olayları (reset'in yeniden kurması düğüm düğüm ilerler).</summary>
+public sealed record JournalNode(long NodeId, IReadOnlyList<HistoryEvent> Events);
+
+/// <summary>Reset bu noktaya yapılamaz (geçerli bir turn sonu değil, düğüm sınırında değil, desteklenmeyen durum).</summary>
+public sealed class ResetRefusedException(string message) : Exception(message);
+
+/// <summary>
+/// Reset için durumun yeniden kurulması (Temporal: StateRebuilder ve TaskRefresher). Geçmiş [1, R) düğüm düğüm
+/// katlanır; kayıtlar canlı yolun kurucularıyla oluşturulur (step, timer, dış iş), bitenler silinir. Temporal gibi
+/// bilinçli kayıplar: bekleyen step'ler ilk denemeden ve şimdiden yeniden zamanlanır, sticky kapanır, gelen kutusu boş,
+/// signal istek kimlikleri yok. Seyir ActivityTaskStarted'ı sonuçla yazdığı için "başlamış activity" durumu yoktur.
+/// </summary>
+public sealed partial class FlowMachine
+{
+    /// <summary>
+    /// Base run'ın geçmişinden [1, <paramref name="resetPoint"/>) yeni run'ın durumunu kurar. R bir turn sonu olayıdır
+    /// (Completed, Failed, TimedOut) ve bir düğümün başıdır; R-1 o turn'ün WorkflowTaskStarted olayıdır. Sonuç makinede
+    /// turn başlamış durumdadır ve hiçbir olay yazılmamıştır; bekleyen işlerin görevleri <paramref name="now"/>'dan
+    /// yeniden kurulmuştur. Bekleyen child varsa reset reddedilir (Temporal'ın varsayılanı).
+    /// </summary>
+    /// <param name="baseInfo">Base run'ın kaydı (değişmez alanlar ve dalın atası için).</param>
+    /// <param name="nodes">[1, R) düğümleri, sırayla (son düğüm R'den önce biter).</param>
+    /// <param name="resetPoint">R: reset noktası (turn sonu olayı); yeni run'ın ilk yeni olayı bu kimliği alır.</param>
+    /// <param name="anchorTxnId">R'den önceki son geçerli düğümün txn'i: yeni dalın ilk düğümü buna bağlanır.</param>
+    /// <param name="newRunId">Yeni run'ın kimliği.</param>
+    /// <param name="newBranchId">Yeni dal: her reset denemesi yenisini alır (başarısız deneme canlı dalda iz bırakmaz).</param>
+    /// <param name="requestId">Reset isteğinin kimliği (tekrar engelleme).</param>
+    /// <param name="now">Görevlerin yeniden kurulduğu an.</param>
+    /// <param name="limits">Makinenin sınırları.</param>
+    public static FlowMachine Rebuild(FlowInfo baseInfo, IReadOnlyList<JournalNode> nodes, long resetPoint, long anchorTxnId,
+        Guid newRunId, Guid newBranchId, string requestId, DateTimeOffset now, FlowMachineLimits? limits = null)
+    {
+        ArgumentNullException.ThrowIfNull(baseInfo);
+        ArgumentNullException.ThrowIfNull(nodes);
+        if (nodes.Count == 0 || nodes[0].NodeId != 1)
+        {
+            throw new ResetRefusedException("Reset history must start at event 1.");
+        }
+
+        var info = baseInfo.Clone();
+        info.RunId = newRunId.ToString();
+        info.CreateRequestId = requestId;
+        info.Status = (int)WorkflowExecutionStatus.Running;
+        info.CloseTime = null;
+        info.StartTime = Timestamp.FromDateTimeOffset(now);
+        info.ExecutionTime = Timestamp.FromDateTimeOffset(now);
+        info.FirstTurnTime = null;
+        info.Turn = null;
+        info.WaitReasons = 0;
+        info.WaitingSince = null;
+        info.LastCompletedTurnStartedId = 0;
+        info.HistorySizeBytes = 0;
+        info.SignalCount = 0;
+        info.SignalRequestIds.Clear();
+        info.CancelRequested = false;
+        info.Updates.Clear();
+        info.StickyTaskQueue = "";
+        info.StickyScheduleToStart = null;
+        info.JournalBranchId = ByteString.CopyFrom(newBranchId.ToByteArray());
+        info.LastJournalTxnId = anchorTxnId;
+        info.LastJournalNodeId = nodes[^1].NodeId;
+        ForkAncestors(baseInfo, info, resetPoint);
+
+        var machine = new FlowMachine(info, nextEventId: resetPoint, [], [], [], [], limits ?? FlowMachineLimits.Default);
+        long expected = 1;
+        foreach (var node in nodes)
+        {
+            foreach (var e in node.Events)
+            {
+                if (e.EventId >= resetPoint)
+                {
+                    throw new ResetRefusedException($"Reset point {resetPoint} is not at a journal node boundary.");
+                }
+                if (e.EventId != expected)
+                {
+                    throw new InvalidOperationException($"Reset history expected event {expected}, found {e.EventId}.");
+                }
+                expected++;
+                info.HistorySizeBytes += e.CalculateSize();
+                machine.Fold(e, node.NodeId, now);
+            }
+        }
+        if (expected != resetPoint)
+        {
+            throw new ResetRefusedException($"Reset history ends at event {expected - 1}, before the reset point {resetPoint}.");
+        }
+        if (info.Turn is not { StartedEventId: > 0 } turn || turn.StartedEventId != resetPoint - 1)
+        {
+            throw new ResetRefusedException("The reset point must directly follow a started workflow task.");
+        }
+        if (machine._links.Values.Any(l => l.Kind == LinkKind.Child))
+        {
+            throw new ResetRefusedException("Workflow has pending child workflows; reset is not supported for them yet.");
+        }
+        machine._unstartedSteps = machine._steps.Count;
+        machine.RefreshTasks(now);
+        return machine;
+    }
+
+    /// <summary>
+    /// Yeni dalın ataları (Temporal: ForkHistoryBranch): base'in R'den önceki ataları (sonuncusu R'de kesilir) ve base
+    /// dalının kendi parçası (R ondan sonraysa).
+    /// </summary>
+    private static void ForkAncestors(FlowInfo baseInfo, FlowInfo info, long resetPoint)
+    {
+        info.JournalAncestors.Clear();
+        long end = 1;
+        foreach (var a in baseInfo.JournalAncestors)
+        {
+            if (a.BeginNode >= resetPoint)
+            {
+                break;
+            }
+            var kept = a.Clone();
+            kept.EndNode = Math.Min(a.EndNode, resetPoint);
+            info.JournalAncestors.Add(kept);
+            end = kept.EndNode;
+        }
+        if (resetPoint > end)
+        {
+            info.JournalAncestors.Add(new JournalAncestor { BranchId = baseInfo.JournalBranchId, BeginNode = end, EndNode = resetPoint });
+        }
+    }
+
+    /// <summary>Bir olayı duruma katlar. <paramref name="nodeId"/>: olayın düğümünün başı (yazı başı işaretçileri için).</summary>
+    private void Fold(HistoryEvent e, long nodeId, DateTimeOffset now)
+    {
+        var at = e.EventTime?.ToDateTimeOffset() ?? now;
+        switch (e.EventType)
+        {
+            case EventType.WorkflowTaskScheduled:
+                var s = e.WorkflowTaskScheduledEventAttributes;
+                Info.Turn = new TurnInfo
+                {
+                    ScheduledEventId = e.EventId,
+                    Attempt = s.Attempt > 0 ? s.Attempt : 1,
+                    ScheduledTime = e.EventTime,
+                    StartToCloseTimeout = s.StartToCloseTimeout ?? Info.TurnTimeout,
+                    TaskQueue = Info.TaskQueue, // sticky kapanır
+                };
+                break;
+            case EventType.WorkflowTaskStarted when Info.Turn is { } turn:
+                turn.StartedEventId = e.EventId;
+                turn.RequestId = e.WorkflowTaskStartedEventAttributes.RequestId;
+                turn.StartedTime = e.EventTime;
+                break;
+            case EventType.WorkflowTaskCompleted:
+                Info.LastCompletedTurnStartedId = e.WorkflowTaskCompletedEventAttributes.StartedEventId;
+                Info.Turn = null;
+                break;
+            case EventType.WorkflowTaskFailed or EventType.WorkflowTaskTimedOut:
+                Info.Turn = null;
+                break;
+
+            case EventType.ActivityTaskScheduled:
+                // Bilinçli kayıp: bekleyen step ilk denemeden ve şimdiden yeniden zamanlanır (Temporal: failInflightActivity).
+                _steps[e.EventId] = NewStep(e.EventId, e.ActivityTaskScheduledEventAttributes.Clone(), now);
+                break;
+            case EventType.ActivityTaskCancelRequested when _steps.TryGetValue(e.ActivityTaskCancelRequestedEventAttributes.ScheduledEventId, out var canceling):
+                canceling.CancelRequestedEventId = e.EventId;
+                break;
+            case EventType.ActivityTaskCompleted:
+                _steps.Remove(e.ActivityTaskCompletedEventAttributes.ScheduledEventId);
+                break;
+            case EventType.ActivityTaskFailed:
+                _steps.Remove(e.ActivityTaskFailedEventAttributes.ScheduledEventId);
+                break;
+            case EventType.ActivityTaskTimedOut:
+                _steps.Remove(e.ActivityTaskTimedOutEventAttributes.ScheduledEventId);
+                break;
+            case EventType.ActivityTaskCanceled:
+                _steps.Remove(e.ActivityTaskCanceledEventAttributes.ScheduledEventId);
+                break;
+
+            case EventType.TimerStarted:
+                _alarms[e.TimerStartedEventAttributes.TimerId] = NewTimer(e.TimerStartedEventAttributes, e.EventId, at);
+                break;
+            case EventType.TimerFired:
+                _alarms.Remove(e.TimerFiredEventAttributes.TimerId);
+                break;
+            case EventType.TimerCanceled:
+                _alarms.Remove(e.TimerCanceledEventAttributes.TimerId);
+                break;
+
+            case EventType.SignalExternalWorkflowExecutionInitiated:
+                var signal = e.SignalExternalWorkflowExecutionInitiatedEventAttributes;
+#pragma warning disable CS0612 // namespace ve control alanları Temporal'da kullanımdan kalktı; olaylarda yine yazılıyor
+                _links[e.EventId] = NewLink(LinkKind.Signal, e.EventId, signal.Namespace, signal.NamespaceId, signal.WorkflowExecution.Clone(),
+                    signal.Control, nodeId);
+                break;
+            case EventType.RequestCancelExternalWorkflowExecutionInitiated:
+                var cancel = e.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes;
+                _links[e.EventId] = NewLink(LinkKind.Cancel, e.EventId, cancel.Namespace, cancel.NamespaceId, cancel.WorkflowExecution.Clone(),
+                    cancel.Control, nodeId);
+                break;
+            case EventType.StartChildWorkflowExecutionInitiated:
+                var child = e.StartChildWorkflowExecutionInitiatedEventAttributes;
+                _links[e.EventId] = NewLink(LinkKind.Child, e.EventId, child.Namespace, child.NamespaceId,
+                    new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = child.WorkflowId }, child.Control, nodeId);
+#pragma warning restore CS0612
+                break;
+            case EventType.ExternalWorkflowExecutionSignaled:
+                _links.Remove(e.ExternalWorkflowExecutionSignaledEventAttributes.InitiatedEventId);
+                break;
+            case EventType.SignalExternalWorkflowExecutionFailed:
+                _links.Remove(e.SignalExternalWorkflowExecutionFailedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ExternalWorkflowExecutionCancelRequested:
+                _links.Remove(e.ExternalWorkflowExecutionCancelRequestedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.RequestCancelExternalWorkflowExecutionFailed:
+                _links.Remove(e.RequestCancelExternalWorkflowExecutionFailedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.StartChildWorkflowExecutionFailed:
+                _links.Remove(e.StartChildWorkflowExecutionFailedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ChildWorkflowExecutionCompleted:
+                _links.Remove(e.ChildWorkflowExecutionCompletedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ChildWorkflowExecutionFailed:
+                _links.Remove(e.ChildWorkflowExecutionFailedEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ChildWorkflowExecutionCanceled:
+                _links.Remove(e.ChildWorkflowExecutionCanceledEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ChildWorkflowExecutionTimedOut:
+                _links.Remove(e.ChildWorkflowExecutionTimedOutEventAttributes.InitiatedEventId);
+                break;
+            case EventType.ChildWorkflowExecutionTerminated:
+                _links.Remove(e.ChildWorkflowExecutionTerminatedEventAttributes.InitiatedEventId);
+                break;
+
+            case EventType.WorkflowExecutionSignaled:
+                Info.SignalCount++; // istek kimlikleri bilinçli olarak yok (Temporal da yeniden üretir)
+                break;
+            case EventType.WorkflowExecutionCancelRequested:
+                Info.CancelRequested = true;
+                break;
+            case EventType.WorkflowExecutionUpdateAccepted:
+                Info.Updates[e.WorkflowExecutionUpdateAcceptedEventAttributes.ProtocolInstanceId] = new UpdateRecord { AcceptedEventId = e.EventId };
+                break;
+            case EventType.WorkflowExecutionUpdateCompleted
+                when Info.Updates.TryGetValue(e.WorkflowExecutionUpdateCompletedEventAttributes.Meta.UpdateId, out var update):
+                update.CompletedEventId = e.EventId;
+                update.CompletedBatchId = nodeId; // düğüm başı: sonuç buradan okunur
+                break;
+        }
+    }
+
+    /// <summary>
+    /// Bekleyen işlerin görevlerini <paramref name="now"/>'dan yeniden kurar (Temporal: TaskRefresher): step'lerin
+    /// dağıtımı ve süreleri, timer alarmları (geçmiş olanlar hemen ateşlenir), dış işlerin teslimi ve run'ın süresi.
+    /// Turn'ün görevi reset'in yazdığı yeni turn'le gelir.
+    /// </summary>
+    private void RefreshTasks(DateTimeOffset now)
+    {
+        foreach (var step in _steps.Values)
+        {
+            _upsertSteps.Add(step.ScheduledEventId);
+            AddStepTasks(step, now);
+        }
+        foreach (var alarm in _alarms.Values)
+        {
+            _upsertAlarms.Add(alarm.TimerId);
+            AddTimerTask(alarm);
+        }
+        foreach (var link in _links.Values)
+        {
+            _upsertLinks.Add(link.InitiatedEventId);
+            AddRelayTask(link.InitiatedEventId, now);
+        }
+        // Run süresi yeni run'dan sayılır; zincirin bitişini aşamaz.
+        DateTimeOffset? runEnd = Info.RunTimeout is { } run && run.ToTimeSpan() > TimeSpan.Zero ? now + run.ToTimeSpan() : null;
+        if (Info.ExecutionExpirationTime?.ToDateTimeOffset() is { } chainEnd && (runEnd is null || chainEnd < runEnd))
+        {
+            runEnd = chainEnd;
+        }
+        if (runEnd is { } end)
+        {
+            AddAlarmTask(end, NewAlarmRecord(r => r.RunTimeout = new RunTimeout()));
+        }
+    }
+}

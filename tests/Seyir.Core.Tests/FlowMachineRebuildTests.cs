@@ -1,0 +1,220 @@
+using Google.Protobuf.WellKnownTypes;
+using Seyir.Core.Flows;
+using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
+using Temporalio.Api.Enums.V1;
+
+namespace Seyir.Core.Tests;
+
+/// <summary>
+/// Reset'in yeniden kurması: geçmişten katlanan durum, her turn başladığı anda canlı makinenin durumuyla aynı olmalı
+/// (bilinçli kayıplar dışında). Yazılar journal'a yazılır gibi düğümlere bölünür.
+/// </summary>
+public sealed class FlowMachineRebuildTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 11, 28, 9, 0, 0, TimeSpan.Zero);
+    private static readonly RealmId Realm = RealmNames.IdOf("default");
+
+    /// <summary>Canlı makine ve yazdığı journal düğümleri.</summary>
+    private sealed class Recorder
+    {
+        public FlowMachine Machine { get; }
+        public List<JournalNode> Nodes { get; } = [];
+
+        public Recorder()
+        {
+            var request = new FlowStartRequest(Realm, "order-1", "req-1", "OrderFlow", "orders", null, TimeSpan.FromHours(1), TimeSpan.FromSeconds(10), "client");
+            Machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), T0);
+            Commit();
+        }
+
+        /// <summary>Bir yazı: olaylar journal'daki gibi düğümlere bölünür.</summary>
+        private void Commit()
+        {
+            var events = Machine.TakeChanges().Events;
+            foreach (var node in FlowCodec.SplitEvents(events, 1 << 20)!)
+            {
+                Nodes.Add(new JournalNode(node.NodeId, FlowCodec.DecodeEvents(node.Events)));
+            }
+        }
+
+        public void Do(Func<FlowMachine, FlowOpResult> op)
+        {
+            Assert.Equal(FlowOpResult.Ok, op(Machine));
+            Commit();
+        }
+
+        public void StartTurn(DateTimeOffset at) => Do(m => m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, $"poll-{m.Info.Turn.ScheduledEventId}", "worker", at));
+
+        public void CompleteTurn(DateTimeOffset at, params Command[] commands) =>
+            Do(m => m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion(commands, "worker"), at));
+
+        /// <summary>Turn başlamışken: geçmişten kurulan durum canlıyla aynı mı.</summary>
+        public FlowMachine RebuildHere(DateTimeOffset now)
+        {
+            var rebuilt = FlowMachine.Rebuild(Machine.Info, Nodes, Machine.NextEventId, anchorTxnId: 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", now);
+            AssertSameState(Machine, rebuilt);
+            return rebuilt;
+        }
+    }
+
+    private static void AssertSameState(FlowMachine live, FlowMachine rebuilt)
+    {
+        Assert.Equal(live.NextEventId, rebuilt.NextEventId);
+        Assert.Equal(live.Info.LastCompletedTurnStartedId, rebuilt.Info.LastCompletedTurnStartedId);
+        Assert.Equal(live.Info.SignalCount, rebuilt.Info.SignalCount);
+        Assert.Equal(live.Info.CancelRequested, rebuilt.Info.CancelRequested);
+        Assert.Equal(live.Info.HistorySizeBytes, rebuilt.Info.HistorySizeBytes);
+        Assert.Equal((live.Info.Turn.ScheduledEventId, live.Info.Turn.StartedEventId, live.Info.Turn.Attempt),
+            (rebuilt.Info.Turn.ScheduledEventId, rebuilt.Info.Turn.StartedEventId, rebuilt.Info.Turn.Attempt));
+        Assert.Equal(live.Info.Updates, rebuilt.Info.Updates);
+        // Step'ler: zamanlama ve olay aynı; deneme ve zaman bilinçli olarak yeniden başlar.
+        Assert.Equal(live.Steps.Keys.Order(), rebuilt.Steps.Keys.Order());
+        foreach (var (id, step) in live.Steps)
+        {
+            Assert.Equal((step.ActivityId, step.Scheduled, step.CancelRequestedEventId),
+                (rebuilt.Steps[id].ActivityId, rebuilt.Steps[id].Scheduled, rebuilt.Steps[id].CancelRequestedEventId));
+        }
+        Assert.Equal(live.Alarms.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => a.Value),
+            rebuilt.Alarms.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => a.Value));
+        Assert.Equal(live.Links.Keys.Order(), rebuilt.Links.Keys.Order());
+        foreach (var (id, link) in live.Links)
+        {
+            var r = rebuilt.Links[id];
+            Assert.Equal((link.Kind, link.Namespace, link.NamespaceId, link.Execution, link.Control, link.InitiatedEventBatchId),
+                (r.Kind, r.Namespace, r.NamespaceId, r.Execution, r.Control, r.InitiatedEventBatchId));
+        }
+    }
+
+    private static Command Activity(string id) => new()
+    {
+        CommandType = CommandType.ScheduleActivityTask,
+        ScheduleActivityTaskCommandAttributes = new ScheduleActivityTaskCommandAttributes
+        {
+            ActivityId = id,
+            ActivityType = new ActivityType { Name = "Charge" },
+            StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+            ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(10)),
+        },
+    };
+
+    private static Command Timer(string id, int seconds) => new()
+    {
+        CommandType = CommandType.StartTimer,
+        StartTimerCommandAttributes = new StartTimerCommandAttributes { TimerId = id, StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(seconds)) },
+    };
+
+    private static Command CancelTimer(string id) => new()
+    {
+        CommandType = CommandType.CancelTimer,
+        CancelTimerCommandAttributes = new CancelTimerCommandAttributes { TimerId = id },
+    };
+
+    private static Command SignalExternal(string workflowId) => new()
+    {
+        CommandType = CommandType.SignalExternalWorkflowExecution,
+        SignalExternalWorkflowExecutionCommandAttributes = new SignalExternalWorkflowExecutionCommandAttributes
+        {
+            Execution = new WorkflowExecution { WorkflowId = workflowId },
+            SignalName = "go",
+        },
+    };
+
+    private static Command Marker() => new()
+    {
+        CommandType = CommandType.RecordMarker,
+        RecordMarkerCommandAttributes = new RecordMarkerCommandAttributes { MarkerName = "side-effect" },
+    };
+
+    [Fact]
+    public void Rebuilt_state_matches_the_live_state_at_every_started_turn()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        r.RebuildHere(T0.AddSeconds(1));
+
+        r.CompleteTurn(T0.AddSeconds(1), Activity("a"), Timer("t1", 30), SignalExternal("receiver"), Marker());
+        long a = r.Machine.Steps.Keys.Single();
+        r.Do(m => m.Signal("dürt", null, null, "client", "sig-1", T0.AddSeconds(2)));
+        r.Do(m => m.RecordStepStarted(a, "step-poll", "worker", T0.AddSeconds(3)));
+        r.Do(m => m.CompleteStep(a, null, "worker", T0.AddSeconds(4)));
+        r.StartTurn(T0.AddSeconds(5));
+        r.RebuildHere(T0.AddSeconds(6)); // step a bitti, timer ve dış signal bekliyor
+
+        r.CompleteTurn(T0.AddSeconds(6), Activity("b"), CancelTimer("t1"), Timer("t2", 5));
+        long link = r.Machine.Links.Keys.Single();
+        r.Do(m => m.RecordLinkOutcome(link, DeliverOutcome.Delivered, T0.AddSeconds(7)));
+        r.Do(m => m.FireAlarm(new AlarmRecord { RunId = m.Info.RunId, Timer = new UserTimer { TimerId = "t2", StartedEventId = m.Alarms["t2"].StartedEventId } },
+            T0.AddSeconds(11)));
+        r.StartTurn(T0.AddSeconds(12));
+        var rebuilt = r.RebuildHere(T0.AddSeconds(13)); // b bekliyor, timer'lar ve dış iş bitti
+
+        Assert.Single(rebuilt.Steps);
+        Assert.Empty(rebuilt.Alarms);
+        Assert.Empty(rebuilt.Links);
+    }
+
+    [Fact]
+    public void Rebuild_refreshes_tasks_from_now_and_keeps_the_history()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        r.CompleteTurn(T0.AddSeconds(1), Activity("a"), Timer("t1", 30), SignalExternal("receiver"));
+        r.Do(m => m.Signal("dürt", null, null, "client", "sig-1", T0.AddSeconds(2)));
+        r.StartTurn(T0.AddSeconds(3));
+
+        var now = T0.AddMinutes(5);
+        var newRun = Guid.NewGuid();
+        var branch = Guid.NewGuid();
+        var rebuilt = FlowMachine.Rebuild(r.Machine.Info, r.Nodes, r.Machine.NextEventId, anchorTxnId: 42, newRun, branch, "reset-1", now);
+        Assert.Equal(newRun.ToString(), rebuilt.Info.RunId);
+        Assert.Equal((42L, "reset-1"), (rebuilt.Info.LastJournalTxnId, rebuilt.Info.CreateRequestId));
+        var ancestor = Assert.Single(rebuilt.Info.JournalAncestors);
+        Assert.Equal((r.Machine.Info.JournalBranchId, 1L, r.Machine.NextEventId), (ancestor.BranchId, ancestor.BeginNode, ancestor.EndNode));
+        Assert.Equal(branch, new Guid(rebuilt.Info.JournalBranchId.Span));
+
+        var changes = rebuilt.TakeChanges();
+        Assert.Empty(changes.Events); // geçmiş yazılmaz: atadan okunur
+        var step = rebuilt.Steps.Values.Single();
+        Assert.Equal((1, now), (step.Attempt, step.ScheduledTime.ToDateTimeOffset())); // ilk denemeden, şimdiden
+        Assert.Contains(changes.Tasks, t => t.Kind == CellQueueKind.Dispatch && ((DispatchRecord)t.Record).Step?.ScheduledEventId == step.ScheduledEventId);
+        Assert.Contains(changes.Tasks, t => t.Record is AlarmRecord { StepTimeout.TimeoutType: (int)TimeoutType.ScheduleToClose } && t.FireAt == now.AddMinutes(10));
+        // Timer'ın zamanı geçti: alarmı geçmiş zamanlıdır, hemen ateşlenir.
+        Assert.Contains(changes.Tasks, t => t.Record is AlarmRecord { Timer.TimerId: "t1" } && t.FireAt == T0.AddSeconds(31));
+        // Dış signal yeni run'ın kimliğiyle yeniden teslim edilir.
+        var link = rebuilt.Links.Values.Single();
+        Assert.StartsWith(newRun.ToString(), link.RequestId, StringComparison.Ordinal);
+        Assert.Contains(changes.Tasks, t => t.Kind == CellQueueKind.Relay);
+        Assert.Contains(changes.Tasks, t => t.Record is AlarmRecord { RunTimeout: not null } && t.FireAt == now.AddHours(1));
+        Assert.Equal(1, rebuilt.Info.SignalCount);
+        Assert.Empty(rebuilt.Info.SignalRequestIds);
+    }
+
+    [Fact]
+    public void Reset_point_must_follow_a_started_turn_at_a_node_boundary()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        r.CompleteTurn(T0.AddSeconds(1), Timer("t1", 30)); // ... Started(3), Completed(4), TimerStarted(5)
+        Assert.Throws<ResetRefusedException>(() =>
+            FlowMachine.Rebuild(r.Machine.Info, r.Nodes, 5, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0)); // 5 düğüm ortasında
+        var upToCompleted = r.Nodes.Where(n => n.NodeId < 4).ToList();
+        Assert.Throws<ResetRefusedException>(() =>
+            FlowMachine.Rebuild(r.Machine.Info, upToCompleted, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0)); // 3 Started'ın kendisi
+    }
+
+    [Fact]
+    public void Reset_of_a_forked_run_truncates_its_ancestors()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        var older = Guid.NewGuid();
+        var info = r.Machine.Info.Clone();
+        info.JournalAncestors.Add(new JournalAncestor { BranchId = Google.Protobuf.ByteString.CopyFrom(older.ToByteArray()), BeginNode = 1, EndNode = 3 });
+        var rebuilt = FlowMachine.Rebuild(info, r.Nodes, r.Machine.NextEventId, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0);
+        Assert.Equal(new[] { (1L, 3L), (3L, 4L) }, rebuilt.Info.JournalAncestors.Select(a => (a.BeginNode, a.EndNode)));
+    }
+}

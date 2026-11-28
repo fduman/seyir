@@ -1610,21 +1610,28 @@ public sealed partial class FlowMachine
     private void AddLink(LinkKind kind, long initiatedEventId, string ns, string nsId, WorkflowExecution execution, string control,
         DateTimeOffset now)
     {
-        _links[initiatedEventId] = new LinkInfo
-        {
-            InitiatedEventId = initiatedEventId,
-            Kind = kind,
-            RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{initiatedEventId}"),
-            Namespace = ns,
-            NamespaceId = nsId,
-            Execution = execution,
-            Control = control,
-            InitiatedEventBatchId = _batchFirstEventId,
-        };
+        _links[initiatedEventId] = NewLink(kind, initiatedEventId, ns, nsId, execution, control, _batchFirstEventId);
         _upsertLinks.Add(initiatedEventId);
         _deleteLinks.Remove(initiatedEventId);
         AddRelayTask(initiatedEventId, now);
     }
+
+    /// <summary>
+    /// Dış işin kaydı (canlı yol ve reset'in yeniden kurması ortak kullanır). Tekrar engelleme kimliği run'a bağlıdır:
+    /// reset'in yeni run'ı yeniden teslim eder (Temporal da yeni kimlik üretir).
+    /// </summary>
+    private LinkInfo NewLink(LinkKind kind, long initiatedEventId, string ns, string nsId, WorkflowExecution execution, string control,
+        long initiatedBatchId) => new()
+    {
+        InitiatedEventId = initiatedEventId,
+        Kind = kind,
+        RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{initiatedEventId}"),
+        Namespace = ns,
+        NamespaceId = nsId,
+        Execution = execution,
+        Control = control,
+        InitiatedEventBatchId = initiatedBatchId,
+    };
 
     private void RemoveLink(long id)
     {
@@ -2821,32 +2828,41 @@ public sealed partial class FlowMachine
         scheduled.ActivityTaskScheduledEventAttributes = attrs;
         Append(scheduled);
 
-        var step = new StepInfo
-        {
-            ScheduledEventId = scheduled.EventId,
-            ActivityId = a.ActivityId,
-            ScheduledTime = Timestamp.FromDateTimeOffset(now),
-            AttemptScheduledTime = Timestamp.FromDateTimeOffset(now),
-            Attempt = 1,
-            Scheduled = attrs,
-        };
+        var step = NewStep(scheduled.EventId, attrs, now);
         _steps[step.ScheduledEventId] = step;
         _unstartedSteps++;
         _upsertSteps.Add(step.ScheduledEventId);
+        AddStepTasks(step, now);
+    }
 
+    /// <summary>Zamanlanan step'in kaydı (canlı yol ve reset'in yeniden kurması ortak kullanır).</summary>
+    private static StepInfo NewStep(long scheduledEventId, ActivityTaskScheduledEventAttributes attrs, DateTimeOffset now) => new()
+    {
+        ScheduledEventId = scheduledEventId,
+        ActivityId = attrs.ActivityId,
+        ScheduledTime = Timestamp.FromDateTimeOffset(now),
+        AttemptScheduledTime = Timestamp.FromDateTimeOffset(now),
+        Attempt = 1,
+        Scheduled = attrs,
+    };
+
+    /// <summary>Yeni (başlamamış, ilk denemedeki) step'in işleri: dağıtım ve zamanlama süreleri.</summary>
+    private void AddStepTasks(StepInfo step, DateTimeOffset now)
+    {
+        var attrs = step.Scheduled;
         AddDispatchTask(now, new DispatchRecord
         {
             RealmId = Info.RealmId,
             FlowId = Info.FlowId,
             RunId = Info.RunId,
-            TaskQueue = taskQueue,
+            TaskQueue = attrs.TaskQueue.Name,
             Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
         });
-        if (scheduleToStart is { } toStart)
+        if (Positive(attrs.ScheduleToStartTimeout) is { } toStart)
         {
             AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
         }
-        if (scheduleToClose is { } toClose)
+        if (Positive(attrs.ScheduleToCloseTimeout) is { } toClose)
         {
             AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0); // bütün denemeler
         }
@@ -2997,12 +3013,23 @@ public sealed partial class FlowMachine
             WorkflowTaskCompletedEventId = completedEventId,
         };
         Append(started);
-        var fireAt = now + t.StartToFireTimeout.ToTimeSpan();
-        _alarms[t.TimerId] = new AlarmInfo { TimerId = t.TimerId, StartedEventId = started.EventId, FireTime = Timestamp.FromDateTimeOffset(fireAt) };
+        var alarm = NewTimer(started.TimerStartedEventAttributes, started.EventId, now);
+        _alarms[t.TimerId] = alarm;
         _upsertAlarms.Add(t.TimerId);
         _deleteAlarms.Remove(t.TimerId);
-        AddAlarmTask(fireAt, NewAlarmRecord(r => r.Timer = new UserTimer { TimerId = t.TimerId, StartedEventId = started.EventId }));
+        AddTimerTask(alarm);
     }
+
+    /// <summary>Başlayan timer'ın kaydı (canlı yol ve reset'in yeniden kurması ortak kullanır).</summary>
+    private static AlarmInfo NewTimer(TimerStartedEventAttributes started, long startedEventId, DateTimeOffset startedAt) => new()
+    {
+        TimerId = started.TimerId,
+        StartedEventId = startedEventId,
+        FireTime = Timestamp.FromDateTimeOffset(startedAt + started.StartToFireTimeout.ToTimeSpan()),
+    };
+
+    private void AddTimerTask(AlarmInfo alarm) =>
+        AddAlarmTask(alarm.FireTime.ToDateTimeOffset(), NewAlarmRecord(r => r.Timer = new UserTimer { TimerId = alarm.TimerId, StartedEventId = alarm.StartedEventId }));
 
     /// <summary>
     /// Timer iptali. Timer turn çalışırken ateşlendiyse (TimerFired gelen kutusunda) Temporal gibi ateşleme olayı
