@@ -164,11 +164,13 @@ internal sealed class TestServer : IAsyncDisposable
 
     public int Port { get; }
 
+    public IServiceProvider Services => _app.Services;
+
     public static Task<TestServer> StartAsync() => StartAsync(NewDatabasePath(), FreePort(), deleteOnDispose: true);
 
-    public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose)
+    public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose, params string[] extra)
     {
-        var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}"]);
+        var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", "--Seyir:Bind=loopback", $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra]);
         await app.StartAsync(Ct);
         return new TestServer(app, db, port, deleteOnDispose);
     }

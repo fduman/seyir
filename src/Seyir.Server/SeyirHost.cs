@@ -83,6 +83,7 @@ public static class SeyirHost
         builder.Services.AddSingleton<SeyirMetrics>();
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         builder.Services.AddSingleton<SeyirNode>();
+        builder.Services.AddSingleton<PeerClients>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddGrpc();
         builder.Services.AddOpenTelemetry()

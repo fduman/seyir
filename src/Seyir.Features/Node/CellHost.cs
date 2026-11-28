@@ -127,7 +127,7 @@ public sealed class CellHost : IAsyncDisposable
         try
         {
             return await CellContext.AcquireAsync(Cell, _services.Leases, () => FlowCodec.Encode(new CellState()),
-                new CellContextOptions { Time = _services.Time }, stop);
+                new CellContextOptions { Time = _services.Time, Events = _services.Events }, stop);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
@@ -157,10 +157,21 @@ public sealed class CellHost : IAsyncDisposable
             _context = cell;
             _engine = engine;
             _ready.TrySetResult(engine);
+            using var owned = CancellationTokenSource.CreateLinkedTokenSource(stop);
             try
             {
-                // İkisi de cell bırakılınca (IsOwned = false) ya da durdurulunca döner.
-                await Task.WhenAll(dispatch.RunAsync(stop), alarms.RunAsync(stop));
+                // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
+                // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
+                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token));
+                await Task.WhenAny(processors, cell.Released);
+                await owned.CancelAsync();
+                try
+                {
+                    await processors;
+                }
+                catch (OperationCanceledException) when (owned.IsCancellationRequested)
+                {
+                }
             }
             finally
             {

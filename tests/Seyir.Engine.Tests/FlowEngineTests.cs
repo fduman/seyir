@@ -409,6 +409,10 @@ public sealed class FlowEngineTests : IAsyncLifetime
         {
         }
 
+        public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error)
+        {
+        }
+
         public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error) => Interlocked.Increment(ref _failures);
 
         public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error) => Interlocked.Increment(ref _parked);

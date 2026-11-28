@@ -15,6 +15,9 @@ public interface INodeEvents
     /// <summary>Cell'in sahipliği kaybedildi (kira yenilenemedi ya da başka düğüm devraldı).</summary>
     void CellLost(CellId cell, Epoch epoch);
 
+    /// <summary>Kira yenilenemedi ve cell bırakıldı: <paramref name="error"/> null ise başka bir sahip devralmıştı, değilse yazının sonucu çözülemedi.</summary>
+    void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error);
+
     /// <summary>Cell devralınamadı (veritabanı hatası); düğüm geri çekilip yeniden dener.</summary>
     void CellAcquireFailed(CellId cell, Exception error);
 
@@ -49,6 +52,10 @@ public sealed class NullNodeEvents : INodeEvents
     }
 
     public void CellAcquireFailed(CellId cell, Exception error)
+    {
+    }
+
+    public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error)
     {
     }
 

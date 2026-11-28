@@ -31,6 +31,21 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         LogCellAcquireFailed(error, id);
     }
 
+    public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error)
+    {
+        int id = cell.Value;
+        long value = epoch.Value;
+        metrics.RecordCellOwnership(id, error is null ? "renewal_fenced" : "renewal_failed");
+        if (error is null)
+        {
+            LogLeaseFenced(id, value);
+        }
+        else
+        {
+            LogLeaseRenewalFailed(error, id, value);
+        }
+    }
+
     public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error)
     {
         string queue = QueueName(kind);
@@ -81,6 +96,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1202, Level = LogLevel.Warning, Message = "Node {NodeId} membership store operation failed; the last known ring is kept.")]
     private partial void LogMembershipFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1004, Level = LogLevel.Warning, Message = "Cell {Cell} lease (epoch {Epoch}) was taken over by another owner; cell released.")]
+    private partial void LogLeaseFenced(int cell, long epoch);
+
+    [LoggerMessage(EventId = 1005, Level = LogLevel.Error, Message = "Cell {Cell} lease renewal (epoch {Epoch}) failed with an unresolved outcome; cell released.")]
+    private partial void LogLeaseRenewalFailed(Exception error, int cell, long epoch);
 
     [LoggerMessage(EventId = 1101, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue processing failed ({Failures} in a row); retrying.")]
     private partial void LogProcessorFailed(Exception error, int cell, string queue, int failures);

@@ -22,6 +22,9 @@ public sealed record CellContextOptions
 
     /// <summary>Drain süre sınırı için saat; testlerde sahte saat verilir.</summary>
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Kira yenileme hataları buraya bildirilir (log ve metrik).</summary>
+    public INodeEvents Events { get; init; } = NullNodeEvents.Instance;
 }
 
 /// <summary>
@@ -70,6 +73,10 @@ public sealed class CellContext : IAsyncDisposable
     public Guid Owner { get; private set; }
 
     private volatile bool _owned = true;
+    private readonly TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Cell bırakılınca (kira kaybı, yenilenemedi ya da dispose) tamamlanır; işleyiciler beklemeden durabilsin.</summary>
+    public Task Released => _released.Task;
 
     /// <summary>İşleyiciler bunu kilitsiz okuyup durur; bu yüzden volatile.</summary>
     public bool IsOwned
@@ -275,15 +282,17 @@ public sealed class CellContext : IAsyncDisposable
                 // Çağıranın iptali buraya taşınmaz (bkz. LeaseWriteTimeout).
                 result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, _state);
             }
-            catch (Exception)
+            catch (Exception ex)
             {
                 // Sonuç çözülemedi: kiranın bizde olduğundan emin değiliz, cell'i bırak.
+                _options.Events.LeaseRenewalFailed(Cell, Epoch, ex);
                 ReleaseCell();
                 return false;
             }
 
             if (!result.IsHeld)
             {
+                _options.Events.LeaseRenewalFailed(Cell, Epoch, null); // başka bir sahip devraldı
                 ReleaseCell();
                 return false;
             }
@@ -335,7 +344,11 @@ public sealed class CellContext : IAsyncDisposable
     /// <summary>Drain'in beklediği yazılar: belirsiz olanlar hariç uçuştaki yazılar.</summary>
     private int HealthyInFlight => _pending.Count - _ambiguousCount;
 
-    private void ReleaseCell() => IsOwned = false; // okuma sınırı bundan sonra yayımlanmaz, donar
+    private void ReleaseCell()
+    {
+        IsOwned = false; // okuma sınırı bundan sonra yayımlanmaz, donar
+        _released.TrySetResult();
+    }
 
     private void PublishDispatchLimit()
     {

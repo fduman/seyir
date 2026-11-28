@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!-- Temporal'ın public API proto'ları (MIT, sürüm: protos/TEMPORAL_API_VERSION).
-       Mesajlar + sunucu taban sınıfları tek yerde üretilir; başka hiçbir proje proto derlemez.
+       Mesajlar, sunucu taban sınıfları ve istemciler (düğümler arası yönlendirme) tek yerde üretilir; başka hiçbir proje proto derlemez.
        Üretilen kodda XML doc ve analiz uyarıları bizim kurallarımıza tabi değildir. -->
   <PropertyGroup>
     <IsAotCompatible>true</IsAotCompatible>
@@ -19,6 +19,6 @@
     <!-- Seyir'in kendi saklama mesajları; Temporal proto'larını import eder. -->
     <Protobuf Include="../../protos/seyir/**/*.proto" ProtoRoot="../../protos" AdditionalImportDirs="../../protos/temporal" GrpcServices="None" Access="Public" />
     <Protobuf Include="../../protos/temporal/temporal/**/*.proto;../../protos/temporal/google/api/*.proto;../../protos/temporal/nexusannotations/**/*.proto"
-              ProtoRoot="../../protos/temporal" GrpcServices="Server" Access="Public" />
+              ProtoRoot="../../protos/temporal" GrpcServices="Both" Access="Public" />
   </ItemGroup>
 </Project>

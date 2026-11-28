@@ -213,6 +213,10 @@ public sealed class MembershipAgentTests : IAsyncLifetime
         {
         }
 
+        public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error)
+        {
+        }
+
         public void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error)
         {
         }

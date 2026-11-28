@@ -22,7 +22,7 @@ namespace Seyir.Features.WorkflowApi;
 /// başlatıp worker ile çalıştırması, activity yürütmesi, signal göndermesi ve sonucu beklemesi için gerekenler.
 /// Desteklenmeyen RPC'ler taban sınıfın Unimplemented yanıtını döner.
 /// </summary>
-public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.WorkflowServiceBase
+public sealed class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers) : WorkflowService.WorkflowServiceBase
 {
     private const int TurnToken = 1;
     private const int StepToken = 2;
@@ -61,7 +61,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
 
     // ------------------------------------------------------------------ başlatma ve signal
 
-    public override async Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context)
+    public override Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => StartWorkflowExecutionLocalAsync(request, context), (client, options) => client.StartWorkflowExecutionAsync(request, options));
+
+    private async Task<StartWorkflowExecutionResponse> StartWorkflowExecutionLocalAsync(StartWorkflowExecutionRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -100,7 +103,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         };
     }
 
-    public override async Task<SignalWorkflowExecutionResponse> SignalWorkflowExecution(SignalWorkflowExecutionRequest request, ServerCallContext context)
+    public override Task<SignalWorkflowExecutionResponse> SignalWorkflowExecution(SignalWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => SignalWorkflowExecutionLocalAsync(request, context), (client, options) => client.SignalWorkflowExecutionAsync(request, options));
+
+    private async Task<SignalWorkflowExecutionResponse> SignalWorkflowExecutionLocalAsync(SignalWorkflowExecutionRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -164,7 +170,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         };
     }
 
-    public override async Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context)
+    public override Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RespondWorkflowTaskCompletedLocalAsync(request, context), (client, options) => client.RespondWorkflowTaskCompletedAsync(request, options));
+
+    private async Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompletedLocalAsync(RespondWorkflowTaskCompletedRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -187,7 +196,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         };
     }
 
-    public override async Task<RespondWorkflowTaskFailedResponse> RespondWorkflowTaskFailed(RespondWorkflowTaskFailedRequest request, ServerCallContext context)
+    public override Task<RespondWorkflowTaskFailedResponse> RespondWorkflowTaskFailed(RespondWorkflowTaskFailedRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RespondWorkflowTaskFailedLocalAsync(request, context), (client, options) => client.RespondWorkflowTaskFailedAsync(request, options));
+
+    private async Task<RespondWorkflowTaskFailedResponse> RespondWorkflowTaskFailedLocalAsync(RespondWorkflowTaskFailedRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -235,7 +247,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         };
     }
 
-    public override async Task<RespondActivityTaskCompletedResponse> RespondActivityTaskCompleted(RespondActivityTaskCompletedRequest request, ServerCallContext context)
+    public override Task<RespondActivityTaskCompletedResponse> RespondActivityTaskCompleted(RespondActivityTaskCompletedRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RespondActivityTaskCompletedLocalAsync(request, context), (client, options) => client.RespondActivityTaskCompletedAsync(request, options));
+
+    private async Task<RespondActivityTaskCompletedResponse> RespondActivityTaskCompletedLocalAsync(RespondActivityTaskCompletedRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -244,7 +259,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         return new RespondActivityTaskCompletedResponse();
     }
 
-    public override async Task<RespondActivityTaskFailedResponse> RespondActivityTaskFailed(RespondActivityTaskFailedRequest request, ServerCallContext context)
+    public override Task<RespondActivityTaskFailedResponse> RespondActivityTaskFailed(RespondActivityTaskFailedRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RespondActivityTaskFailedLocalAsync(request, context), (client, options) => client.RespondActivityTaskFailedAsync(request, options));
+
+    private async Task<RespondActivityTaskFailedResponse> RespondActivityTaskFailedLocalAsync(RespondActivityTaskFailedRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -253,7 +271,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         return new RespondActivityTaskFailedResponse();
     }
 
-    public override async Task<RespondActivityTaskCanceledResponse> RespondActivityTaskCanceled(RespondActivityTaskCanceledRequest request, ServerCallContext context)
+    public override Task<RespondActivityTaskCanceledResponse> RespondActivityTaskCanceled(RespondActivityTaskCanceledRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RespondActivityTaskCanceledLocalAsync(request, context), (client, options) => client.RespondActivityTaskCanceledAsync(request, options));
+
+    private async Task<RespondActivityTaskCanceledResponse> RespondActivityTaskCanceledLocalAsync(RespondActivityTaskCanceledRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -263,7 +284,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
     }
 
     /// <summary>Faz 1: heartbeat zaman aşımı yok; yanıt yalnızca iptal isteğini taşır.</summary>
-    public override async Task<RecordActivityTaskHeartbeatResponse> RecordActivityTaskHeartbeat(RecordActivityTaskHeartbeatRequest request, ServerCallContext context)
+    public override Task<RecordActivityTaskHeartbeatResponse> RecordActivityTaskHeartbeat(RecordActivityTaskHeartbeatRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => RecordActivityTaskHeartbeatLocalAsync(request, context), (client, options) => client.RecordActivityTaskHeartbeatAsync(request, options));
+
+    private async Task<RecordActivityTaskHeartbeatResponse> RecordActivityTaskHeartbeatLocalAsync(RecordActivityTaskHeartbeatRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -288,7 +312,10 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
     /// çalıştırma kapanana ya da süre dolana kadar bekler; süre dolarsa boş sayfa ve aynı isteği tekrarlatan bir sayfa
     /// jetonu döner.
     /// </summary>
-    public override async Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistory(GetWorkflowExecutionHistoryRequest request, ServerCallContext context)
+    public override Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistory(GetWorkflowExecutionHistoryRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request, context), (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options));
+
+    private async Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistoryLocalAsync(GetWorkflowExecutionHistoryRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
@@ -503,8 +530,9 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
     private ValueTask<FlowEngine> EngineAsync(FlowRef flow, ServerCallContext context) => EngineAsync(flow.Realm, flow.FlowId, context);
 
     /// <summary>
-    /// Flow'un motoru. Düğüm kapanıyorsa ya da cell başka düğümdeyse Unavailable: istemci yeniden dener
-    /// (düğümler arası yönlendirme Faz 2c'de gelir).
+    /// Flow'un motoru. Cell başka düğümdeyse ve istek henüz yönlendirilmemişse <see cref="ForwardToOwnerException"/>
+    /// (<see cref="RoutedAsync{TResponse}"/> isteği sahibine iletir); düğüm kapanıyorsa ya da sahip bilinmiyorsa
+    /// Unavailable: istemci yeniden dener. Her handler'da ilk iş budur: yönlendirme hiçbir yerel yan etkiden önce olur.
     /// </summary>
     private async ValueTask<FlowEngine> EngineAsync(RealmId realm, string flowId, ServerCallContext context)
     {
@@ -512,10 +540,37 @@ public sealed class WorkflowServiceEndpoint(SeyirNode node) : WorkflowService.Wo
         {
             return await node.EngineForAsync(realm, flowId, context.CancellationToken);
         }
+        catch (CellNotOwnedException ex) when (ex.OwnerAddress is not null && !PeerClients.IsForwarded(context))
+        {
+            throw new ForwardToOwnerException(ex.OwnerAddress);
+        }
         catch (Exception ex) when (ex is NodeUnavailableException or CellNotOwnedException)
         {
             throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Flow'a bağlı bir RPC: yerelde çalıştırır; cell başka düğümdeyse aynı isteği sahibine iletir ve yanıtını (ya da
+    /// hatasını, ayrıntılarıyla) olduğu gibi döner. İletilen istek bir daha iletilmez.
+    /// </summary>
+    private async Task<TResponse> RoutedAsync<TResponse>(ServerCallContext context, Func<Task<TResponse>> local,
+        Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> remote)
+    {
+        try
+        {
+            return await local();
+        }
+        catch (ForwardToOwnerException forward)
+        {
+            return await peers.ForwardAsync(forward.Address, context, remote);
+        }
+    }
+
+    /// <summary>Cell'in sahibi başka düğüm; istek oraya iletilmeli (yalnızca handler'lar arasında kullanılır).</summary>
+    private sealed class ForwardToOwnerException(string address) : Exception($"Forward to {address}.")
+    {
+        public string Address { get; } = address;
     }
 
     private async ValueTask<LaneRegistry> LanesAsync(ServerCallContext context)
