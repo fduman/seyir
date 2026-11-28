@@ -98,7 +98,11 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 /// sonrası taşınır (runner run'ı önbelleğinde tutuyor; Temporal: sticky her zaman açık sayılır).
 /// </summary>
 public sealed record InlineTurn(string WorkflowType, string TaskQueue, long ScheduledEventId, long StartedEventId, int Attempt,
-    long PreviousStartedEventId, DateTimeOffset ScheduledTime, DateTimeOffset StartedTime);
+    long PreviousStartedEventId, DateTimeOffset ScheduledTime, DateTimeOffset StartedTime)
+{
+    /// <summary>Turn uzatıldı (ForceCreateNewWorkflowTask): önceki turn'le gönderilmiş update'ler yeniden gönderilmez.</summary>
+    public bool Extending { get; init; }
+}
 
 /// <summary>
 /// Bir cell'in flow yazma yolu (Temporal: history engine + workflow cache). Her flow için tek yazar: istekler
@@ -639,12 +643,15 @@ public sealed partial class FlowEngine
                 }
                 if (result == FlowOpResult.Ok)
                 {
-                    _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning);
+                    _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning, extending: completion.ForceNewTurn);
                     reset = m.LastTurnDiscarded ? m.Info.LastCompletedTurnStartedId : 0;
                     if (m.LastTurnStartedInline && m.Info.Turn is { } next)
                     {
                         inline = new InlineTurn(m.Info.WorkflowType, m.Info.TaskQueue, next.ScheduledEventId, next.StartedEventId, next.Attempt,
-                            m.Info.LastCompletedTurnStartedId, next.ScheduledTime.ToDateTimeOffset(), next.StartedTime.ToDateTimeOffset());
+                            m.Info.LastCompletedTurnStartedId, next.ScheduledTime.ToDateTimeOffset(), next.StartedTime.ToDateTimeOffset())
+                        {
+                            Extending = completion.ForceNewTurn,
+                        };
                     }
                 }
                 else if (result == FlowOpResult.Rejected && m.IsRunning)
@@ -793,8 +800,8 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>Başlatılan turn'le gidecek update mesajları (gönderildi olarak işaretlenir); yoksa null.</summary>
-    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? SendUpdates(FlowRef flow, long turnStartedEventId) =>
-        _updates.Send(flow, turnStartedEventId);
+    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? SendUpdates(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true) =>
+        _updates.Send(flow, turnStartedEventId, includeAlreadySent);
 
     /// <summary>Motor bırakılıyor: bellekteki update'ler <see cref="FlowUpdateAbort.Cleared"/> ile biter.</summary>
     public void ReleaseUpdates() => _updates.ClearAll();

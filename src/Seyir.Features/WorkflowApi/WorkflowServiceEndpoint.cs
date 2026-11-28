@@ -478,9 +478,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             {
                 ResetHistoryEventId = result.ResetHistoryEventId,
                 // Yeni turn aynı yazıda başlatıldıysa worker'a burada döner (Temporal: workflow_task).
-                WorkflowTask = result.InlineTurn is { } inline && await FlowTaskStarter.InlineTurnAsync(engine, FlowOf(token), inline) is { } next
-                    ? TurnTask(token.RealmName, next, "")
-                    : null,
+                WorkflowTask = result.InlineTurn is { } inline ? await InlineTaskAsync(engine, token, inline) : null,
             },
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
             // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
@@ -490,6 +488,23 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 result.Rejection is { Cause: WorkflowTaskFailedCause.UnhandledCommand } ? "UnhandledCommand" : result.Rejection?.Message ?? "Workflow task rejected.")),
             _ => throw TaskFailure(result.Status, "Workflow task"),
         };
+    }
+
+    /// <summary>
+    /// Aynı yazıda başlatılan turn'ün task'ı. Kurulamazsa Unavailable: turn başladı ama runner'a ulaşmadı; runner run'ı
+    /// atar, turn tamamlama süresiyle yeniden denenir (Temporal: kayıttan sonra hata döner).
+    /// </summary>
+    private static async Task<PollWorkflowTaskQueueResponse> InlineTaskAsync(FlowEngine engine, TaskToken token, InlineTurn inline)
+    {
+        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(10)); // turn başladı: çağıranın iptaline bağlı değil
+        try
+        {
+            return TurnTask(token.RealmName, await FlowTaskStarter.InlineTurnAsync(engine, FlowOf(token), inline, read.Token), "");
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "The new workflow task could not be returned; it will be retried."));
+        }
     }
 
     public override Task<RespondWorkflowTaskFailedResponse> RespondWorkflowTaskFailed(RespondWorkflowTaskFailedRequest request, ServerCallContext context) =>

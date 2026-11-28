@@ -144,33 +144,27 @@ public sealed class FlowTaskStarter(
 
     /// <summary>
     /// Turn tamamlanırken aynı yazıda başlatılmış turn'ün görevi (Temporal: RespondWorkflowTaskCompletedResponse.workflow_task):
-    /// önceki turn'den sonraki geçmiş, bekletilmiş query'ler ve gönderilecek update'ler. Okunamazsa null (turn zaman
-    /// aşımıyla yeniden denenir).
+    /// önceki turn'den sonraki geçmiş, bekletilmiş query'ler ve gönderilecek update'ler. Geçmiş okunamazsa ya da turn
+    /// bu arada değiştiyse (zaman aşımı) istisna: çağıran hatayı runner'a iletir, runner run'ı önbelleğinden atar (Temporal
+    /// da hatayı döner); turn tamamlama süresiyle yeniden denenir.
     /// </summary>
-    public static async ValueTask<StartedTurn?> InlineTurnAsync(FlowEngine engine, FlowRef flow, InlineTurn inline)
+    public static async ValueTask<StartedTurn> InlineTurnAsync(FlowEngine engine, FlowRef flow, InlineTurn inline, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(inline);
-        using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30)); // turn başladı: çağıranın iptaline bağlı değil
-        IReadOnlyList<HistoryEvent>? history;
-        try
+        var history = await engine.ReadHistoryAsync(flow, inline.PreviousStartedEventId + 1, inline.StartedEventId + 1, ct)
+            ?? throw new InvalidOperationException($"Flow {flow.FlowId} disappeared before its workflow task was returned.");
+        // Query ve update'ler yalnızca turn hâlâ bu turn'se bağlanır: araya zaman aşımı girdiyse yeni deneme onları taşır.
+        if (await engine.ReadAsync(flow, m => m.Info.Turn?.StartedEventId ?? 0, ct) != inline.StartedEventId)
         {
-            history = await engine.ReadHistoryAsync(flow, inline.PreviousStartedEventId + 1, inline.StartedEventId + 1, read.Token);
-        }
-        catch (Exception ex) when (ex is CellLostException or OperationCanceledException)
-        {
-            return null;
-        }
-        if (history is null)
-        {
-            return null;
+            throw new InvalidOperationException($"Workflow task {inline.StartedEventId} of {flow.FlowId} is no longer current.");
         }
         return new StartedTurn(flow, inline.WorkflowType, inline.ScheduledEventId, inline.StartedEventId, inline.Attempt,
             inline.PreviousStartedEventId, inline.ScheduledTime, inline.StartedTime, history)
         {
             TaskQueue = inline.TaskQueue,
             Queries = engine.BufferedQueries(flow),
-            Messages = engine.SendUpdates(flow, inline.StartedEventId),
+            Messages = engine.SendUpdates(flow, inline.StartedEventId, includeAlreadySent: !inline.Extending),
         };
     }
 

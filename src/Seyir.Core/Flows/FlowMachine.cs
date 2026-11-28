@@ -694,7 +694,8 @@ public sealed partial class FlowMachine
         }
         else if (IsRunning && completion.HasPendingUpdates)
         {
-            // Yalnızca gönderilmemiş update'ler için: yazıdan sonra spekülatif turn (Temporal ile aynı).
+            // Yalnızca gönderilmemiş update'ler için: yazıdan sonra spekülatif turn (Temporal ile aynı). Temporal bunu da
+            // cevapta döner; burada kuyruktan (sticky'de doğrudan) gider: bir gidiş-dönüş fazla.
             _speculativeAfterCommit = true;
         }
         _turnNeededAfterCommands = false;
@@ -2320,7 +2321,8 @@ public sealed partial class FlowMachine
         var turn = Info.Turn!;
         if (RecordTurnStarted(turn.ScheduledEventId, InlineTurnRequestId, identity, now, turn.Sticky ? turn.TaskQueue : null) != FlowOpResult.Ok)
         {
-            throw new InvalidOperationException("A freshly scheduled workflow task could not be started inline.");
+            AddTurnDispatch(turn, now); // olmamalı; olursa turn kuyruktan gider
+            return;
         }
         LastTurnStartedInline = true;
     }

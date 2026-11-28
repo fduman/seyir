@@ -262,9 +262,11 @@ internal sealed class FlowUpdates
 
     /// <summary>
     /// Başlatılan turn'le gidecek mesajlar (Temporal: registry.Send, includeAlreadySent): kabul edilmemiş bütün
-    /// update'ler, kabul sırasıyla. Sıra olayı turn'ün started olayından öncekidir.
+    /// update'ler, kabul sırasıyla. Sıra olayı turn'ün started olayından öncekidir. <paramref name="includeAlreadySent"/>
+    /// false (turn uzatma, Temporal: WT heartbeat): önceki turn'le gitmiş olanlar runner'da işleniyor; tekrar gönderilmez,
+    /// yalnızca bu turn'e taşınır.
     /// </summary>
-    public List<Message>? Send(FlowRef flow, long turnStartedEventId)
+    public List<Message>? Send(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true)
     {
         lock (_lock)
         {
@@ -275,7 +277,12 @@ internal sealed class FlowUpdates
             List<Message>? messages = null;
             foreach (var u in map.Values.Where(u => u.Stage != FlowUpdateStage.Accepted && u.Request is not null).OrderBy(u => u.Order))
             {
+                bool alreadySent = u.Stage == FlowUpdateStage.Sent;
                 u.MarkSent(turnStartedEventId);
+                if (alreadySent && !includeAlreadySent)
+                {
+                    continue;
+                }
                 (messages ??= []).Add(new Message
                 {
                     Id = FlowMachine.UpdateRequestMessageId(u.Id),
@@ -291,8 +298,10 @@ internal sealed class FlowUpdates
     /// <summary>
     /// Turn'ün update sonuçları (commit'ten sonra). Turn'le gönderilip runner'ın ne kabul ne ret ettiği update'ler
     /// Temporal gibi reddedilir (runner update'leri tanımıyor); run aynı turn'de kapandıysa reddedilmez, kapanışla biter.
+    /// <paramref name="extending"/>: runner turn'ü uzatıyor (ForceCreateNewWorkflowTask, ör. local activity sürüyor);
+    /// işlenmemiş update'ler reddedilmez, runner onları hâlâ işliyor (Temporal: rejectUnprocessedUpdates atlanır).
     /// </summary>
-    public void ApplyTurn(FlowRef flow, long turnStartedEventId, IReadOnlyList<UpdateMessageOutcome> outcomes, bool running)
+    public void ApplyTurn(FlowRef flow, long turnStartedEventId, IReadOnlyList<UpdateMessageOutcome> outcomes, bool running, bool extending = false)
     {
         lock (_lock)
         {
@@ -321,7 +330,7 @@ internal sealed class FlowUpdates
                         break;
                 }
             }
-            foreach (var u in map.Values.Where(u => running && u.Stage == FlowUpdateStage.Sent && u.SentTurn == turnStartedEventId).ToList())
+            foreach (var u in map.Values.Where(u => running && !extending && u.Stage == FlowUpdateStage.Sent && u.SentTurn == turnStartedEventId).ToList())
             {
                 u.Reject(UnprocessedUpdateFailure());
                 RemoveLocked(u);

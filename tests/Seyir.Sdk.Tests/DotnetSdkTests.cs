@@ -540,6 +540,28 @@ public sealed class DotnetSdkTests
         Assert.All(events.Where(e => e.WorkflowTaskScheduledEventAttributes is not null), e => Assert.Equal(1, e.WorkflowTaskScheduledEventAttributes.Attempt));
     }
 
+    [Fact]
+    public async Task Update_during_a_long_local_activity_is_handled_on_the_extended_task()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? pong = null;
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("local-update");
+            options.TaskTimeout = TimeSpan.FromSeconds(5);
+            var handle = await client.StartWorkflowAsync((LocalActivityWorkflow wf) => wf.RunAsync(true), options);
+            await Task.Delay(TimeSpan.FromSeconds(2), Ct); // local activity sürüyor, turn worker'da
+            pong = await handle.ExecuteUpdateAsync(wf => wf.PingAsync());
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal(("pong", "Merhaba yerel: attempt 3"), (pong, result));
+    }
+
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
     private static WorkflowQueryOptions RejectIfNotOpen()
     {
@@ -725,6 +747,9 @@ public class LocalActivityWorkflow
         }
         return $"{greeting}: {flaky}";
     }
+
+    [WorkflowUpdate]
+    public Task<string> PingAsync() => Task.FromResult("pong");
 }
 
 [Workflow]
