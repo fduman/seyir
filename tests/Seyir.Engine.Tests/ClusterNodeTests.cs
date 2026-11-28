@@ -15,6 +15,21 @@ public sealed class ClusterNodeTests : IAsyncLifetime
     private const int Cells = 8;
     private static readonly RealmId Realm = new(Guid.Parse("5b2d7c8e-1f3a-4b6c-9d0e-7a8b9c0d1e2f"));
     private SqliteDatabase _db = null!;
+    private readonly System.Collections.Concurrent.ConcurrentQueue<string> _diagLog = new();
+    private string DiagText => string.Join(" | ", _diagLog);
+
+    private sealed class Diag(string node, System.Collections.Concurrent.ConcurrentQueue<string> log) : Seyir.Core.Ports.INodeEvents
+    {
+        private void Add(string s) => log.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {node} {s}");
+        public void CellAcquired(CellId cell, Epoch epoch) => Add($"acq {cell} {epoch}");
+        public void CellLost(CellId cell, Epoch epoch) => Add($"lost {cell} {epoch}");
+        public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error) => Add($"renewfail {cell} {epoch} {error?.GetType().Name} {error?.Message}");
+        public void CellAcquireFailed(CellId cell, Exception error) => Add($"acqfail {cell} {error.GetType().Name} {error.Message}");
+        public void QueueProcessorFailed(CellId cell, Seyir.Core.Queues.CellQueueKind kind, int n, Exception error) => Add($"qfail {cell} {kind} {error.Message}");
+        public void TaskParked(CellId cell, Seyir.Core.Queues.CellQueueKind kind, Seyir.Core.Queues.QueueKey key, Exception error) => Add($"park {cell}");
+        public void MembershipChanged(string nodeId, IReadOnlyList<string> members) => Add($"view {nodeId} [{string.Join(",", members)}]");
+        public void MembershipFailed(string nodeId, Exception error) => Add($"mfail {nodeId} {error.GetType().Name} {error.Message}");
+    }
 
     public async ValueTask InitializeAsync()
     {
@@ -37,7 +52,7 @@ public sealed class ClusterNodeTests : IAsyncLifetime
             CellCount = cells,
             HeartbeatInterval = TimeSpan.FromMilliseconds(100),
             MembershipTtl = TimeSpan.FromSeconds(6),
-        });
+        }, new Diag(id, _diagLog));
 
     private static FlowStartRequest Request(string flowId) =>
         new(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
@@ -71,7 +86,7 @@ public sealed class ClusterNodeTests : IAsyncLifetime
             .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
         var engine = await b.EngineForAsync(Realm, flowId, Ct);
         var run = await engine.StartAsync(Request(flowId), Ct);
-        Assert.Equal(FlowCallStatus.Ok, run.Status);
+        Assert.True(run.Status == FlowCallStatus.Ok, $"start {run.Status} cell {new Core.Cells.CellRouter(Cells).Route(Realm, flowId)}: {DiagText}");
         await Assert.ThrowsAsync<CellNotOwnedException>(() => a.EngineForAsync(Realm, flowId, Ct).AsTask());
 
         await b.StopAsync(Ct); // cell'lerini bırakır ve üyelikten ayrılır
