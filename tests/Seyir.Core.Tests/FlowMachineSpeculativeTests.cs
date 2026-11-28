@@ -259,4 +259,57 @@ public sealed class FlowMachineSpeculativeTests
         Assert.Equal(FlowOpResult.Ok, discarded.CompleteTurn(7, Completion(Reject("u1")) with { DiscardSpeculativeWithEvents = true }, T0));
         Assert.Same(FlowChanges.None, discarded.TakeChanges());
     }
+
+    [Fact]
+    public void Timer_of_a_discarded_speculative_turn_does_not_time_out_the_next_one_with_the_same_ids()
+    {
+        var m = Idle();
+        m.RequestTurnForUpdate(T0);
+        var oldStart = Assert.Single(m.TakeSpeculativeTimeouts());
+        m.RecordTurnStarted(5, "poll-2", "worker", T0);
+        var oldClose = Assert.Single(m.TakeSpeculativeTimeouts());
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion(Reject("u1")) with { HasPendingUpdates = true }, T0));
+        Assert.True(m.LastTurnDiscarded);
+        m.OpenSpeculativeAfterCommit(T0); // aynı kimlikler: 5 ve 6
+        m.RecordTurnStarted(5, "poll-3", "worker", T0.AddSeconds(1));
+        Assert.Equal((5L, 6L), (m.Info.Turn.ScheduledEventId, m.Info.Turn.StartedEventId));
+
+        Assert.Equal(FlowOpResult.Stale, m.TimeOutSpeculativeTurn(oldStart, T0.AddSeconds(5)));
+        Assert.Equal(FlowOpResult.Stale, m.TimeOutSpeculativeTurn(oldClose, T0.AddSeconds(10)));
+        Assert.True(m.HasSpeculativeTurn);
+    }
+
+    [Fact]
+    public void Late_completion_for_an_earlier_turn_with_the_same_ids_is_stale()
+    {
+        var m = StartedSpeculative();
+        var firstStart = m.Info.Turn.StartedTime.ToDateTimeOffset();
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion(Reject("u1")) with { HasPendingUpdates = true }, T0));
+        m.OpenSpeculativeAfterCommit(T0);
+        m.RecordTurnStarted(5, "poll-3", "worker-2", T0.AddSeconds(1));
+
+        Assert.Equal(FlowOpResult.Stale, m.CompleteTurn(6, Completion(Reject("u2")) with { StartedTime = firstStart }, T0));
+        Assert.Equal(FlowOpResult.Stale, m.FailTurnByRunner(6, WorkflowTaskFailedCause.Unspecified, null, "worker", T0, firstStart));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion(Reject("u2")) with { StartedTime = T0.AddSeconds(1) }, T0));
+    }
+
+    [Fact]
+    public void Heartbeat_completion_of_a_speculative_turn_is_written_and_opens_a_new_turn()
+    {
+        var m = StartedSpeculative();
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(6, Completion() with { ForceNewTurn = true }, T0));
+        Assert.False(m.LastTurnDiscarded);
+        var events = m.TakeChanges().Events;
+        Assert.Equal(new[] { EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted, EventType.WorkflowTaskCompleted, EventType.WorkflowTaskScheduled },
+            events.Select(e => e.EventType));
+        Assert.False(m.HasSpeculativeTurn);
+    }
+
+    [Fact]
+    public void A_speculative_turn_can_never_be_written()
+    {
+        var m = Idle();
+        m.RequestTurnForUpdate(T0);
+        Assert.Throws<InvalidOperationException>(() => FlowCodec.ToSnapshot(m, []));
+    }
 }

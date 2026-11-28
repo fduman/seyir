@@ -8,7 +8,13 @@ using Temporalio.Api.Update.V1;
 namespace Seyir.Core.Flows;
 
 /// <summary>Spekülatif turn'ün bellekteki zaman aşımı (motor zamanlayıcısı; kalıcı alarm değil).</summary>
-public readonly record struct SpeculativeTimeout(long ScheduledEventId, long StartedEventId, TimeoutType Type, DateTimeOffset FireAt);
+/// <remarks>
+/// <paramref name="Generation"/>: turn'ün kimliği. Atılan spekülatif turn hiçbir şey yazmadığı için sonraki aynı olay
+/// kimliklerini alır; eski turn'ün zamanlayıcısı yenisini zaman aşımına uğratmasın (Temporal: zaman aşımı task'ının
+/// kimlik denetimi).
+/// </remarks>
+public readonly record struct SpeculativeTimeout(long ScheduledEventId, long StartedEventId, TimeoutType Type, DateTimeOffset FireAt,
+    long Generation = 0);
 
 /// <summary>
 /// Spekülatif turn (Temporal: speculative workflow task). Bekleyen başka iş yokken gelen update için açılır ve yalnızca
@@ -29,6 +35,16 @@ public sealed partial class FlowMachine
     private readonly List<SpeculativeTimeout> _speculativeTimeouts = [];
     private bool _speculativeAfterCommit;
     private bool _materializing;
+    private long _speculativeGeneration;
+
+    /// <summary>Süreç genelinde artan: yeniden yüklenen makinenin turn'ü eski zamanlayıcılarla da karışmasın.</summary>
+    private static long _sLastSpeculativeGeneration;
+
+    /// <summary>Son <see cref="CompleteTurn"/> spekülatif turn'ü attı (hiçbir şey yazılmadı).</summary>
+    public bool LastTurnDiscarded { get; private set; }
+
+    /// <summary>Bu kimlikli spekülatif turn hâlâ açık.</summary>
+    public bool IsSpeculative(long generation) => HasSpeculativeTurn && _speculativeGeneration == generation;
 
     /// <summary>Bellekte spekülatif turn var.</summary>
     public bool HasSpeculativeTurn => Info.Turn is { Speculative: true };
@@ -117,6 +133,7 @@ public sealed partial class FlowMachine
             Speculative = true,
         };
         Info.Turn = turn;
+        _speculativeGeneration = Interlocked.Increment(ref _sLastSpeculativeGeneration);
         _speculativeScheduled = scheduled;
         _speculativeStarted = null;
         _speculativeDispatch = new DispatchRecord
@@ -131,7 +148,8 @@ public sealed partial class FlowMachine
         };
         // Lane'e teslim kaybolursa (Temporal: matching'e ekleme hatası) turn bu süre sonunda normal turn'e çevrilir.
         var scheduleToStart = sticky ? StickyScheduleToStart : SpeculativeScheduleToStart;
-        _speculativeTimeouts.Add(new SpeculativeTimeout(turn.ScheduledEventId, 0, TimeoutType.ScheduleToStart, now + scheduleToStart));
+        _speculativeTimeouts.Add(new SpeculativeTimeout(turn.ScheduledEventId, 0, TimeoutType.ScheduleToStart, now + scheduleToStart,
+            _speculativeGeneration));
     }
 
     /// <summary>Spekülatif turn başladı: Started olayı yazılmaz, sentezlenir (kimliği ayrılmış).</summary>
@@ -141,7 +159,7 @@ public sealed partial class FlowMachine
         _speculativeStarted = started;
         turn.StartedEventId = started.EventId;
         _speculativeTimeouts.Add(new SpeculativeTimeout(turn.ScheduledEventId, turn.StartedEventId, TimeoutType.StartToClose,
-            now + turn.StartToCloseTimeout.ToTimeSpan()));
+            now + turn.StartToCloseTimeout.ToTimeSpan(), _speculativeGeneration));
     }
 
     /// <summary>
@@ -161,9 +179,7 @@ public sealed partial class FlowMachine
         {
             long reserved = scheduled.EventId;
             var started = _speculativeStarted;
-            _speculativeScheduled = null;
-            _speculativeStarted = null;
-            _speculativeDispatch = null;
+            DropSpeculative();
             turn.Speculative = false;
             if (started is null)
             {
@@ -223,9 +239,10 @@ public sealed partial class FlowMachine
     /// </summary>
     private bool TryDiscardSpeculative(TurnCompletion completion)
     {
-        if (!HasSpeculativeTurn || completion.Commands.Count > 0 || !completion.Messages.All(m => m.Body.Is(Rejection.Descriptor)))
+        if (!HasSpeculativeTurn || completion.Commands.Count > 0 || completion.ForceNewTurn
+            || !completion.Messages.All(m => m.Body.Is(Rejection.Descriptor)))
         {
-            return false;
+            return false; // komut ya da heartbeat (Temporal: force_create_new_workflow_task) yazılır
         }
         long shipped = NextEventId - (Info.LastCompletedTurnStartedId + 2); // önceki Completed'dan sonraki olaylar
         if (shipped > 0 && (!completion.DiscardSpeculativeWithEvents || shipped > MaxDiscardedSpeculativeEvents))
@@ -237,12 +254,21 @@ public sealed partial class FlowMachine
             ApplyMessage(message, completion, default);
         }
         Info.Turn = null;
-        _speculativeScheduled = null;
-        _speculativeStarted = null;
-        _speculativeDispatch = null;
+        DropSpeculative();
+        LastTurnDiscarded = true;
         SetSticky(completion.StickyQueue, completion.StickyScheduleToStart);
         _speculativeAfterCommit = completion.HasPendingUpdates; // kalan update'ler yeni bir spekülatif turn'le
         return true;
+    }
+
+    /// <summary>Spekülatif turn'ün bellekteki parçaları bırakılır (turn çevrildi, atıldı ya da run kapandı).</summary>
+    private void DropSpeculative()
+    {
+        _speculativeScheduled = null;
+        _speculativeStarted = null;
+        _speculativeDispatch = null;
+        _speculativeTimeouts.Clear();
+        _speculativeGeneration = 0;
     }
 
     /// <summary>
@@ -253,7 +279,7 @@ public sealed partial class FlowMachine
     public FlowOpResult TimeOutSpeculativeTurn(SpeculativeTimeout timeout, DateTimeOffset now)
     {
         var turn = Info.Turn;
-        if (!IsRunning || turn is not { Speculative: true } || turn.ScheduledEventId != timeout.ScheduledEventId
+        if (!IsRunning || turn is not { Speculative: true } || !IsSpeculative(timeout.Generation) || turn.ScheduledEventId != timeout.ScheduledEventId
             || (timeout.Type == TimeoutType.ScheduleToStart ? turn.StartedEventId != 0 : turn.StartedEventId != timeout.StartedEventId))
         {
             return FlowOpResult.Stale;

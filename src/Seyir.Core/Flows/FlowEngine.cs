@@ -83,6 +83,11 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
     string? StartRequestId = null, WorkflowExecutionStatus RunStatus = WorkflowExecutionStatus.Running)
 {
     public bool IsOk => Status == FlowCallStatus.Ok;
+
+    /// <summary>
+    /// Spekülatif turn atıldı: worker olay sayacını bu olaya geri almalı (Temporal: reset_history_event_id); yoksa 0.
+    /// </summary>
+    public long ResetHistoryEventId { get; init; }
 }
 
 /// <summary>
@@ -350,6 +355,9 @@ public sealed class FlowEngine
                         return new FlowCallResult(FlowCallStatus.NotFound);
                     }
                     var machine = entry.Machine!;
+                    // Spekülatif turn yalnızca bu makinede: işlem onu çevirip yazamazsa (Retry, sınır, cell kaybı, hata)
+                    // makine atılınca turn da gider; bekleyen update ve query'ler temizlenmeli (Forget bakar).
+                    entry.SpeculativeAtRisk = machine.HasSpeculativeTurn;
                     try
                     {
                         var now = _options.Time.GetUtcNow();
@@ -373,10 +381,13 @@ public sealed class FlowEngine
                             else if (writes && next is null)
                             {
                                 // Yazılacak bir şey yok ama işlem oldu (ör. spekülatif turn açıldı, başladı ya da atıldı).
+                                // Bırakılmış cell'in bayat durumuyla karar verilmesin (yazı olmadığı için epoch denetimi yok).
+                                ThrowIfLost();
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
                             }
+                            entry.SpeculativeAtRisk = false;
                             return new FlowCallResult(Map(result), flow.RunId);
                         }
 
@@ -405,6 +416,7 @@ public sealed class FlowEngine
                         switch (written)
                         {
                             case WriteResult.Committed:
+                                entry.SpeculativeAtRisk = false;
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 _updates.AfterCommit(flow, machine, continuing);
@@ -503,6 +515,15 @@ public sealed class FlowEngine
 
     private async Task FireSpeculativeTimeoutAsync(FlowRef flow, SpeculativeTimeout timeout)
     {
+        bool cached;
+        lock (_entriesLock)
+        {
+            cached = _entries.TryGetValue(flow, out var entry) && entry.Machine?.IsSpeculative(timeout.Generation) == true;
+        }
+        if (!cached)
+        {
+            return; // turn bitti ya da makine düştü (o zaman update'ler zaten temizlendi): yüklemeye değmez
+        }
         try
         {
             await UpdateAsync(flow, (m, now) => m.TimeOutSpeculativeTurn(timeout, now), CancellationToken.None);
@@ -576,12 +597,13 @@ public sealed class FlowEngine
     /// yazı commit edildikten sonra bekletilmiş query'lere verir. Komutları reddedilen turn'ün cevapları da kullanılır
     /// (Temporal: başarısız yazılan turn'de de handleBufferedQueries).
     /// </summary>
-    public ValueTask<FlowCallResult> CompleteTurnAsync(FlowRef flow, long startedEventId, TurnCompletion completion,
+    public async ValueTask<FlowCallResult> CompleteTurnAsync(FlowRef flow, long startedEventId, TurnCompletion completion,
         IReadOnlyDictionary<string, WorkflowQueryResult>? queryResults, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(completion);
+        long reset = 0;
         // Mesajlar bellekteki update'lere göre doğrulanır; gönderilmemiş update varsa turn'ün arkasından yeni turn açılır.
-        return UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion with
+        var outcome = await UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion with
             {
                 InFlightUpdates = _updates.Unaccepted(flow),
                 HasPendingUpdates = _updates.HasUnsent(flow),
@@ -595,6 +617,7 @@ public sealed class FlowEngine
                 if (result == FlowOpResult.Ok)
                 {
                     _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning);
+                    reset = m.LastTurnDiscarded ? m.Info.LastCompletedTurnStartedId : 0;
                 }
                 else if (result == FlowOpResult.Rejected && m.IsRunning)
                 {
@@ -604,6 +627,7 @@ public sealed class FlowEngine
                 }
             },
             ct);
+        return outcome with { ResetHistoryEventId = reset };
     }
 
     // ------------------------------------------------------------------ update
@@ -1129,12 +1153,16 @@ public sealed class FlowEngine
         /// <summary>Yalnızca sözlük kilidi altında değişir.</summary>
         public int Users { get; set; }
 
+        /// <summary>İşlem başlarken makinede spekülatif turn vardı; işlem yazılamadan biterse turn kaybolur.</summary>
+        public bool SpeculativeAtRisk { get; set; }
+
         public void Forget()
         {
-            if (Machine?.HasSpeculativeTurn == true)
+            if (Machine?.HasSpeculativeTurn == true || SpeculativeAtRisk)
             {
                 speculativeLost(flow);
             }
+            SpeculativeAtRisk = false;
             Machine = null;
             StateVersion = 0;
         }

@@ -313,8 +313,10 @@ public sealed class FlowUpdateTests : IAsyncLifetime
         var (started, messages) = await StartTurnAsync(flow, "poll-2");
         Assert.Single(messages!);
         // Önceki turn'ün timer olayı bu turn'le gönderildi: worker aynı olayları yeniden alabiliyorsa turn atılır.
-        Assert.Equal(FlowCallStatus.Ok, (await _engine.CompleteTurnAsync(flow, started,
-            new TurnCompletion([], "worker") { Messages = [Reject("u1")], DiscardSpeculativeWithEvents = true }, null, Ct)).Status);
+        var completed = await _engine.CompleteTurnAsync(flow, started,
+            new TurnCompletion([], "worker") { Messages = [Reject("u1")], DiscardSpeculativeWithEvents = true }, null, Ct);
+        Assert.Equal(FlowCallStatus.Ok, completed.Status);
+        Assert.Equal(3, completed.ResetHistoryEventId); // worker son tamamlanan turn'e geri döner
 
         Assert.Equal("olmaz", (await update.Outcome).Failure.Message);
         Assert.Equal(before, (await _engine.ReadHistoryAsync(flow, 1, Ct))!.Count);

@@ -139,6 +139,18 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     /// olay taşımış spekülatif turn de atılabilir.
     /// </summary>
     public bool DiscardSpeculativeWithEvents { get; init; }
+
+    /// <summary>
+    /// Worker yeni turn istiyor (Temporal: force_create_new_workflow_task; local activity heartbeat'i): komut olmasa da
+    /// turn yazılır ve yeni turn açılır.
+    /// </summary>
+    public bool ForceNewTurn { get; init; }
+
+    /// <summary>
+    /// Görev jetonundaki başlatma zamanı (Temporal: token.started_time); verilmişse turn'ünkiyle aynı olmalı. Aynı olay
+    /// kimlikleriyle yeniden açılmış spekülatif turn'e eski worker'ın geç tamamlaması uygulanmasın.
+    /// </summary>
+    public DateTimeOffset? StartedTime { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -584,7 +596,8 @@ public sealed partial class FlowMachine
             return FlowOpResult.Closed;
         }
         var turn = Info.Turn;
-        if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0)
+        LastTurnDiscarded = false;
+        if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0 || !SameStart(turn, completion.StartedTime))
         {
             return FlowOpResult.Stale;
         }
@@ -614,6 +627,7 @@ public sealed partial class FlowMachine
                 completion.Identity, now);
         }
 
+        Materialize(withTasks: false); // turn bu yazıda biter: kalıcı dispatch ya da alarm gerekmez
         var completed = NewEvent(EventType.WorkflowTaskCompleted, now);
         completed.WorkflowTaskCompletedEventAttributes = new WorkflowTaskCompletedEventAttributes
         {
@@ -645,7 +659,7 @@ public sealed partial class FlowMachine
         }
 
         bool hadBuffered = FlushInbox();
-        if (IsRunning && (hadBuffered || _turnNeededAfterCommands))
+        if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))
         {
             ScheduleTurn(now, attempt: 1);
         }
@@ -660,14 +674,15 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>Runner turn'ü başarısız bildirdi (ör. determinizm hatası). Yeni bir deneme zamanlanır.</summary>
-    public FlowOpResult FailTurnByRunner(long startedEventId, WorkflowTaskFailedCause cause, Failure? failure, string identity, DateTimeOffset now)
+    public FlowOpResult FailTurnByRunner(long startedEventId, WorkflowTaskFailedCause cause, Failure? failure, string identity, DateTimeOffset now,
+        DateTimeOffset? startedTime = null)
     {
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
         }
         var turn = Info.Turn;
-        if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0)
+        if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0 || !SameStart(turn, startedTime))
         {
             return FlowOpResult.Stale;
         }
@@ -2253,8 +2268,13 @@ public sealed partial class FlowMachine
         return FlowOpResult.Rejected;
     }
 
+    /// <summary>Jetondaki başlatma zamanı turn'ünkiyle aynı (verilmemişse denetlenmez; eski jetonlar).</summary>
+    private static bool SameStart(TurnInfo turn, DateTimeOffset? startedTime) =>
+        startedTime is not { } t || (turn.StartedTime is { } s && s.ToDateTimeOffset().UtcTicks == t.UtcTicks);
+
     private void FailTurn(TurnInfo turn, WorkflowTaskFailedCause cause, Failure failure, string identity, DateTimeOffset now)
     {
+        Materialize(withTasks: false); // turn bu yazıda biter
         var failed = NewEvent(EventType.WorkflowTaskFailed, now);
         failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
         {
@@ -3048,6 +3068,7 @@ public sealed partial class FlowMachine
     {
         if (failTurn is { } f)
         {
+            Materialize(withTasks: false); // turn bu yazıda biter
             var failed = NewEvent(EventType.WorkflowTaskFailed, now);
             failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
             {
@@ -3060,6 +3081,7 @@ public sealed partial class FlowMachine
             Append(failed);
         }
         Info.Turn = null;
+        DropSpeculative();
         FlushInbox();
         var terminated = NewEvent(EventType.WorkflowExecutionTerminated, now);
         terminated.WorkflowExecutionTerminatedEventAttributes = new WorkflowExecutionTerminatedEventAttributes
@@ -3106,6 +3128,7 @@ public sealed partial class FlowMachine
         Info.Status = (int)status;
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;
+        DropSpeculative();
         if (_inbox.Count > 0)
         {
             _clearInbox = true;

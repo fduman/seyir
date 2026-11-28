@@ -378,7 +378,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         history.Events.AddRange(turn.History);
         var task = new PollWorkflowTaskQueueResponse
         {
-            TaskToken = Token(ns, turn.Flow, TurnToken, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt),
+            TaskToken = Token(ns, turn.Flow, TurnToken, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt, turn.StartedTime.UtcTicks),
             WorkflowExecution = Execution(turn.Flow),
             WorkflowType = new WorkflowType { Name = turn.WorkflowType },
             PreviousStartedEventId = turn.PreviousStartedEventId,
@@ -423,12 +423,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             // Temporal: sticky öznitelikleri yoksa sticky kapanır.
             StickyQueue = stickyQueue,
             DiscardSpeculativeWithEvents = request.Capabilities?.DiscardSpeculativeWorkflowTaskWithEvents == true,
+            ForceNewTurn = request.ForceCreateNewWorkflowTask,
+            StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch
         {
-            FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse(),
+            // Spekülatif turn atıldıysa worker olay sayacını geri alır (Temporal: reset_history_event_id).
+            FlowCallStatus.Ok => new RespondWorkflowTaskCompletedResponse { ResetHistoryEventId = result.ResetHistoryEventId },
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
             // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
             FlowCallStatus.Rejected => throw new RpcException(new Status(StatusCode.InvalidArgument,
@@ -447,7 +450,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var token = ReadToken(request.TaskToken, TurnToken);
         var engine = await EngineAsync(FlowOf(token), context);
         var result = await engine.UpdateAsync(FlowOf(token),
-            (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now), context.CancellationToken);
+            (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now, StartedTimeOf(token)),
+            context.CancellationToken);
         return result.Status == FlowCallStatus.Ok ? new RespondWorkflowTaskFailedResponse() : throw TaskFailure(result.Status, "Workflow task");
     }
 
@@ -815,9 +819,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     private static WorkflowExecution Execution(FlowRef flow) => new() { WorkflowId = flow.FlowId, RunId = flow.RunId.ToString() };
 
-    private static ByteString Token(string ns, FlowRef flow, int kind, long scheduledEventId, long startedEventId, int attempt) =>
+    private static ByteString Token(string ns, FlowRef flow, int kind, long scheduledEventId, long startedEventId, int attempt, long startedTimeTicks = 0) =>
         new TaskToken
         {
+            StartedTimeTicks = startedTimeTicks,
             RealmName = ns,
             RealmId = flow.Realm.ToString(),
             FlowId = flow.FlowId,
@@ -827,6 +832,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             StartedEventId = startedEventId,
             Attempt = attempt,
         }.ToByteString();
+
+    /// <summary>Jetondaki turn başlatma zamanı (eski jetonda yok).</summary>
+    private static DateTimeOffset? StartedTimeOf(TaskToken token) =>
+        token.StartedTimeTicks > 0 ? new DateTimeOffset(token.StartedTimeTicks, TimeSpan.Zero) : null;
 
     private static TaskToken ReadToken(ByteString bytes, int kind)
     {

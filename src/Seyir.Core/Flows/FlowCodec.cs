@@ -154,12 +154,22 @@ public static class FlowCodec
             Guid.Parse(info.RunId, CultureInfo.InvariantCulture));
     }
 
+    /// <summary>Spekülatif turn kalıcı yazılamaz (yazıdan önce normal turn'e çevrilmiş olmalı).</summary>
+    private static void ThrowIfSpeculative(FlowInfo info)
+    {
+        if (info.Turn is { Speculative: true })
+        {
+            throw new InvalidOperationException($"Run {info.RunId} has a speculative turn; it must be converted before it is written.");
+        }
+    }
+
     /// <summary>Yeni bir run'ın tam kaydı (sürüm 1).</summary>
     public static FlowSnapshot ToSnapshot(FlowMachine machine, IReadOnlyList<QueuedTask> tasks)
     {
         ArgumentNullException.ThrowIfNull(machine);
         ArgumentNullException.ThrowIfNull(tasks);
         var info = machine.Info;
+        ThrowIfSpeculative(info);
         return new FlowSnapshot(
             RefOf(info),
             info.CreateRequestId,
@@ -186,6 +196,7 @@ public static class FlowCodec
         ArgumentNullException.ThrowIfNull(changes);
         ArgumentNullException.ThrowIfNull(tasks);
         var info = machine.Info;
+        ThrowIfSpeculative(info);
 
         Blob? inbox = null;
         if (changes.InboxAppend.Count > 0)

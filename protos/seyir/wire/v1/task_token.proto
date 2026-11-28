@@ -22,4 +22,7 @@ message TaskToken {
   string query_id = 10;
   // Yalnızca query: lane bir sticky kuyruk (bellekteki lane).
   bool sticky = 11;
+  // Yalnızca turn: başlatma zamanı (UTC tick; Temporal: started_time). Aynı olay kimlikleriyle yeniden açılmış
+  // spekülatif turn'e eski worker'ın tamamlaması uygulanmasın. 0: eski jeton, denetlenmez.
+  int64 started_time_ticks = 12;
 }
