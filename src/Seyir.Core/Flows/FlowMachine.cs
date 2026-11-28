@@ -241,6 +241,12 @@ public sealed record FlowMachineLimits
     /// </summary>
     public int MaxIdentityBytes { get; init; } = 1_000;
     public int MaxReasonBytes { get; init; } = 32 * 1024;
+
+    /// <summary>
+    /// Workflow'un ilerlemeden (komutsuz ForceCreateNewWorkflowTask ile, ör. uzun local activity) turn'ü uzatabileceği
+    /// toplam süre (Temporal: history.workflowTaskHeartbeatTimeout, 30 dk). Aşılınca turn zaman aşımına düşer.
+    /// </summary>
+    public TimeSpan MaxTurnHeartbeat { get; init; } = TimeSpan.FromMinutes(30);
 }
 
 /// <summary>Bir yazıyla kuyruğa girecek iş. Task ID'si yazı sırasında cell'den alınır.</summary>
@@ -250,7 +256,11 @@ public readonly record struct PendingTask(CellQueueKind Kind, DateTimeOffset Fir
 /// Bir turn'ün reddedilme nedeni. <see cref="Terminates"/> ise turn yeniden denenmez, çalıştırma sonlandırılır
 /// (Temporal: sınırı aşan payload; aynı komut her denemede aynı sonucu verir, yeniden denemek sonsuz döngü olurdu).
 /// </summary>
-public readonly record struct TurnRejection(WorkflowTaskFailedCause Cause, string Message, bool Terminates = false);
+public readonly record struct TurnRejection(WorkflowTaskFailedCause Cause, string Message, bool Terminates = false)
+{
+    /// <summary>Turn heartbeat süresini aştı: WorkflowTaskTimedOut yazıldı (Temporal: NotFound "workflow task heartbeat timeout").</summary>
+    public bool HeartbeatTimedOut { get; init; }
+}
 
 /// <summary>
 /// Son kayıttan bu yana birikmiş değişiklikler. Motor bunu tek bir journal yazısına ve tek bir flow yazısına çevirir.
@@ -627,6 +637,13 @@ public sealed partial class FlowMachine
                 completion.Identity, now);
         }
 
+        // Yalnızca turn uzatma (Temporal: WT heartbeat): workflow ilerlemiyor; toplam süre sınırlı.
+        bool heartbeat = completion.ForceNewTurn && commands.Count == 0 && completion.Messages.Count == 0;
+        if (heartbeat && turn.OriginalScheduledTime?.ToDateTimeOffset() is { } original && now > original + _limits.MaxTurnHeartbeat)
+        {
+            return TimeOutHeartbeat(turn, now);
+        }
+
         Materialize(withTasks: false); // turn bu yazıda biter: kalıcı dispatch ya da alarm gerekmez
         var completed = NewEvent(EventType.WorkflowTaskCompleted, now);
         completed.WorkflowTaskCompletedEventAttributes = new WorkflowTaskCompletedEventAttributes
@@ -661,7 +678,8 @@ public sealed partial class FlowMachine
         bool hadBuffered = FlushInbox();
         if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))
         {
-            ScheduleTurn(now, attempt: 1);
+            // Heartbeat zinciri sürüyorsa ilk zamanı taşınır.
+            ScheduleTurn(now, attempt: 1, heartbeat ? turn.OriginalScheduledTime?.ToDateTimeOffset() : null);
         }
         else if (IsRunning && completion.HasPendingUpdates)
         {
@@ -1113,6 +1131,27 @@ public sealed partial class FlowMachine
         Append(timedOut);
         RescheduleAfterFailure(turn, now);
         return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Heartbeat süresi aşıldı (Temporal: AddWorkflowTaskTimedOutEvent + ClearStickyTaskQueue): turn zaman aşımına düşer,
+    /// sticky kapanır ve yeni turn normal kuyruğa gider; runner NotFound alır.
+    /// </summary>
+    private FlowOpResult TimeOutHeartbeat(TurnInfo turn, DateTimeOffset now)
+    {
+        Materialize(withTasks: false);
+        var timedOut = NewEvent(EventType.WorkflowTaskTimedOut, now);
+        timedOut.WorkflowTaskTimedOutEventAttributes = new WorkflowTaskTimedOutEventAttributes
+        {
+            ScheduledEventId = turn.ScheduledEventId,
+            StartedEventId = turn.StartedEventId,
+            TimeoutType = TimeoutType.StartToClose,
+        };
+        Append(timedOut);
+        ClearSticky();
+        RescheduleAfterFailure(turn, now);
+        LastRejection = new TurnRejection(WorkflowTaskFailedCause.Unspecified, "workflow task heartbeat timeout") { HeartbeatTimedOut = true };
+        return FlowOpResult.Rejected;
     }
 
     private FlowOpResult RetryTurn(TurnRetry retry, DateTimeOffset now)
@@ -2204,7 +2243,7 @@ public sealed partial class FlowMachine
     /// Yeni turn. Tekrarlanan başarısızlıklardan sonra (<see cref="TurnBackoffFromAttempt"/>) hemen dağıtılmaz; geri
     /// çekilme alarmı kurulur ve süre dolunca dağıtılır (bozuk bir worker'ın sıcak döngüsü ve sınırsız journal büyümesi yok).
     /// </summary>
-    private void ScheduleTurn(DateTimeOffset now, int attempt)
+    private void ScheduleTurn(DateTimeOffset now, int attempt, DateTimeOffset? originalScheduledTime = null)
     {
         bool sticky = IsSticky;
         var scheduled = NewEvent(EventType.WorkflowTaskScheduled, now);
@@ -2225,6 +2264,7 @@ public sealed partial class FlowMachine
             StartToCloseTimeout = Info.TurnTimeout,
             TaskQueue = sticky ? Info.StickyTaskQueue : Info.TaskQueue,
             Sticky = sticky,
+            OriginalScheduledTime = Timestamp.FromDateTimeOffset(originalScheduledTime ?? now),
         };
         Info.Turn = turn;
         if (sticky)
@@ -2488,9 +2528,14 @@ public sealed partial class FlowMachine
                 var marker = command.RecordMarkerCommandAttributes;
                 if (string.IsNullOrEmpty(marker?.MarkerName))
                 {
-                    return new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName is required.");
+                    return new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName is not set on RecordMarkerCommand.");
                 }
-                return marker.CalculateSize() > _limits.MaxPayloadBytes
+                if (Utf8Bytes(marker.MarkerName) > _limits.MaxIdBytes)
+                {
+                    return new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "MarkerName exceeds length limit.");
+                }
+                // Temporal gibi yalnızca ayrıntılar ölçülür (header ve hata değil: local activity hatası yığın izi taşır).
+                return marker.Details.Values.Sum(p => (long)p.CalculateSize()) > _limits.MaxPayloadBytes
                     ? new(WorkflowTaskFailedCause.BadRecordMarkerAttributes, "RecordMarkerCommandAttributes.Details exceeds size limit.", Terminates: true)
                     : null;
 

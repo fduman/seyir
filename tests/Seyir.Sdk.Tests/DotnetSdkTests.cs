@@ -491,7 +491,9 @@ public sealed class DotnetSdkTests
 
         Assert.Equal("Merhaba yerel: attempt 3", result);
         var history = await handle!.FetchHistoryAsync();
-        Assert.Equal(2, history.Events.Count(e => e.MarkerRecordedEventAttributes is not null)); // denemeler worker'da kaldı
+        var markers = history.Events.Where(e => e.MarkerRecordedEventAttributes is not null).ToList();
+        Assert.Equal(2, markers.Count); // denemeler worker'da kaldı
+        Assert.All(markers, e => Assert.Equal("core_local_activity", e.MarkerRecordedEventAttributes.MarkerName));
         Assert.DoesNotContain(history.Events, e => e.ActivityTaskScheduledEventAttributes is not null);
     }
 
@@ -507,7 +509,7 @@ public sealed class DotnetSdkTests
         await worker.ExecuteAsync(() => Within(async () =>
         {
             var options = Options("local-slow");
-            options.TaskTimeout = TimeSpan.FromSeconds(2); // local activity 4 sn sürer: SDK turn'ü ForceCreateNewWorkflowTask ile uzatır
+            options.TaskTimeout = TimeSpan.FromSeconds(5); // local activity 7 sn sürer: SDK turn'ü ~4 sn'de ForceCreateNewWorkflowTask ile uzatır
             handle = await client.StartWorkflowAsync((LocalActivityWorkflow wf) => wf.RunAsync(true), options);
             result = await handle.GetResultAsync();
         }), Ct);
@@ -516,7 +518,24 @@ public sealed class DotnetSdkTests
         var history = await handle!.FetchHistoryAsync();
         Assert.Equal(3, history.Events.Count(e => e.MarkerRecordedEventAttributes is not null));
         Assert.DoesNotContain(history.Events, e => e.WorkflowTaskTimedOutEventAttributes is not null);
-        Assert.True(history.Events.Count(e => e.WorkflowTaskCompletedEventAttributes is not null) >= 3); // ilk turn, en az bir uzatma, son
+        // Uzatma: Completed'ı (o ana kadarki marker'lardan sonra) tetikleyen bir olay olmadan Scheduled izler; bütün turn'ler ilk denemede.
+        var events = history.Events.ToList();
+        bool extended = false;
+        for (int i = 0; i < events.Count && !extended; i++)
+        {
+            if (events[i].WorkflowTaskCompletedEventAttributes is null)
+            {
+                continue;
+            }
+            int j = i + 1;
+            while (j < events.Count && events[j].MarkerRecordedEventAttributes is not null)
+            {
+                j++;
+            }
+            extended = j < events.Count && events[j].WorkflowTaskScheduledEventAttributes is not null;
+        }
+        Assert.True(extended, "no workflow task heartbeat in history");
+        Assert.All(events.Where(e => e.WorkflowTaskScheduledEventAttributes is not null), e => Assert.Equal(1, e.WorkflowTaskScheduledEventAttributes.Attempt));
     }
 
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
@@ -676,7 +695,7 @@ public static class GreetingActivities
     [Activity]
     public static async Task<string> SlowAsync()
     {
-        await Task.Delay(TimeSpan.FromSeconds(4), ActivityExecutionContext.Current.CancellationToken);
+        await Task.Delay(TimeSpan.FromSeconds(7), ActivityExecutionContext.Current.CancellationToken);
         return "yavaş";
     }
 
