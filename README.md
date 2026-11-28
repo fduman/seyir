@@ -154,13 +154,14 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - **Eksik özellikler (Faz 3):** Nexus.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
-  schedule-to-start, verilmezse 10 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal
+  schedule-to-start, verilmezse 10 sn, en fazla 30 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal
   kuyruğa deneme sayılmadan geçer. Sticky kuyrukta son 10 saniyede poll görülmediyse turn beklemeden normal kuyruğa
   gider. Turn başarısız olursa, başka worker alırsa ya da `ResetStickyTaskQueue` gelirse sticky kapanır;
   `ShutdownWorker` sticky kuyruğu kapatır. Sticky kuyruklar kalıcı değildir, bellekte tutulur (her worker sürecinin
   kuyruğu veritabanında satır bırakmaz). Kuyruk başka düğüme geçerken ya da düğüm düzgün kapanırken içindeki işler normal
   kuyruğa aktarılır. Düğüm çökerse işler sticky süresi dolunca normal kuyruğa geçer; iş kaybolmaz, yalnızca bir kez tam
-  replay olur. Sticky kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli.
+  replay olur. Sticky kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli; o zamana kadar
+  `Seyir:StickyExecution=false` ile kapatılabilir (worker'ların sticky öznitelikleri yok sayılır).
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 

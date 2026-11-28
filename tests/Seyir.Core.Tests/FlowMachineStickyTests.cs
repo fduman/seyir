@@ -171,4 +171,66 @@ public sealed class FlowMachineStickyTests
         var m = StickyRun(TimeSpan.Zero);
         Assert.Equal(FlowMachine.DefaultStickyScheduleToStart, m.StickyScheduleToStart);
     }
+
+    [Fact]
+    public void Large_sticky_schedule_to_start_is_capped()
+    {
+        var m = StickyRun(TimeSpan.FromDays(365));
+        Assert.Equal(FlowMachine.MaxStickyScheduleToStart, m.StickyScheduleToStart);
+    }
+
+    [Fact]
+    public void Over_long_sticky_name_is_ignored()
+    {
+        var m = StickyRun();
+        Signal(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-2", "worker", T0, StickyQueue));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(m.Info.Turn.StartedEventId,
+            new TurnCompletion([], "worker") { StickyQueue = new string('q', 2_000) }, T0));
+        Assert.False(m.IsSticky);
+    }
+
+    [Fact]
+    public void After_reset_the_pending_sticky_turn_is_not_given_to_the_sticky_poller()
+    {
+        var m = StickyRun();
+        Signal(m);
+        Assert.Equal(FlowOpResult.Ok, m.ResetSticky());
+        Assert.Equal(FlowOpResult.Stale, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-2", "worker", T0, StickyQueue));
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-3", "worker-2", T0)); // normal poller
+    }
+
+    [Fact]
+    public void Repeated_start_with_the_same_poll_is_idempotent_for_a_sticky_turn()
+    {
+        var m = StickyRun();
+        Signal(m);
+        long scheduled = m.Info.Turn.ScheduledEventId;
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(scheduled, "poll-2", "worker", T0, StickyQueue));
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(scheduled, "poll-2", "worker", T0, StickyQueue));
+        Assert.True(m.IsSticky);
+    }
+
+    [Fact]
+    public void Start_to_close_timeout_of_a_started_sticky_turn_clears_sticky_without_counting_an_attempt()
+    {
+        var m = StickyRun();
+        Signal(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-2", "worker", T0, StickyQueue));
+        var timeout = m.TakeChanges().Tasks.Select(t => t.Record).OfType<AlarmRecord>()
+            .Single(a => a.TurnTimeout is { TimeoutType: (int)TimeoutType.StartToClose });
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(timeout, T0.AddSeconds(10)));
+        Assert.False(m.IsSticky);
+        Assert.Equal((1, "orders", false), (m.Info.Turn.Attempt, m.Info.Turn.TaskQueue, m.Info.Turn.Sticky));
+    }
+
+    [Fact]
+    public void Turn_taken_by_a_normal_poller_counts_attempts_when_it_fails()
+    {
+        var m = StickyRun();
+        Signal(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-normal", "worker-2", T0));
+        Assert.Equal(FlowOpResult.Ok, m.FailTurnByRunner(m.Info.Turn.StartedEventId, WorkflowTaskFailedCause.NonDeterministicError, null, "worker-2", T0));
+        Assert.Equal(2, m.Info.Turn.Attempt); // sticky artık kapalı: normal başarısızlık
+    }
 }

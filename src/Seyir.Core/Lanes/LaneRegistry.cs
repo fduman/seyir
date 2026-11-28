@@ -41,7 +41,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             if (_closed)
             {
                 // Düğüm kapanıyor: kapalı bir lane (poll hemen boş döner, teklif LaneUnavailableException ile reddedilir).
-                var closed = new Lane(key, store, starter, options);
+                var closed = new Lane(key, key.Kind == LaneKind.StickyTurn ? _sticky : store, starter, options);
                 closed.Dispose();
                 return closed;
             }
@@ -105,7 +105,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         {
             return;
         }
-        using var limit = new CancellationTokenSource(StickyHandOffLimit);
+        using var limit = new CancellationTokenSource(StickyHandOffLimit, options?.Time ?? TimeProvider.System);
         foreach (var task in tasks)
         {
             try
@@ -122,7 +122,13 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     /// <summary>
     /// Sticky lane işi alabilir mi: lane bu düğümde açık ve yakın zamanda poll görmüş (Temporal: stickyWorkerAvailable).
     /// </summary>
-    public bool IsStickyAvailable(LaneKey key) => TryGet(key)?.HasRecentPoller(StickyPollerWindow) == true;
+    public bool IsStickyAvailable(LaneKey key) => StickyLane(key) is not null;
+
+    /// <summary>
+    /// İşi alabilecek sticky lane (yoksa null). Çağıran işi bu örneğe verir, <see cref="Get"/> ile yeniden almaz: arada
+    /// kaldırılırsa yeni açılan poller'sız lane'e değil, kapanmış örneğe düşer ve <see cref="LaneUnavailableException"/> alır.
+    /// </summary>
+    public Lane? StickyLane(LaneKey key) => TryGet(key) is { } lane && lane.HasRecentPoller(StickyPollerWindow) ? lane : null;
 
     /// <summary>Uzun süre poll görmeyen boş sticky lane'leri atar (her worker sürecinin kuyruğu bellekte birikmesin).</summary>
     public void EvictIdleSticky()
@@ -215,8 +221,12 @@ public sealed class LaneDispatchSink(LaneRegistry lanes) : IDispatchSink
     public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (record.Sticky && !lanes.IsStickyAvailable(LaneRegistry.KeyOf(record)))
+        if (record.Sticky)
         {
+            if (lanes.StickyLane(LaneRegistry.KeyOf(record)) is { } sticky)
+            {
+                return sticky.OfferAsync(record, ct);
+            }
             record = LaneRegistry.Unstick(record);
         }
         return lanes.Get(LaneRegistry.KeyOf(record)).OfferAsync(record, ct);

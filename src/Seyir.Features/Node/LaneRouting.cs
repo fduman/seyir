@@ -77,11 +77,10 @@ internal sealed class RoutedDispatchSink(LaneRegistry lanes, Func<LaneKey, LaneR
         var target = route(key);
         if (target.IsLocal)
         {
-            if (sticky && !lanes.IsStickyAvailable(key))
-            {
-                throw new StickyUnavailableException($"Sticky task queue {key.Name} has no recent poller.");
-            }
-            await lanes.Get(key).OfferAsync(record, ct);
+            var lane = sticky
+                ? lanes.StickyLane(key) ?? throw new StickyUnavailableException($"Sticky task queue {key.Name} has no recent poller.")
+                : lanes.Get(key);
+            await lane.OfferAsync(record, ct);
             return;
         }
         if (target.OwnerAddress is not { } address || peers is null)

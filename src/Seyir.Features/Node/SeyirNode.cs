@@ -33,6 +33,13 @@ public sealed record SeyirNodeOptions
     /// <summary>Long poll üst sınırı. SDK'ların istemci süresinden (≈70 sn) kısa olmalı.</summary>
     public TimeSpan LongPollTimeout { get; init; } = TimeSpan.FromSeconds(55);
 
+    /// <summary>
+    /// Sticky yürütme açık mı (Temporal: sticky task queue). Kapalıysa worker'ların sticky öznitelikleri yok sayılır ve
+    /// her turn normal kuyruğa bütün history'yle gider. Eski sürümlü düğümler sticky'yi tanımaz: karışık sürümlü
+    /// kümede bütün düğümler yükseltilene kadar kapalı tutulmalı.
+    /// </summary>
+    public bool StickyExecution { get; init; } = true;
+
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(10);

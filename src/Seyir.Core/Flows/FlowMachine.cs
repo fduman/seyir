@@ -515,9 +515,11 @@ public sealed partial class FlowMachine
         {
             return turn.RequestId == requestId ? FlowOpResult.Ok : FlowOpResult.Stale;
         }
-        if (!turn.Sticky && !string.IsNullOrEmpty(stickyQueue))
+        if (!string.IsNullOrEmpty(stickyQueue) && (!turn.Sticky || !IsSticky))
         {
-            return FlowOpResult.Stale; // turn normal kuyruğa geçmiş: sticky poller'a verilmez
+            // Turn normal kuyruğa geçmiş ya da sticky sıfırlanmış (worker run'ı önbellekten attı): sticky poller'a
+            // verilmez, turn zaman aşımıyla normal kuyruğa geçer (Temporal: recordworkflowtaskstarted).
+            return FlowOpResult.Stale;
         }
         if (turn.Sticky && stickyQueue != turn.TaskQueue)
         {

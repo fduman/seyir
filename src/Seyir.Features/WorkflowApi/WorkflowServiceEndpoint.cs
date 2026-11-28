@@ -358,6 +358,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
         // Sticky kuyruk: worker'ın kendi kuyruğu, bellekteki lane (bölümsüz).
         var kind = request.TaskQueue!.Kind == TaskQueueKind.Sticky ? LaneKind.StickyTurn : LaneKind.Turn;
+        Require(kind != LaneKind.StickyTurn || IsValidStickyName(request.TaskQueue.Name), "Invalid sticky task queue name.");
         var (response, started) = await PollLaneAsync(ns, request.TaskQueue.Name, kind, request.Identity, context,
             (client, options) => client.PollWorkflowTaskQueueAsync(request, options));
         if (response is not null)
@@ -411,6 +412,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
+        string? stickyQueue = node.Options.StickyExecution ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
+        Require(string.IsNullOrEmpty(stickyQueue) || IsValidStickyName(stickyQueue), "Invalid sticky task queue name.");
         var engine = await EngineAsync(FlowOf(token), context);
         var completion = new TurnCompletion([.. request.Commands], request.Identity)
         {
@@ -418,7 +421,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             MeteringMetadata = request.MeteringMetadata,
             Messages = [.. request.Messages],
             // Temporal: sticky öznitelikleri yoksa sticky kapanır.
-            StickyQueue = request.StickyAttributes?.WorkerTaskQueue?.Name,
+            StickyQueue = stickyQueue,
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
@@ -659,6 +662,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     }
 
     // ------------------------------------------------------------------ yardımcılar
+
+    /// <summary>Sticky kuyruk adı geçerli mi: ayrılmış önekle başlamıyor ve kimlik boyut sınırında.</summary>
+    private bool IsValidStickyName(string name) => LanePartitions.IsValidName(name)
+        && System.Text.Encoding.UTF8.GetByteCount(name) <= node.Options.Engine.MachineLimits.MaxIdBytes;
 
     private async ValueTask IdleAsync(ServerCallContext context, TimeSpan? max = null)
     {

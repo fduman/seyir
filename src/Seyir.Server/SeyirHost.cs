@@ -90,6 +90,7 @@ public static class SeyirHost
             // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             CellCount = int.TryParse(config["Seyir:CellCount"], System.Globalization.CultureInfo.InvariantCulture, out int cells) ? cells : nodeOptions.CellCount,
+            StickyExecution = !bool.TryParse(config["Seyir:StickyExecution"], out bool sticky) || sticky,
         };
         builder.Services.AddSingleton(nodeOptions);
         builder.Services.AddSingleton<SeyirMetrics>();

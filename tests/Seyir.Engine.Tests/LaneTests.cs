@@ -471,4 +471,37 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.Null(lanes.TryGet(Sticky("busy")));
         Assert.NotSame(idle, lanes.Get(Sticky("idle")));
     }
+
+    [Fact]
+    public async Task Sticky_lane_counts_a_poll_as_recent_when_the_poll_ends()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var lanes = new LaneRegistry(_laneStore, new FlowTaskStarter(_ => _engine), new LaneOptions { Time = time });
+        var poll = lanes.Get(Sticky()).PollAsync(Poll(), TimeSpan.FromSeconds(55), Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(lanes.Get(Sticky()).WaitingPollers == 1));
+        time.Advance(TimeSpan.FromSeconds(55)); // uzun poll boş döner; worker henüz yeniden poll etmedi
+        Assert.Null(await poll);
+        Assert.True(lanes.IsStickyAvailable(Sticky())); // Temporal: poll bitişi de "son poll"
+        time.Advance(LaneRegistry.StickyPollerWindow + TimeSpan.FromSeconds(1));
+        Assert.False(lanes.IsStickyAvailable(Sticky()));
+    }
+
+    [Fact]
+    public async Task Sticky_store_never_reuses_an_epoch_after_a_lane_is_forgotten()
+    {
+        var store = new StickyLaneStore();
+        var key = Sticky();
+        var first = await store.AcquireAsync(key, Ct);
+        Assert.True(await store.AppendAsync(key, first, [new LaneTask((first.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()))], Ct));
+        Assert.Single(store.Forget(key));
+
+        var second = await store.AcquireAsync(key, Ct);
+        Assert.True(second.Value > first.Value);
+        var task = new LaneTask((second.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()));
+        Assert.True(await store.AppendAsync(key, second, [task], Ct));
+        // Kaldırılmış eski lane örneğinin geç kalan yazısı ve silmesi yenisine dokunmaz.
+        Assert.False(await store.CompleteAsync(key, first, task.TaskNo, Ct));
+        Assert.False(await store.AppendAsync(key, first, [task], Ct));
+        Assert.Single(await store.ReadAsync(key, 0, 10, Ct));
+    }
 }

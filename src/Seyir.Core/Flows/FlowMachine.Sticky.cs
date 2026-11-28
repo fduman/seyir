@@ -16,6 +16,12 @@ public sealed partial class FlowMachine
     /// <summary>Sticky süre verilmemişse (Temporal SDK'larının varsayılanı).</summary>
     public static readonly TimeSpan DefaultStickyScheduleToStart = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Sticky sürenin üst sınırı. Sticky backlog bellekte (Temporal'da kalıcı): düğüm çökerse içindeki turn bu süre dolana
+    /// kadar bekler; sınır bu beklemeyi ve sticky query'nin bekleyişini kısa tutar.
+    /// </summary>
+    public static readonly TimeSpan MaxStickyScheduleToStart = TimeSpan.FromSeconds(30);
+
     /// <summary>Sticky açık mı (kapanmış run'da sticky yok; Temporal kapanışta temizler).</summary>
     public bool IsSticky => IsRunning && !string.IsNullOrEmpty(Info.StickyTaskQueue);
 
@@ -27,7 +33,9 @@ public sealed partial class FlowMachine
 
     /// <summary>
     /// Sticky'yi kapatır (Temporal: ResetStickyTaskQueue; worker gitti ya da sticky query cevapsız kaldı). Bekleyen sticky
-    /// turn kendi zaman aşımıyla normal kuyruğa geçer.
+    /// turn kendi zaman aşımıyla normal kuyruğa geçer; o arada sticky poller'a verilmez. Değişiklik olay ya da kayıt
+    /// üretmez: yalnızca bellekteki makinede kalır ve sonraki yazıyla kalıcı olur (Temporal: Noop güncelleme; makine
+    /// önbellekten düşerse sticky geri gelir, en kötü bir sticky denemesi daha olur).
     /// </summary>
     public FlowOpResult ResetSticky()
     {
@@ -52,7 +60,9 @@ public sealed partial class FlowMachine
             return;
         }
         Info.StickyTaskQueue = queue;
-        Info.StickyScheduleToStart = Duration.FromTimeSpan(scheduleToStart > TimeSpan.Zero ? scheduleToStart : DefaultStickyScheduleToStart);
+        var timeout = scheduleToStart <= TimeSpan.Zero ? DefaultStickyScheduleToStart
+            : scheduleToStart > MaxStickyScheduleToStart ? MaxStickyScheduleToStart : scheduleToStart;
+        Info.StickyScheduleToStart = Duration.FromTimeSpan(timeout);
     }
 
     private void ClearSticky()

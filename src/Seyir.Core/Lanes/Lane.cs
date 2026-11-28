@@ -510,6 +510,18 @@ public sealed class Lane : IDisposable
             KickOne(); // bu poll'un üstlendiği uyandırma kaybolmasın
             throw;
         }
+        finally
+        {
+            if (!ct.IsCancellationRequested)
+            {
+                // Temporal: poll bitince de "son poll" güncellenir (UpdatePollerInfo); yoksa uzun poll dönüp worker
+                // yeniden poll edene kadar lane poller'sız görünür (sticky iş gereksiz yere normal kuyruğa düşer).
+                lock (_lock)
+                {
+                    _lastPoll = _options.Time.GetTimestamp();
+                }
+            }
+        }
     }
 
     /// <summary>Backlog işini başlatır; başarılı ya da bayatsa siler. Başlatma hata verirse iş backlog'un başına döner.</summary>
@@ -656,6 +668,7 @@ public sealed class Lane : IDisposable
         {
             return epoch;
         }
+        ThrowIfClosed(); // kapanmış lane devralmasın: yenisinin epoch'unu fence'lerdi ya da sahipsiz sticky kaydı açardı
         var acquired = await _store.AcquireAsync(_key, ct);
         _fenceDone = fence; // ancak başarıdan sonra: alma hata verirse yeniden doğrulama kaybolmasın
         _epoch = acquired;

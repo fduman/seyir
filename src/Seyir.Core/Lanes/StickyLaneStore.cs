@@ -12,14 +12,18 @@ public sealed class StickyLaneStore : ILaneStore
     private readonly Lock _lock = new();
     private readonly Dictionary<LaneKey, (long Epoch, SortedList<long, LaneTask> Tasks)> _lanes = [];
 
+    // Epoch'lar bütün store'da artar ve hiç yeniden kullanılmaz: Forget'tan sonra açılan lane'in iş numaraları
+    // (epoch << 32 + sıra) eski lane örneğininkilerle çakışmaz, eski örneğin geç kalan yazısı ve silmesi reddedilir.
+    private long _lastEpoch;
+
     public ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct)
     {
         lock (_lock)
         {
-            var entry = _lanes.TryGetValue(lane, out var e) ? e : (0, new SortedList<long, LaneTask>());
-            entry.Epoch++;
-            _lanes[lane] = entry;
-            return ValueTask.FromResult(new Epoch(entry.Epoch));
+            var tasks = _lanes.TryGetValue(lane, out var e) ? e.Tasks : new SortedList<long, LaneTask>();
+            long epoch = ++_lastEpoch;
+            _lanes[lane] = (epoch, tasks);
+            return ValueTask.FromResult(new Epoch(epoch));
         }
     }
 

@@ -43,12 +43,11 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
                 throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
             }
             var lanes = await node.LanesAsync(context.CancellationToken);
-            if (key.Kind == LaneKind.StickyTurn && !lanes.IsStickyAvailable(key))
-            {
-                // Gönderen işi normal kuyruğa verir (Temporal: StickyWorkerUnavailable).
-                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Sticky worker unavailable."));
-            }
-            await lanes.Get(key).OfferAsync(request.Record, context.CancellationToken);
+            // Sticky lane işi alamıyorsa gönderen işi normal kuyruğa verir (Temporal: StickyWorkerUnavailable).
+            var lane = key.Kind == LaneKind.StickyTurn
+                ? lanes.StickyLane(key) ?? throw new RpcException(new Status(StatusCode.FailedPrecondition, "Sticky worker unavailable."))
+                : lanes.Get(key);
+            await lane.OfferAsync(request.Record, context.CancellationToken);
             return new OfferTaskResponse();
         }
         catch (Exception ex) when (IsTransient(ex))
@@ -138,13 +137,12 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
                 throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
             }
             var lanes = await node.LanesAsync(context.CancellationToken);
-            if (request.Task.Sticky && !lanes.IsStickyAvailable(key))
-            {
-                throw new NoRecentPollerException("Sticky worker unavailable.");
-            }
+            var lane = request.Task.Sticky
+                ? lanes.StickyLane(key) ?? throw new NoRecentPollerException("Sticky worker unavailable.")
+                : lanes.Get(key);
             var flow = new Core.FlowRef(new Core.RealmId(realm), request.Task.FlowId, runId);
             DateTime? deadline = context.Deadline == DateTime.MaxValue ? null : context.Deadline;
-            var result = await lanes.Get(key).QueryAsync(flow, request.Task, deadline, context.CancellationToken);
+            var result = await lane.QueryAsync(flow, request.Task, deadline, context.CancellationToken);
             return new OfferQueryResponse { Result = result };
         }
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)

@@ -141,12 +141,12 @@ public sealed partial class WorkflowServiceEndpoint
             try
             {
                 var key = new LaneKey(target.Flow.Realm, sticky, LaneKind.StickyTurn);
-                return await OfferQueryAsync(key, 0, target, StickyTask(target, query), stickyDeadline < deadline ? stickyDeadline : deadline,
-                    sticky: true, context, limit.Token);
+                // Temporal gibi kendi süresiyle (istemcinin kısa süresi sticky'yi kapatmasın: o durumda ct iptal olur).
+                return await OfferQueryAsync(key, 0, target, StickyTask(target, query), stickyDeadline, sticky: true, context, limit.Token);
             }
             catch (Exception ex) when (!ct.IsCancellationRequested && (ex is OperationCanceledException or NoRecentPollerException
                 or LaneUnavailableException or LaneLostException or QueryTaskFailedException or StickyUnavailableException
-                or QueryLimitExceededException || ex is RpcException { StatusCode: StatusCode.DeadlineExceeded or StatusCode.Unavailable }))
+                || ex is RpcException { StatusCode: StatusCode.DeadlineExceeded or StatusCode.Unavailable }))
             {
                 // Sticky worker yok ya da süresinde cevaplamadı: sticky kapanır, query normal kuyruğa (en iyi çaba).
                 try
@@ -207,11 +207,8 @@ public sealed partial class WorkflowServiceEndpoint
         if (route.IsLocal)
         {
             var lanes = await LanesAsync(context);
-            if (sticky && !lanes.IsStickyAvailable(key))
-            {
-                throw new StickyUnavailableException("Sticky worker unavailable.");
-            }
-            return await lanes.Get(key).QueryAsync(target.Flow, task, deadline, ct);
+            var lane = sticky ? lanes.StickyLane(key) ?? throw new StickyUnavailableException("Sticky worker unavailable.") : lanes.Get(key);
+            return await lane.QueryAsync(target.Flow, task, deadline, ct);
         }
         if (route.OwnerAddress is { } owner)
         {
