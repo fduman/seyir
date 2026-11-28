@@ -64,6 +64,12 @@ public sealed partial class FlowMachine
         info.Updates.Clear();
         info.StickyTaskQueue = "";
         info.StickyScheduleToStart = null;
+        if (info.ExecutionTimeout is { } total && total.ToTimeSpan() > TimeSpan.Zero)
+        {
+            // Zincir süresi reset'ten yeniden sayılır (Temporal: RefreshExpirationTimeoutTask); yoksa süresi dolmuş bir
+            // workflow'un reset'i hemen zaman aşımına düşerdi.
+            info.ExecutionExpirationTime = Timestamp.FromDateTimeOffset(now + total.ToTimeSpan());
+        }
         info.JournalBranchId = ByteString.CopyFrom(newBranchId.ToByteArray());
         info.LastJournalTxnId = anchorTxnId;
         info.LastJournalNodeId = nodes[^1].NodeId;
@@ -73,6 +79,10 @@ public sealed partial class FlowMachine
         long expected = 1;
         foreach (var node in nodes)
         {
+            if (node.Events.Count == 0 || node.Events[0].EventId != node.NodeId)
+            {
+                throw new InvalidOperationException($"Journal node {node.NodeId} does not start with its own event.");
+            }
             foreach (var e in node.Events)
             {
                 if (e.EventId >= resetPoint)

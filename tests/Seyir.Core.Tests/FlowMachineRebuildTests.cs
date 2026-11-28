@@ -201,9 +201,37 @@ public sealed class FlowMachineRebuildTests
         r.CompleteTurn(T0.AddSeconds(1), Timer("t1", 30)); // ... Started(3), Completed(4), TimerStarted(5)
         Assert.Throws<ResetRefusedException>(() =>
             FlowMachine.Rebuild(r.Machine.Info, r.Nodes, 5, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0)); // 5 düğüm ortasında
-        var upToCompleted = r.Nodes.Where(n => n.NodeId < 4).ToList();
-        Assert.Throws<ResetRefusedException>(() =>
-            FlowMachine.Rebuild(r.Machine.Info, upToCompleted, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0)); // 3 Started'ın kendisi
+        // R hemen bir WorkflowTaskScheduled'dan sonra: başlamış turn yok.
+        var upToScheduled = r.Nodes.Where(n => n.NodeId < 3).ToList();
+        var error = Assert.Throws<ResetRefusedException>(() =>
+            FlowMachine.Rebuild(r.Machine.Info, upToScheduled, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0));
+        Assert.Contains("started workflow task", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Chain_expiration_is_counted_again_from_the_reset()
+    {
+        var request = new FlowStartRequest(Realm, "order-1", "req-1", "OrderFlow", "orders", null, null, TimeSpan.FromSeconds(10), "client")
+        {
+            ExecutionTimeout = TimeSpan.FromHours(1),
+        };
+        var m = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), T0);
+        var nodes = new List<JournalNode>();
+        void Commit()
+        {
+            foreach (var node in FlowCodec.SplitEvents(m.TakeChanges().Events, 1 << 20)!)
+            {
+                nodes.Add(new JournalNode(node.NodeId, FlowCodec.DecodeEvents(node.Events)));
+            }
+        }
+        Commit();
+        m.RecordTurnStarted(2, "poll-1", "worker", T0);
+        Commit();
+
+        var now = T0.AddHours(5); // zincir süresi çoktan doldu
+        var rebuilt = FlowMachine.Rebuild(m.Info, nodes, m.NextEventId, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", now);
+        Assert.Equal(now.AddHours(1), rebuilt.Info.ExecutionExpirationTime.ToDateTimeOffset());
+        Assert.Contains(rebuilt.TakeChanges().Tasks, t => t.Record is AlarmRecord { RunTimeout: not null } && t.FireAt == now.AddHours(1));
     }
 
     [Fact]
