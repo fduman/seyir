@@ -151,6 +151,7 @@ public sealed class CellHost : IAsyncDisposable
             var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues);
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
+            engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
             engine.AfterCommit = () =>
             {
                 dispatch.Notify();

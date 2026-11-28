@@ -422,6 +422,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             Messages = [.. request.Messages],
             // Temporal: sticky öznitelikleri yoksa sticky kapanır.
             StickyQueue = stickyQueue,
+            DiscardSpeculativeWithEvents = request.Capabilities?.DiscardSpeculativeWorkflowTaskWithEvents == true,
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);

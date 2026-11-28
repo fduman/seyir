@@ -93,6 +93,7 @@ public sealed class FlowTaskStarter(
     {
         StartedTurn? started = null;
         bool partial = false;
+        IReadOnlyList<HistoryEvent> speculative = [];
         // Sticky kayıt yalnızca sticky lane'den alınır: kaydın kuyruğu poll eden worker'ın sticky kuyruğudur.
         string? stickyQueue = record.Sticky ? record.TaskQueue : null;
         var result = await engine.UpdateAsync(flow, (m, now) =>
@@ -107,6 +108,7 @@ public sealed class FlowTaskStarter(
                     TaskQueue = m.Info.TaskQueue,
                 };
                 partial = stickyQueue is not null && m.IsSticky && m.Info.LastCompletedTurnStartedId > 0;
+                speculative = m.SpeculativeEvents(); // yazılmamış Scheduled ve Started (Temporal: speculative WFT olayları)
             }
             return r;
         }, ct);
@@ -122,6 +124,12 @@ public sealed class FlowTaskStarter(
         {
             long from = partial ? started.PreviousStartedEventId + 1 : 1;
             history = await engine.ReadHistoryAsync(flow, from, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
+            if (speculative.Count > 0)
+            {
+                // Arada turn normal turn'e çevrildiyse olaylar journal'dadır: yalnızca okunmayanlar eklenir.
+                long last = history.Count > 0 ? history[^1].EventId : from - 1;
+                history = [.. history, .. speculative.Where(e => e.EventId > last)];
+            }
         }
         catch (CellLostException ex)
         {

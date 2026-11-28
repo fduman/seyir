@@ -146,10 +146,12 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   birlikte) ve sonuç (`WorkflowExecutionUpdateCompleted`) geçmişe yazılır, ret hiçbir olay yazmaz. Aynı update kimliği
   tekilleştirilir; kabul edilmiş update'in sonucu run kapandıktan sonra da sorulabilir. Çağıran istediği aşamayı en fazla
   20 saniye bekler, sonra ulaşılan aşamayla boş yanıt alır (SDK yeniden sorar). Run başına aynı anda en fazla 10, toplamda
-  2000 update. Temporal'dan farkı: spekülatif workflow task henüz yok; bekleyen workflow task yoksa update için normal
-  bir task açılır, bu yüzden reddedilen update de geçmişte bir workflow task (Scheduled, Started, Completed) bırakır.
-  İlk workflow task gecikmesindeki (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler
-  bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
+  2000 update. Bekleyen workflow task yoksa update Temporal gibi spekülatif bir workflow task'la gider: task yalnızca
+  bellektedir, olayları yazılmaz (worker'a sentezlenir), worker yalnızca reddederse geçmişte hiç iz kalmaz. Kabul, komut,
+  araya giren signal ya da zaman aşımı olursa task olaylarıyla birlikte normal task'a çevrilir. Spekülatif task'ın zaman
+  aşımları (başlama için 5 sn, sticky'de sticky süresi; tamamlama için workflow task süresi) bellektedir; düğüm çökerse
+  ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
+  (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
   bütün düğümler bu sürüme yükseltilmeli.
 - **Eksik özellikler (Faz 3):** Nexus.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya

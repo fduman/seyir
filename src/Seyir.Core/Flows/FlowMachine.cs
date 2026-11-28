@@ -133,6 +133,12 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
 
     /// <summary>Sticky turn'ün başlaması için süre (Temporal: StickyExecutionAttributes.schedule_to_start_timeout).</summary>
     public TimeSpan StickyScheduleToStart { get; init; }
+
+    /// <summary>
+    /// Worker aynı olayları birden çok kez alabilir (Temporal: capabilities.discard_speculative_workflow_task_with_events):
+    /// olay taşımış spekülatif turn de atılabilir.
+    /// </summary>
+    public bool DiscardSpeculativeWithEvents { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -544,10 +550,15 @@ public sealed partial class FlowMachine
             started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNew = true;
             started.WorkflowTaskStartedEventAttributes.SuggestContinueAsNewReasons.Add(SuggestContinueAsNewReason.HistorySizeTooLarge);
         }
-        Append(started);
-        turn.StartedEventId = started.EventId;
         turn.RequestId = requestId;
         turn.StartedTime = Timestamp.FromDateTimeOffset(now);
+        if (turn.Speculative)
+        {
+            StartSpeculative(turn, started, now); // olay yazılmaz; zaman aşımı motorun bellekteki zamanlayıcısında
+            return FlowOpResult.Ok;
+        }
+        Append(started);
+        turn.StartedEventId = started.EventId;
         AddAlarmTask(now + turn.StartToCloseTimeout.ToTimeSpan(), NewAlarmRecord(r => r.TurnTimeout = new TurnTimeout
         {
             ScheduledEventId = turn.ScheduledEventId,
@@ -590,6 +601,10 @@ public sealed partial class FlowMachine
             }
             return Reject(turn, error, completion.Identity, now);
         }
+        if (TryDiscardSpeculative(completion))
+        {
+            return FlowOpResult.Ok; // yalnızca ret: hiçbir şey yazılmaz
+        }
 
         // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
         // Aynı turn'ün iptal ettiği ateşlenmiş timer'lar sayılmaz (iptal edildiklerinde olayları atılır).
@@ -630,9 +645,14 @@ public sealed partial class FlowMachine
         }
 
         bool hadBuffered = FlushInbox();
-        if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.HasPendingUpdates))
+        if (IsRunning && (hadBuffered || _turnNeededAfterCommands))
         {
             ScheduleTurn(now, attempt: 1);
+        }
+        else if (IsRunning && completion.HasPendingUpdates)
+        {
+            // Yalnızca gönderilmemiş update'ler için: yazıdan sonra spekülatif turn (Temporal ile aynı).
+            _speculativeAfterCommit = true;
         }
         _turnNeededAfterCommands = false;
         UpdateWaitReasons(now);
@@ -1009,6 +1029,10 @@ public sealed partial class FlowMachine
     /// </summary>
     public FlowChanges TakeChanges()
     {
+        if (HasPendingChanges)
+        {
+            Materialize(); // yazı yapılacak: spekülatif turn kalıcı durumda olamaz (Temporal: closeTransaction'da çevrilir)
+        }
         EnforceHistoryLimit();
         if (_closedNow)
         {
@@ -2064,6 +2088,7 @@ public sealed partial class FlowMachine
     /// </summary>
     private void Append(params HistoryEvent[] events)
     {
+        Materialize(); // spekülatif turn varsa olayları ayrılmış kimlikleriyle önce yazılır
         if (_newEvents.Count == 0)
         {
             _batchFirstEventId = NextEventId;

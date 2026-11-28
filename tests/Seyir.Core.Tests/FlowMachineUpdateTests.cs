@@ -162,7 +162,8 @@ public sealed class FlowMachineUpdateTests
         Assert.Equal(FlowOpResult.Ok, Complete(m, [Timer()], []));
         m.TakeChanges();
         Assert.Equal(FlowOpResult.Ok, m.RequestTurnForUpdate(T0));
-        Assert.Equal(EventType.WorkflowTaskScheduled, Assert.Single(m.TakeChanges().Events).EventType);
+        Assert.True(m.HasSpeculativeTurn); // bekleyen iş yok: spekülatif, yazısız
+        Assert.Same(FlowChanges.None, m.TakeChanges());
 
         var delayed = Running(TimeSpan.FromHours(1));
         Assert.Equal(FlowOpResult.Stale, delayed.RequestTurnForUpdate(T0)); // update ilk turn'le gider
@@ -174,7 +175,9 @@ public sealed class FlowMachineUpdateTests
         var m = Running();
         var completion = new TurnCompletion([Timer()], "worker") { HasPendingUpdates = true };
         Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(m.Info.Turn.StartedEventId, completion, T0));
-        Assert.Equal(EventType.WorkflowTaskScheduled, m.TakeChanges().Events[^1].EventType);
+        Assert.Equal(EventType.TimerStarted, m.TakeChanges().Events[^1].EventType); // yeni turn yazıya girmez
+        m.OpenSpeculativeAfterCommit(T0); // motor yazıdan sonra açar
+        Assert.True(m.HasSpeculativeTurn);
 
         StartTurn(m);
         m.TakeChanges();

@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
 using Temporalio.Api.Enums.V1;
@@ -103,6 +104,7 @@ public sealed class FlowEngine
     private readonly Lock _entriesLock = new();
     private readonly FlowQueryBuffer _queries = new();
     private readonly FlowUpdates _updates = new();
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<ITimer, byte> _speculativeTimers = new();
 
     public FlowEngine(CellContext cell, IFlowStore flows, IJournalStore journal, FlowEngineOptions? options = null)
     {
@@ -116,6 +118,12 @@ public sealed class FlowEngine
     }
 
     public CellId Cell => _cell.Cell;
+
+    /// <summary>
+    /// Spekülatif turn'ü kalıcı dispatch kaydı olmadan doğrudan lane'e verir (Temporal: matching'e doğrudan ekleme).
+    /// Verilmemişse ya da teslim başarısızsa turn bellekteki ScheduleToStart zaman aşımıyla normal turn'e çevrilir.
+    /// </summary>
+    public Func<Protocol.Persistence.DispatchRecord, CancellationToken, ValueTask>? DirectDispatch { get; set; }
 
     /// <summary>
     /// Bir çalıştırmanın commit edilmiş journal'ı: <paramref name="fromEventId"/>'den <c>NextEventId</c>'ye
@@ -328,6 +336,8 @@ public sealed class FlowEngine
     {
         ArgumentNullException.ThrowIfNull(operation);
         var entry = Acquire(flow);
+        Protocol.Persistence.DispatchRecord? speculativeDispatch = null;
+        IReadOnlyList<SpeculativeTimeout> speculativeTimeouts = [];
         try
         {
             await entry.Lock.WaitAsync(ct);
@@ -360,6 +370,13 @@ public sealed class FlowEngine
                             {
                                 entry.Forget(); // yazılmayan sonuç durumu değiştirmemeli; değiştirdiyse güvenme
                             }
+                            else if (writes && next is null)
+                            {
+                                // Yazılacak bir şey yok ama işlem oldu (ör. spekülatif turn açıldı, başladı ya da atıldı).
+                                committed?.Invoke(machine, result);
+                                UnblockQueriesIfIdle(flow, machine);
+                                (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
+                            }
                             return new FlowCallResult(Map(result), flow.RunId);
                         }
 
@@ -389,13 +406,9 @@ public sealed class FlowEngine
                         {
                             case WriteResult.Committed:
                                 committed?.Invoke(machine, result);
-                                // Bekleyen ya da çalışan turn kalmadı (ve ilk turn gecikmesinde değil): turn'ü bekleyen
-                                // query'ler doğrudan gönderilsin (Temporal: turn'ün tamamlanmasında Unblocked).
-                                if (machine.Info.Turn is null && (machine.Info.LastCompletedTurnStartedId > 0 || !machine.IsRunning) && _queries.Has(flow))
-                                {
-                                    _queries.Unblock(flow);
-                                }
+                                UnblockQueriesIfIdle(flow, machine);
                                 _updates.AfterCommit(flow, machine, continuing);
+                                (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
                                 AfterCommit?.Invoke();
                                 if (next is not null)
                                 {
@@ -428,7 +441,83 @@ public sealed class FlowEngine
         finally
         {
             Release(flow, entry);
+            ScheduleSpeculative(flow, speculativeDispatch, speculativeTimeouts); // kilit bırakıldıktan sonra
         }
+    }
+
+    /// <summary>
+    /// Bekleyen ya da çalışan turn kalmadı (ve ilk turn gecikmesinde değil): turn'ü bekleyen query'ler doğrudan
+    /// gönderilsin (Temporal: turn'ün tamamlanmasında Unblocked).
+    /// </summary>
+    private void UnblockQueriesIfIdle(FlowRef flow, FlowMachine machine)
+    {
+        if (machine.Info.Turn is null && (machine.Info.LastCompletedTurnStartedId > 0 || !machine.IsRunning) && _queries.Has(flow))
+        {
+            _queries.Unblock(flow);
+        }
+    }
+
+    // ------------------------------------------------------------------ spekülatif turn
+
+    /// <summary>Yazıdan (ya da yazısız işlemden) sonra: bekleyen spekülatif turn açılır, teslimi ve zaman aşımları alınır.</summary>
+    private static (Protocol.Persistence.DispatchRecord?, IReadOnlyList<SpeculativeTimeout>) TakeSpeculative(FlowMachine machine, DateTimeOffset now)
+    {
+        machine.OpenSpeculativeAfterCommit(now);
+        return (machine.TakeSpeculativeDispatch(), machine.TakeSpeculativeTimeouts());
+    }
+
+    private void ScheduleSpeculative(FlowRef flow, Protocol.Persistence.DispatchRecord? dispatch, IReadOnlyList<SpeculativeTimeout> timeouts)
+    {
+        if (dispatch is not null && DirectDispatch is { } direct)
+        {
+            // Ayrı görevde: eşleşen poller turn'ü başlatmak için bu flow'un kilidini ister; çağıran da beklemesin.
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await direct(dispatch, CancellationToken.None);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // Teslim edilemedi: ScheduleToStart zaman aşımı turn'ü normal turn'e çevirir.
+                }
+            });
+        }
+        foreach (var timeout in timeouts)
+        {
+            var due = timeout.FireAt - _options.Time.GetUtcNow();
+            var holder = new StrongBox<ITimer?>();
+            var timer = _options.Time.CreateTimer(state =>
+            {
+                if (holder.Value is { } fired && _speculativeTimers.TryRemove(fired, out byte _))
+                {
+                    fired.Dispose();
+                }
+                _ = FireSpeculativeTimeoutAsync(flow, timeout);
+            }, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            holder.Value = timer;
+            _speculativeTimers[timer] = 0; // zamanlayıcı kökte tutulsun (çöp toplanmasın)
+            timer.Change(due > TimeSpan.Zero ? due : TimeSpan.Zero, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private async Task FireSpeculativeTimeoutAsync(FlowRef flow, SpeculativeTimeout timeout)
+    {
+        try
+        {
+            await UpdateAsync(flow, (m, now) => m.TimeOutSpeculativeTurn(timeout, now), CancellationToken.None);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Cell gitti ya da yazı başarısız: makine önbellekten düştüyse spekülatif turn da düştü (update'ler temizlendi).
+        }
+    }
+
+    /// <summary>Spekülatif turn'ü olan makine önbellekten düştü: turn'ü bekleyen query ve update'ler yeniden denensin.</summary>
+    private void SpeculativeLost(FlowRef flow)
+    {
+        _queries.Clear(flow);
+        _updates.Clear(flow);
     }
 
     /// <summary>
@@ -977,7 +1066,7 @@ public sealed class FlowEngine
         {
             if (!_entries.TryGetValue(flow, out var entry))
             {
-                entry = new Entry();
+                entry = new Entry(flow, SpeculativeLost);
                 _entries[flow] = entry;
             }
             entry.Users++;
@@ -1013,7 +1102,7 @@ public sealed class FlowEngine
             {
                 break;
             }
-            if (value.Users == 0)
+            if (value.Users == 0 && value.Machine?.HasSpeculativeTurn != true) // spekülatif turn yalnızca bellekte
             {
                 (idle ??= []).Add(key);
             }
@@ -1031,7 +1120,7 @@ public sealed class FlowEngine
     }
 
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>
-    private sealed class Entry : IDisposable
+    private sealed class Entry(FlowRef flow, Action<FlowRef> speculativeLost) : IDisposable
     {
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public FlowMachine? Machine { get; set; }
@@ -1042,6 +1131,10 @@ public sealed class FlowEngine
 
         public void Forget()
         {
+            if (Machine?.HasSpeculativeTurn == true)
+            {
+                speculativeLost(flow);
+            }
             Machine = null;
             StateVersion = 0;
         }

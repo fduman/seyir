@@ -53,9 +53,10 @@ public sealed partial class FlowMachine
     public static string UpdateRequestMessageId(string updateId) => updateId + "/request";
 
     /// <summary>
-    /// Bekleyen update'i taşıyacak turn'ü açar (Temporal: update için workflow task; spekülatif turn henüz yok). Turn zaten
-    /// bekliyor ya da çalışıyorsa (update onunla ya da arkasından gelen turn'le gider) ya da ilk turn gecikmesindeyse
-    /// (update ilk turn'le gider) yazacak bir şey yoktur.
+    /// Bekleyen update'i taşıyacak turn'ü açar (Temporal: update için workflow task). Olabiliyorsa spekülatif turn açılır
+    /// (yalnızca bellekte, yazı yok); işlenmemiş olay varsa normal turn. Turn zaten bekliyor ya da çalışıyorsa (update
+    /// onunla ya da arkasından gelen turn'le gider) ya da ilk turn gecikmesindeyse (update ilk turn'le gider) yapacak
+    /// bir şey yoktur.
     /// </summary>
     public FlowOpResult RequestTurnForUpdate(DateTimeOffset now)
     {
@@ -66,6 +67,11 @@ public sealed partial class FlowMachine
         if (Info.Turn is not null || IsWaitingFirstTurn)
         {
             return FlowOpResult.Stale;
+        }
+        if (CanOpenSpeculative)
+        {
+            OpenSpeculative(now);
+            return FlowOpResult.Ok;
         }
         ScheduleTurn(now, attempt: 1);
         UpdateWaitReasons(now);

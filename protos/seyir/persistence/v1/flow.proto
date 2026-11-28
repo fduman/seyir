@@ -115,6 +115,9 @@ message TurnInfo {
   google.protobuf.Timestamp retry_at = 9;
   // Turn sticky kuyruğa dağıtıldı (task_queue o kuyruğun adı).
   bool sticky = 10;
+  // Spekülatif turn (Temporal: WORKFLOW_TASK_TYPE_SPECULATIVE): yalnızca bellekte, olayları yazılmamış. Hiç kalıcı
+  // yazılmaz; yazı gerekince önce olayları yazılıp normal turn'e çevrilir.
+  bool speculative = 11;
 }
 
 // Bekleyen bir step (activity) — flow_part, kind = Step, key = scheduled_event_id.

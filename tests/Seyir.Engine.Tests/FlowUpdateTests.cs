@@ -301,4 +301,44 @@ public sealed class FlowUpdateTests : IAsyncLifetime
         Assert.Equal(FlowCallStatus.Ok, (await cold.CompleteTurnAsync(flow, next, new TurnCompletion([], "worker") { Messages = [Respond("u1", "geç")] }, null, Ct)).Status);
         Assert.Equal("geç", (await found.Update.Outcome).Success.Payloads_[0].Data.ToStringUtf8());
     }
+
+    [Fact]
+    public async Task Rejected_update_on_an_idle_run_leaves_no_trace_in_history()
+    {
+        var flow = await IdleAsync();
+        int before = (await _engine.ReadHistoryAsync(flow, 1, Ct))!.Count;
+        var update = await AdmitAsync(flow, "u1");
+        Assert.True(await _engine.ReadAsync(flow, m => m.HasSpeculativeTurn, Ct)); // spekülatif: yalnızca bellekte
+
+        var (started, messages) = await StartTurnAsync(flow, "poll-2");
+        Assert.Single(messages!);
+        // Önceki turn'ün timer olayı bu turn'le gönderildi: worker aynı olayları yeniden alabiliyorsa turn atılır.
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.CompleteTurnAsync(flow, started,
+            new TurnCompletion([], "worker") { Messages = [Reject("u1")], DiscardSpeculativeWithEvents = true }, null, Ct)).Status);
+
+        Assert.Equal("olmaz", (await update.Outcome).Failure.Message);
+        Assert.Equal(before, (await _engine.ReadHistoryAsync(flow, 1, Ct))!.Count);
+        var cold = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions { Time = _time });
+        Assert.Null(await cold.ReadAsync(flow, m => m.Info.Turn, Ct)); // kalıcı kayıtta turn yok
+    }
+
+    [Fact]
+    public async Task Speculative_turn_that_is_never_started_times_out_into_a_normal_turn()
+    {
+        var flow = await IdleAsync();
+        await AdmitAsync(flow, "u1");
+        long scheduled = await _engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct);
+        _time.Advance(FlowMachine.SpeculativeScheduleToStart); // bellekteki zamanlayıcı
+        for (int i = 0; i < 200 && await _engine.ReadAsync(flow, m => m.HasSpeculativeTurn, Ct); i++)
+        {
+            await Task.Delay(10, Ct);
+        }
+        Assert.False(await _engine.ReadAsync(flow, m => m.HasSpeculativeTurn, Ct));
+        var history = (await _engine.ReadHistoryAsync(flow, 1, Ct))!;
+        Assert.Equal((scheduled, EventType.WorkflowTaskScheduled), (history[^3].EventId, history[^3].EventType));
+        Assert.Equal(EventType.WorkflowTaskTimedOut, history[^2].EventType);
+        Assert.Equal(EventType.WorkflowTaskScheduled, history[^1].EventType);
+        var (_, messages) = await StartTurnAsync(flow, "poll-2"); // update normal turn'le gider
+        Assert.Single(messages!);
+    }
 }
