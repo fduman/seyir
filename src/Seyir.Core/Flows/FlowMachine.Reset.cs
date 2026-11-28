@@ -17,15 +17,28 @@ public sealed partial class FlowMachine
     public IEnumerable<HistoryEvent> BufferedEvents => _inbox.Concat(_newInbox);
 
     /// <summary>
-    /// Yeniden kurulmuş run'ın ilk yazısı (Temporal: failWorkflowTask, reapplyEvents, ScheduleWorkflowTask): R'deki başlamış
-    /// turn ResetWorkflow nedeniyle başarısız yazılır, base'in R'den sonraki signal'ları yeniden uygulanır ve yeni turn ilk
+    /// Yeniden kurulmuş run'ın ilk yazısı (Temporal: failWorkflowTask, reapplyEvents, ScheduleWorkflowTask): R'deki turn
+    /// (başlamamışsa önce sunucu adına başlatılır) ResetWorkflow nedeniyle başarısız yazılır, base'in R'den sonraki signal'ları yeniden uygulanır ve yeni turn ilk
     /// denemeyle zamanlanır. <paramref name="reapply"/>'daki signal dışı olaylar atlanır.
     /// </summary>
     public void CompleteReset(Guid baseRunId, string reason, IEnumerable<HistoryEvent> reapply, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(reapply);
-        var turn = Info.Turn is { StartedEventId: > 0 } started ? started
-            : throw new InvalidOperationException("A rebuilt run must have a started workflow task.");
+        var turn = Info.Turn ?? throw new InvalidOperationException("A rebuilt run must have a workflow task.");
+        if (turn.StartedEventId == 0)
+        {
+            // Temporal: dağıtılmayan, hemen başarısız yazılan yapay başlatma.
+            var started = NewEvent(EventType.WorkflowTaskStarted, now);
+            started.WorkflowTaskStartedEventAttributes = new WorkflowTaskStartedEventAttributes
+            {
+                ScheduledEventId = turn.ScheduledEventId,
+                Identity = ServerIdentity,
+                RequestId = Guid.NewGuid().ToString(),
+                HistorySizeBytes = Info.HistorySizeBytes,
+            };
+            Append(started);
+            turn.StartedEventId = started.EventId;
+        }
         var failed = NewEvent(EventType.WorkflowTaskFailed, now);
         failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
         {
@@ -58,8 +71,8 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>
-    /// Reset'in güncel run'a düşen kısmı: çalışıyorsa sonlandırılır (kimlik <see cref="ResetterIdentity"/>; ebeveyne
-    /// bildirilmez, yeni run ebeveynin child'ı olarak sürer) ve yeni run aynı yazıda current olur. Kapanmış run'da
+    /// Reset'in güncel run'a düşen kısmı: çalışıyorsa sonlandırılır (kimlik <see cref="ResetterIdentity"/>; yeni run aynı
+    /// child'sa ebeveyne bildirilmez, yeni run onun yerine sürer) ve yeni run aynı yazıda current olur. Kapanmış run'da
     /// yalnızca current taşınır.
     /// </summary>
     public FlowOpResult TerminateForReset(FlowMachine next, string reason, DateTimeOffset now)
@@ -67,8 +80,12 @@ public sealed partial class FlowMachine
         ArgumentNullException.ThrowIfNull(next);
         if (IsRunning)
         {
-            _terminatedByReset = true;
-            TerminateRun(reason, null, ResetterIdentity, now, StartedTurnToForceClose(ResetterIdentity, failure: null));
+            // Yeni run aynı ebeveynin aynı child'ıysa bildirim onun kapanışına kalır; değilse (ID yeniden kullanılmış)
+            // ebeveyn bu run'ın sonlandığını öğrenmeli.
+            _terminatedByReset = next.Info.ParentFlowId == Info.ParentFlowId && next.Info.ParentRunId == Info.ParentRunId
+                && next.Info.ParentInitiatedEventId == Info.ParentInitiatedEventId;
+            // Temporal: başlamış turn sunucu kimliğiyle, sonlandırma resetter kimliğiyle yazılır.
+            TerminateRun(reason, null, ResetterIdentity, now, StartedTurnToForceClose(ServerIdentity, failure: null));
         }
         _resetSuccessor = next;
         return FlowOpResult.Ok;

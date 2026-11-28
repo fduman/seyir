@@ -195,18 +195,29 @@ public sealed class FlowMachineRebuildTests
     }
 
     [Fact]
-    public void Reset_point_must_follow_a_started_turn_at_a_node_boundary()
+    public void Reset_point_must_follow_a_turn_event_at_a_node_boundary()
     {
         var r = new Recorder();
         r.StartTurn(T0);
         r.CompleteTurn(T0.AddSeconds(1), Timer("t1", 30)); // ... Started(3), Completed(4), TimerStarted(5)
         Assert.Throws<ResetRefusedException>(() =>
             FlowMachine.Rebuild(r.Machine.Info, r.Nodes, 5, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0)); // 5 düğüm ortasında
-        // R hemen bir WorkflowTaskScheduled'dan sonra: başlamış turn yok.
-        var upToScheduled = r.Nodes.Where(n => n.NodeId < 3).ToList();
+        // R, WorkflowTaskCompleted'dan sonra: açık turn yok.
         var error = Assert.Throws<ResetRefusedException>(() =>
-            FlowMachine.Rebuild(r.Machine.Info, upToScheduled, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0));
-        Assert.Contains("started workflow task", error.Message, StringComparison.Ordinal);
+            FlowMachine.Rebuild(r.Machine.Info, r.Nodes, r.Machine.NextEventId, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0));
+        Assert.Contains("scheduled or started", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Reset_to_an_unstarted_turn_starts_and_fails_it()
+    {
+        var r = new Recorder(); // 1 Started, 2 Scheduled
+        var rebuilt = FlowMachine.Rebuild(r.Machine.Info, r.Nodes, 3, 42, Guid.NewGuid(), Guid.NewGuid(), "reset-1", T0);
+        rebuilt.CompleteReset(Guid.NewGuid(), "hatalı sürüm", [], T0);
+        var events = rebuilt.TakeChanges().Events;
+        Assert.Equal([EventType.WorkflowTaskStarted, EventType.WorkflowTaskFailed, EventType.WorkflowTaskScheduled], events.Select(e => e.EventType));
+        Assert.Equal((2L, "history-service"), (events[0].WorkflowTaskStartedEventAttributes.ScheduledEventId, events[0].WorkflowTaskStartedEventAttributes.Identity));
+        Assert.Equal((2L, 3L), (events[1].WorkflowTaskFailedEventAttributes.ScheduledEventId, events[1].WorkflowTaskFailedEventAttributes.StartedEventId));
     }
 
     [Fact]
@@ -250,8 +261,9 @@ public sealed class FlowMachineRebuildTests
     [Fact]
     public void Run_terminated_for_reset_does_not_notify_its_parent()
     {
+        var parentRun = Guid.NewGuid().ToString(); // yeni run aynı ebeveynin aynı child'ı
         FlowMachine Child() => FlowMachine.Start(new FlowStartRequest(Realm, "child-1", "req-1", "OrderFlow", "orders", null, null,
-            TimeSpan.FromSeconds(10), "client") { Parent = new FlowParent(Realm.ToString(), "default", "parent", Guid.NewGuid().ToString(), 5) },
+            TimeSpan.FromSeconds(10), "client") { Parent = new FlowParent(Realm.ToString(), "default", "parent", parentRun, 5) },
             Guid.NewGuid(), Guid.NewGuid(), T0);
 
         var terminated = Child();
@@ -267,5 +279,18 @@ public sealed class FlowMachineRebuildTests
         Assert.DoesNotContain(reset.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay);
         Assert.Same(next, reset.TakeResetSuccessor());
         Assert.Null(reset.TakeResetSuccessor());
+    }
+
+    [Fact]
+    public void Reset_of_a_reused_id_notifies_the_other_parent()
+    {
+        FlowMachine Child(string parentRun) => FlowMachine.Start(new FlowStartRequest(Realm, "child-1", "req-1", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client") { Parent = new FlowParent(Realm.ToString(), "default", "parent", parentRun, 5) },
+            Guid.NewGuid(), Guid.NewGuid(), T0);
+
+        var running = Child("parent-run-b");
+        running.TakeChanges();
+        Assert.Equal(FlowOpResult.Ok, running.TerminateForReset(Child("parent-run-a"), "hatalı sürüm", T0)); // base başka ebeveynin
+        Assert.Contains(running.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Relay);
     }
 }

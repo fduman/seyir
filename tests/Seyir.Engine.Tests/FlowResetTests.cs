@@ -69,8 +69,8 @@ public sealed class FlowResetTests : IAsyncLifetime
 
     private static Command Close() => new() { CommandType = CommandType.CompleteWorkflowExecution, CompleteWorkflowExecutionCommandAttributes = new() };
 
-    private ValueTask<FlowResetResult> ResetAsync(FlowRef flow, long finish, string requestId = "reset-1", Guid? baseRun = null, bool reapply = true) =>
-        _engine.ResetAsync(new FlowResetRequest(Realm, flow.FlowId, baseRun ?? flow.RunId, finish, "hatalı sürüm", requestId, reapply), Ct);
+    private ValueTask<FlowResetResult> ResetAsync(FlowRef flow, long finish, string requestId = "reset-1", bool reapply = true, bool toCurrent = false) =>
+        _engine.ResetAsync(new FlowResetRequest(Realm, flow.FlowId, toCurrent ? null : flow.RunId, finish, "hatalı sürüm", requestId, reapply), Ct);
 
     /// <summary>1 Started, 2-4 turn, 5 Signaled, 6-8 turn, 9 Completed.</summary>
     private async Task<FlowRef> CompletedRunAsync(string flowId)
@@ -122,9 +122,13 @@ public sealed class FlowResetTests : IAsyncLifetime
         var first = await ResetAsync(flow, 4);
         var again = await ResetAsync(flow, 4);
         Assert.Equal((FlowCallStatus.Ok, first.RunId), (again.Status, again.RunId));
-        var other = await ResetAsync(flow, 4, requestId: "reset-2", baseRun: flow.RunId);
+        var other = await ResetAsync(flow, 4, requestId: "reset-2"); // base eski run; ilk reset'in run'ı çalışıyor
         Assert.NotEqual(first.RunId, other.RunId);
         Assert.Equal(other.RunId, (await _engine.GetCurrentAsync(Realm, flow.FlowId, Ct))!.RunId);
+        var firstRun = flow with { RunId = first.RunId };
+        var terminated = (await HistoryAsync(firstRun))[^1];
+        Assert.Equal((EventType.WorkflowExecutionTerminated, "history-resetter"),
+            (terminated.EventType, terminated.WorkflowExecutionTerminatedEventAttributes.Identity));
     }
 
     [Fact]
@@ -136,10 +140,11 @@ public sealed class FlowResetTests : IAsyncLifetime
         await StartTurnAsync(flow);
         await SignalAsync(flow, "sig-2"); // turn sürerken: gelen kutusunda bekler
 
-        var reset = await ResetAsync(flow, 4);
+        var reset = await ResetAsync(flow, 4, toCurrent: true); // base verilmedi: güncel run
         Assert.Equal(FlowCallStatus.Ok, reset.Status);
 
         var old = await HistoryAsync(flow);
+        Assert.Equal("history-service", old[^3].WorkflowTaskFailedEventAttributes.Identity); // başlamış turn ForceCloseCommand
         Assert.Equal(EventType.WorkflowExecutionTerminated, old[^1].EventType);
         Assert.Equal(("history-resetter", "hatalı sürüm"),
             (old[^1].WorkflowExecutionTerminatedEventAttributes.Identity, old[^1].WorkflowExecutionTerminatedEventAttributes.Reason));
@@ -177,9 +182,28 @@ public sealed class FlowResetTests : IAsyncLifetime
         Assert.Equal(first.RunId.ToString(), history[7].WorkflowTaskFailedEventAttributes.BaseRunId);
     }
 
+    [Fact]
+    public async Task Reset_to_a_never_completed_turn_and_reload_from_the_store()
+    {
+        var flow = await StartAsync("order-6");
+        await StartTurnAsync(flow); // 1 Started, 2 Scheduled, 3 Started
+        var reset = await ResetAsync(flow, 3);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+
+        // Önbelleksiz ikinci motor: durum ve geçmiş kayıttan.
+        var fresh = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions { Time = _time });
+        var newRun = flow with { RunId = reset.RunId };
+        var history = (await fresh.ReadHistoryAsync(newRun, 1, Ct))!;
+        Assert.Equal([EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted,
+            EventType.WorkflowTaskFailed, EventType.WorkflowTaskScheduled], history.Select(e => e.EventType));
+        Assert.Equal((5L, 1), await fresh.ReadAsync(newRun, m => (m.Info.Turn!.ScheduledEventId, m.Info.Turn.Attempt), Ct));
+    }
+
     [Theory]
     [InlineData(1)]   // ilk olay
-    [InlineData(3)]   // WorkflowTaskStarted: önünde başlamış turn yok
+    [InlineData(2)]   // düğüm ortası (Started ile Scheduled aynı yazıda)
+    [InlineData(5)]   // önünde WorkflowTaskCompleted: açık turn yok
+    [InlineData(9)]   // kapanış olayı
     [InlineData(99)]  // geçmişin ötesi
     public async Task Invalid_reset_points_are_refused(long finish)
     {

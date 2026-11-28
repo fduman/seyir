@@ -1,4 +1,5 @@
 using Seyir.Protocol.Persistence;
+using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Flows;
@@ -27,6 +28,7 @@ public sealed partial class FlowEngine
     public async ValueTask<FlowResetResult> ResetAsync(FlowResetRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        // Uç nokta boş kimliği reddeder (Temporal); iç çağıranlar için tekrar engellemesiz yeni kimlik.
         string requestId = string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId;
         long finish = request.FinishEventId;
         if (System.Text.Encoding.UTF8.GetByteCount(request.Reason) > _options.MachineLimits.MaxReasonBytes)
@@ -72,11 +74,13 @@ public sealed partial class FlowEngine
                 return new FlowResetResult(FlowCallStatus.Invalid, Error: ex.Message);
             }
             IReadOnlyList<HistoryEvent> after = request.ReapplySignals
-                ? await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct)
+                ? [.. (await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
+                    .Where(e => e.EventType == EventType.WorkflowExecutionSignaled)]
                 : [];
 
             Guid newRun = default;
             string? refused = null;
+            // Saf değil ama güvenli: her çağrı yeni run ve dal kimliği üretir, yazılmayan denemenin izi sahipsiz düğümlerdir.
             FlowOpResult Op(FlowMachine m, DateTimeOffset now)
             {
                 if (baseIsCurrent && (m.NextEventId != snapshot.NextEventId || m.Info.LastJournalTxnId != snapshot.LastTxnId))

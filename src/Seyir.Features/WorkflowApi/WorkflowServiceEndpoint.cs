@@ -310,7 +310,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        Require(request.PostResetOperations.Count == 0, "PostResetOperations are not supported.");
+        Require(!string.IsNullOrEmpty(request.RequestId), "RequestId is not set."); // Temporal: errRequestIDNotSet
+        if (request.PostResetOperations.Count > 0)
+        {
+            throw new RpcException(new Status(StatusCode.Unimplemented, "PostResetOperations are not supported."));
+        }
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var execution = request.WorkflowExecution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);

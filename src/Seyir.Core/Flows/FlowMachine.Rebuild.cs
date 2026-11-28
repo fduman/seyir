@@ -21,9 +21,9 @@ public sealed class ResetRefusedException(string message) : Exception(message);
 public sealed partial class FlowMachine
 {
     /// <summary>
-    /// Base run'ın geçmişinden [1, <paramref name="resetPoint"/>) yeni run'ın durumunu kurar. R bir turn sonu olayıdır
-    /// (Completed, Failed, TimedOut) ve bir düğümün başıdır; R-1 o turn'ün WorkflowTaskStarted olayıdır. Sonuç makinede
-    /// turn başlamış durumdadır ve hiçbir olay yazılmamıştır; bekleyen işlerin görevleri <paramref name="now"/>'dan
+    /// Base run'ın geçmişinden [1, <paramref name="resetPoint"/>) yeni run'ın durumunu kurar. R bir düğümün başıdır; R-1
+    /// bir turn'ün WorkflowTaskStarted ya da (henüz başlamamışsa) WorkflowTaskScheduled olayıdır (Temporal: R aralığı
+    /// [Scheduled+1, Started+1]). Sonuç makinede turn o durumdadır ve hiçbir olay yazılmamıştır; bekleyen işlerin görevleri <paramref name="now"/>'dan
     /// yeniden kurulmuştur. Bekleyen child varsa reset reddedilir (Temporal'ın varsayılanı).
     /// </summary>
     /// <param name="baseInfo">Base run'ın kaydı (değişmez alanlar ve dalın atası için).</param>
@@ -102,9 +102,10 @@ public sealed partial class FlowMachine
         {
             throw new ResetRefusedException($"Reset history ends at event {expected - 1}, before the reset point {resetPoint}.");
         }
-        if (info.Turn is not { StartedEventId: > 0 } turn || turn.StartedEventId != resetPoint - 1)
+        if (info.Turn is not { } turn
+            || (turn.StartedEventId > 0 ? turn.StartedEventId : turn.ScheduledEventId) != resetPoint - 1)
         {
-            throw new ResetRefusedException("The reset point must directly follow a started workflow task.");
+            throw new ResetRefusedException("The reset point must directly follow a workflow task's scheduled or started event.");
         }
         if (machine._links.Values.Any(l => l.Kind == LinkKind.Child))
         {

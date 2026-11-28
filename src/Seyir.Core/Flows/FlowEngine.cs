@@ -397,8 +397,18 @@ public sealed partial class FlowEngine
                         // Kapanmış run'a yazı (kapanış işleri): run artık current olmayabilir (continue-as-new, retry,
                         // TerminateExisting, ID'nin yeniden kullanımı); o zaman current'a dokunmadan yazılır.
                         var mode = FlowUpdateMode.UpdateCurrent;
-                        if (wasClosed && next is null && (await _flows.GetCurrentAsync(_cell.Cell, flow.Realm, flow.FlowId, ct))?.RunId != flow.RunId)
+                        if (wasClosed && (await _flows.GetCurrentAsync(_cell.Cell, flow.Realm, flow.FlowId, ct))?.RunId != flow.RunId)
                         {
+                            if (next is not null)
+                            {
+                                // Reset kapanmış run'dan current'ı taşıyamaz: araya yeni bir run girdi; çağıran yeniden karar verir.
+                                if (!changes.IsEmpty)
+                                {
+                                    entry.Forget();
+                                }
+                                entry.SpeculativeAtRisk = false;
+                                return new FlowCallResult(FlowCallStatus.Stale);
+                            }
                             mode = FlowUpdateMode.BypassCurrent;
                         }
                         WriteResult written;

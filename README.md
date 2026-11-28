@@ -165,10 +165,11 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   replay olur. Sticky kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli; o zamana kadar
   `Seyir:StickyExecution=false` ile kapatılabilir (worker'ların sticky öznitelikleri yok sayılır).
 - **Reset:** Temporal gibi `ResetWorkflowExecution`. Yeni run, base run'ın geçmişini bir turn sonu olayında
-  (`WorkflowTaskCompleted`, `Failed`, `TimedOut`) paylaşır: journal dalı o noktada çatallanır, olaylar kopyalanmaz. Durum
+  (`WorkflowTaskCompleted`, `Failed`, `TimedOut`; ya da hiç tamamlanmamış turn için `WorkflowTaskStarted`) paylaşır: journal dalı o noktada çatallanır, olaylar kopyalanmaz. Durum
   bu geçmişten yeniden kurulur; bekleyen activity'ler ilk denemeden, timer'lar kendi zamanlarıyla yeniden kurulur. O noktadaki
   turn `ResetWorkflow` nedeniyle başarısız yazılır, base'in sonraki signal'ları yeniden uygulanır (`ResetReapplyType`
-  `None` ya da `Signal` hariç tutulmadıkça) ve yeni turn zamanlanır. Güncel run çalışıyorsa sonlandırılır; ebeveyne
+  `None` ya da `Signal` hariç tutulmadıkça; signal sınırı uygulanmaz, geçmiş sınırını aşan reset yeni run'ı hemen
+  sonlandırır) ve yeni turn zamanlanır. Güncel run çalışıyorsa sonlandırılır; ebeveyne
   bildirilmez (yeni run aynı child olarak sürer). İkisi tek yazıda olur. Aynı request ID'nin tekrarı aynı run'ı döner.
   Henüz yok: bekleyen child'ı olan noktaya reset (reddedilir), update'lerin yeniden uygulanması, reset sonrası işlemler,
   base'den sonraki continue-as-new run'larının signal'ları.
