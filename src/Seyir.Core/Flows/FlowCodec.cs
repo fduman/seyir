@@ -113,7 +113,9 @@ public static class FlowCodec
 
     /// <summary>
     /// Yazının olaylarını en fazla <paramref name="maxNodeBytes"/> baytlık journal düğümlerine böler (büyük bir gelen
-    /// kutusu flush'ı tek düğüm sınırını aşmasın). Tek bir olay sınırı aşıyorsa null: gerçek bir sınır ihlali.
+    /// kutusu flush'ı tek düğüm sınırını aşmasın). Turn'ü kapatan olaylar (Completed, Failed, TimedOut) her zaman yeni
+    /// bir düğüm başlatır (Temporal: FlushAndCreateNewBatch): reset bu olaylarda dalı çatallar ve çatal düğüm sınırına
+    /// düşmeli. Tek bir olay sınırı aşıyorsa null: gerçek bir sınır ihlali.
     /// </summary>
     public static IReadOnlyList<JournalNodeBatch>? SplitEvents(IReadOnlyList<HistoryEvent> events, int maxNodeBytes)
     {
@@ -129,7 +131,7 @@ public static class FlowCodec
             {
                 return null;
             }
-            if (size + framed > maxNodeBytes && current.Events.Count > 0)
+            if (current.Events.Count > 0 && (size + framed > maxNodeBytes || ClosesTurn(e)))
             {
                 nodes.Add(new JournalNodeBatch(current.Events[0].EventId, Encode(current)));
                 current = new History();
@@ -143,6 +145,13 @@ public static class FlowCodec
             nodes.Add(new JournalNodeBatch(current.Events[0].EventId, Encode(current)));
         }
         return nodes;
+    }
+
+    /// <summary>Turn'ü kapatan olay: reset noktası olabilir, bu yüzden düğüm başıdır.</summary>
+    public static bool ClosesTurn(HistoryEvent e)
+    {
+        ArgumentNullException.ThrowIfNull(e);
+        return e.EventType is EventType.WorkflowTaskCompleted or EventType.WorkflowTaskFailed or EventType.WorkflowTaskTimedOut;
     }
 
     public static FlowRef RefOf(FlowInfo info)

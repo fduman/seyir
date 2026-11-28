@@ -9,6 +9,7 @@ using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.Failure.V1;
+using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Tests;
 
@@ -814,6 +815,24 @@ public sealed class FlowMachineTests
         Assert.Equal(events, decoded);
         Assert.All(nodes, n => Assert.Equal(n.NodeId, FlowCodec.DecodeEvents(n.Events)[0].EventId));
         Assert.Null(FlowCodec.SplitEvents(events, maxNodeBytes: 5)); // tek olay bile sığmıyor
+    }
+
+    [Fact]
+    public void Turn_closing_events_start_a_new_journal_node()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        m.FailTurnByRunner(turn, WorkflowTaskFailedCause.Unspecified, null, "worker", T0); // Failed + yeni Scheduled
+        var events = new List<HistoryEvent>(m.TakeChanges().Events);
+        events.InsertRange(0, [new HistoryEvent { EventId = 1, EventType = EventType.WorkflowExecutionSignaled }]); // önünde başka olay
+        for (int i = 0; i < events.Count; i++)
+        {
+            events[i] = events[i].Clone();
+            events[i].EventId = 100 + i;
+        }
+        var nodes = FlowCodec.SplitEvents(events, maxNodeBytes: 1 << 20)!;
+        Assert.Equal(2, nodes.Count);
+        Assert.Equal(EventType.WorkflowTaskFailed, FlowCodec.DecodeEvents(nodes[1].Events)[0].EventType); // çatal noktası düğüm başı
     }
 
     [Fact]

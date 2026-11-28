@@ -143,13 +143,13 @@ public sealed class FlowEngine
     /// </summary>
     public async ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, long exclusiveMaxEventId, CancellationToken ct)
     {
-        var position = await ReadAsync(flow, m => (Tree: new Guid(m.Info.JournalTreeId.Span), Branch: new Guid(m.Info.JournalBranchId.Span), Next: m.NextEventId), ct);
+        var position = await ReadAsync(flow, m => (Location: JournalLocation.Of(m.Info), Next: m.NextEventId), ct);
         if (position.Next == 0)
         {
             return null;
         }
         long end = Math.Min(position.Next, exclusiveMaxEventId);
-        return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, fromEventId, end, ct);
+        return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Location!, fromEventId, end, ct);
     }
 
     /// <summary>Bir yazı commit edildikten sonra çağrılır (kuyruk işleyicilerini uyandırmak için). Hızlı ve atmayan olmalı.</summary>
@@ -552,7 +552,7 @@ public sealed class FlowEngine
             return successor.Request;
         }
         var info = closing.Info;
-        var first = await JournalReader.ReadAsync(_journal, _cell.Cell, new Guid(info.JournalTreeId.Span), new Guid(info.JournalBranchId.Span), 1, 2, ct);
+        var first = await JournalReader.ReadAsync(_journal, _cell.Cell, JournalLocation.Of(info), 1, 2, ct);
         var started = first.Count > 0 ? first[0].WorkflowExecutionStartedEventAttributes : null;
         if (started is null)
         {
@@ -832,12 +832,12 @@ public sealed class FlowEngine
     public async ValueTask<QueryHistory?> ReadQueryHistoryAsync(FlowRef flow, CancellationToken ct)
     {
         var position = await ReadAsync(flow, m => (Type: m.Info.WorkflowType, Previous: m.Info.LastCompletedTurnStartedId,
-            Tree: new Guid(m.Info.JournalTreeId.Span), Branch: new Guid(m.Info.JournalBranchId.Span), Next: m.NextEventId), ct);
+            Location: JournalLocation.Of(m.Info), Next: m.NextEventId), ct);
         if (position.Next == 0)
         {
             return null;
         }
-        var events = await JournalReader.ReadAsync(_journal, _cell.Cell, position.Tree, position.Branch, 1, position.Next, ct);
+        var events = await JournalReader.ReadAsync(_journal, _cell.Cell, position.Location!, 1, position.Next, ct);
         return new QueryHistory(position.Type, position.Previous, events);
     }
 

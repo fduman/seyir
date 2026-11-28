@@ -91,6 +91,17 @@ message FlowInfo {
   // kendi kuyruğu; sonraki turn önce oraya, süresinde başlamazsa normal kuyruğa gider. Boşsa sticky yok.
   string sticky_task_queue = 42;
   google.protobuf.Duration sticky_schedule_to_start = 43;
+  // Dalın ataları (Temporal: HistoryBranchRange, branch token'daki ancestors): reset'le çatallanan run geçmişin ortak
+  // kısmını atanın dalından okur, kopyalamaz. Sırayla: ilk ata 1. düğümden başlar, her biri bir sonrakinin başına
+  // kadar; journal_branch_id'nin kendi düğümleri sonuncunun end_node'undan başlar. Boşsa dalın atası yok.
+  repeated JournalAncestor journal_ancestors = 44;
+}
+
+message JournalAncestor {
+  bytes branch_id = 1;
+  // [begin_node, end_node): bu atadan okunan düğüm (olay) aralığı.
+  int64 begin_node = 2;
+  int64 end_node = 3;
 }
 
 message UpdateRecord {
