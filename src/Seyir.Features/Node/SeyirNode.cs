@@ -216,6 +216,8 @@ public sealed class SeyirNode(
                 options.Lanes with { Time = options.Time });
             LaneRoute Route(LaneKey lane) => RouteLane(agent, lane);
             var laneController = new LaneController(lanes, Route, LaneRecheckInterval, options.Time);
+            var dispatchSink = new RoutedDispatchSink(lanes, Route, peers);
+            lanes.StickyHandOff = dispatchSink.DispatchAsync; // kapanan sticky lane'in işleri normal kuyruğa
             using var acquireGate = new SemaphoreSlim(AcquireConcurrency);
             // Relay: hedef cell bu düğümdeyse yerel motor, değilse sahibine iç RPC. Devralınmakta olan ya da sahibi
             // bilinmeyen cell'e teslim "yeniden dene"dir (kuyruk tekrar dener, istek kimliği tekrarı engeller).
@@ -234,7 +236,7 @@ public sealed class SeyirNode(
                 }
                 return await peers.DeliverAsync(o.Address, delivery, ct);
             }
-            var services = new CellHostServices(leases, flows, journal, queue, new RoutedDispatchSink(lanes, Route, peers), new RelayTransport(DeliverAsync), _events,
+            var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
@@ -264,6 +266,7 @@ public sealed class SeyirNode(
             {
                 _stopped = true;
                 _runtime = null;
+                await lanes.DrainStickyAsync(); // sticky işler bekletilmeden normal kuyruğa (alarmı beklemesin)
                 await cells.DisposeAsync(); // önce cell'ler bırakılır...
                 await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
             }

@@ -65,6 +65,12 @@ message QueryTask {
   string flow_id = 3;
   string run_id = 4;
   temporal.api.query.v1.WorkflowQuery query = 7;
+  // Sticky query: worker run'ı önbelleğinden cevaplar, history gönderilmez (Temporal ile aynı).
+  bool sticky = 9;
+  string workflow_type = 10;
+  int64 previous_started_event_id = 11;
+  // Run'ın normal task queue'su (yanıtın WorkflowExecutionTaskQueue'su).
+  string task_queue = 12;
 }
 
 message OfferQueryResponse {
@@ -176,6 +182,8 @@ message StartedTurn {
   map<string, temporal.api.query.v1.WorkflowQuery> queries = 9;
   // Bu turn'le gönderilen update istekleri (Temporal: PollWorkflowTaskQueueResponse.messages).
   repeated temporal.api.protocol.v1.Message messages = 10;
+  // Run'ın normal task queue'su (yanıtın WorkflowExecutionTaskQueue'su).
+  string task_queue = 11;
 }
 
 message StartedStep {

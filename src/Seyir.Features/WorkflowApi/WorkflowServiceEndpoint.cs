@@ -356,14 +356,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
-        if (request.TaskQueue!.Kind == TaskQueueKind.Sticky)
-        {
-            // Faz 1'de sticky yürütme yok: sticky kuyruk hiç iş almaz. Store'a dokunmadan süre dolunca boş dön
-            // (her worker'ın benzersiz sticky adı için kalıcı lane açılmasın).
-            await IdleAsync(context);
-            return new PollWorkflowTaskQueueResponse();
-        }
-        var (response, started) = await PollLaneAsync(ns, request.TaskQueue.Name, LaneKind.Turn, request.Identity, context,
+        // Sticky kuyruk: worker'ın kendi kuyruğu, bellekteki lane (bölümsüz).
+        var kind = request.TaskQueue!.Kind == TaskQueueKind.Sticky ? LaneKind.StickyTurn : LaneKind.Turn;
+        var (response, started) = await PollLaneAsync(ns, request.TaskQueue.Name, kind, request.Identity, context,
             (client, options) => client.PollWorkflowTaskQueueAsync(request, options));
         if (response is not null)
         {
@@ -389,7 +384,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             StartedEventId = turn.StartedEventId,
             Attempt = turn.Attempt,
             History = history,
-            WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = request.TaskQueue.Name, Kind = TaskQueueKind.Normal },
+            WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue
+            {
+                Name = string.IsNullOrEmpty(turn.TaskQueue) ? request.TaskQueue.Name : turn.TaskQueue,
+                Kind = TaskQueueKind.Normal,
+            },
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
         };
@@ -418,6 +417,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             SdkMetadata = request.SdkMetadata,
             MeteringMetadata = request.MeteringMetadata,
             Messages = [.. request.Messages],
+            // Temporal: sticky öznitelikleri yoksa sticky kapanır.
+            StickyQueue = request.StickyAttributes?.WorkerTaskQueue?.Name,
+            StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch
@@ -606,9 +608,55 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return new GetWorkflowExecutionHistoryResponse { History = history };
     }
 
-    /// <summary>Worker kapanışı: Faz 1'de sunucu tarafında tutulan worker durumu yok.</summary>
-    public override Task<ShutdownWorkerResponse> ShutdownWorker(ShutdownWorkerRequest request, ServerCallContext context) =>
-        Task.FromResult(new ShutdownWorkerResponse());
+    /// <summary>
+    /// Worker kapanışı (Temporal: sticky kuyruğun bölümünü boşaltır). Sticky lane'i sahibinde kapatır; bellekteki işleri
+    /// normal kuyruğa geçer ve sonraki turn'ler bekletilmeden normal kuyruğa gider. En iyi çaba: hata dönmez.
+    /// </summary>
+    public override async Task<ShutdownWorkerResponse> ShutdownWorker(ShutdownWorkerRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        if (string.IsNullOrEmpty(request.StickyTaskQueue) || !LanePartitions.IsValidName(request.StickyTaskQueue))
+        {
+            return new ShutdownWorkerResponse();
+        }
+        var key = new LaneKey(RealmNames.IdOf(NamespaceOf(request.Namespace)), request.StickyTaskQueue, LaneKind.StickyTurn);
+        try
+        {
+            var route = await RouteLaneAsync(key, context);
+            if (route.IsLocal)
+            {
+                (await LanesAsync(context)).Remove(key);
+            }
+            else if (route.OwnerAddress is { } owner && !peers.IsForwarded(context))
+            {
+                await peers.ForwardAsync(owner, context, (client, options) => client.ShutdownWorkerAsync(request, options));
+            }
+        }
+        catch (Exception ex) when (ex is RpcException or NodeUnavailableException or OperationCanceledException)
+        {
+            // Lane kapanmadıysa da işler sticky alarmıyla normal kuyruğa geçer.
+        }
+        return new ShutdownWorkerResponse();
+    }
+
+    /// <summary>
+    /// Sticky'yi kapatır (Temporal: ResetStickyTaskQueue; worker run'ı önbelleğinden attı). Sticky yoksa da başarılı.
+    /// </summary>
+    public override Task<ResetStickyTaskQueueResponse> ResetStickyTaskQueue(ResetStickyTaskQueueRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => ResetStickyTaskQueueLocalAsync(request, context), (client, options) => client.ResetStickyTaskQueueAsync(request, options));
+
+    private async Task<ResetStickyTaskQueueResponse> ResetStickyTaskQueueLocalAsync(ResetStickyTaskQueueRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var result = await UpdateExecutionAsync(request.Namespace, request.Execution, "", (m, _) => m.ResetSticky(), context);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok or FlowCallStatus.Stale => new ResetStickyTaskQueueResponse(),
+            _ => throw ExecutionFailure(result.Status),
+        };
+    }
 
     // ------------------------------------------------------------------ yardımcılar
 
@@ -679,7 +727,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             return (new TResponse(), null); // kapanış: poll'lar hemen boş döner, düğüm beklemeden durabilsin
         }
-        int partition = peers.ForwardedPartition(context) ?? LanePartitions.Pick();
+        int partition = kind == LaneKind.StickyTurn ? 0 : peers.ForwardedPartition(context) ?? LanePartitions.Pick(); // sticky: bölümsüz
         var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), taskQueue, kind, partition);
         var route = await RouteLaneAsync(key, context);
         if (route.IsLocal)

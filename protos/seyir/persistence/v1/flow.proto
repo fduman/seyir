@@ -87,6 +87,10 @@ message FlowInfo {
   // Kabul edilmiş update'ler (Temporal: UpdateInfo); anahtar update ID'si. Yalnızca olaylara işaret eder: istek kabul
   // olayında, sonuç tamamlanma olayında. Reddedilen ve henüz kabul edilmemiş update'ler burada değil, bellektedir.
   map<string, UpdateRecord> updates = 41;
+  // Sticky yürütme (Temporal: sticky_task_queue, sticky_schedule_to_start_timeout): son turn'ü tamamlayan worker'ın
+  // kendi kuyruğu; sonraki turn önce oraya, süresinde başlamazsa normal kuyruğa gider. Boşsa sticky yok.
+  string sticky_task_queue = 42;
+  google.protobuf.Duration sticky_schedule_to_start = 43;
 }
 
 message UpdateRecord {
@@ -109,6 +113,8 @@ message TurnInfo {
   string task_queue = 8;
   // Tekrarlanan başarısızlıklardan sonra turn bu zamana kadar bekletilir (geri çekilme); boşsa hemen dağıtılır.
   google.protobuf.Timestamp retry_at = 9;
+  // Turn sticky kuyruğa dağıtıldı (task_queue o kuyruğun adı).
+  bool sticky = 10;
 }
 
 // Bekleyen bir step (activity) — flow_part, kind = Step, key = scheduled_event_id.
@@ -203,6 +209,9 @@ message DispatchRecord {
   string flow_id = 2;
   string run_id = 3;
   string task_queue = 4;
+  // Sticky turn: task_queue worker'ın sticky kuyruğudur; worker yakın zamanda poll etmediyse iş normal kuyruğa gider.
+  bool sticky = 5;
+  string normal_task_queue = 6;
   oneof work {
     TurnDispatch turn = 10;
     StepDispatch step = 11;

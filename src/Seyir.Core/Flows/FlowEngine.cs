@@ -699,7 +699,13 @@ public sealed class FlowEngine
         }
         if (completedAnyTurn && (direct || !running || turn is null))
         {
-            return new QueryPlan(QueryPlanKind.Direct, new QueryTarget(flow, info.TaskQueue));
+            return new QueryPlan(QueryPlanKind.Direct, new QueryTarget(flow, info.TaskQueue)
+            {
+                StickyQueue = m.IsSticky ? m.StickyTaskQueue : null,
+                StickyTimeout = m.StickyScheduleToStart,
+                WorkflowType = info.WorkflowType,
+                PreviousStartedEventId = info.LastCompletedTurnStartedId,
+            });
         }
         ThrowIfLost(); // bırakılmış cell'de kayıt açılmasın (çağıran onu hiç almaz, tek yer dolu kalırdı)
         var buffered = _queries.TryAdd(flow, query, _options.MaxBufferedQueries);

@@ -8,6 +8,9 @@ public enum LaneKind : byte
 
     /// <summary>Activity task'ları.</summary>
     Step = 2,
+
+    /// <summary>Bir worker'ın sticky kuyruğundaki workflow task'ları (bellekte; Temporal: TASK_QUEUE_KIND_STICKY).</summary>
+    StickyTurn = 3,
 }
 
 /// <summary>Bir lane (Temporal: task queue partition). Faz 1'de her task queue tek bölümdür.</summary>

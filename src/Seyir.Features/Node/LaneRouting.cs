@@ -54,10 +54,33 @@ internal sealed class RoutedDispatchSink(LaneRegistry lanes, Func<LaneKey, LaneR
 {
     public async ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Sticky)
+        {
+            try
+            {
+                await OfferAsync(record, sticky: true, ct);
+                return;
+            }
+            catch (Exception ex) when (ex is StickyUnavailableException or LaneUnavailableException or LaneLostException)
+            {
+                // Temporal: StickyWorkerUnavailable; iş normal kuyruğa (sticky turn'ü başka worker alınca sticky kapanır).
+                record = LaneRegistry.Unstick(record);
+            }
+        }
+        await OfferAsync(record, sticky: false, ct);
+    }
+
+    private async ValueTask OfferAsync(DispatchRecord record, bool sticky, CancellationToken ct)
+    {
         var key = LaneRegistry.KeyOf(record);
         var target = route(key);
         if (target.IsLocal)
         {
+            if (sticky && !lanes.IsStickyAvailable(key))
+            {
+                throw new StickyUnavailableException($"Sticky task queue {key.Name} has no recent poller.");
+            }
             await lanes.Get(key).OfferAsync(record, ct);
             return;
         }
@@ -95,6 +118,7 @@ internal sealed class LaneController(LaneRegistry lanes, Func<LaneKey, LaneRoute
         {
             _lastRecheck = time.GetTimestamp();
         }
+        lanes.EvictIdleSticky();
         foreach (var lane in lanes.Snapshot())
         {
             if (!route(lane.Key).IsLocal)

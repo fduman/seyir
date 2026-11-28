@@ -137,8 +137,9 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   alır ve yeniden dener. Geçmiş, görev bir worker'a verilirken okunur. Süresinin bitmesine bir saniye kala hâlâ bir
   worker'a verilmemiş query, task queue'da 20 saniyedir poll görülmediyse Temporal gibi `FailedPrecondition` ("no poller
   seen for task queue recently") ile biter; task queue başına en fazla 1000 query bekler. İstemci süre vermediyse query
-  en fazla bir dakika bekler (başka düğüme iletilen istekte iletimin iki dakikalık süresi geçerlidir). Sticky kuyruk
-  olmadığı için her query bütün geçmişi taşır. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli
+  en fazla bir dakika bekler (başka düğüme iletilen istekte iletimin iki dakikalık süresi geçerlidir). Run sticky ise
+  query önce worker'ın sticky kuyruğuna geçmişsiz gider; sticky worker süresinde cevaplamazsa sticky kapanır ve query
+  normal kuyruğa bütün geçmişle gider. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli
   (iç `OfferQuery` ve `ReadQueryHistory` çağrıları).
 - **Update:** `UpdateWorkflowExecution` ve `PollWorkflowExecutionUpdate` Temporal gibi çalışır: istek bellekte
   kabul edilir, bir workflow task'la worker'a mesaj olarak gider; kabul (`WorkflowExecutionUpdateAccepted`, istekle
@@ -151,7 +152,15 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
   bütün düğümler bu sürüme yükseltilmeli.
 - **Eksik özellikler (Faz 3):** Nexus.
-- **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
+- **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
+  gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
+  schedule-to-start, verilmezse 10 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal
+  kuyruğa deneme sayılmadan geçer. Sticky kuyrukta son 10 saniyede poll görülmediyse turn beklemeden normal kuyruğa
+  gider. Turn başarısız olursa, başka worker alırsa ya da `ResetStickyTaskQueue` gelirse sticky kapanır;
+  `ShutdownWorker` sticky kuyruğu kapatır. Sticky kuyruklar kalıcı değildir, bellekte tutulur (her worker sürecinin
+  kuyruğu veritabanında satır bırakmaz). Kuyruk başka düğüme geçerken ya da düğüm düzgün kapanırken içindeki işler normal
+  kuyruğa aktarılır. Düğüm çökerse işler sticky süresi dolunca normal kuyruğa geçer; iş kaybolmaz, yalnızca bir kez tam
+  replay olur. Sticky kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 

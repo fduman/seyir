@@ -42,7 +42,13 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
                 // Lane'i burada açmak doğru sahibin epoch'unu fence'lerdi ve iş onun belleğindeki backlog'a hiç girmezdi.
                 throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
             }
-            await (await node.LanesAsync(context.CancellationToken)).Get(key).OfferAsync(request.Record, context.CancellationToken);
+            var lanes = await node.LanesAsync(context.CancellationToken);
+            if (key.Kind == LaneKind.StickyTurn && !lanes.IsStickyAvailable(key))
+            {
+                // Gönderen işi normal kuyruğa verir (Temporal: StickyWorkerUnavailable).
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Sticky worker unavailable."));
+            }
+            await lanes.Get(key).OfferAsync(request.Record, context.CancellationToken);
             return new OfferTaskResponse();
         }
         catch (Exception ex) when (IsTransient(ex))
@@ -122,16 +128,23 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid query offer."));
         }
-        var key = LanePartitions.KeyOf(new Core.RealmId(realm), request.TaskQueue, LaneKind.Turn, request.Partition);
+        var key = request.Task.Sticky
+            ? new LaneKey(new Core.RealmId(realm), request.TaskQueue, LaneKind.StickyTurn)
+            : LanePartitions.KeyOf(new Core.RealmId(realm), request.TaskQueue, LaneKind.Turn, request.Partition);
         try
         {
             if (!(await node.RouteLaneAsync(key, context.CancellationToken)).IsLocal)
             {
                 throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
             }
+            var lanes = await node.LanesAsync(context.CancellationToken);
+            if (request.Task.Sticky && !lanes.IsStickyAvailable(key))
+            {
+                throw new NoRecentPollerException("Sticky worker unavailable.");
+            }
             var flow = new Core.FlowRef(new Core.RealmId(realm), request.Task.FlowId, runId);
             DateTime? deadline = context.Deadline == DateTime.MaxValue ? null : context.Deadline;
-            var result = await (await node.LanesAsync(context.CancellationToken)).Get(key).QueryAsync(flow, request.Task, deadline, context.CancellationToken);
+            var result = await lanes.Get(key).QueryAsync(flow, request.Task, deadline, context.CancellationToken);
             return new OfferQueryResponse { Result = result };
         }
         catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
@@ -192,6 +205,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             PreviousStartedEventId = turn.PreviousStartedEventId,
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
+            TaskQueue = turn.TaskQueue,
         };
         wire.History.AddRange(turn.History);
         if (turn.Messages is { } messages)

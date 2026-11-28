@@ -22,7 +22,8 @@ namespace Seyir.Features.WorkflowApi;
 /// - Değilse query, flow'un task queue'sunun lane'inde bekleyen bir poller'a kalıcı olmadan verilir. History görevle
 ///   taşınmaz: poller'a verilirken flow'un sahibinden okunur (Temporal: matching'in poll anındaki history okuması);
 ///   runner baştan replay edip cevaplar. Cevap görev jetonundaki lane'e yönlendirilir ve orada bekleyen çağrıya verilir.
-/// Sticky task queue yok: query her zaman normal task queue'ya gider ve bütün history'yi taşır.
+/// Run sticky ise query önce worker'ın sticky kuyruğuna history'siz gider (worker run'ı önbelleğinden cevaplar);
+/// sticky worker süresinde cevaplamazsa sticky kapanır ve query normal kuyruğa gider (Temporal ile aynı).
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
 {
@@ -91,7 +92,7 @@ public sealed partial class WorkflowServiceEndpoint
                         "consistent query buffer is full, this may be caused by too many queries and workflow not able to process query fast enough",
                         new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.BusyWorkflow, Scope = ResourceExhaustedScope.Namespace });
                 case QueryPlanKind.Direct:
-                    return Answer(await DirectQueryAsync(plan.Target!, request.Query!, laneDeadline, context, ct));
+                    return Answer(await DirectQueryAsync(engine, plan.Target!, request.Query!, laneDeadline, context, ct));
                 case QueryPlanKind.Buffered:
                     var outcome = await WaitBufferedAsync(engine, plan.Buffered!, ct);
                     switch (outcome.State)
@@ -125,10 +126,41 @@ public sealed partial class WorkflowServiceEndpoint
         }
     }
 
-    /// <summary>Query'yi flow'un task queue'sunda bekleyen bir poller'a verir ve cevabını bekler.</summary>
-    private async ValueTask<WorkflowQueryResult> DirectQueryAsync(QueryTarget target, WorkflowQuery query, DateTime deadline,
+    /// <summary>
+    /// Query'yi bekleyen bir poller'a verir ve cevabını bekler: run sticky ise önce sticky kuyruğa (süresi sticky
+    /// schedule-to-start), olmazsa sticky'yi kapatıp normal kuyruğa (Temporal: queryDirectlyThroughMatching).
+    /// </summary>
+    private async ValueTask<WorkflowQueryResult> DirectQueryAsync(FlowEngine engine, QueryTarget target, WorkflowQuery query, DateTime deadline,
         ServerCallContext context, CancellationToken ct)
     {
+        if (target.StickyQueue is { } sticky)
+        {
+            var stickyDeadline = DateTime.UtcNow + target.StickyTimeout;
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            limit.CancelAfter(target.StickyTimeout);
+            try
+            {
+                var key = new LaneKey(target.Flow.Realm, sticky, LaneKind.StickyTurn);
+                return await OfferQueryAsync(key, 0, target, StickyTask(target, query), stickyDeadline < deadline ? stickyDeadline : deadline,
+                    sticky: true, context, limit.Token);
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested && (ex is OperationCanceledException or NoRecentPollerException
+                or LaneUnavailableException or LaneLostException or QueryTaskFailedException or StickyUnavailableException
+                or QueryLimitExceededException || ex is RpcException { StatusCode: StatusCode.DeadlineExceeded or StatusCode.Unavailable }))
+            {
+                // Sticky worker yok ya da süresinde cevaplamadı: sticky kapanır, query normal kuyruğa (en iyi çaba).
+                try
+                {
+                    await engine.UpdateAsync(target.Flow, (m, _) => m.ResetSticky(), ct);
+                }
+                catch (Exception reset) when (reset is not OperationCanceledException && reset is not OutOfMemoryException)
+                {
+                    // Sıfırlanamadıysa sonraki turn başka worker'a düşünce sticky yine kapanır.
+                }
+            }
+        }
+        int partition = LanePartitions.Pick();
+        var normal = LanePartitions.KeyOf(target.Flow.Realm, target.TaskQueue, LaneKind.Turn, partition);
         var task = new QueryTask
         {
             QueryId = Guid.NewGuid().ToString(),
@@ -136,29 +168,9 @@ public sealed partial class WorkflowServiceEndpoint
             RunId = target.Flow.RunId.ToString(),
             Query = query,
         };
-        int partition = LanePartitions.Pick();
-        var key = LanePartitions.KeyOf(target.Flow.Realm, target.TaskQueue, LaneKind.Turn, partition);
-        var route = await RouteLaneAsync(key, context);
         try
         {
-            if (route.IsLocal)
-            {
-                return await (await LanesAsync(context)).Get(key).QueryAsync(target.Flow, task, deadline, ct);
-            }
-            if (route.OwnerAddress is { } owner)
-            {
-                // Düğüm kapanırken uzak bekleme kapanışı tutmasın (yerel beklemeleri lane'lerin kapanması bırakır).
-                using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct, node.Draining);
-                var offer = new OfferQueryRequest { RealmId = target.Flow.Realm.ToString(), TaskQueue = target.TaskQueue, Partition = partition, Task = task };
-                try
-                {
-                    return await peers.QueryAsync(owner, offer, deadline, drain.Token);
-                }
-                catch (OperationCanceledException) when (node.Draining.IsCancellationRequested && !ct.IsCancellationRequested)
-                {
-                    throw new RpcException(new Status(StatusCode.Unavailable, "Node is shutting down; retry."));
-                }
-            }
+            return await OfferQueryAsync(normal, partition, target, task, deadline, sticky: false, context, ct);
         }
         catch (NoRecentPollerException ex)
         {
@@ -171,6 +183,49 @@ public sealed partial class WorkflowServiceEndpoint
         catch (Exception ex) when (ex is LaneUnavailableException or LaneLostException or QueryTaskFailedException)
         {
             throw new RpcException(new Status(StatusCode.Unavailable, "Query could not be delivered to a worker yet; retry."));
+        }
+    }
+
+    /// <summary>Sticky query görevi: history taşımaz, poll yanıtının alanları görevin içinde.</summary>
+    private static QueryTask StickyTask(QueryTarget target, WorkflowQuery query) => new()
+    {
+        QueryId = Guid.NewGuid().ToString(),
+        FlowId = target.Flow.FlowId,
+        RunId = target.Flow.RunId.ToString(),
+        Query = query,
+        Sticky = true,
+        WorkflowType = target.WorkflowType,
+        PreviousStartedEventId = target.PreviousStartedEventId,
+        TaskQueue = target.TaskQueue,
+    };
+
+    /// <summary>Query görevini lane'in sahibine (bu düğüm ya da iç RPC) verir ve cevabını bekler.</summary>
+    private async ValueTask<WorkflowQueryResult> OfferQueryAsync(LaneKey key, int partition, QueryTarget target, QueryTask task, DateTime deadline,
+        bool sticky, ServerCallContext context, CancellationToken ct)
+    {
+        var route = await RouteLaneAsync(key, context);
+        if (route.IsLocal)
+        {
+            var lanes = await LanesAsync(context);
+            if (sticky && !lanes.IsStickyAvailable(key))
+            {
+                throw new StickyUnavailableException("Sticky worker unavailable.");
+            }
+            return await lanes.Get(key).QueryAsync(target.Flow, task, deadline, ct);
+        }
+        if (route.OwnerAddress is { } owner)
+        {
+            // Düğüm kapanırken uzak bekleme kapanışı tutmasın (yerel beklemeleri lane'lerin kapanması bırakır).
+            using var drain = CancellationTokenSource.CreateLinkedTokenSource(ct, node.Draining);
+            var offer = new OfferQueryRequest { RealmId = target.Flow.Realm.ToString(), TaskQueue = key.Name, Partition = partition, Task = task };
+            try
+            {
+                return await peers.QueryAsync(owner, offer, deadline, drain.Token);
+            }
+            catch (OperationCanceledException) when (node.Draining.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "Node is shutting down; retry."));
+            }
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "Task queue owner is not known yet; retry."));
     }
@@ -190,7 +245,7 @@ public sealed partial class WorkflowServiceEndpoint
         var token = ReadToken(request.TaskToken, QueryToken);
         Require(!string.IsNullOrEmpty(token.QueryId) && !string.IsNullOrEmpty(token.LaneName), "Invalid task token.");
         Require(request.CompletedType is QueryResultType.Answered or QueryResultType.Failed, "Invalid CompletedType.");
-        var key = new LaneKey(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.LaneName, LaneKind.Turn);
+        var key = new LaneKey(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.LaneName, token.Sticky ? LaneKind.StickyTurn : LaneKind.Turn);
         var route = await RouteLaneAsync(key, context);
         if (route.IsLocal)
         {
@@ -233,7 +288,10 @@ public sealed partial class WorkflowServiceEndpoint
         QueryHistory? read;
         try
         {
-            read = await ReadQueryHistoryAsync(query.Flow);
+            // Sticky query: worker run'ı önbelleğinde tutuyor, history gönderilmez (Temporal: getHistoryForQueryTask).
+            read = query.Task.Sticky
+                ? new QueryHistory(query.Task.WorkflowType, query.Task.PreviousStartedEventId, [])
+                : await ReadQueryHistoryAsync(query.Flow);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -258,6 +316,7 @@ public sealed partial class WorkflowServiceEndpoint
                 Kind = QueryToken,
                 LaneName = query.Lane.Name,
                 QueryId = query.Task.QueryId,
+                Sticky = query.Lane.Kind == LaneKind.StickyTurn,
             }.ToByteString(),
             WorkflowExecution = Execution(query.Flow),
             WorkflowType = new Temporalio.Api.Common.V1.WorkflowType { Name = read.WorkflowType },
@@ -265,7 +324,11 @@ public sealed partial class WorkflowServiceEndpoint
             Attempt = 1,
             History = history,
             Query = query.Task.Query,
-            WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = taskQueue, Kind = TaskQueueKind.Normal },
+            WorkflowExecutionTaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue
+            {
+                Name = string.IsNullOrEmpty(query.Task.TaskQueue) ? taskQueue : query.Task.TaskQueue,
+                Kind = TaskQueueKind.Normal,
+            },
         };
     }
 

@@ -125,6 +125,14 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
 
     /// <summary>Bu turn'le gönderilmemiş update var: turn bitince yeni turn açılır (Temporal: HasOutgoingMessages).</summary>
     public bool HasPendingUpdates { get; init; }
+
+    /// <summary>
+    /// Worker'ın sticky kuyruğu (Temporal: StickyExecutionAttributes.worker_task_queue); null ya da boşsa sticky kapanır.
+    /// </summary>
+    public string? StickyQueue { get; init; }
+
+    /// <summary>Sticky turn'ün başlaması için süre (Temporal: StickyExecutionAttributes.schedule_to_start_timeout).</summary>
+    public TimeSpan StickyScheduleToStart { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -486,8 +494,13 @@ public sealed partial class FlowMachine
 
     // ------------------------------------------------------------------ turn (workflow task)
 
-    /// <summary>Matching turn'ü bir runner'a verdi. Aynı request ID ile tekrar gelirse idempotenttir.</summary>
-    public FlowOpResult RecordTurnStarted(long scheduledEventId, string requestId, string identity, DateTimeOffset now)
+    /// <summary>
+    /// Matching turn'ü bir runner'a verdi. Aynı request ID ile tekrar gelirse idempotenttir. <paramref name="stickyQueue"/>:
+    /// poll eden worker'ın sticky kuyruğu (normal kuyruktan poll ise null). Sticky turn başka bir kuyruktan alınırsa
+    /// (worker yakın zamanda poll etmediği için normal kuyruğa düştü) sticky kapanır; normal turn sticky poller'a verilmez
+    /// (Temporal ile aynı).
+    /// </summary>
+    public FlowOpResult RecordTurnStarted(long scheduledEventId, string requestId, string identity, DateTimeOffset now, string? stickyQueue = null)
     {
         if (!IsRunning)
         {
@@ -501,6 +514,14 @@ public sealed partial class FlowMachine
         if (turn.StartedEventId > 0)
         {
             return turn.RequestId == requestId ? FlowOpResult.Ok : FlowOpResult.Stale;
+        }
+        if (!turn.Sticky && !string.IsNullOrEmpty(stickyQueue))
+        {
+            return FlowOpResult.Stale; // turn normal kuyruğa geçmiş: sticky poller'a verilmez
+        }
+        if (turn.Sticky && stickyQueue != turn.TaskQueue)
+        {
+            ClearSticky(); // başka worker aldı: o worker run'ı baştan replay eder
         }
 
         var started = NewEvent(EventType.WorkflowTaskStarted, now);
@@ -588,6 +609,7 @@ public sealed partial class FlowMachine
         Append(completed);
         Info.LastCompletedTurnStartedId = turn.StartedEventId;
         Info.Turn = null;
+        SetSticky(completion.StickyQueue, completion.StickyScheduleToStart); // sonraki turn bu worker'a
 
         _turnNeededAfterCommands = false;
         var messages = new MessageQueue(completion.Messages);
@@ -1032,6 +1054,10 @@ public sealed partial class FlowMachine
     private FlowOpResult TimeOutTurn(TurnTimeout timeout, DateTimeOffset now)
     {
         var turn = Info.Turn;
+        if ((TimeoutType)timeout.TimeoutType == TimeoutType.ScheduleToStart)
+        {
+            return TimeOutStickyTurn(timeout, now);
+        }
         if (turn is null || turn.ScheduledEventId != timeout.ScheduledEventId || turn.StartedEventId != timeout.StartedEventId || turn.StartedEventId == 0)
         {
             return FlowOpResult.Stale;
@@ -2130,10 +2156,13 @@ public sealed partial class FlowMachine
     /// </summary>
     private void ScheduleTurn(DateTimeOffset now, int attempt)
     {
+        bool sticky = IsSticky;
         var scheduled = NewEvent(EventType.WorkflowTaskScheduled, now);
         scheduled.WorkflowTaskScheduledEventAttributes = new WorkflowTaskScheduledEventAttributes
         {
-            TaskQueue = new TaskQueue { Name = Info.TaskQueue, Kind = TaskQueueKind.Normal },
+            TaskQueue = sticky
+                ? new TaskQueue { Name = Info.StickyTaskQueue, Kind = TaskQueueKind.Sticky, NormalName = Info.TaskQueue }
+                : new TaskQueue { Name = Info.TaskQueue, Kind = TaskQueueKind.Normal },
             StartToCloseTimeout = Info.TurnTimeout,
             Attempt = attempt,
         };
@@ -2144,9 +2173,20 @@ public sealed partial class FlowMachine
             Attempt = attempt,
             ScheduledTime = Timestamp.FromDateTimeOffset(now),
             StartToCloseTimeout = Info.TurnTimeout,
-            TaskQueue = Info.TaskQueue,
+            TaskQueue = sticky ? Info.StickyTaskQueue : Info.TaskQueue,
+            Sticky = sticky,
         };
         Info.Turn = turn;
+        if (sticky)
+        {
+            // Sticky worker süresinde başlatmazsa turn normal kuyruğa geçer (Temporal: ScheduleToStart zaman aşımı).
+            AddAlarmTask(now + Info.StickyScheduleToStart.ToTimeSpan(), NewAlarmRecord(r => r.TurnTimeout = new TurnTimeout
+            {
+                ScheduledEventId = turn.ScheduledEventId,
+                Attempt = attempt,
+                TimeoutType = (int)TimeoutType.ScheduleToStart,
+            }));
+        }
 
         if (attempt >= TurnBackoffFromAttempt)
         {
@@ -2173,7 +2213,9 @@ public sealed partial class FlowMachine
         RealmId = Info.RealmId,
         FlowId = Info.FlowId,
         RunId = Info.RunId,
-        TaskQueue = Info.TaskQueue,
+        TaskQueue = turn.TaskQueue,
+        Sticky = turn.Sticky,
+        NormalTaskQueue = Info.TaskQueue,
         Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
     });
 
@@ -2199,10 +2241,14 @@ public sealed partial class FlowMachine
         RescheduleAfterFailure(turn, now);
     }
 
-    /// <summary>Başarısız ya da zaman aşımına uğramış turn'den sonra: gelen kutusu boşaltılır, yeni deneme zamanlanır.</summary>
-    private void RescheduleAfterFailure(TurnInfo turn, DateTimeOffset now)
+    /// <summary>
+    /// Başarısız ya da zaman aşımına uğramış turn'den sonra: gelen kutusu boşaltılır, yeni deneme zamanlanır. Sticky
+    /// açıksa kapanır ve deneme sayılmaz (Temporal: sticky worker'ın hatası, normal kuyrukta yeniden 1. deneme).
+    /// </summary>
+    private void RescheduleAfterFailure(TurnInfo turn, DateTimeOffset now, bool countAttempt = true)
     {
-        int attempt = turn.Attempt + 1;
+        int attempt = IsSticky || !countAttempt ? 1 : turn.Attempt + 1;
+        ClearSticky();
         Info.Turn = null;
         FlushInbox();
         ScheduleTurn(now, attempt);

@@ -10,7 +10,27 @@ namespace Seyir.Core.Lanes;
 /// </summary>
 public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOptions? options = null) : IDisposable
 {
+    /// <summary>
+    /// Sticky kuyrukta bu süre içinde poll görülmediyse iş oraya verilmez, normal kuyruğa gider (Temporal:
+    /// stickyPollerUnavailableWindow, StickyWorkerUnavailable).
+    /// </summary>
+    public static readonly TimeSpan StickyPollerWindow = TimeSpan.FromSeconds(10);
+
+    /// <summary>Bu kadar süre poll görmeyen boş sticky lane bellekten atılır.</summary>
+    public static readonly TimeSpan StickyIdleTimeout = TimeSpan.FromMinutes(2);
+
+    /// <summary>Kapanan sticky lane'in backlog'unu normal kuyruğa aktarmanın üst sınırı.</summary>
+    private static readonly TimeSpan StickyHandOffLimit = TimeSpan.FromSeconds(10);
+
     private readonly Dictionary<LaneKey, Lane> _lanes = [];
+    private readonly StickyLaneStore _sticky = new();
+
+    /// <summary>
+    /// Sticky lane kapanınca (sahiplik başka düğüme geçti, worker kapandı, uzun süre boş kaldı) bellekteki işleri normal
+    /// kuyruğa teslim eder; verilmemişse ya da teslim başarısızsa işler turn'ün ScheduleToStart alarmıyla normal kuyruğa
+    /// geçer (yalnızca daha geç).
+    /// </summary>
+    public Func<DispatchRecord, CancellationToken, ValueTask>? StickyHandOff { get; set; }
     private readonly Lock _lock = new();
     private bool _closed;
 
@@ -27,7 +47,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             }
             if (!_lanes.TryGetValue(key, out var lane))
             {
-                lane = new Lane(key, store, starter, options);
+                lane = new Lane(key, key.Kind == LaneKind.StickyTurn ? _sticky : store, starter, options);
                 _lanes[key] = lane;
             }
             return lane;
@@ -52,6 +72,80 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             _lanes.Remove(key, out removed);
         }
         removed?.Dispose();
+        if (key.Kind == LaneKind.StickyTurn)
+        {
+            _ = HandOffAsync(_sticky.Forget(key));
+        }
+    }
+
+    /// <summary>Bütün sticky lane'leri kapatır ve backlog'larını normal kuyruğa teslim eder (düğüm kapanırken).</summary>
+    public async Task DrainStickyAsync()
+    {
+        List<LaneKey> keys;
+        List<Lane> removed;
+        lock (_lock)
+        {
+            keys = [.. _lanes.Keys.Where(k => k.Kind == LaneKind.StickyTurn)];
+            removed = [.. keys.Select(k => _lanes[k])];
+            foreach (var key in keys)
+            {
+                _lanes.Remove(key);
+            }
+        }
+        foreach (var lane in removed)
+        {
+            lane.Dispose();
+        }
+        await Task.WhenAll(keys.Select(k => HandOffAsync(_sticky.Forget(k))));
+    }
+
+    private async Task HandOffAsync(IReadOnlyList<LaneTask> tasks)
+    {
+        if (tasks.Count == 0 || StickyHandOff is not { } handOff)
+        {
+            return;
+        }
+        using var limit = new CancellationTokenSource(StickyHandOffLimit);
+        foreach (var task in tasks)
+        {
+            try
+            {
+                await handOff(Unstick(Flows.FlowCodec.Decode(task.Payload, DispatchRecord.Parser)), limit.Token);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // En iyi çaba: turn'ün ScheduleToStart alarmı onu yine normal kuyruğa geçirir.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Sticky lane işi alabilir mi: lane bu düğümde açık ve yakın zamanda poll görmüş (Temporal: stickyWorkerAvailable).
+    /// </summary>
+    public bool IsStickyAvailable(LaneKey key) => TryGet(key)?.HasRecentPoller(StickyPollerWindow) == true;
+
+    /// <summary>Uzun süre poll görmeyen boş sticky lane'leri atar (her worker sürecinin kuyruğu bellekte birikmesin).</summary>
+    public void EvictIdleSticky()
+    {
+        List<LaneKey> idle;
+        lock (_lock)
+        {
+            idle = [.. _lanes.Where(l => l.Key.Kind == LaneKind.StickyTurn && l.Value.IsIdle(StickyIdleTimeout)).Select(l => l.Key)];
+        }
+        foreach (var key in idle)
+        {
+            Remove(key);
+        }
+    }
+
+    /// <summary>Sticky turn'ün normal kuyruğa düşen kopyası (sticky worker yakın zamanda poll etmedi).</summary>
+    public static DispatchRecord Unstick(DispatchRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var normal = record.Clone();
+        normal.TaskQueue = record.NormalTaskQueue;
+        normal.Sticky = false;
+        return normal;
     }
 
     /// <summary>
@@ -102,6 +196,10 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     {
         ArgumentNullException.ThrowIfNull(record);
         var realm = new RealmId(Guid.ParseExact(record.RealmId, "N"));
+        if (record.Sticky)
+        {
+            return new LaneKey(realm, record.TaskQueue, LaneKind.StickyTurn); // sticky kuyrukta bölüm yok
+        }
         return record.WorkCase switch
         {
             DispatchRecord.WorkOneofCase.Turn => LanePartitions.KeyOf(realm, record.TaskQueue, LaneKind.Turn, partition),
@@ -114,5 +212,13 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
 /// <summary>Dispatch işleyicisinin çıkışı: işi lane'ine teslim eder.</summary>
 public sealed class LaneDispatchSink(LaneRegistry lanes) : IDispatchSink
 {
-    public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct) => lanes.Get(LaneRegistry.KeyOf(record)).OfferAsync(record, ct);
+    public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.Sticky && !lanes.IsStickyAvailable(LaneRegistry.KeyOf(record)))
+        {
+            record = LaneRegistry.Unstick(record);
+        }
+        return lanes.Get(LaneRegistry.KeyOf(record)).OfferAsync(record, ct);
+    }
 }

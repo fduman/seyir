@@ -47,6 +47,9 @@ public sealed class QueryTaskFailedException(string message, Exception? inner = 
 /// <summary>Lane'in sahipliği kaybedildi (başka bir düğüm devraldı); bellekteki durum sıfırlandı.</summary>
 public sealed class LaneLostException(string message) : Exception(message);
 
+/// <summary>Sticky lane işi almıyor (yok ya da yakın zamanda poll görmedi): iş normal kuyruğa verilmeli.</summary>
+public sealed class StickyUnavailableException(string message) : Exception(message);
+
 /// <summary>
 /// Lane'in sahibi şu an bilinmiyor ya da ulaşılamıyor (üyelik yakınsıyor, sahip düğüm kapandı). Geçicidir: dispatch
 /// kaydı kuyrukta kalır ve yeniden denenir, park edilmez.
@@ -113,6 +116,7 @@ public sealed class Lane : IDisposable
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     private readonly List<long> _pendingDeletes = [];
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
+    private readonly long _created;
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
     private Epoch? _epoch;
@@ -133,6 +137,7 @@ public sealed class Lane : IDisposable
         _store = store;
         _starter = starter;
         _options = options ?? new LaneOptions();
+        _created = _options.Time.GetTimestamp();
     }
 
     public LaneKey Key => _key;
@@ -378,6 +383,25 @@ public sealed class Lane : IDisposable
             }
             _queriesById.Remove(queryId);
             return pending;
+        }
+    }
+
+    /// <summary>Bekleyen bir poller var ya da son poll <paramref name="window"/> içinde (Temporal: HasPollerAfter).</summary>
+    public bool HasRecentPoller(TimeSpan window)
+    {
+        lock (_lock)
+        {
+            return _waiters.Count > 0 || (_lastPoll != long.MinValue && _options.Time.GetElapsedTime(_lastPoll) <= window);
+        }
+    }
+
+    /// <summary>Bekleyen poller ya da query yok ve <paramref name="window"/> boyunca poll görülmedi.</summary>
+    public bool IsIdle(TimeSpan window)
+    {
+        lock (_lock)
+        {
+            return _waiters.Count == 0 && _queriesById.Count == 0
+                && (_lastPoll == long.MinValue ? _options.Time.GetElapsedTime(_created) > window : _options.Time.GetElapsedTime(_lastPoll) > window);
         }
     }
 

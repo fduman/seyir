@@ -23,6 +23,9 @@ public sealed record StartedTurn(
 
     /// <summary>Bu turn'le gönderilen update istekleri (Temporal: PollWorkflowTaskQueueResponse.messages); yoksa null.</summary>
     public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? Messages { get; init; }
+
+    /// <summary>Run'ın normal task queue'su (poll sticky kuyruktan olsa da; Temporal: workflow_execution_task_queue).</summary>
+    public string TaskQueue { get; init; } = "";
 }
 
 /// <summary>
@@ -39,8 +42,9 @@ public sealed record StartedStep(
     DateTimeOffset StartedTime) : StartedTask(Flow);
 
 /// <summary>
-/// İşleri motorda başlatır. Turn için yanıt, başlatma olayına kadar (dahil) bütün journal'ı taşır (sticky ve kısmi
-/// history yok; SDK her turn'de baştan replay eder). Flow'un cell'i bu düğümde değilse <paramref name="remote"/>
+/// İşleri motorda başlatır. Turn için yanıt, başlatma olayına kadar (dahil) journal'ı taşır: sticky kuyruktan alınan
+/// ve sticky'si hâlâ açık turn'de yalnızca son tamamlanan turn'den sonrasını (worker run'ı önbelleğinde tutuyor),
+/// diğerlerinde baştan (worker baştan replay eder). Flow'un cell'i bu düğümde değilse <paramref name="remote"/>
 /// işi cell'in sahibinde başlatır (Temporal: matching'ten history'ye RecordWorkflowTaskStarted); verilmemişse ya da
 /// sahip bilinmiyorsa iş backlog'da kalır.
 /// </summary>
@@ -79,23 +83,30 @@ public sealed class FlowTaskStarter(
         var flow = FlowOf(record);
         return record.WorkCase switch
         {
-            DispatchRecord.WorkOneofCase.Turn => await StartTurnAsync(engine, flow, record.Turn, poll, ct),
+            DispatchRecord.WorkOneofCase.Turn => await StartTurnAsync(engine, flow, record, poll, ct),
             DispatchRecord.WorkOneofCase.Step => await StartStepAsync(engine, flow, record.Step, poll, ct),
             _ => null,
         };
     }
 
-    private static async ValueTask<StartedTask?> StartTurnAsync(FlowEngine engine, FlowRef flow, TurnDispatch dispatch, PollRequest poll, CancellationToken ct)
+    private static async ValueTask<StartedTask?> StartTurnAsync(FlowEngine engine, FlowRef flow, DispatchRecord record, PollRequest poll, CancellationToken ct)
     {
         StartedTurn? started = null;
+        bool partial = false;
+        // Sticky kayıt yalnızca sticky lane'den alınır: kaydın kuyruğu poll eden worker'ın sticky kuyruğudur.
+        string? stickyQueue = record.Sticky ? record.TaskQueue : null;
         var result = await engine.UpdateAsync(flow, (m, now) =>
         {
-            var r = m.RecordTurnStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now);
+            var r = m.RecordTurnStarted(record.Turn.ScheduledEventId, poll.RequestId, poll.Identity, now, stickyQueue);
             if (r == FlowOpResult.Ok)
             {
                 var turn = m.Info.Turn;
                 started = new StartedTurn(flow, m.Info.WorkflowType, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt,
-                    m.Info.LastCompletedTurnStartedId, turn.ScheduledTime.ToDateTimeOffset(), turn.StartedTime.ToDateTimeOffset(), []);
+                    m.Info.LastCompletedTurnStartedId, turn.ScheduledTime.ToDateTimeOffset(), turn.StartedTime.ToDateTimeOffset(), [])
+                {
+                    TaskQueue = m.Info.TaskQueue,
+                };
+                partial = stickyQueue is not null && m.IsSticky && m.Info.LastCompletedTurnStartedId > 0;
             }
             return r;
         }, ct);
@@ -109,7 +120,8 @@ public sealed class FlowTaskStarter(
         IReadOnlyList<HistoryEvent> history;
         try
         {
-            history = await engine.ReadHistoryAsync(flow, 1, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
+            long from = partial ? started.PreviousStartedEventId + 1 : 1;
+            history = await engine.ReadHistoryAsync(flow, from, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
         }
         catch (CellLostException ex)
         {

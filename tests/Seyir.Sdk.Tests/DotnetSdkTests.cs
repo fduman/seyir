@@ -441,6 +441,39 @@ public sealed class DotnetSdkTests
         Assert.Equal("Temporal", result);
     }
 
+    [Fact]
+    public async Task Sticky_worker_keeps_the_run_cached_and_a_new_worker_takes_over_after_it_stops()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        WorkflowHandle<QueryableWorkflow, string>? handle = null;
+
+        using (var first = NewWorker(client))
+        {
+            await first.ExecuteAsync(() => Within(async () =>
+            {
+                handle = await client.StartWorkflowAsync((QueryableWorkflow wf) => wf.RunAsync(), Options("sticky"));
+                Assert.Equal("bekliyor", await handle.QueryAsync(wf => wf.State));
+                Assert.Equal("bekliyor", await handle.ExecuteUpdateAsync(wf => wf.RenameAsync("ilk"))); // sticky turn
+                Assert.Equal("ilk", await handle.QueryAsync(wf => wf.State)); // sticky query: önbellekten
+            }), Ct);
+        }
+
+        // İlk worker kapandı (sticky kuyruğu da): sonraki işler normal kuyruktan yeni worker'a, tam replay ile.
+        using var second = NewWorker(client);
+        string? result = null;
+        await second.ExecuteAsync(() => Within(async () =>
+        {
+            Assert.Equal("ilk", await handle!.QueryAsync(wf => wf.State));
+            await handle.SignalAsync(wf => wf.FinishAsync());
+            result = await handle.GetResultAsync();
+        }), Ct);
+
+        Assert.Equal("bitti", result);
+        var history = await handle!.FetchHistoryAsync();
+        Assert.Contains(history.Events, e => e.WorkflowTaskScheduledEventAttributes?.TaskQueue?.Kind.ToString() == "Sticky");
+    }
+
     /// <summary>QueryRejectCondition.NotOpen (tip adı yazılmaz: Temporalio.Api.* iki derlemede de var, CS0433).</summary>
     private static WorkflowQueryOptions RejectIfNotOpen()
     {

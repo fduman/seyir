@@ -20,4 +20,6 @@ message TaskToken {
   // Yalnızca query: cevabın beklendiği lane'in adı (bölümün adı; bölüm 0 için task queue'nun kendisi) ve query'nin kimliği.
   string lane_name = 9;
   string query_id = 10;
+  // Yalnızca query: lane bir sticky kuyruk (bellekteki lane).
+  bool sticky = 11;
 }

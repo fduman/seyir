@@ -198,6 +198,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
             await PeerOf(address).Node.OfferTaskAsync(new OfferTaskRequest { Record = record, Partition = LanePartitions.PartitionOf(lane) },
                 InternalCall(OfferTimeout, ct));
         }
+        catch (RpcException ex) when (record.Sticky && ex.StatusCode == StatusCode.FailedPrecondition)
+        {
+            throw new StickyUnavailableException(ex.Status.Detail);
+        }
         catch (Exception ex) when (IsUnreachable(ex, ct))
         {
             throw new LaneUnavailableException($"The owner of task queue {record.TaskQueue} is not reachable.", ex);
@@ -240,6 +244,7 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
             {
                 Queries = response.Turn.Queries.Count > 0 ? response.Turn.Queries : null,
                 Messages = response.Turn.Messages.Count > 0 ? response.Turn.Messages : null,
+                TaskQueue = response.Turn.TaskQueue,
             },
             StartTaskResponse.StartedOneofCase.Step => new Core.Lanes.StartedStep(flow, response.Step.WorkflowType,
                 response.Step.Step, response.Step.StartedTime.ToDateTimeOffset()),

@@ -384,4 +384,91 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.True(lane.AnswerQuery(second.Task.QueryId, Answered("ikinci")));
         Assert.Equal("ikinci", (await query).Answer.Payloads_[0].Data.ToStringUtf8());
     }
+
+    // ------------------------------------------------------------------ sticky
+
+    private static LaneKey Sticky(string queue = "worker-1:sticky") => new(Realm, queue, LaneKind.StickyTurn);
+
+    /// <summary>İlk turn'ü normal kuyruktan alıp sticky öznitelikleriyle tamamlar; sonra signal yeni turn açar.</summary>
+    private async Task<FlowRef> CompleteFirstTurnStickyAsync(string stickyQueue = "worker-1:sticky")
+    {
+        var run = await _engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        var first = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll("p1"), LongPoll, Ct));
+        var completed = await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(first.StartedEventId,
+            new TurnCompletion([], "worker-1") { StickyQueue = stickyQueue, StickyScheduleToStart = TimeSpan.FromSeconds(30) }, now), Ct);
+        Assert.Equal(FlowCallStatus.Ok, completed.Status);
+        return flow;
+    }
+
+    private Task<FlowCallResult> SignalAsync(FlowRef flow) =>
+        _engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", "sig-1", now), Ct).AsTask();
+
+    [Fact]
+    public async Task Sticky_poller_gets_the_next_turn_with_only_the_new_events()
+    {
+        var flow = await CompleteFirstTurnStickyAsync();
+        var sticky = _lanes.Get(Sticky());
+        var poll = sticky.PollAsync(Poll("p2"), LongPoll, Ct).AsTask();
+        await WaitForAsync(() => Task.FromResult(sticky.WaitingPollers == 1));
+
+        await SignalAsync(flow);
+        var started = Assert.IsType<StartedTurn>(await poll);
+        Assert.Equal(3, started.PreviousStartedEventId);
+        Assert.Equal(4, started.History[0].EventId); // önceki turn'ün Completed olayından başlar
+        Assert.Equal(EventType.WorkflowTaskStarted, started.History[^1].EventType);
+        Assert.Equal("orders", started.TaskQueue);
+        Assert.True(await _engine.ReadAsync(flow, m => m.IsSticky, Ct));
+    }
+
+    [Fact]
+    public async Task Sticky_turn_without_a_recent_sticky_poller_goes_to_the_normal_queue_and_clears_sticky()
+    {
+        var flow = await CompleteFirstTurnStickyAsync();
+        await SignalAsync(flow); // sticky kuyrukta hiç poll yok: iş normal kuyruğa düşer
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+
+        var started = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll("p2"), LongPoll, Ct));
+        Assert.Equal(1, started.History[0].EventId); // başka worker: bütün history
+        Assert.False(await _engine.ReadAsync(flow, m => m.IsSticky, Ct));
+    }
+
+    [Fact]
+    public async Task Removed_sticky_lane_hands_its_backlog_to_the_normal_queue()
+    {
+        _lanes.StickyHandOff = new LaneDispatchSink(_lanes).DispatchAsync;
+        var flow = await CompleteFirstTurnStickyAsync();
+        // Worker yakın zamanda poll etti ama şu an beklemiyor: iş bellekteki sticky backlog'a yazılır.
+        Assert.Null(await _lanes.Get(Sticky()).PollAsync(Poll("idle"), ShortPoll, Ct));
+        await SignalAsync(flow);
+        await WaitForAsync(async () => await DispatchQueueLengthAsync() == 0);
+        Assert.Equal(0, await BacklogInStoreAsync(Turns())); // sticky backlog bellekte, normal kuyrukta değil
+
+        _lanes.Remove(Sticky()); // sahiplik başka düğüme geçti ya da worker kapandı
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1);
+        Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll("p2"), LongPoll, Ct));
+        Assert.False(await _engine.ReadAsync(flow, m => m.IsSticky, Ct));
+    }
+
+    [Fact]
+    public async Task Idle_sticky_lanes_are_evicted_but_recent_ones_stay()
+    {
+        var time = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(DateTimeOffset.UtcNow);
+        using var lanes = new LaneRegistry(_laneStore, new FlowTaskStarter(_ => _engine), new LaneOptions { Time = time });
+        var idle = lanes.Get(Sticky("idle"));
+        Assert.False(lanes.IsStickyAvailable(Sticky("idle"))); // hiç poll yok
+        Assert.Null(await lanes.Get(Sticky("busy")).PollAsync(Poll(), TimeSpan.Zero, Ct));
+        Assert.True(lanes.IsStickyAvailable(Sticky("busy")));
+
+        time.Advance(LaneRegistry.StickyPollerWindow + TimeSpan.FromSeconds(1));
+        Assert.False(lanes.IsStickyAvailable(Sticky("busy")));
+        lanes.EvictIdleSticky();
+        Assert.NotNull(lanes.TryGet(Sticky("idle"))); // henüz uzun süre geçmedi
+
+        time.Advance(LaneRegistry.StickyIdleTimeout);
+        lanes.EvictIdleSticky();
+        Assert.Null(lanes.TryGet(Sticky("idle")));
+        Assert.Null(lanes.TryGet(Sticky("busy")));
+        Assert.NotSame(idle, lanes.Get(Sticky("idle")));
+    }
 }

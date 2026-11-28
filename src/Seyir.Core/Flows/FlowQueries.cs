@@ -26,7 +26,19 @@ public enum QueryPlanKind : byte
 }
 
 /// <summary>Doğrudan query'nin hedefi: run ve task queue'su.</summary>
-public sealed record QueryTarget(FlowRef Flow, string TaskQueue);
+public sealed record QueryTarget(FlowRef Flow, string TaskQueue)
+{
+    /// <summary>Run sticky ise worker'ın sticky kuyruğu (query önce oraya, history'siz); değilse null.</summary>
+    public string? StickyQueue { get; init; }
+
+    /// <summary>Sticky query'nin cevap için en çok bekleyeceği süre (Temporal: sticky schedule-to-start).</summary>
+    public TimeSpan StickyTimeout { get; init; }
+
+    /// <summary>Sticky query görevinin alanları (history taşınmadığı için plan anında alınır).</summary>
+    public string WorkflowType { get; init; } = "";
+
+    public long PreviousStartedEventId { get; init; }
+}
 
 /// <summary>Query görevi için run'ın history'si ve poll yanıtının alanları.</summary>
 public sealed record QueryHistory(string WorkflowType, long PreviousStartedEventId, IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> History);
