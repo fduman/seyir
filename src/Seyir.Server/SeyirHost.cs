@@ -178,7 +178,7 @@ public static class SeyirHost
     /// İki geçişli migration: önce kapı kapalıyken (yalnızca ilk contract adımına kadarki expand adımları; üyelik
     /// tablosu da bunların içinde), sonra diğer canlı düğümlerin yayımladığı şema sürümlerinden hesaplanan kapıyla.
     /// Aynı adla kayıtlı eski bir süreç (yeniden başlatma) sayılmaz. Bekleyen contract adımı, eski düğümler
-    /// ayrıldıktan sonraki ilk açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
+    /// ayrıldıktan sonra izleyicide (<see cref="WatchSchemaAsync"/>) ya da sonraki açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
     /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
     /// </summary>
     /// <returns>Uygulanmış en yüksek şema sürümü (küme biçimi).</returns>
@@ -222,9 +222,11 @@ public static class SeyirHost
         }
     }
     /// <summary>
-    /// Açılıştan sonra düzenli: küme biçimi en yenide değilse migration yeniden denenir (eski düğümler ayrıldıysa bekleyen
-    /// contract adımı uygulanır, biçim yükselir); en yenideyse uyumluluk denetlenir ve bu sunucunun bilmediği bir
-    /// contract adımı görülürse (daha yeni bir sürüm biçimi yükseltti) düğüm kapanır.
+    /// Açılıştan sonra düzenli. Küme biçimi en yenide değilse: eski sürüm bir üye görülmeyeli üst üste
+    /// <see cref="ClearTicksBeforeContract"/> tur geçtiyse bekleyen contract adımı uygulanır (eski düğümler ayrıldı;
+    /// duraklamış, kaydı geçici olarak düşmüş bir eski düğüm tek turda biçimi kapatmasın). En yenideyse uyumluluk
+    /// denetlenir: bu sunucunun bilmediği bir contract adımı (daha yeni bir sürüm biçimi yükseltti) görülürse düğüm kapanır.
+    /// Biçimden eski bir canlı üye görülürse kritik kayıt düşülür (o düğüm yeni verileri yanlış okur).
     /// </summary>
     private static async Task WatchSchemaAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
@@ -233,46 +235,66 @@ public static class SeyirHost
     {
         var ct = lifetime.ApplicationStopping;
         using var timer = new PeriodicTimer(interval);
+        int clearTicks = 0;
         try
         {
             while (await timer.WaitForNextTickAsync(ct))
             {
                 try
                 {
-                    if (format.AppliedVersion < runner.LatestVersion)
+                    var others = (await members.ListLiveAsync(ct)).Where(m => m.NodeId != node.NodeId).ToList();
+                    if (others.FirstOrDefault(m => m.SchemaVersion < format.AppliedVersion) is { } stale)
                     {
-                        int before = format.AppliedVersion;
-                        format.Observe(await MigrateAsync(runner, open, members, node, operatorOpenedGate, log, logWaits: false));
-                        if (format.AppliedVersion > before)
-                        {
-                            MigrationLog.FormatRaised(log, format.AppliedVersion);
-                        }
-                        continue;
+                        MigrationLog.OlderMemberInNewerFormat(log, stale.NodeId, stale.SchemaVersion, format.AppliedVersion);
                     }
+                    int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
+                    MigrationPlan plan;
                     var (connection, session) = await open(ct);
                     await using (connection)
                     await using (session)
                     {
-                        await runner.PlanAsync(session, runner.LatestVersion, MigrationRunner.ContractGateClosed, ct);
+                        // Kilitsiz okuma: uyumluluk denetimi ve uygulanabilecek adım var mı.
+                        plan = await runner.PlanAsync(session, runner.LatestVersion, gate, ct);
+                    }
+                    format.Observe(plan.CurrentVersion);
+                    if (plan.Pending.Count == 0)
+                    {
+                        clearTicks = 0;
+                        continue;
+                    }
+                    if (++clearTicks < ClearTicksBeforeContract && !operatorOpenedGate)
+                    {
+                        continue;
+                    }
+                    clearTicks = 0;
+                    int before = format.AppliedVersion;
+                    format.Observe(await MigrateAsync(runner, open, members, node, operatorOpenedGate, log, logWaits: false));
+                    if (format.AppliedVersion > before)
+                    {
+                        MigrationLog.FormatRaised(log, format.AppliedVersion);
                     }
                 }
                 catch (SchemaIncompatibleException ex)
                 {
                     MigrationLog.Incompatible(log, ex);
+                    Environment.ExitCode = 1; // süreç yöneticisi bunu hata olarak görsün
                     lifetime.StopApplication();
                     return;
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException and not OutOfMemoryException)
+                catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
                 {
                     MigrationLog.WatchFailed(log, ex);
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // kapanış
         }
     }
+
+    /// <summary>Contract adımı, eski sürüm bir üye görülmeden üst üste bu kadar tur geçtikten sonra uygulanır.</summary>
+    private const int ClearTicksBeforeContract = 3;
 }
 
 internal static partial class ClusterLog
@@ -289,7 +311,7 @@ internal static partial class MigrationLog
     public static partial void MembersUnreadable(ILogger logger, Exception error);
 
     [LoggerMessage(EventId = 1002, Level = LogLevel.Information,
-        Message = "Contract migration step {Version} ({Name}) waits: the oldest live node knows schema version {Gate}. It is applied on a start after older nodes leave.")]
+        Message = "Contract migration step {Version} ({Name}) waits: the oldest live node knows schema version {Gate}. It is applied once older nodes have left.")]
     public static partial void ContractStepWaits(ILogger logger, int version, string name, int gate);
 
     [LoggerMessage(EventId = 1003, Level = LogLevel.Information,
@@ -302,4 +324,8 @@ internal static partial class MigrationLog
 
     [LoggerMessage(EventId = 1005, Level = LogLevel.Warning, Message = "Schema watch failed; it is retried.")]
     public static partial void WatchFailed(ILogger logger, Exception error);
+
+    [LoggerMessage(EventId = 1006, Level = LogLevel.Critical,
+        Message = "Live node {NodeId} knows schema version {Version}, older than the cluster format {Format}: it misreads data written by newer nodes. Stop it and start a current version.")]
+    public static partial void OlderMemberInNewerFormat(ILogger logger, string nodeId, int version, int format);
 }

@@ -176,10 +176,12 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - **Kademeli yükseltme:** kalıcı verisini eski sürüm düğümlerin yanlış okuyacağı özellikler (reset; başlatma
   gecikmesi, cron ve workflow retry politikası) kümedeki bütün canlı düğümler yeni sürüme geçene kadar
   `FailedPrecondition` ile reddedilir. Geçiş, şemadaki bir contract adımıyla (küme biçimi) kendiliğinden olur: eski
-  düğümler ayrılınca adım uygulanır (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`), sonra eski
-  sürüm düğümler açılmayı reddeder; daha yeni bir biçim gören eski düğüm kendini kapatır. Continue-as-new, child ve
-  workflow retry'ın kendi ürettiği gecikmeli başlangıçlar bu kapıya bakmaz: Faz 2'den yükseltirken önce bütün düğümler
-  yükseltilmeli.
+  düğümler ayrılınca adım uygulanır (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`;
+  eski üye üst üste üç denetimde görülmezse), sonra eski sürüm düğümler açılmayı reddeder; daha yeni bir biçim gören
+  düğüm kendini kapatır (çıkış kodu 1). Biçimden eski bir canlı üye görülürse kritik kayıt düşülür. Yeni sürüm
+  çalışmaya başladıktan sonra eski sürüm düğüm başlatılmamalı (geri dönüş, eski imajla ölçekleme). Continue-as-new,
+  child ve workflow retry'ın kendi ürettiği gecikmeli başlangıçlar bu kapıya bakmaz: bunları kullanan workflow'lar
+  varken Faz 2'den kademeli yükseltme desteklenmez, önce bütün düğümler durdurulup yükseltilmeli.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
 

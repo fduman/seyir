@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Seyir.Core.Ports;
 using Seyir.Features.Node;
 using Seyir.Persistence;
@@ -9,10 +10,12 @@ namespace Seyir.Sdk.Tests;
 
 /// <summary>
 /// Kademeli yükseltme: eski sürüm bir düğüm canlıyken, kalıcı verisini onun yanlış okuyacağı özellikler kapalıdır;
-/// düğüm ayrılınca contract adımı kendiliğinden uygulanır ve özellikler açılır.
+/// düğüm ayrılınca contract adımı kendiliğinden uygulanır ve özellikler açılır. Daha yeni bir biçim gören düğüm kapanır.
 /// </summary>
 public sealed class ClusterFormatTests
 {
+    private static readonly Guid OldSession = Guid.NewGuid();
+
     [Fact]
     public void Format_only_rises()
     {
@@ -25,49 +28,87 @@ public sealed class ClusterFormatTests
         Assert.True(format.Supports(ClusterFormat.Faz3));
     }
 
-    [Fact]
-    public async Task Features_that_need_every_node_wait_until_the_old_node_leaves()
+    /// <summary>Faz 2 düğümünün bıraktığı veritabanı: şema 4'te ve canlı (uzun ömürlü) üyelik kaydı.</summary>
+    private static async Task<string> DatabaseWithOldNodeAsync()
     {
         string db = TestServer.NewDatabasePath();
-        var sqlite = new SqliteDatabase($"Data Source={db}");
-        await using (sqlite)
+        await using (var sqlite = new SqliteDatabase($"Data Source={db}"))
         {
-            // Faz 2 düğümü: şema 4'te ve canlı üyelik kaydı (kısa ömürlü; heartbeat atmayacak).
             await using (var conn = await sqlite.OpenAsync(Ct))
             await using (var session = new SqliteSchemaSession(conn))
             {
                 await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, 4, contractGateOpen: false, Ct);
             }
             Assert.True(await new SqliteMembershipStore(sqlite).HeartbeatAsync(
-                new MemberHeartbeat("old-node", "localhost:1", Guid.NewGuid(), DateTime.UtcNow.Ticks, 4, TimeSpan.FromSeconds(5)), Ct));
+                new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, 4, TimeSpan.FromMinutes(10)), Ct));
         }
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+        return db;
+    }
 
+    private static async Task<Temporalio.Exceptions.RpcException.StatusCode> CodeOfAsync(Func<Task> call)
+    {
+        var error = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(call);
+        return error.Code;
+    }
+
+    [Fact]
+    public async Task Features_that_need_every_node_wait_until_the_old_node_leaves()
+    {
+        string db = await DatabaseWithOldNodeAsync();
         await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
-            "--Seyir:Migration:WatchInterval=00:00:01");
+            "--Seyir:Migration:WatchInterval=00:00:00.300");
         var format = server.Services.GetRequiredService<ClusterFormat>();
         Assert.Equal(4, format.AppliedVersion); // contract adımı eski düğümü bekliyor
         var client = await server.ConnectAsync();
-        var options = new WorkflowOptions($"format-{Guid.NewGuid():N}", "sdk-sample") { StartDelay = TimeSpan.FromMinutes(1) };
+        var delayed = new WorkflowOptions($"format-{Guid.NewGuid():N}", "sdk-sample") { StartDelay = TimeSpan.FromMinutes(1) };
+        const Temporalio.Exceptions.RpcException.StatusCode refused = Temporalio.Exceptions.RpcException.StatusCode.FailedPrecondition;
 
-        var refused = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() =>
-            client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), options));
-        Assert.Equal(Temporalio.Exceptions.RpcException.StatusCode.FailedPrecondition, refused.Code);
+        Assert.Equal(refused, await CodeOfAsync(() => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), delayed)));
+        var cron = new WorkflowOptions($"cron-{Guid.NewGuid():N}", "sdk-sample") { CronSchedule = "@hourly" };
+        Assert.Equal(refused, await CodeOfAsync(() => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), cron)));
 
-        // Eski düğümün kaydı düştü: biçim yeniden başlatma olmadan yükselir, gecikmeli başlatma kabul edilir.
-        var deadline = DateTime.UtcNow.AddSeconds(40);
+        // Eski düğüm ayrıldı: biçim yeniden başlatma olmadan (birkaç temiz turdan sonra) yükselir.
+        var members = server.Services.GetRequiredService<IMembershipStore>();
+        await members.LeaveAsync("old-node", OldSession, Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(30);
         while (true)
         {
             try
             {
-                await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), options);
+                await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), delayed);
                 break;
             }
-            catch (Temporalio.Exceptions.RpcException) when (DateTime.UtcNow < deadline)
+            catch (Temporalio.Exceptions.RpcException e) when (e.Code is refused or Temporalio.Exceptions.RpcException.StatusCode.Unavailable
+                && DateTime.UtcNow < deadline)
             {
-                await Task.Delay(500, Ct); // biçim henüz yükselmedi ya da cell'ler yeniden dağıtılıyor
+                await Task.Delay(200, Ct); // biçim henüz yükselmedi ya da cell'ler yeniden dağıtılıyor
             }
         }
         Assert.Equal(ClusterFormat.Faz3, format.AppliedVersion);
+    }
+
+    [Fact]
+    public async Task Node_stops_when_the_cluster_moves_to_a_format_it_does_not_know()
+    {
+        string db = TestServer.NewDatabasePath();
+        await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
+            "--Seyir:Migration:WatchInterval=00:00:00.300");
+        var stopping = server.Services.GetRequiredService<IHostApplicationLifetime>().ApplicationStopping;
+        Assert.False(stopping.IsCancellationRequested);
+
+        // Daha yeni bir sürüm bilinmeyen bir contract adımı uyguladı.
+        await using (var sqlite = new SqliteDatabase($"Data Source={db}"))
+        await using (var conn = await sqlite.OpenAsync(Ct))
+        {
+            await using var insert = conn.CreateCommand();
+            insert.CommandText = "INSERT INTO schema_history (version, name, checksum, phase, applied_at, duration_ms) " +
+                "VALUES (99, 'contract_future', 'x', 2, datetime('now'), 0);";
+            await insert.ExecuteNonQueryAsync(Ct);
+        }
+
+        await Task.Delay(TimeSpan.FromSeconds(10), stopping).ContinueWith(_ => { }, TaskScheduler.Default);
+        Assert.True(stopping.IsCancellationRequested);
+        Environment.ExitCode = 0; // kapanışın hata kodu test sürecine geçmesin
     }
 }

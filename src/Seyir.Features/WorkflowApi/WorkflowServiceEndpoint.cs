@@ -385,6 +385,13 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// Temporal: kapanmış çalıştırmaya iptal ya da sonlandırma "already completed"; bulunamayan ya da
     /// <c>first_execution_run_id</c> zincirine ait olmayan çalıştırma "not found" (ikisi de NotFound).
     /// </summary>
+    private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
+    {
+        FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),
+        FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
+        _ => Failure(status),
+    };
+
     /// <summary>
     /// Özellik, kümedeki bütün düğümler onu tanıyana kadar kapalı (<see cref="ClusterFormat"/>): kademeli yükseltme
     /// sürerken eski bir düğüm yazılanı yanlış okurdu.
@@ -397,13 +404,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 $"{feature} is unavailable until every node in the cluster is upgraded (cluster format {format.AppliedVersion}, needs {level})."));
         }
     }
-
-    private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
-    {
-        FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),
-        FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
-        _ => Failure(status),
-    };
 
     // ------------------------------------------------------------------ workflow task'ları
 
