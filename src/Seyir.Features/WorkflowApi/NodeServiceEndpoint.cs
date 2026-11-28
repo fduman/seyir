@@ -103,7 +103,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         {
             // Yalnızca bu düğümün cell'i: sahip değilse Unavailable (çağıran yeniden dener; burada bir daha iletilmez).
             var engine = await node.EngineForAsync(new Core.RealmId(realm), request.FlowId, context.CancellationToken);
-            return new DeliverResponse { Outcome = await RelayTarget.ApplyAsync(engine, request, context.CancellationToken) };
+            return await RelayTarget.ApplyAsync(engine, request, context.CancellationToken);
         }
         catch (Exception ex) when (IsTransient(ex))
         {

@@ -1,5 +1,6 @@
 using System.Globalization;
 using Seyir.Protocol.Node;
+using Temporalio.Api.Enums.V1;
 
 namespace Seyir.Core.Flows;
 
@@ -11,82 +12,122 @@ public interface IRelayTransport
 {
     /// <summary>
     /// Kalıcı sonucu döner. Hedefe şu an ulaşılamıyorsa (sahip bilinmiyor, cell devrediliyor, düğüm yanıt vermiyor)
-    /// <see cref="RelayUnavailableException"/>: kuyruk aynı işi yeniden dener, istek kimliği tekrarı engeller.
+    /// <see cref="RelayUnavailableException"/>: iş ertelenip yeniden denenir, istek kimliği tekrarı engeller.
     /// </summary>
-    ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct);
+    ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct);
 }
 
 /// <summary>Hedef flow'a şu an ulaşılamıyor; geçici, yeniden denenir (park sayacına girmez).</summary>
 public sealed class RelayUnavailableException(string message, Exception? inner = null) : Exception(message, inner);
 
 /// <summary>
-/// Teslimin hedef cell'de uygulanması (Temporal: history SignalWorkflowExecution / RequestCancelWorkflowExecution'ın
-/// ExternalWorkflowExecution'lı yolu). Kimlik "history-service"tir.
+/// Teslimin hedef cell'de uygulanması (Temporal: history SignalWorkflowExecution, RequestCancelWorkflowExecution,
+/// TerminateWorkflowExecution, StartWorkflowExecution ve RecordChildExecutionCompleted'ın iç yolları). Kimlik "history-service"tir.
 /// - Signal: aynı istek kimliği daha önce kabul edildiyse teslim edildi sayılır (hedef sonradan kapanmış olsa bile);
 ///   kapanmış ya da bulunamayan hedef "bulunamadı"; signal sınırı dolmuşsa kalıcı ret.
-/// - İptal: kapanmış hedefe iptal isteği Temporal'daki gibi başarılıdır; zaten istenmişse yeniden yazılmaz.
-/// - child_workflow_only: hedef gönderenin child'ı değilse "bulunamadı".
+/// - İptal ve sonlandırma: kapanmış hedefte iş yapılmaz, Temporal'daki gibi başarılı sayılır.
+/// - child_workflow_only: hedef gönderenin child'ı değilse "bulunamadı"; first_run_id doluysa hedef o zincirin run'ı olmalı.
+/// - Child başlatma: aynı ID'yle çalışan (ya da politika gereği yeniden kullanılamayan) workflow varsa "zaten başladı".
+/// - Child kapanışı: ebeveyn kapanmışsa ya da child'ı artık beklemiyorsa "bulunamadı" (bildirim atılır).
+/// Run ID'siz teslim güncel run'a gider; hedef arada continue-as-new yaptıysa tekrar eden teslim yeni run'a da yazılabilir
+/// (tekilleştirme run başınadır; Temporal ile aynı).
 /// </summary>
 public static class RelayTarget
 {
-    public static async ValueTask<DeliverOutcome> ApplyAsync(FlowEngine engine, Delivery delivery, CancellationToken ct)
+    public static async ValueTask<DeliverResponse> ApplyAsync(FlowEngine engine, Delivery delivery, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(engine);
         ArgumentNullException.ThrowIfNull(delivery);
         var realm = new RealmId(Guid.ParseExact(delivery.RealmId, "N"));
-        bool isSignal = delivery.WorkCase switch
+        if (delivery.WorkCase == Delivery.WorkOneofCase.Start)
         {
-            Delivery.WorkOneofCase.Signal => true,
-            Delivery.WorkOneofCase.Cancel => false,
-            _ => throw new ArgumentException("Delivery carries no work.", nameof(delivery)),
-        };
-
-        FlowOpResult Signal(FlowMachine m, DateTimeOffset now)
-        {
-            if (m.IsSignalAccepted(delivery.RequestId))
-            {
-                return FlowOpResult.Ok;
-            }
-            if (!m.IsRunning)
-            {
-                return FlowOpResult.Closed;
-            }
-            if (delivery.ChildWorkflowOnly && !m.IsChildOf(delivery.Source))
-            {
-                return FlowOpResult.Stale;
-            }
-            var s = delivery.Signal;
-            return m.Signal(s.Name, s.Input, s.Header, FlowMachine.ServerIdentity, delivery.RequestId, now, delivery.Source);
+            return await StartChildAsync(engine, realm, delivery, ct);
         }
 
-        FlowOpResult Cancel(FlowMachine m, DateTimeOffset now)
+        bool Guard(FlowMachine m, out FlowOpResult refused)
         {
-            if (!m.IsRunning)
-            {
-                return FlowOpResult.Closed;
-            }
-            if (delivery.ChildWorkflowOnly && !m.IsChildOf(delivery.Source))
-            {
-                return FlowOpResult.Stale;
-            }
-            return m.RequestCancel(delivery.Cancel.Reason, FlowMachine.ServerIdentity, now, delivery.SourceInitiatedEventId, delivery.Source);
+            refused = !m.IsRunning ? FlowOpResult.Closed
+                : (delivery.FirstRunId.Length > 0 && m.FirstRunId != delivery.FirstRunId) || (delivery.ChildWorkflowOnly && !m.IsChildOf(delivery.Source))
+                    ? FlowOpResult.Stale
+                    : FlowOpResult.Ok;
+            return refused == FlowOpResult.Ok;
         }
 
-        Func<FlowMachine, DateTimeOffset, FlowOpResult> op = isSignal ? Signal : Cancel;
+        FlowOpResult Op(FlowMachine m, DateTimeOffset now)
+        {
+            if (delivery.WorkCase == Delivery.WorkOneofCase.Signal && m.IsSignalAccepted(delivery.RequestId))
+            {
+                return FlowOpResult.Ok; // teslim edilmiş signal'ın tekrarı
+            }
+            if (!Guard(m, out var refused))
+            {
+                return refused;
+            }
+            return delivery.WorkCase switch
+            {
+                Delivery.WorkOneofCase.Signal => m.Signal(delivery.Signal.Name, delivery.Signal.Input, delivery.Signal.Header,
+                    FlowMachine.ServerIdentity, delivery.RequestId, now, delivery.Source),
+                Delivery.WorkOneofCase.Cancel => m.RequestCancel(delivery.Cancel.Reason, FlowMachine.ServerIdentity, now,
+                    delivery.SourceInitiatedEventId, delivery.Source),
+                Delivery.WorkOneofCase.Terminate => m.Terminate(delivery.Terminate.Reason, null, FlowMachine.ServerIdentity, now),
+                Delivery.WorkOneofCase.ChildClosed => m.RecordChildClosed(delivery.ChildClosed.InitiatedEventId, delivery.Source,
+                    delivery.ChildClosed.ChildFirstRunId, delivery.ChildClosed.CloseEvent, now),
+                _ => FlowOpResult.Invalid,
+            };
+        }
+
         var result = string.IsNullOrEmpty(delivery.RunId)
-            ? await engine.UpdateCurrentAsync(realm, delivery.FlowId, op, ct)
-            : await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), op, ct);
+            ? await engine.UpdateCurrentAsync(realm, delivery.FlowId, Op, ct)
+            : await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), Op, ct);
 
-        return result.Status switch
+        bool isSignal = delivery.WorkCase == Delivery.WorkOneofCase.Signal;
+        var outcome = result.Status switch
         {
             FlowCallStatus.Ok => DeliverOutcome.Delivered,
-            FlowCallStatus.Closed => isSignal ? DeliverOutcome.NotFound : DeliverOutcome.Delivered,
+            // Kapanmış hedef: signal ve child kapanışı "bulunamadı"; iptal ve sonlandırmanın yapacağı bir şey kalmadı.
+            FlowCallStatus.Closed => isSignal || delivery.WorkCase == Delivery.WorkOneofCase.ChildClosed ? DeliverOutcome.NotFound : DeliverOutcome.Delivered,
             FlowCallStatus.NotFound or FlowCallStatus.Stale => DeliverOutcome.NotFound,
             FlowCallStatus.Invalid when isSignal => DeliverOutcome.SignalLimitExceeded, // Temporal: InvalidArgument -> SignalCountLimitExceeded
+            FlowCallStatus.Invalid => DeliverOutcome.NotFound, // düğümler arası farklı sınırlar: yeniden denemek düzeltmez
             // Geçici: gelen kutusu dolu, cell el değiştirdi, yazı çakıştı.
             FlowCallStatus.LimitExceeded or FlowCallStatus.CellLost or FlowCallStatus.Conflict =>
                 throw new RelayUnavailableException($"Delivery to {delivery.FlowId} is not possible yet: {result.Status}."),
             _ => throw new InvalidOperationException($"Delivery to {delivery.FlowId} failed: {result.Status}."),
+        };
+        return new DeliverResponse { Outcome = outcome };
+    }
+
+    /// <summary>
+    /// Child'ı başlatır (Temporal: StartWorkflowExecution, ParentExecutionInfo ile; çakışma politikası Fail). İstek kimliği
+    /// ebeveynin kaydından gelir: yeniden denenen başlatma aynı run'ı döner.
+    /// </summary>
+    private static async ValueTask<DeliverResponse> StartChildAsync(FlowEngine engine, RealmId realm, Delivery delivery, CancellationToken ct)
+    {
+        var a = delivery.Start.Attributes;
+        static TimeSpan? Positive(Google.Protobuf.WellKnownTypes.Duration? d) =>
+            d is not null && d.ToTimeSpan() is var t && t > TimeSpan.Zero ? t : null;
+        string realmName = a.Namespace;
+        var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
+            Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero, FlowMachine.ServerIdentity, a.Header)
+        {
+            ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
+            Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,
+            RetryPolicy = a.RetryPolicy,
+            CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? null : a.CronSchedule,
+            ReusePolicy = a.WorkflowIdReusePolicy,
+            ConflictPolicy = WorkflowIdConflictPolicy.Fail,
+            RealmName = realmName,
+            Parent = new FlowParent(delivery.SourceRealmId, delivery.SourceRealmName, delivery.Source.WorkflowId, delivery.Source.RunId,
+                delivery.SourceInitiatedEventId),
+        };
+        var result = await engine.StartAsync(request, ct);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = result.RunId.ToString() },
+            FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected => new DeliverResponse { Outcome = DeliverOutcome.AlreadyStarted },
+            FlowCallStatus.LimitExceeded or FlowCallStatus.CellLost or FlowCallStatus.Conflict =>
+                throw new RelayUnavailableException($"Child {a.WorkflowId} cannot be started yet: {result.Status}."),
+            _ => throw new InvalidOperationException($"Child {a.WorkflowId} could not be started: {result.Status}."),
         };
     }
 }

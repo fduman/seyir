@@ -32,7 +32,7 @@ public interface IPeerNodes
     /// Relay teslimini <paramref name="address"/>'teki hedef flow sahibinde uygular (dış signal, dış iptal). Sahip
     /// ulaşılamıyorsa ya da cell'i tutmuyorsa <see cref="RelayUnavailableException"/>.
     /// </summary>
-    ValueTask<DeliverOutcome> DeliverAsync(string address, Delivery delivery, CancellationToken ct);
+    ValueTask<DeliverResponse> DeliverAsync(string address, Delivery delivery, CancellationToken ct);
 }
 
 /// <summary>Bir lane'in nerede çalıştığı: bu düğümde, başka bir düğümde (adresi) ya da henüz bilinmiyor.</summary>
@@ -147,7 +147,7 @@ internal static class MembershipWatch
 }
 
 /// <summary>Relay teslimini bir temsilciye bırakan taşıyıcı (düğüm, yönlendirmeyi kendi bileşenleriyle yapar).</summary>
-internal sealed class RelayTransport(Func<Delivery, CancellationToken, ValueTask<DeliverOutcome>> deliver) : IRelayTransport
+internal sealed class RelayTransport(Func<Delivery, CancellationToken, ValueTask<DeliverResponse>> deliver) : IRelayTransport
 {
-    public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) => deliver(delivery, ct);
+    public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) => deliver(delivery, ct);
 }

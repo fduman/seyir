@@ -243,7 +243,7 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         };
     }
 
-    public async ValueTask<DeliverOutcome> DeliverAsync(string address, Delivery delivery, CancellationToken ct)
+    public async ValueTask<DeliverResponse> DeliverAsync(string address, Delivery delivery, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(delivery);
         DeliverResponse response;
@@ -255,8 +255,8 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             throw new RelayUnavailableException($"The owner of workflow {delivery.FlowId} is not reachable.", ex);
         }
-        return response.Outcome is DeliverOutcome.Delivered or DeliverOutcome.NotFound or DeliverOutcome.SignalLimitExceeded
-            ? response.Outcome
+        return response.Outcome is DeliverOutcome.Delivered or DeliverOutcome.NotFound or DeliverOutcome.SignalLimitExceeded or DeliverOutcome.AlreadyStarted
+            ? response
             : throw new InvalidOperationException($"Unknown delivery outcome {response.Outcome} from {address}.");
     }
 

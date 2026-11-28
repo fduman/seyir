@@ -80,6 +80,10 @@ message FlowInfo {
   // iptal yalnızca ebeveynden gelirse kabul edilir.
   string parent_flow_id = 36;
   string parent_run_id = 37;
+  string parent_realm_id = 38;
+  string parent_realm_name = 39;
+  // Ebeveynde child'ı başlatan olay: zincir kapanınca sonuç bu olaya bağlanarak ebeveyne bildirilir.
+  int64 parent_initiated_event_id = 40;
 }
 
 message TurnInfo {
@@ -153,12 +157,22 @@ message LinkInfo {
   // Başlatan olayın yazıldığı yazının ilk olayı (Temporal: initiated_event_batch_id): journal düğümleri ilk olaylarının
   // ID'siyle anahtarlanır, olay bu ID'den itibaren okunur.
   int64 initiated_event_batch_id = 9;
+
+  // Yalnızca child: tip, ebeveyn kapanınca uygulanacak politika (temporal.api.enums.v1.ParentClosePolicy) ve başladıysa
+  // zincirin ilk run'ı ile ChildWorkflowExecutionStarted olayının ID'si (0: başlamadı ya da olayı henüz gelen kutusunda).
+  string workflow_type = 10;
+  int32 parent_close_policy = 11;
+  string started_run_id = 12;
+  int64 started_event_id = 13;
 }
 
+// LinkInfo türleri. CLOSE: run kapandı; ebeveyne bildirim ve child'lara kapanış politikası bekliyor (key = kapanış olayı).
 enum LinkKind {
   LINK_KIND_UNSPECIFIED = 0;
   LINK_KIND_SIGNAL = 1;
   LINK_KIND_CANCEL = 2;
+  LINK_KIND_CHILD = 3;
+  LINK_KIND_CLOSE = 4;
 }
 
 // Relay kuyruğu kaydı: başka bir flow'a teslim edilecek iş (kaynak run ve onun LinkInfo'su).

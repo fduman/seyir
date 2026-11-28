@@ -121,7 +121,13 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   varsayılan olarak reddedilir (`AllowCrossRealmCommands`). Aynı turn'de signal gönderip kapanan workflow'un signal'ı
   teslim edilmez (Temporal ile aynı; SDK'da signal'ın sonucunu bekleyin). Bu sürümden önce başlamış run'ların olaylarında
   namespace adı boş yazılır.
-- **Eksik özellikler (Faz 3):** child workflow, query, update, Nexus.
+- **Child workflow:** `StartChildWorkflowExecution` relay kuyruğuyla hedefin cell'inde başlatılır (çakışma politikası
+  Fail; aynı ID'yle çalışan workflow varsa `StartChildWorkflowExecutionFailed`). Child zinciri (continue-as-new, retry,
+  cron dahil) bitince sonuç ebeveyne bildirilir (`ChildWorkflowExecution{Completed,Failed,Canceled,TimedOut,Terminated}`);
+  ebeveyn kapanınca başlamış child'lara `ParentClosePolicy` uygulanır (varsayılan Terminate). Temporal'dan farkı: child'ın
+  ilk turn'ü başlatmayla aynı yazıda açılır (Temporal bunu ebeveyn Started'ı yazdıktan sonra ayrı bir çağrıyla yapar).
+  Kapanış işleri kapanmış run'da da ertelenip yeniden denenir.
+- **Eksik özellikler (Faz 3):** query, update, Nexus.
 - **Sticky yürütme yok:** her turn tam geçmişle gelir, SDK baştan replay eder.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.

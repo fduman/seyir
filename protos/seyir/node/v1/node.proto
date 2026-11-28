@@ -36,10 +36,35 @@ message Delivery {
   int64 source_initiated_event_id = 5;
   bool child_workflow_only = 6;
   string request_id = 7;
+  // Gönderenin realm'i (child'ın ebeveyn bilgisi için).
+  string source_realm_id = 8;
+  string source_realm_name = 9;
+  // Doluysa hedef bu zincirin run'ı olmalı (Temporal: first_execution_run_id; kapanış politikası continue-as-new'den sonra da uygulanır).
+  string first_run_id = 15;
   oneof work {
     DeliverSignal signal = 10;
     DeliverCancel cancel = 11;
+    DeliverStart start = 12;
+    DeliverChildClosed child_closed = 13;
+    DeliverTerminate terminate = 14;
   }
+}
+
+// Child workflow başlatma (Temporal: history StartWorkflowExecution, ParentExecutionInfo ile).
+message DeliverStart {
+  temporal.api.history.v1.StartChildWorkflowExecutionInitiatedEventAttributes attributes = 1;
+}
+
+// Child zincirinin kapanışı ebeveyne (Temporal: RecordChildExecutionCompleted). Hedef ebeveynin run'ıdır.
+message DeliverChildClosed {
+  int64 initiated_event_id = 1;
+  string child_first_run_id = 2;
+  temporal.api.history.v1.HistoryEvent close_event = 3;
+}
+
+// Kapanış politikası: sonlandırma.
+message DeliverTerminate {
+  string reason = 1;
 }
 
 message DeliverSignal {
@@ -54,6 +79,8 @@ message DeliverCancel {
 
 message DeliverResponse {
   DeliverOutcome outcome = 1;
+  // Child başlatmada doğan run.
+  string run_id = 2;
 }
 
 enum DeliverOutcome {
@@ -63,6 +90,8 @@ enum DeliverOutcome {
   DELIVER_OUTCOME_NOT_FOUND = 2;
   // Hedefin signal sınırı doldu (kalıcı).
   DELIVER_OUTCOME_SIGNAL_LIMIT_EXCEEDED = 3;
+  // Child başlatılamadı: aynı ID'yle çalışan ya da yeniden kullanılamayan bir workflow var.
+  DELIVER_OUTCOME_ALREADY_STARTED = 4;
 }
 
 message OfferTaskRequest {

@@ -58,7 +58,13 @@ public sealed record FlowStartRequest(
 
     /// <summary>Realm'in adı (Temporal: namespace); hedef namespace'i boş komutların olaylarına yazılır.</summary>
     public string? RealmName { get; init; }
+
+    /// <summary>Child workflow ise ebeveyni (Temporal: ParentExecutionInfo); zincir boyunca devralınır.</summary>
+    public FlowParent? Parent { get; init; }
 }
+
+/// <summary>Bir child'ın ebeveyni: realm, çalıştırma ve child'ı başlatan olay.</summary>
+public sealed record FlowParent(string RealmId, string RealmName, string FlowId, string RunId, long InitiatedEventId);
 
 /// <summary>
 /// Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı). <see cref="External"/>: signal'ı
@@ -147,6 +153,9 @@ public sealed record FlowMachineLimits
     /// <summary>Sonucu beklenen dış signal ve dış iptal sayısı (Temporal: NumPendingSignalsLimit, NumPendingCancelRequestsLimit).</summary>
     public int MaxPendingExternalSignals { get; init; } = 2_000;
     public int MaxPendingExternalCancels { get; init; } = 2_000;
+
+    /// <summary>Bekleyen (başlatılmış, kapanmamış) child workflow sayısı (Temporal: NumPendingChildExecutionsLimit).</summary>
+    public int MaxPendingChildren { get; init; } = 2_000;
 
     /// <summary>Komutlardaki workflow ID ve namespace adlarının en büyük UTF-8 boyutu (Temporal: MaxIDLengthLimit).</summary>
     public int MaxIdBytes { get; init; } = 1_000;
@@ -266,6 +275,7 @@ public sealed class FlowMachine
     private bool _clearInbox;
     private FlowSuccessor? _successor;
     private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
+    private bool _closedNow;         // run bu işlemde kapandı: kapanış işleri (ebeveyne bildirim, kapanış politikası) eklenecek
     private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
@@ -352,6 +362,11 @@ public sealed class FlowMachine
             RetryPolicy = request.RetryPolicy is null ? null : NormalizeRetryPolicy(request.RetryPolicy),
             CronSchedule = cronSchedule,
             RealmName = request.RealmName ?? "",
+            ParentRealmId = request.Parent?.RealmId ?? "",
+            ParentRealmName = request.Parent?.RealmName ?? "",
+            ParentFlowId = request.Parent?.FlowId ?? "",
+            ParentRunId = request.Parent?.RunId ?? "",
+            ParentInitiatedEventId = request.Parent?.InitiatedEventId ?? 0,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
@@ -380,6 +395,14 @@ public sealed class FlowMachine
             RetryPolicy = info.RetryPolicy,
             CronSchedule = cronSchedule,
         };
+        if (request.Parent is { } parent)
+        {
+            var attrs = started.WorkflowExecutionStartedEventAttributes;
+            attrs.ParentWorkflowNamespace = parent.RealmName;
+            attrs.ParentWorkflowNamespaceId = parent.RealmId;
+            attrs.ParentWorkflowExecution = new WorkflowExecution { WorkflowId = parent.FlowId, RunId = parent.RunId };
+            attrs.ParentInitiatedEventId = parent.InitiatedEventId;
+        }
         machine.Append(started);
         if (request.InitialSignal is { } signal)
         {
@@ -778,7 +801,7 @@ public sealed class FlowMachine
     /// Çalıştırma, verilen çalıştırmanın child'ı mı (Temporal: child_workflow_only denetimi; workflow ID ve run ID
     /// karşılaştırılır).
     /// </summary>
-    public bool IsChildOf(WorkflowExecution parent) =>
+    public bool IsChildOf(WorkflowExecution? parent) =>
         parent is not null && !string.IsNullOrEmpty(Info.ParentFlowId)
         && Info.ParentFlowId == parent.WorkflowId && Info.ParentRunId == parent.RunId;
 
@@ -903,6 +926,10 @@ public sealed class FlowMachine
         {
             return FlowOpResult.Stale; // başka bir çalıştırmanın alarmı (savunma)
         }
+        if (record.WorkCase == AlarmRecord.WorkOneofCase.RelayRetry)
+        {
+            return RequeueLink(record.RelayRetry, now); // kapanış işleri kapanmış run'da da sürer
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
@@ -916,7 +943,6 @@ public sealed class FlowMachine
             AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
             AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
             AlarmRecord.WorkOneofCase.FirstTurn => StartFirstTurn(now),
-            AlarmRecord.WorkOneofCase.RelayRetry => RequeueLink(record.RelayRetry, now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -930,6 +956,11 @@ public sealed class FlowMachine
     public FlowChanges TakeChanges()
     {
         EnforceHistoryLimit();
+        if (_closedNow)
+        {
+            _closedNow = false;
+            AddCloseLink();
+        }
         if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
             && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0)
         {
@@ -1319,13 +1350,24 @@ public sealed class FlowMachine
             RetryPolicy = Info.RetryPolicy,
             CronSchedule = Info.CronSchedule,
             RealmName = Info.RealmName,
+            Parent = ParentOf(Info),
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
         };
         return new FlowSuccessor(request, Guid.NewGuid(), CopyStartPayloads: true, copyLastCompletion);
     }
 
-    private string FirstRunId => string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId;
+    /// <summary>Zincirin ilk run'ı (eski kayıtlarda alan boş: run'ın kendisi).</summary>
+    public string FirstRunId => string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId;
+
+    /// <summary>Kayıttaki ebeveyn (yoksa null).</summary>
+    public static FlowParent? ParentOf(FlowInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        return string.IsNullOrEmpty(info.ParentFlowId)
+            ? null
+            : new FlowParent(info.ParentRealmId, info.ParentRealmName, info.ParentFlowId, info.ParentRunId, info.ParentInitiatedEventId);
+    }
 
     // ------------------------------------------------------------------ iç işler: dış signal ve dış iptal
 
@@ -1374,20 +1416,34 @@ public sealed class FlowMachine
     /// olay gibi yazılır (turn çalışıyorsa gelen kutusuna) ve turn açar. Bekleyen kayıt yoksa (sonuç zaten yazıldı)
     /// <see cref="FlowOpResult.Stale"/>.
     /// </summary>
-    public FlowOpResult RecordLinkOutcome(long initiatedEventId, DeliverOutcome outcome, DateTimeOffset now)
+    public FlowOpResult RecordLinkOutcome(long initiatedEventId, DeliverOutcome outcome, DateTimeOffset now, string? startedRunId = null)
     {
+        if (outcome == DeliverOutcome.Unspecified)
+        {
+            return FlowOpResult.Invalid;
+        }
+        if (_links.TryGetValue(initiatedEventId, out var closing) && closing.Kind == LinkKind.Close)
+        {
+            RemoveLink(initiatedEventId); // kapanış işleri bitti (run kapalıdır)
+            return FlowOpResult.Ok;
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
         }
-        if (outcome == DeliverOutcome.Unspecified || !_links.TryGetValue(initiatedEventId, out var link)
-            || link.Kind is not (LinkKind.Signal or LinkKind.Cancel))
+        if (!_links.TryGetValue(initiatedEventId, out var link))
         {
-            return outcome == DeliverOutcome.Unspecified ? FlowOpResult.Invalid : FlowOpResult.Stale;
+            return FlowOpResult.Stale;
         }
-        _links.Remove(initiatedEventId);
-        _upsertLinks.Remove(initiatedEventId);
-        _deleteLinks.Add(initiatedEventId);
+        if (link.Kind == LinkKind.Child)
+        {
+            return RecordChildStartOutcome(link, outcome, startedRunId, now);
+        }
+        if (link.Kind is not (LinkKind.Signal or LinkKind.Cancel))
+        {
+            return FlowOpResult.Stale;
+        }
+        RemoveLink(initiatedEventId);
 
         HistoryEvent e;
         if (link.Kind == LinkKind.Signal && outcome == DeliverOutcome.Delivered)
@@ -1473,7 +1529,304 @@ public sealed class FlowMachine
         AddRelayTask(initiatedEventId, now);
     }
 
-    private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
+    private void RemoveLink(long id)
+    {
+        _links.Remove(id);
+        _upsertLinks.Remove(id);
+        _deleteLinks.Add(id);
+    }
+
+    // ------------------------------------------------------------------ iç işler: child workflow
+
+#pragma warning disable CS0612 // namespace ve control alanları Temporal'da kullanımdan kalktı; SDK'lar gönderebilir
+    /// <summary>Temporal: CommandAttrValidator.ValidateStartChildExecutionAttributes ve boyut denetimleri.</summary>
+    private TurnRejection? ValidateStartChild(StartChildWorkflowExecutionCommandAttributes? a, HashSet<string> childrenInBatch)
+    {
+        const WorkflowTaskFailedCause bad = WorkflowTaskFailedCause.BadStartChildExecutionAttributes;
+        if (a is null)
+        {
+            return new(bad, "StartChildWorkflowExecutionCommandAttributes is not set on StartChildWorkflowExecutionCommand.");
+        }
+        string ns = a.Namespace;
+        if (!_limits.AllowCrossRealmCommands && ns.Length > 0 && TargetRealm(ns).Id != Info.RealmId)
+        {
+            return new(bad, "cross namespace commands are not allowed");
+        }
+        if (string.IsNullOrEmpty(a.WorkflowId))
+        {
+            return new(bad, "Required field WorkflowId is not set on StartChildWorkflowExecutionCommand.");
+        }
+        if (string.IsNullOrEmpty(a.WorkflowType?.Name))
+        {
+            return new(bad, "Required field WorkflowType is not set on StartChildWorkflowExecutionCommand.");
+        }
+        if (Utf8Bytes(ns) > _limits.MaxIdBytes || Utf8Bytes(a.WorkflowId) > _limits.MaxIdBytes || Utf8Bytes(a.WorkflowType.Name) > _limits.MaxIdBytes)
+        {
+            return new(bad, "Namespace, WorkflowId or WorkflowType on StartChildWorkflowExecutionCommand exceeds length limit.");
+        }
+        if (IsOutOfRange(a.WorkflowExecutionTimeout) || IsOutOfRange(a.WorkflowRunTimeout) || IsOutOfRange(a.WorkflowTaskTimeout))
+        {
+            return new(bad, "StartChildWorkflowExecutionCommand timeouts must be between zero and the maximum duration.");
+        }
+        if (a.TaskQueue is { Name: { Length: > 0 } queue } && (queue.StartsWith(ReservedTaskQueuePrefix, StringComparison.Ordinal) || Utf8Bytes(queue) > _limits.MaxIdBytes))
+        {
+            return new(bad, "Invalid TaskQueue on StartChildWorkflowExecutionCommand.");
+        }
+        if (InvalidRetryPolicy(a.RetryPolicy) is { } badRetry)
+        {
+            return new(bad, $"invalid WorkflowRetryPolicy on StartChildWorkflowExecutionCommand: {badRetry}");
+        }
+        if (!string.IsNullOrEmpty(a.CronSchedule) && CronValidation.Validate(a.CronSchedule, DateTimeOffset.UtcNow) is { } cronError)
+        {
+            return new(bad, $"invalid CronSchedule on StartChildWorkflowExecutionCommand: {cronError}");
+        }
+        if (a.SearchAttributes is { IndexedFields.Count: > 0 })
+        {
+            return new(WorkflowTaskFailedCause.FeatureDisabled, "Search attributes are not supported by this Seyir server yet.");
+        }
+        if (TooLarge(a.Input) || TooLarge(a.Header) || TooLarge(a.Memo))
+        {
+            return new(bad, "StartChildWorkflowExecutionCommandAttributes.Input exceeds size limit.", Terminates: true);
+        }
+        childrenInBatch.Add(a.WorkflowId);
+        return null;
+    }
+
+    private static int Utf8Bytes(string text) => System.Text.Encoding.UTF8.GetByteCount(text);
+
+    /// <summary>
+    /// Child başlatma isteği (Temporal: StartChildWorkflowExecutionInitiated). Task queue verilmezse ebeveyninki; run süresi
+    /// yoksa ya da zincir süresinden uzunsa zincir süresine, turn süresi run süresine eşitlenir; kapanış politikası
+    /// verilmezse Terminate.
+    /// </summary>
+    private void StartChild(StartChildWorkflowExecutionCommandAttributes a, long completedEventId, DateTimeOffset now)
+    {
+        var (ns, nsId) = TargetRealm(a.Namespace);
+        var execution = Positive(a.WorkflowExecutionTimeout);
+        var run = Positive(a.WorkflowRunTimeout);
+        if (execution is { } chain && (run is null || run > chain))
+        {
+            run = chain;
+        }
+        var turn = Positive(a.WorkflowTaskTimeout) ?? DefaultTurnTimeout;
+        if (run is { } r && turn > r)
+        {
+            turn = r;
+        }
+        var policy = a.ParentClosePolicy == ParentClosePolicy.Unspecified ? ParentClosePolicy.Terminate : a.ParentClosePolicy;
+        var initiated = NewEvent(EventType.StartChildWorkflowExecutionInitiated, now);
+        initiated.StartChildWorkflowExecutionInitiatedEventAttributes = new StartChildWorkflowExecutionInitiatedEventAttributes
+        {
+            Namespace = ns,
+            NamespaceId = nsId,
+            WorkflowId = a.WorkflowId,
+            WorkflowType = a.WorkflowType,
+            TaskQueue = new TaskQueue { Name = string.IsNullOrEmpty(a.TaskQueue?.Name) ? Info.TaskQueue : a.TaskQueue.Name, Kind = TaskQueueKind.Normal },
+            Input = a.Input,
+            WorkflowExecutionTimeout = ToDuration(execution),
+            WorkflowRunTimeout = ToDuration(run),
+            WorkflowTaskTimeout = Duration.FromTimeSpan(turn),
+            ParentClosePolicy = policy,
+            Control = a.Control,
+            WorkflowTaskCompletedEventId = completedEventId,
+            WorkflowIdReusePolicy = a.WorkflowIdReusePolicy,
+            RetryPolicy = a.RetryPolicy,
+            CronSchedule = a.CronSchedule,
+            Header = a.Header,
+            Memo = a.Memo,
+            Priority = a.Priority,
+        };
+        Append(initiated);
+        AddLink(LinkKind.Child, initiated.EventId, ns, nsId, new WorkflowExecution { WorkflowId = a.WorkflowId }, a.Control, now);
+        var link = _links[initiated.EventId];
+        link.WorkflowType = a.WorkflowType.Name;
+        link.ParentClosePolicy = (int)policy;
+    }
+
+    /// <summary>
+    /// Child başlatmanın sonucu: başladıysa ChildWorkflowExecutionStarted (child kapanana kadar kayıt kalır), başlatılamadıysa
+    /// StartChildWorkflowExecutionFailed (Temporal: WorkflowAlreadyExists).
+    /// </summary>
+    private FlowOpResult RecordChildStartOutcome(LinkInfo link, DeliverOutcome outcome, string? runId, DateTimeOffset now, Header? header = null)
+    {
+        long id = link.InitiatedEventId;
+        if (outcome == DeliverOutcome.Delivered && !string.IsNullOrEmpty(runId))
+        {
+            if (link.StartedRunId.Length > 0)
+            {
+                return FlowOpResult.Stale; // tekrar (kapanış bildirimi başlatma sonucundan önce gelmiş olabilir)
+            }
+            link.StartedRunId = runId;
+            link.Execution.RunId = runId;
+            _upsertLinks.Add(id);
+            AddExternal(now, ChildStartedEvent(link, header, now));
+            return FlowOpResult.Ok;
+        }
+        RemoveLink(id);
+        var failed = NewEvent(EventType.StartChildWorkflowExecutionFailed, now);
+        failed.StartChildWorkflowExecutionFailedEventAttributes = new StartChildWorkflowExecutionFailedEventAttributes
+        {
+            Namespace = link.Namespace,
+            NamespaceId = link.NamespaceId,
+            WorkflowId = link.Execution.WorkflowId,
+            WorkflowType = new WorkflowType { Name = link.WorkflowType },
+            Cause = outcome == DeliverOutcome.AlreadyStarted
+                ? StartChildWorkflowExecutionFailedCause.WorkflowAlreadyExists
+                : StartChildWorkflowExecutionFailedCause.NamespaceNotFound,
+            Control = link.Control,
+            InitiatedEventId = id, // Temporal: workflow_task_completed_event_id boş yazılır
+        };
+        AddExternal(now, failed);
+        return FlowOpResult.Ok;
+    }
+
+    private HistoryEvent ChildStartedEvent(LinkInfo link, Header? header, DateTimeOffset now)
+    {
+        var started = NewEvent(EventType.ChildWorkflowExecutionStarted, now);
+        started.ChildWorkflowExecutionStartedEventAttributes = new ChildWorkflowExecutionStartedEventAttributes
+        {
+            Namespace = link.Namespace,
+            NamespaceId = link.NamespaceId,
+            InitiatedEventId = link.InitiatedEventId,
+            WorkflowExecution = link.Execution.Clone(),
+            WorkflowType = new WorkflowType { Name = link.WorkflowType },
+            Header = header,
+        };
+        return started;
+    }
+#pragma warning restore CS0612
+
+    /// <summary>Başlatma sonucu (header, Started olayına yazılır).</summary>
+    public FlowOpResult RecordChildStarted(long initiatedEventId, string runId, Header? header, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        return _links.TryGetValue(initiatedEventId, out var link) && link.Kind == LinkKind.Child
+            ? RecordChildStartOutcome(link, DeliverOutcome.Delivered, runId, now, header)
+            : FlowOpResult.Stale;
+    }
+
+    /// <summary>
+    /// Child zinciri kapandı (Temporal: RecordChildExecutionCompleted): ChildWorkflowExecution{Completed, Failed, Canceled,
+    /// TimedOut, Terminated} yazılır ve kayıt silinir. Başlama sonucu henüz yazılmadıysa önce Started yazılır. Kayıt yoksa,
+    /// başka bir child'a aitse ya da zincirin ilk run'ı uyuşmuyorsa <see cref="FlowOpResult.Stale"/>.
+    /// </summary>
+    public FlowOpResult RecordChildClosed(long initiatedEventId, WorkflowExecution child, string childFirstRunId, HistoryEvent closeEvent, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(child);
+        ArgumentNullException.ThrowIfNull(closeEvent);
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (!_links.TryGetValue(initiatedEventId, out var link) || link.Kind != LinkKind.Child || link.Execution.WorkflowId != child.WorkflowId
+            || (link.StartedRunId.Length > 0 && childFirstRunId.Length > 0 && link.StartedRunId != childFirstRunId))
+        {
+            return FlowOpResult.Stale;
+        }
+        var closed = NewEvent(EventType.Unspecified, now);
+        long startedId = link.StartedEventId;
+        switch (closeEvent.AttributesCase)
+        {
+            case HistoryEvent.AttributesOneofCase.WorkflowExecutionCompletedEventAttributes:
+                closed.EventType = EventType.ChildWorkflowExecutionCompleted;
+                closed.ChildWorkflowExecutionCompletedEventAttributes = new ChildWorkflowExecutionCompletedEventAttributes
+                {
+                    Result = closeEvent.WorkflowExecutionCompletedEventAttributes.Result,
+                    Namespace = link.Namespace, NamespaceId = link.NamespaceId, WorkflowExecution = child,
+                    WorkflowType = new WorkflowType { Name = link.WorkflowType }, InitiatedEventId = initiatedEventId, StartedEventId = startedId,
+                };
+                break;
+            case HistoryEvent.AttributesOneofCase.WorkflowExecutionFailedEventAttributes:
+                closed.EventType = EventType.ChildWorkflowExecutionFailed;
+                closed.ChildWorkflowExecutionFailedEventAttributes = new ChildWorkflowExecutionFailedEventAttributes
+                {
+                    Failure = closeEvent.WorkflowExecutionFailedEventAttributes.Failure,
+                    RetryState = closeEvent.WorkflowExecutionFailedEventAttributes.RetryState,
+                    Namespace = link.Namespace, NamespaceId = link.NamespaceId, WorkflowExecution = child,
+                    WorkflowType = new WorkflowType { Name = link.WorkflowType }, InitiatedEventId = initiatedEventId, StartedEventId = startedId,
+                };
+                break;
+            case HistoryEvent.AttributesOneofCase.WorkflowExecutionCanceledEventAttributes:
+                closed.EventType = EventType.ChildWorkflowExecutionCanceled;
+                closed.ChildWorkflowExecutionCanceledEventAttributes = new ChildWorkflowExecutionCanceledEventAttributes
+                {
+                    Details = closeEvent.WorkflowExecutionCanceledEventAttributes.Details,
+                    Namespace = link.Namespace, NamespaceId = link.NamespaceId, WorkflowExecution = child,
+                    WorkflowType = new WorkflowType { Name = link.WorkflowType }, InitiatedEventId = initiatedEventId, StartedEventId = startedId,
+                };
+                break;
+            case HistoryEvent.AttributesOneofCase.WorkflowExecutionTimedOutEventAttributes:
+                closed.EventType = EventType.ChildWorkflowExecutionTimedOut;
+                closed.ChildWorkflowExecutionTimedOutEventAttributes = new ChildWorkflowExecutionTimedOutEventAttributes
+                {
+                    RetryState = closeEvent.WorkflowExecutionTimedOutEventAttributes.RetryState,
+                    Namespace = link.Namespace, NamespaceId = link.NamespaceId, WorkflowExecution = child,
+                    WorkflowType = new WorkflowType { Name = link.WorkflowType }, InitiatedEventId = initiatedEventId, StartedEventId = startedId,
+                };
+                break;
+            case HistoryEvent.AttributesOneofCase.WorkflowExecutionTerminatedEventAttributes:
+                closed.EventType = EventType.ChildWorkflowExecutionTerminated;
+                closed.ChildWorkflowExecutionTerminatedEventAttributes = new ChildWorkflowExecutionTerminatedEventAttributes
+                {
+                    Namespace = link.Namespace, NamespaceId = link.NamespaceId, WorkflowExecution = child,
+                    WorkflowType = new WorkflowType { Name = link.WorkflowType }, InitiatedEventId = initiatedEventId, StartedEventId = startedId,
+                };
+                break;
+            default:
+                return FlowOpResult.Invalid; // continue-as-new kapanışı bildirilmez (zincir sürer)
+        }
+        HistoryEvent? started = null;
+        if (link.StartedRunId.Length == 0)
+        {
+            link.StartedRunId = childFirstRunId.Length > 0 ? childFirstRunId : child.RunId;
+            link.Execution.RunId = link.StartedRunId;
+            started = ChildStartedEvent(link, header: null, now);
+        }
+        RemoveLink(initiatedEventId);
+        if (started is null)
+        {
+            AddExternal(now, closed);
+        }
+        else
+        {
+            AddExternal(now, started, closed);
+        }
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Run kapandı (Temporal: CloseExecution task'ı): zincir bitiyorsa ebeveyne bildirim ve başlamış child'lara kapanış politikası
+    /// (Abandon dışındakiler) bekleyen kayıt olarak eklenir. Continue-as-new, retry ve cron'da ebeveyne bildirim ardılın kapanışında yapılır.
+    /// </summary>
+    private void AddCloseLink()
+    {
+        bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null;
+        bool policies = false;
+        foreach (var link in _links.Values)
+        {
+            policies |= link.Kind == LinkKind.Child && link.StartedRunId.Length > 0 && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon;
+        }
+        if (!notifyParent && !policies)
+        {
+            return;
+        }
+        long closeEventId = NextEventId - 1;
+        _links[closeEventId] = new LinkInfo
+        {
+            InitiatedEventId = closeEventId,
+            Kind = LinkKind.Close,
+            RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{closeEventId}"),
+            InitiatedEventBatchId = _newEvents.Count > 0 ? _batchFirstEventId : closeEventId,
+        };
+        _upsertLinks.Add(closeEventId);
+        _deleteLinks.Remove(closeEventId);
+        AddRelayTask(closeEventId, Info.CloseTime?.ToDateTimeOffset() ?? DateTimeOffset.UtcNow);
+    }
+
+        private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
     {
         RealmId = Info.RealmId,
         FlowId = Info.FlowId,
@@ -1488,13 +1841,13 @@ public sealed class FlowMachine
     /// </summary>
     public FlowOpResult DeferLink(long initiatedEventId, DateTimeOffset now)
     {
-        if (!IsRunning)
-        {
-            return FlowOpResult.Closed;
-        }
         if (!_links.TryGetValue(initiatedEventId, out var link))
         {
-            return FlowOpResult.Stale;
+            return IsRunning ? FlowOpResult.Stale : FlowOpResult.Closed;
+        }
+        if (!IsRunning && link.Kind != LinkKind.Close)
+        {
+            return FlowOpResult.Closed; // kapanış işleri dışındakiler kapanışla düşer
         }
         link.Attempt++;
         _upsertLinks.Add(initiatedEventId);
@@ -1512,6 +1865,10 @@ public sealed class FlowMachine
         if (!_links.TryGetValue(retry.InitiatedEventId, out var link) || link.Attempt != retry.Attempt)
         {
             return FlowOpResult.Stale;
+        }
+        if (!IsRunning && link.Kind != LinkKind.Close)
+        {
+            return FlowOpResult.Closed;
         }
         AddRelayTask(retry.InitiatedEventId, now);
         return FlowOpResult.Ok;
@@ -1647,6 +2004,7 @@ public sealed class FlowMachine
             _batchFirstEventId = NextEventId;
         }
         HistoryEvent? previous = null;
+        Dictionary<long, long>? childStarted = null; // bu çağrıda yazılan ChildWorkflowExecutionStarted olayları
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
@@ -1654,9 +2012,53 @@ public sealed class FlowMachine
             {
                 LinkToStarted(e, previous.ActivityTaskStartedEventAttributes.ScheduledEventId, previous.EventId);
             }
+            LinkChildStarted(e, ref childStarted);
             Info.HistorySizeBytes += e.CalculateSize(); // bağlantıdan sonra: yazılacak boyut
             _newEvents.Add(e);
             previous = e;
+        }
+    }
+
+    /// <summary>
+    /// Child olaylarının ID bağları (Temporal: updatePendingEventIDs): Started olayının ID'si ancak journal'a yazılırken
+    /// verilir (gelen kutusunda beklemiş olabilir); bekleyen kayda ve aynı yazıdaki kapanış olayının started_event_id'sine işlenir.
+    /// </summary>
+    private void LinkChildStarted(HistoryEvent e, ref Dictionary<long, long>? started)
+    {
+        if (e.ChildWorkflowExecutionStartedEventAttributes is { } s)
+        {
+            (started ??= [])[s.InitiatedEventId] = e.EventId;
+            if (_links.TryGetValue(s.InitiatedEventId, out var child) && child.Kind == LinkKind.Child)
+            {
+                child.StartedEventId = e.EventId;
+                _upsertLinks.Add(s.InitiatedEventId);
+            }
+            return;
+        }
+        static long Fill(long initiated, long current, Dictionary<long, long>? map) =>
+            current == 0 && map is not null && map.TryGetValue(initiated, out long id) ? id : current;
+        switch (e.AttributesCase)
+        {
+            case HistoryEvent.AttributesOneofCase.ChildWorkflowExecutionCompletedEventAttributes:
+                var c = e.ChildWorkflowExecutionCompletedEventAttributes;
+                c.StartedEventId = Fill(c.InitiatedEventId, c.StartedEventId, started);
+                break;
+            case HistoryEvent.AttributesOneofCase.ChildWorkflowExecutionFailedEventAttributes:
+                var f = e.ChildWorkflowExecutionFailedEventAttributes;
+                f.StartedEventId = Fill(f.InitiatedEventId, f.StartedEventId, started);
+                break;
+            case HistoryEvent.AttributesOneofCase.ChildWorkflowExecutionCanceledEventAttributes:
+                var x = e.ChildWorkflowExecutionCanceledEventAttributes;
+                x.StartedEventId = Fill(x.InitiatedEventId, x.StartedEventId, started);
+                break;
+            case HistoryEvent.AttributesOneofCase.ChildWorkflowExecutionTimedOutEventAttributes:
+                var t = e.ChildWorkflowExecutionTimedOutEventAttributes;
+                t.StartedEventId = Fill(t.InitiatedEventId, t.StartedEventId, started);
+                break;
+            case HistoryEvent.AttributesOneofCase.ChildWorkflowExecutionTerminatedEventAttributes:
+                var r = e.ChildWorkflowExecutionTerminatedEventAttributes;
+                r.StartedEventId = Fill(r.InitiatedEventId, r.StartedEventId, started);
+                break;
         }
     }
 
@@ -1820,6 +2222,7 @@ public sealed class FlowMachine
             }
         }
         var cancelRequested = new HashSet<long>();
+        var childrenInBatch = new HashSet<string>(StringComparer.Ordinal);
 
         for (int i = 0; i < commands.Count; i++)
         {
@@ -1836,7 +2239,7 @@ public sealed class FlowMachine
                 return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
             }
             int firedBefore = firedBuffered?.Count ?? 0;
-            if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested) is { } error)
+            if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested, childrenInBatch) is { } error)
             {
                 return error;
             }
@@ -1859,6 +2262,10 @@ public sealed class FlowMachine
             return new TurnRejection(WorkflowTaskFailedCause.PendingRequestCancelLimitExceeded,
                 $"More than {_limits.MaxPendingExternalCancels} pending external cancel requests.");
         }
+        if (PendingLinks(LinkKind.Child) + childrenInBatch.Count > _limits.MaxPendingChildren)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.PendingChildWorkflowsLimitExceeded, $"More than {_limits.MaxPendingChildren} pending child workflows.");
+        }
         return null;
     }
 
@@ -1876,7 +2283,7 @@ public sealed class FlowMachine
     }
 
     private TurnRejection? ValidateCommand(Command command, HashSet<string> activities, HashSet<string> timers,
-        HashSet<string>? firedBuffered, HashSet<long> cancelRequested)
+        HashSet<string>? firedBuffered, HashSet<long> cancelRequested, HashSet<string> childrenInBatch)
     {
         switch (command.CommandType)
         {
@@ -2002,9 +2409,16 @@ public sealed class FlowMachine
                 {
                     return new(badCancel, cancelTarget);
                 }
+                if (childrenInBatch.Contains(ce.WorkflowId))
+                {
+                    return new(badCancel, "Start and RequestCancel for child workflow is not allowed in same workflow task."); // Temporal
+                }
                 return System.Text.Encoding.UTF8.GetByteCount(ce.Reason) > _limits.MaxReasonBytes
                     ? new(badCancel, "RequestCancelExternalWorkflowExecutionCommandAttributes.Reason exceeds size limit.")
                     : null;
+
+            case CommandType.StartChildWorkflowExecution:
+                return ValidateStartChild(command.StartChildWorkflowExecutionCommandAttributes, childrenInBatch);
 #pragma warning restore CS0612
 
             default:
@@ -2125,6 +2539,9 @@ public sealed class FlowMachine
             case CommandType.RequestCancelExternalWorkflowExecution:
                 CancelExternal(command.RequestCancelExternalWorkflowExecutionCommandAttributes, completedEventId, now);
                 break;
+            case CommandType.StartChildWorkflowExecution:
+                StartChild(command.StartChildWorkflowExecutionCommandAttributes, completedEventId, now);
+                break;
             case CommandType.CancelWorkflowExecution:
                 var canceled = NewEvent(EventType.WorkflowExecutionCanceled, now);
                 canceled.WorkflowExecutionCanceledEventAttributes = new WorkflowExecutionCanceledEventAttributes
@@ -2222,6 +2639,7 @@ public sealed class FlowMachine
             RetryPolicy = a.RetryPolicy ?? Info.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
             RealmName = Info.RealmName,
+            Parent = ParentOf(Info),
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
         }, nextRunId);
@@ -2569,6 +2987,7 @@ public sealed class FlowMachine
     /// </summary>
     private void Close(WorkflowExecutionStatus status, DateTimeOffset now)
     {
+        _closedNow = true;
         Info.Status = (int)status;
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;
@@ -2606,9 +3025,9 @@ public sealed class FlowMachine
             {
                 reasons |= WaitReason.FirstTurnBackoff;
             }
-            if (_links.Count > 0)
+            foreach (var link in _links.Values)
             {
-                reasons |= WaitReason.ExternalCall;
+                reasons |= link.Kind == LinkKind.Child ? WaitReason.ChildWorkflow : WaitReason.ExternalCall;
             }
         }
         if ((int)reasons != Info.WaitReasons)

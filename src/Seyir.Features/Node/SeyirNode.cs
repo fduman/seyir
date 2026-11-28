@@ -219,7 +219,7 @@ public sealed class SeyirNode(
             using var acquireGate = new SemaphoreSlim(AcquireConcurrency);
             // Relay: hedef cell bu düğümdeyse yerel motor, değilse sahibine iç RPC. Devralınmakta olan ya da sahibi
             // bilinmeyen cell'e teslim "yeniden dene"dir (kuyruk tekrar dener, istek kimliği tekrarı engeller).
-            async ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct)
+            async ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct)
             {
                 var cell = router.Route(new RealmId(Guid.ParseExact(delivery.RealmId, "N")), delivery.FlowId);
                 if (controller.Value?.HostOf(cell) is { } host)

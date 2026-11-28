@@ -39,6 +39,11 @@ internal static class FlowDescription
             FirstRunId = string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId,
             RootExecution = execution,
         };
+        if (!string.IsNullOrEmpty(info.ParentFlowId))
+        {
+            executionInfo.ParentNamespaceId = info.ParentRealmId;
+            executionInfo.ParentExecution = new WorkflowExecution { WorkflowId = info.ParentFlowId, RunId = info.ParentRunId };
+        }
         if (info.CloseTime is not null)
         {
             var duration = info.CloseTime.ToDateTimeOffset() - info.StartTime.ToDateTimeOffset();
@@ -71,6 +76,17 @@ internal static class FlowDescription
         foreach (var step in m.Steps.Values.OrderBy(s => s.ScheduledEventId))
         {
             response.PendingActivities.Add(PendingActivity(step));
+        }
+        foreach (var child in m.Links.Values.Where(l => l.Kind == LinkKind.Child).OrderBy(l => l.InitiatedEventId))
+        {
+            response.PendingChildren.Add(new PendingChildExecutionInfo
+            {
+                WorkflowId = child.Execution.WorkflowId,
+                RunId = child.StartedRunId,
+                WorkflowTypeName = child.WorkflowType,
+                InitiatedId = child.InitiatedEventId,
+                ParentClosePolicy = (ParentClosePolicy)child.ParentClosePolicy,
+            });
         }
         if (info.Turn is { } turn)
         {

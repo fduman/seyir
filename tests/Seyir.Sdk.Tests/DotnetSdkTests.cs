@@ -358,6 +358,29 @@ public sealed class DotnetSdkTests
         Assert.Equal("failed", missing); // hedef yok: SignalExternalWorkflowExecutionFailed workflow'a hata olarak döner
     }
 
+    [Fact]
+    public async Task Child_workflows_return_results_failures_and_follow_the_parent_close_policy()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            result = await client.ExecuteWorkflowAsync((ParentWorkflow wf) => wf.RunAsync(), Options("parent"));
+
+            // Ebeveyn bitince bekleyen child varsayılan politikayla (Terminate) sonlandırılır.
+            string childId = $"orphan-{Guid.NewGuid():N}";
+            await client.ExecuteWorkflowAsync((AbandoningParentWorkflow wf) => wf.RunAsync(childId), Options("abandoning"));
+            var orphan = client.GetWorkflowHandle(childId);
+            var failure = await Assert.ThrowsAsync<Temporalio.Exceptions.WorkflowFailedException>(() => orphan.GetResultAsync<string>());
+            Assert.IsType<Temporalio.Exceptions.TerminatedFailureException>(failure.InnerException);
+        }), Ct);
+
+        Assert.Equal("tamam | failed: sipariş geçersiz | duplicate", result);
+    }
+
     private const string TaskQueue = "sdk-sample";
 
     private static WorkflowOptions Options(string prefix) => new($"{prefix}-{Guid.NewGuid():N}", TaskQueue);
@@ -375,6 +398,8 @@ public sealed class DotnetSdkTests
         .AddWorkflow<TimerlessWorkflow>()
         .AddWorkflow<SignalerWorkflow>()
         .AddWorkflow<CancelerWorkflow>()
+        .AddWorkflow<ParentWorkflow>()
+        .AddWorkflow<AbandoningParentWorkflow>()
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
         .AddActivity(GreetingActivities.Charge));
@@ -564,6 +589,56 @@ public class SignalerWorkflow
         {
             return "failed";
         }
+    }
+}
+
+/// <summary>
+/// Bir child'ın sonucunu, başarısız bir child'ın hatasını ve aynı ID'yle çalışan bir child varken ikinci başlatmanın
+/// reddini birleştirir.
+/// </summary>
+[Workflow]
+public class ParentWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync()
+    {
+        string id = Workflow.Info.WorkflowId;
+        string ok = await Workflow.ExecuteChildWorkflowAsync((TimerlessWorkflow wf) => wf.RunAsync(), new() { Id = $"{id}-ok" });
+        string failed;
+        try
+        {
+            await Workflow.ExecuteChildWorkflowAsync((FailingWorkflow wf) => wf.RunAsync(), new() { Id = $"{id}-fail" });
+            failed = "unexpected";
+        }
+        catch (Temporalio.Exceptions.ChildWorkflowFailureException e)
+        {
+            failed = "failed: " + e.InnerException?.Message;
+        }
+        var waiting = await Workflow.StartChildWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(),
+            new() { Id = $"{id}-wait", ParentClosePolicy = Temporalio.Workflows.ParentClosePolicy.Abandon });
+        string duplicate;
+        try
+        {
+            await Workflow.StartChildWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(), new() { Id = $"{id}-wait" });
+            duplicate = "unexpected";
+        }
+        catch (Temporalio.Exceptions.WorkflowAlreadyStartedException)
+        {
+            duplicate = "duplicate";
+        }
+        _ = waiting; // Abandon: ebeveyn bitince de çalışmaya devam eder
+        return $"{ok} | {failed} | {duplicate}";
+    }
+}
+
+/// <summary>Bir saat bekleyen bir child başlatır ve hemen biter (child varsayılan politikayla sonlandırılmalı).</summary>
+[Workflow]
+public class AbandoningParentWorkflow
+{
+    [WorkflowRun]
+    public async Task RunAsync(string childId)
+    {
+        await Workflow.StartChildWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(), new() { Id = childId });
     }
 }
 

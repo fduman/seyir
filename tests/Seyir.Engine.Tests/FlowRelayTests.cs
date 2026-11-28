@@ -58,7 +58,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
     {
         public int Deliveries { get; private set; }
 
-        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct)
+        public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct)
         {
             Deliveries++;
             return RelayTarget.ApplyAsync(engine, delivery, ct);
@@ -151,7 +151,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
             Source = new WorkflowExecution { WorkflowId = "sender", RunId = sender.RunId.ToString() },
             Signal = new DeliverSignal { Name = "go" },
         };
-        Assert.Equal(DeliverOutcome.Delivered, await RelayTarget.ApplyAsync(_engine, delivery, Ct)); // ilk teslim; sonuç "kayboldu"
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, delivery, Ct)).Outcome); // ilk teslim; sonuç "kayboldu"
         await CompleteTurnAsync(receiver, Close());
 
         Assert.True(await new FlowRelayHandler(_engine, new LocalTransport(_engine)).HandleAsync(record, Ct));
@@ -217,7 +217,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
             Source = new WorkflowExecution { WorkflowId = "stranger", RunId = Guid.NewGuid().ToString() },
             Signal = new DeliverSignal { Name = "go" },
         };
-        Assert.Equal(DeliverOutcome.NotFound, await RelayTarget.ApplyAsync(_engine, delivery, Ct));
+        Assert.Equal(DeliverOutcome.NotFound, (await RelayTarget.ApplyAsync(_engine, delivery, Ct)).Outcome);
         Assert.DoesNotContain(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
     }
 
@@ -310,9 +310,73 @@ public sealed class FlowRelayTests : IAsyncLifetime
         Assert.Equal(3, (await HistoryAsync(sender)).Count(e => e.EventType == EventType.ExternalWorkflowExecutionSignaled));
     }
 
+    private static Command StartChild(string workflowId) => new()
+    {
+        CommandType = CommandType.StartChildWorkflowExecution,
+        StartChildWorkflowExecutionCommandAttributes = new StartChildWorkflowExecutionCommandAttributes
+        {
+            WorkflowId = workflowId,
+            WorkflowType = new WorkflowType { Name = "ChildFlow" },
+            Input = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("\"girdi\"") } } },
+        },
+    };
+
+    private async Task DrainRelayAsync(FlowRelayHandler handler)
+    {
+        // İşleyici kaydı silmez (işleyici döngüsü siler): eski kayıtların yeniden işlenmesi de idempotent olmalı.
+        foreach (var record in await RelayQueueAsync())
+        {
+            Assert.True(await handler.HandleAsync(record, Ct));
+        }
+    }
+
+    [Fact]
+    public async Task Child_starts_reports_its_close_and_the_parent_close_terminates_the_running_child()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child-a"), StartChild("child-b"));
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+
+        var started = (await HistoryAsync(parent)).Where(e => e.EventType == EventType.ChildWorkflowExecutionStarted)
+            .Select(e => e.ChildWorkflowExecutionStartedEventAttributes).ToList();
+        Assert.Equal(["child-a", "child-b"], started.Select(s => s.WorkflowExecution.WorkflowId));
+        var childA = new FlowRef(Realm, "child-a", Guid.Parse(started[0].WorkflowExecution.RunId));
+        var childB = new FlowRef(Realm, "child-b", Guid.Parse(started[1].WorkflowExecution.RunId));
+        var childStart = (await HistoryAsync(childA))[0].WorkflowExecutionStartedEventAttributes;
+        Assert.Equal(("parent", parent.RunId.ToString(), "\"girdi\"", "orders"), (childStart.ParentWorkflowExecution.WorkflowId,
+            childStart.ParentWorkflowExecution.RunId, childStart.Input.Payloads_[0].Data.ToStringUtf8(), childStart.TaskQueue.Name));
+
+        await CompleteTurnAsync(childA, Close());
+        await DrainRelayAsync(handler);
+        var completed = (await HistoryAsync(parent)).Single(e => e.EventType == EventType.ChildWorkflowExecutionCompleted).ChildWorkflowExecutionCompletedEventAttributes;
+        Assert.Equal(("child-a", started[0].InitiatedEventId), (completed.WorkflowExecution.WorkflowId, completed.InitiatedEventId));
+        Assert.True(completed.StartedEventId > completed.InitiatedEventId);
+        Assert.Empty((await _engine.ReadAsync(childA, m => m.Links, Ct))!); // kapanış işi bitti
+
+        // Ebeveyn kapanınca çalışan child, kapanış politikasıyla (varsayılan Terminate) sonlandırılır.
+        await CompleteTurnAsync(parent, Close());
+        await DrainRelayAsync(handler);
+        var terminated = (await HistoryAsync(childB))[^1];
+        Assert.Equal(EventType.WorkflowExecutionTerminated, terminated.EventType);
+        Assert.Equal(("by parent close policy", "history-service"), (terminated.WorkflowExecutionTerminatedEventAttributes.Reason,
+            terminated.WorkflowExecutionTerminatedEventAttributes.Identity));
+    }
+
+    [Fact]
+    public async Task Child_with_the_id_of_a_running_workflow_fails_to_start()
+    {
+        await StartAsync("busy");
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("busy"));
+        await DrainRelayAsync(new FlowRelayHandler(_engine, new LocalTransport(_engine)));
+        var failed = (await HistoryAsync(parent)).Single(e => e.EventType == EventType.StartChildWorkflowExecutionFailed).StartChildWorkflowExecutionFailedEventAttributes;
+        Assert.Equal((StartChildWorkflowExecutionFailedCause.WorkflowAlreadyExists, "busy"), (failed.Cause, failed.WorkflowId));
+    }
+
     private sealed class UnreachableFor(string flowId, IRelayTransport inner) : IRelayTransport
     {
-        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) =>
+        public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) =>
             delivery.FlowId == flowId ? throw new RelayUnavailableException("owner is down") : inner.DeliverAsync(delivery, ct);
     }
 
@@ -321,7 +385,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
     {
         public int Attempts { get; private set; }
 
-        public ValueTask<DeliverOutcome> DeliverAsync(Delivery delivery, CancellationToken ct) =>
+        public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) =>
             ++Attempts <= failures ? throw new RelayUnavailableException("target cell is being acquired") : inner.DeliverAsync(delivery, ct);
     }
 }

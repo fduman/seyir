@@ -3,6 +3,8 @@ using Seyir.Core.Flows;
 using Seyir.Core.Ports;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
 
 namespace Seyir.Core.Queues;
 
@@ -472,16 +474,19 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
 }
 
 /// <summary>
-/// Relay kaydını işler (Temporal: transferQueueActiveTaskExecutor.processSignalExecution / processCancelExecution):
-/// kaynak run çalışıyorsa ve iş hâlâ bekliyorsa başlatan olay journal'dan okunur, hedefe teslim edilir ve sonuç kaynak
-/// run'a yazılır. Kaynak kapandıysa iş atılır. Bir workflow'un kendine gönderdiği signal ya da iptal, Temporal'daki gibi
-/// "bulunamadı" sonucuyla biter (run ID'si farklı olsa bile).
+/// Relay kaydını işler (Temporal: transferQueueActiveTaskExecutor'ın signal, iptal, child başlatma ve kapanış task'ları):
+/// iş hâlâ bekliyorsa başlatan olay journal'dan okunur, hedefe teslim edilir ve sonuç kaynak run'a yazılır. Kaynak
+/// kapandıysa yalnızca kapanış işleri (ebeveyne bildirim, child'lara kapanış politikası) sürer, diğerleri atılır.
 /// </summary>
 public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transport) : IRelayHandler
 {
     // Son okunan yazı (journal düğümü) ve olayları: bir turn'ün N dış komutu aynı yazıyı N kez okumasın. İşleyici
     // cell başına tek döngüden çağrılır; bir sonraki yazıya geçilince bırakılır.
-    private (FlowRef Source, long Batch, long End, IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events)? _batch;
+    private (FlowRef Source, long Batch, long End, IReadOnlyList<HistoryEvent> Events)? _batch;
+
+    /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
+    private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
+        IReadOnlyList<LinkInfo> Children);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -489,19 +494,17 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         var source = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId,
             Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         long id = record.InitiatedEventId;
-        LinkInfo link;
-        Temporalio.Api.History.V1.HistoryEvent? initiated;
+        Work? work;
+        HistoryEvent? initiated;
         try
         {
-            // Aynı yazıdaki bekleyen işlerin en büyük olay ID'si de alınır: yazının bu işlere yeten kısmı bir kez okunur.
-            var read = await engine.ReadAsync(source, m =>
-                m.IsRunning && m.Links.TryGetValue(id, out var l) ? (l.Clone(), BatchEnd(m, l)) : default((LinkInfo, long)?), ct);
-            if (read is not { } pending)
+            work = await engine.ReadAsync(source, m => Snapshot(m, id), ct);
+            // Kaynak kapandıysa yalnızca kapanış işleri sürer (Temporal: kapanmış run'ın signal, iptal ve child başlatması atılır).
+            if (work is null || (!work.Running && work.Link.Kind != LinkKind.Close))
             {
-                return true; // kaynak kapandı ya da sonuç zaten yazıldı
+                return true;
             }
-            link = pending.Item1;
-            initiated = await InitiatedEventAsync(source, link, id, pending.Item2, ct);
+            initiated = await InitiatedEventAsync(source, work.Link, id, work.End, ct);
         }
         catch (CellLostException)
         {
@@ -512,24 +515,104 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             return true; // çalıştırma silindi
         }
 
-        DeliverOutcome outcome;
-        if (link.NamespaceId == source.Realm.ToString() && link.Execution.WorkflowId == source.FlowId)
+        var link = work.Link;
+        try
         {
-            outcome = DeliverOutcome.NotFound;
+            switch (link.Kind)
+            {
+                case LinkKind.Close:
+                    await CloseAsync(source, work, initiated, ct);
+                    return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, DeliverOutcome.Delivered, now), ct), record);
+                case LinkKind.Child:
+                    var start = await transport.DeliverAsync(DeliveryOf(source, work, link, initiated), ct);
+                    var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
+                    return Recorded(await engine.UpdateAsync(source, (m, now) => start.Outcome == DeliverOutcome.Delivered
+                        ? m.RecordChildStarted(id, start.RunId, header, now)
+                        : m.RecordLinkOutcome(id, start.Outcome, now), ct), record);
+                default:
+                    // Kendine gönderilen signal ya da iptal, Temporal'daki gibi hedefe gitmeden "bulunamadı" (run ID'si farklı olsa bile).
+                    var outcome = link.NamespaceId == source.Realm.ToString() && link.Execution.WorkflowId == source.FlowId
+                        ? DeliverOutcome.NotFound
+                        : (await transport.DeliverAsync(DeliveryOf(source, work, link, initiated), ct)).Outcome;
+                    return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, outcome, now), ct), record);
+            }
         }
-        else
+        catch (RelayUnavailableException)
         {
-            try
+            // Hedefe şu an ulaşılamıyor: iş geri çekilmeyle yeniden kuyruğa alınır, arkadaki teslimler beklemez.
+            return Recorded(await engine.UpdateAsync(source, (m, now) => m.DeferLink(id, now), ct), record);
+        }
+    }
+
+    private static Work? Snapshot(FlowMachine m, long id)
+    {
+        if (!m.Links.TryGetValue(id, out var link))
+        {
+            return null; // sonuç zaten yazıldı
+        }
+        List<LinkInfo> children = [];
+        if (link.Kind == LinkKind.Close)
+        {
+            foreach (var child in m.Links.Values)
             {
-                outcome = await transport.DeliverAsync(DeliveryOf(source, link, initiated), ct);
-            }
-            catch (RelayUnavailableException)
-            {
-                // Hedefe şu an ulaşılamıyor: iş geri çekilmeyle yeniden kuyruğa alınır, arkadaki teslimler beklemez.
-                return Recorded(await engine.UpdateAsync(source, (m, now) => m.DeferLink(id, now), ct), record);
+                if (child.Kind == LinkKind.Child && child.StartedRunId.Length > 0 && child.ParentClosePolicy != (int)ParentClosePolicy.Abandon)
+                {
+                    children.Add(child.Clone());
+                }
             }
         }
-        return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordLinkOutcome(id, outcome, now), ct), record);
+        return new Work(link.Clone(), BatchEnd(m, link), m.IsRunning, m.Info.RealmName, m.FirstRunId, FlowMachine.ParentOf(m.Info), children);
+    }
+
+    /// <summary>
+    /// Kapanış işleri (Temporal: processCloseExecution): ebeveyne bildirim ve başlamış child'lara kapanış politikası. Hepsi
+    /// idempotenttir: erteleme sonrası baştan tekrarlanır.
+    /// </summary>
+    private async ValueTask CloseAsync(FlowRef source, Work work, HistoryEvent closeEvent, CancellationToken ct)
+    {
+        var self = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() };
+        if (work.Parent is { } parent && !string.IsNullOrEmpty(parent.RealmId))
+        {
+            await transport.DeliverAsync(new Delivery
+            {
+                RealmId = parent.RealmId,
+                FlowId = parent.FlowId,
+                RunId = parent.RunId,
+                Source = self,
+                SourceRealmId = source.Realm.ToString(),
+                SourceRealmName = work.RealmName,
+                RequestId = work.Link.RequestId,
+                ChildClosed = new DeliverChildClosed
+                {
+                    InitiatedEventId = parent.InitiatedEventId,
+                    ChildFirstRunId = work.FirstRunId,
+                    CloseEvent = closeEvent,
+                },
+            }, ct); // ebeveyn kapanmış ya da yoksa bildirim atılır (Temporal ile aynı)
+        }
+        foreach (var child in work.Children)
+        {
+            var delivery = new Delivery
+            {
+                RealmId = child.NamespaceId,
+                FlowId = child.Execution.WorkflowId,
+                FirstRunId = child.StartedRunId, // continue-as-new yapmış child'ın güncel run'ı da hedeflenir
+                Source = self,
+                SourceRealmId = source.Realm.ToString(),
+                SourceRealmName = work.RealmName,
+                ChildWorkflowOnly = true,
+                RequestId = child.RequestId,
+            };
+            if (child.ParentClosePolicy == (int)ParentClosePolicy.RequestCancel)
+            {
+                delivery.Cancel = new DeliverCancel();
+            }
+            else
+            {
+                delivery.Terminate = new DeliverTerminate { Reason = "by parent close policy" };
+            }
+            await transport.DeliverAsync(delivery, ct);
+        }
     }
 
     /// <summary>Kaynak run'a yazının sonucu: true işlendi, false cell kaybedildi; geçici yazı hatası yeniden denenir.</summary>
@@ -561,8 +644,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     /// Başlatan olay; yazısının journal düğümünden okunur (düğümler ilk olaylarının ID'siyle anahtarlanır). Aynı yazının
     /// sonraki işleri önbellekten alır.
     /// </summary>
-    private async ValueTask<Temporalio.Api.History.V1.HistoryEvent?> InitiatedEventAsync(FlowRef source, LinkInfo link, long id, long end,
-        CancellationToken ct)
+    private async ValueTask<HistoryEvent?> InitiatedEventAsync(FlowRef source, LinkInfo link, long id, long end, CancellationToken ct)
     {
         long batch = link.InitiatedEventBatchId is > 0 and var b && b <= id ? b : id;
         if (_batch is not { } cached || cached.Source != source || cached.Batch != batch || cached.End < id)
@@ -580,7 +662,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         return index >= 0 && index < cached.Events.Count && cached.Events[(int)index].EventId == id ? cached.Events[(int)index] : null;
     }
 
-    private static Delivery DeliveryOf(FlowRef source, LinkInfo link, Temporalio.Api.History.V1.HistoryEvent initiated)
+    private static Delivery DeliveryOf(FlowRef source, Work work, LinkInfo link, HistoryEvent initiated)
     {
         var delivery = new Delivery
         {
@@ -589,6 +671,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             RunId = link.Execution.RunId,
             Source = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() },
             SourceInitiatedEventId = link.InitiatedEventId,
+            SourceRealmId = source.Realm.ToString(),
+            SourceRealmName = work.RealmName,
             RequestId = link.RequestId,
         };
         if (initiated.SignalExternalWorkflowExecutionInitiatedEventAttributes is { } signal)
@@ -601,6 +685,11 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             delivery.ChildWorkflowOnly = cancel.ChildWorkflowOnly;
             delivery.Cancel = new DeliverCancel { Reason = cancel.Reason };
         }
+        else if (initiated.StartChildWorkflowExecutionInitiatedEventAttributes is { } start)
+        {
+            delivery.RunId = "";
+            delivery.Start = new DeliverStart { Attributes = start };
+        }
         else
         {
             throw new InvalidOperationException($"Event {initiated.EventId} of {source.FlowId}/{source.RunId} does not initiate a relay ({initiated.EventType}).");
@@ -611,4 +700,3 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 
 /// <summary>Relay'in sonucu kaynak run'a yazılamadı; aralık yeniden işlenir.</summary>
 public sealed class RelayNotRecordedException(string message) : Exception(message);
-
