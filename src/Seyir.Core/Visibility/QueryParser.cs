@@ -59,8 +59,23 @@ internal sealed record QQuery(QExpr? Where, IReadOnlyList<string> GroupBy, IRead
 /// </summary>
 internal sealed class QueryParser
 {
+    /// <summary>Sorgu metninin en çok uzunluğu (karakter).</summary>
+    public const int MaxLength = 32 * 1024;
+
+    /// <summary>İç içe ifade (parantez, NOT, tekli işaret, demet, fonksiyon) derinliği sınırı; özyineleme yığını taşmasın.</summary>
+    public const int MaxDepth = 64;
+
+    /// <summary>Koşul (karşılaştırma) sayısı sınırı: sol derin AND/OR zinciri çevirici ve SQL derinliğini (SQLite 1000) aşmasın.</summary>
+    public const int MaxConditions = 500;
+
+    /// <summary>Demetlerdeki toplam değer sayısı sınırı (parametre sayısı).</summary>
+    public const int MaxValues = 1000;
+
     private readonly List<Token> _tokens;
     private int _pos;
+    private int _depth;
+    private int _conditions;
+    private int _values;
 
     private enum Kind
     {
@@ -85,6 +100,10 @@ internal sealed class QueryParser
     public static QQuery Parse(string query)
     {
         ArgumentNullException.ThrowIfNull(query);
+        if (query.Length > MaxLength)
+        {
+            throw TooComplex($"longer than {MaxLength} characters");
+        }
         var parser = new QueryParser(Tokenize(query));
         return parser.ParseQuery();
     }
@@ -163,7 +182,10 @@ internal sealed class QueryParser
     {
         if (TryKeyword("not"))
         {
-            return new QNot(ParseNot());
+            Enter();
+            var inner = ParseNot();
+            _depth--;
+            return new QNot(inner);
         }
         return ParsePredicate();
     }
@@ -172,9 +194,15 @@ internal sealed class QueryParser
     {
         if (TrySymbol("("))
         {
+            Enter();
             var inner = ParseOr();
             ExpectSymbol(")");
+            _depth--;
             return inner;
+        }
+        if (++_conditions > MaxConditions)
+        {
+            throw TooComplex($"more than {MaxConditions} conditions");
         }
         QOperand left = Peek.Kind == Kind.Identifier && _tokens[_pos + 1] is not { Kind: Kind.Symbol, Text: "(" }
             ? new QColumn(Next().Text)
@@ -229,13 +257,19 @@ internal sealed class QueryParser
         {
             throw new VisibilityQueryException($"{VisibilityQueryException.InvalidExpression}: unexpected value type *sqlparser.Subquery");
         }
+        Enter();
         var items = new List<QValue>();
         do
         {
+            if (++_values > MaxValues)
+            {
+                throw TooComplex($"more than {MaxValues} values");
+            }
             items.Add(ParseValue());
         }
         while (TrySymbol(","));
         ExpectSymbol(")");
+        _depth--;
         return new QTuple(items);
     }
 
@@ -246,6 +280,10 @@ internal sealed class QueryParser
         while (Peek.Kind == Kind.Symbol && Peek.Text is "+" or "-")
         {
             char op = Next().Text[0];
+            if (++_values > MaxValues)
+            {
+                throw TooComplex($"more than {MaxValues} values");
+            }
             left = new QBinary(left, op, ParseUnary());
         }
         return left;
@@ -256,7 +294,10 @@ internal sealed class QueryParser
         if (Peek.Kind == Kind.Symbol && Peek.Text is "+" or "-" or "~")
         {
             char op = Next().Text[0];
-            return new QUnary(op, ParseUnary());
+            Enter();
+            var inner = ParseUnary();
+            _depth--;
+            return new QUnary(op, inner);
         }
         return ParsePrimary();
     }
@@ -282,6 +323,7 @@ internal sealed class QueryParser
                 _pos++;
                 if (TrySymbol("("))
                 {
+                    Enter();
                     var args = new List<QValue>();
                     if (!TrySymbol(")"))
                     {
@@ -292,6 +334,7 @@ internal sealed class QueryParser
                         while (TrySymbol(","));
                         ExpectSymbol(")");
                     }
+                    _depth--;
                     return new QFunction(t.Text, args);
                 }
                 return new QColumnValue(t.Text);
@@ -301,6 +344,17 @@ internal sealed class QueryParser
                 throw Syntax();
         }
     }
+
+    private void Enter()
+    {
+        if (++_depth > MaxDepth)
+        {
+            throw TooComplex($"nested deeper than {MaxDepth} levels");
+        }
+    }
+
+    private static VisibilityQueryException TooComplex(string detail) =>
+        new($"{VisibilityQueryException.InvalidExpression}: query is too complex ({detail})");
 
     private Token Peek => _tokens[_pos];
 

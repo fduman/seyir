@@ -4,8 +4,17 @@ using Seyir.Core.Ports;
 
 namespace Seyir.Core.Visibility;
 
-/// <summary>Çevrilmiş görünürlük sorgusu: filtre (yoksa hepsi) ve sayım gruplaması.</summary>
-public sealed record VisibilityQuery(CatalogFilter? Filter, CatalogColumn? GroupBy);
+/// <summary>
+/// Çevrilmiş görünürlük sorgusu: sorgunun kendi koşulu (<see cref="Where"/>, yoksa hepsi) ve sayım gruplaması.
+/// <see cref="Filter"/> store'a giden koşuldur: sorgu TemporalNamespaceDivision'a hiç değinmiyorsa Temporal gibi
+/// <c>TemporalNamespaceDivision IS NULL</c> eklenir (zamanlayıcı/batch gibi bölümlenmiş iş akışları düz listede çıkmaz).
+/// </summary>
+public sealed record VisibilityQuery(CatalogFilter? Where, CatalogColumn? GroupBy, bool MentionsNamespaceDivision)
+{
+    public CatalogFilter? Filter => MentionsNamespaceDivision
+        ? Where
+        : Where is null ? VisibilityQueries.DefaultNamespaceDivision : new CatalogAnd(Where, VisibilityQueries.DefaultNamespaceDivision);
+}
 
 /// <summary>
 /// Görünürlük sorgusunu (Temporal: List/Count query) tipleri denetlenmiş bir <see cref="CatalogFilter"/>'a çevirir.
@@ -50,6 +59,9 @@ public static partial class VisibilityQueries
         ["TemporalSchedulePaused"] = new("TemporalSchedulePaused", CatalogValueType.Bool, false),
         [NamespaceDivision] = new("TemporalNamespaceDivision", CatalogValueType.Keyword, false),
     };
+
+    /// <summary>Sorgu bölüme değinmediğinde eklenen koşul (Temporal: converter'ın varsayılan namespace division filtresi).</summary>
+    public static readonly CatalogFilter DefaultNamespaceDivision = new CatalogIsNull(PredefinedColumns[NamespaceDivision], false);
 
     /// <summary>Özel search attribute'lar için önceden ayrılmış sütunlar (Temporal SQL: tip başına sayı).</summary>
     public static readonly IReadOnlyDictionary<string, CatalogColumn> PreallocatedColumns = BuildPreallocated();
@@ -117,7 +129,7 @@ public static partial class VisibilityQueries
         {
             throw NotSupported("'ORDER BY' clause"); // Temporal: SQL visibility store
         }
-        return new VisibilityQuery(filter, groupBy);
+        return new VisibilityQuery(filter, groupBy, resolver.SeenNamespaceDivision);
     }
 
     private static VisibilityQueryException NotSupported(string detail) => new($"{VisibilityQueryException.NotSupported}: {detail}");
@@ -126,8 +138,17 @@ public static partial class VisibilityQueries
 
     private sealed class Resolver(IReadOnlyDictionary<string, CatalogColumn>? custom, DateTimeOffset now)
     {
+        private int _textTokens;
+
+        /// <summary>Sorgu (koşulda ya da GROUP BY'da) TemporalNamespaceDivision'ı kullandı.</summary>
+        public bool SeenNamespaceDivision { get; private set; }
+
         public (CatalogColumn Column, string Alias) Column(string alias)
         {
+            if (alias == NamespaceDivision)
+            {
+                SeenNamespaceDivision = true;
+            }
             if (SystemColumns.TryGetValue(alias, out var system))
             {
                 return (system, alias);
@@ -196,7 +217,13 @@ public static partial class VisibilityQueries
                     return new CatalogListContains(column, isList ? [.. ((IReadOnlyList<object>)values).Cast<string>()] : [(string)values],
                         op is "!=" or "not in");
                 case CatalogValueType.Text:
-                    return new CatalogTextMatch(column, Tokens((string)values), op == "!=");
+                    var tokens = Tokens((string)values);
+                    _textTokens += tokens.Count;
+                    if (_textTokens > QueryParser.MaxValues)
+                    {
+                        throw Invalid($"query is too complex (more than {QueryParser.MaxValues} text tokens)");
+                    }
+                    return new CatalogTextMatch(column, tokens, op == "!=");
                 case CatalogValueType.RunId:
                     return RunIdFilter(column, op, values);
             }
@@ -219,10 +246,17 @@ public static partial class VisibilityQueries
             }, values);
         }
 
-        /// <summary>Run kimliği store'da uuid: geçersiz metin hiçbir run'a eşit değildir (Temporal'da da eşleşmez).</summary>
+        /// <summary>
+        /// Run kimliği store'da uuid; Temporal'da metin eşitliği. Yalnızca Temporal'ın yazdığı biçim (küçük harf, tireli)
+        /// eşleşir; başka metin hiçbir run'a eşit değildir (hata değil).
+        /// </summary>
         private static CatalogFilter RunIdFilter(CatalogColumn column, string op, object values)
         {
-            static Guid? Parse(object v) => Guid.TryParse((string)v, CultureInfo.InvariantCulture, out var g) ? g : null;
+            static Guid? Parse(object v)
+            {
+                string text = (string)v;
+                return Guid.TryParseExact(text, "D", out var g) && string.Equals(text, g.ToString("D"), StringComparison.Ordinal) ? g : null;
+            }
             switch (op)
             {
                 case "=" or "!=":
@@ -334,7 +368,14 @@ public static partial class VisibilityQueries
                     {
                         throw Invalid($"invalid duration in \"{Show(b)}\"");
                     }
-                    return b.Operator == '-' ? at - duration : at + duration;
+                    try
+                    {
+                        return b.Operator == '-' ? at - duration : at + duration;
+                    }
+                    catch (ArgumentOutOfRangeException)
+                    {
+                        throw Invalid($"datetime out of range in \"{Show(b)}\"");
+                    }
                 default:
                     throw NotSupported($"expression \"{Show(value)}\", only NOW() and NOW() +/- 'duration' are supported");
             }
@@ -356,7 +397,7 @@ public static partial class VisibilityQueries
                 return value switch
                 {
                     long l => l,
-                    string s => TryParseDuration(s, out var d) ? d.Ticks * 100 : throw Invalid($"invalid duration value for search attribute {alias}: {s}"),
+                    string s => TryParseDurationNanos(s, out long nanos) ? nanos : throw Invalid($"invalid duration value for search attribute {alias}: {s}"),
                     _ => throw TypeError(value, column, alias),
                 };
             }
@@ -441,17 +482,24 @@ public static partial class VisibilityQueries
 
     /// <summary>
     /// Temporal: query.ParseDurationStr. Tam sayı nanosaniye; Go süresi (<c>300ms</c>, <c>-1.5h</c>, <c>2h45m</c>, gün için
-    /// <c>d</c>); ya da <c>hh:mm:ss</c>.
+    /// <c>d</c>); ya da <c>hh:mm:ss</c>. Go gibi int64 nanosaniyeye sığmayan süre geçersizdir.
     /// </summary>
     public static bool TryParseDuration(string text, out TimeSpan duration)
     {
+        bool ok = TryParseDurationNanos(text, out long nanos);
+        duration = TimeSpan.FromTicks(nanos / 100);
+        return ok;
+    }
+
+    /// <summary><see cref="TryParseDuration"/>, nanosaniye olarak (ExecutionDuration'ın saklama birimi).</summary>
+    public static bool TryParseDurationNanos(string text, out long nanos)
+    {
         ArgumentNullException.ThrowIfNull(text);
-        duration = TimeSpan.Zero;
-        if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long nanos))
+        if (long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out nanos))
         {
-            duration = TimeSpan.FromTicks(nanos / 100);
             return true;
         }
+        nanos = 0;
         if (GoDuration().Match(text) is { Success: true } m)
         {
             double totalNanos = 0;
@@ -470,21 +518,25 @@ public static partial class VisibilityQueries
                     _ => 86400e9, // d
                 };
             }
-            if (m.Groups["sign"].Value == "-")
-            {
-                totalNanos = -totalNanos;
-            }
-            if (Math.Abs(totalNanos) > TimeSpan.MaxValue.Ticks * 100.0)
+            // 2^63 tam olarak temsil edilir; altı int64'e sığar.
+            if (!(totalNanos < 9.223372036854775807e18))
             {
                 return false;
             }
-            duration = TimeSpan.FromTicks((long)(totalNanos / 100));
+            nanos = (long)totalNanos;
+            if (m.Groups["sign"].Value == "-")
+            {
+                nanos = -nanos;
+            }
             return true;
         }
-        if (HhMmSs().Match(text) is { Success: true } h)
+        if (HhMmSs().Match(text) is { Success: true } h
+            && long.TryParse(h.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out long hours)
+            && int.Parse(h.Groups[2].Value, CultureInfo.InvariantCulture) is var minutes and <= 59
+            && int.Parse(h.Groups[3].Value, CultureInfo.InvariantCulture) is var seconds and <= 59
+            && hours <= (long.MaxValue / 1_000_000_000L - 3599) / 3600)
         {
-            duration = new TimeSpan(int.Parse(h.Groups[1].Value, CultureInfo.InvariantCulture),
-                int.Parse(h.Groups[2].Value, CultureInfo.InvariantCulture), int.Parse(h.Groups[3].Value, CultureInfo.InvariantCulture));
+            nanos = ((hours * 3600) + (minutes * 60) + seconds) * 1_000_000_000L;
             return true;
         }
         return false;
@@ -496,7 +548,8 @@ public static partial class VisibilityQueries
     [GeneratedRegex(@"^((?:\d+(?:\.\d*)?|\.\d+))(ns|us|µs|μs|ms|s|m|h|d)$", RegexOptions.CultureInvariant)]
     private static partial Regex GoDurationPart();
 
-    [GeneratedRegex(@"^(\d+):([0-5]\d):([0-5]\d)$", RegexOptions.CultureInvariant)]
+    /// <summary>Temporal: Sscanf("%d:%d:%d"); dakika ve saniye 0-59, tek haneli de olabilir.</summary>
+    [GeneratedRegex(@"^(\d{1,19}):(\d{1,2}):(\d{1,2})$", RegexOptions.CultureInvariant)]
     private static partial Regex HhMmSs();
 
     /// <summary>

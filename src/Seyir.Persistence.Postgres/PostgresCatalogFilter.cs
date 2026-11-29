@@ -8,8 +8,9 @@ namespace Seyir.Persistence.Postgres;
 /// <see cref="CatalogFilter"/>'ı PostgreSQL'e çevirir (Temporal: postgresql query converter). Değerler sıralı parametredir
 /// (mevcut parametrelerin ardından numaralanır), sütun adları yalnızca çözümleyicinin bildiği sütunlardan gelir. Run
 /// alanlarının zamanları timestamptz, search attribute zamanları Unix mikrosaniye. KeywordList JSONB içerme
-/// (<c>@&gt;</c>); Text, <c>&lt;sütun&gt;_tsv</c> tsvector'ünde kelimelerden biri ('simple' yapılandırması). Olumsuzlanmış
-/// liste ve metin koşulları sütunu boş satırları da kapsar (SQLite ile aynı).
+/// (<c>@&gt;</c>); Text, <c>&lt;sütun&gt;_tsv</c> tsvector'ünde kelimelerden biri ('simple' yapılandırması). Liste ve metin
+/// koşulu boş sütunda NULL değil FALSE'tur; böylece olumsuzlanmış biçim (<c>!=</c>, <c>NOT IN</c>, dıştan <c>NOT</c>) boş
+/// satırları da kapsar (SQLite ile aynı). STARTS_WITH, LIKE önekidir (<c>text_pattern_ops</c> indeksleri kullanılabilsin).
 /// </summary>
 internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters)
 {
@@ -22,18 +23,27 @@ internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters
         CatalogIn i => $"{i.Column.Name} {(i.Negated ? "NOT IN" : "IN")} ({string.Join(", ", i.Values.Select(v => Param(i.Column, v)))})",
         CatalogBetween b => $"{b.Column.Name} {(b.Negated ? "NOT BETWEEN" : "BETWEEN")} {Param(b.Column, b.From)} AND {Param(b.Column, b.To)}",
         CatalogIsNull n => $"{n.Column.Name} IS {(n.Negated ? "NOT NULL" : "NULL")}",
-        CatalogStartsWith s => $"{(s.Negated ? "NOT " : "")}starts_with({s.Column.Name}, {Text(s.Prefix)})",
+        CatalogStartsWith s => $"{(s.Negated ? "NOT " : "")}({s.Column.Name} LIKE {Text(LikePrefix(s.Prefix))})",
         CatalogListContains l => Negatable(l.Negated,
-            string.Join(" OR ", l.Values.Select(v => $"{l.Column.Name} @> jsonb_build_array({Text(v)}::text)"))),
+            $"{l.Column.Name} IS NOT NULL AND ({string.Join(" OR ", l.Values.Select(v => $"{l.Column.Name} @> jsonb_build_array({Text(v)}::text)"))})"),
         CatalogTextMatch t => Negatable(t.Negated,
             $"{t.Column.Name}_tsv @@ ({string.Join(" || ", t.Tokens.Select(token => $"plainto_tsquery('simple', {Text(token)})"))})"),
         CatalogNone => "FALSE",
         _ => throw new NotSupportedException($"Unknown filter {filter.GetType().Name}."),
     };
 
-    /// <summary>Olumsuzlamada boş sütun (NULL) satırı da kapsasın.</summary>
+    /// <summary>
+    /// Koşul boş sütunda FALSE (KeywordList'te <c>IS NOT NULL</c>, tsvector hiç boş değil); olumlu biçim indekslenebilir
+    /// kalır, olumsuzlaması boş satırı kapsar.
+    /// </summary>
     private static string Negatable(bool negated, string condition) =>
         negated ? $"(NOT COALESCE(({condition}), FALSE))" : $"({condition})";
+
+    /// <summary>LIKE kalıbı: önekteki <c>\</c>, <c>%</c>, <c>_</c> kaçışlanır (varsayılan kaçış karakteri ters bölü).</summary>
+    private static string LikePrefix(string prefix) =>
+        prefix.Replace("\\", "\\\\", StringComparison.Ordinal)
+            .Replace("%", "\\%", StringComparison.Ordinal)
+            .Replace("_", "\\_", StringComparison.Ordinal) + "%";
 
     private static string Operator(CatalogOperator op) => op switch
     {
@@ -56,7 +66,9 @@ internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters
         long l when column.Type == CatalogValueType.Double => new NpgsqlParameter<double> { TypedValue = l },
         long l when column.Name == "status" => new NpgsqlParameter<short> { TypedValue = (short)l },
         long l => new NpgsqlParameter<long> { TypedValue = l },
-        double d when column.Type == CatalogValueType.Int => new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Numeric, Value = (decimal)d },
+        // Tam sayı sütunu ondalıkla: numeric'te kesin karşılaştırma; decimal'e sığmayan (1e30, sonsuz) double olarak.
+        double d when column.Type == CatalogValueType.Int && Math.Abs(d) < 7.9e28 =>
+            new NpgsqlParameter { NpgsqlDbType = NpgsqlDbType.Numeric, Value = (decimal)d },
         double d => new NpgsqlParameter<double> { TypedValue = d },
         bool b => new NpgsqlParameter<bool> { TypedValue = b },
         _ => throw new NotSupportedException($"Unsupported filter value {value.GetType().Name}."),

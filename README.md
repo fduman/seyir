@@ -169,11 +169,17 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   nanosaniye ya da süre (`'10s'`, `'2d'`, `'00:10:30'`). KeywordList için `=` ve `IN` içerme demektir; Text için `=`
   kelimelerden birinin geçmesi (tam metin: SQLite FTS5, PostgreSQL tsvector). `ORDER BY` ve `LIMIT` desteklenmez.
   Hata mesajları Temporal'ınki gibi (`invalid query: invalid search attribute: Foo`); Temporal'ın paylaşılan sorgu
-  test vakaları Seyir'in testlerinde de koşar.
+  test vakaları Seyir'in testlerinde de koşar. Sorgu `TemporalNamespaceDivision`'a değinmiyorsa Temporal gibi yalnızca
+  bölümsüz run'lar sayılır. Sınırlar: en çok 32 KB, 500 koşul, 1000 değer, 64 iç içe düzey (aşan sorgu
+  `InvalidArgument`).
 - Temporal'dan farklar: `RunId` için yalnızca `=`, `!=`, `IN`, `NOT IN` (run kimliği uuid olarak saklanır; geçersiz
   kimlik hiçbir run'a uymaz); `StateTransitionCount` henüz sayılmaz (boş); olumsuzlanmış KeywordList ve Text koşulları
-  attribute'u olmayan run'ları da kapsar (Temporal SQLite gibi; Temporal PostgreSQL dışarıda bırakır); PostgreSQL'de
-  metin araması 'simple' yapılandırmasıyla.
+  attribute'u olmayan run'ları da kapsar (Temporal SQLite gibi; Temporal PostgreSQL dışarıda bırakır). Store'lar
+  arasında: metin araması SQLite'ta unicode61 (aksan duyarsız), PostgreSQL'de 'simple' yapılandırmasıyla (aksan duyarlı,
+  tire/e-posta ayrımı farklı); Keyword `<`/`>`/`BETWEEN` SQLite'ta bayt, PostgreSQL'de veritabanı collation'ı sırasıyla.
+  `STARTS_WITH` WorkflowId, WorkflowType ve (SQLite'ta) diğer indeksli Keyword sütunlarında indeks kullanır;
+  PostgreSQL'de Keyword attribute'larında tarama. SQLite'ta `VACUUM` sonrası metin dizini yeniden kurulmalı
+  (`INSERT INTO executions_visibility_fts_text (executions_visibility_fts_text) VALUES ('rebuild')`).
 - Henüz yok: özel search attribute kaydı ve sütun eşlemesi (sorgu yalnızca sistem, önceden tanımlı ve ayrılmış sütun
   adlarını tanır), eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
 - Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer

@@ -150,6 +150,66 @@ public abstract class CatalogStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Negations_prefixes_and_divisions_agree_across_stores()
+    {
+        await Store.UpsertAsync(Row("order-1", Guid.NewGuid(), 1, "OrderFlow", T0, null,
+            """{"KeywordList01":["x"],"Text01":"hello world","Keyword01":"50%_off\\"}""", 1), Ct);
+        await Store.UpsertAsync(Row("order-2", Guid.NewGuid(), 1, "OrderFlow", T0.AddSeconds(1), null,
+            """{"KeywordList01":["y"],"Text01":"goodbye","Keyword01":"50xyoff"}""", 2), Ct);
+        await Store.UpsertAsync(Row("orders", Guid.NewGuid(), 1, "OrderFlow", T0.AddSeconds(2), null, null, 3), Ct);
+        await Store.UpsertAsync(Row("ordeR-4", Guid.NewGuid(), 1, "OrderFlow", T0.AddSeconds(3), null, """{"Keyword01":"çay-ı"}""", 4), Ct);
+        await Store.UpsertAsync(Row("order-5", Guid.NewGuid(), 1, "Scheduler", T0.AddSeconds(4), null,
+            """{"TemporalNamespaceDivision":"TemporalScheduler"}""", 5), Ct);
+
+        async Task<byte[]> Matches(string query)
+        {
+            var filter = VisibilityQueries.Parse(query, null, T0).Filter;
+            var page = await Store.ListAsync(new CatalogListRequest(Realm, 100, null, filter), Ct);
+            return [.. page.Executions.Select(Marker).Order()];
+        }
+
+        // Dıştan NOT, olumsuz operatörle aynı: attribute'u olmayan run'lar da kapsanır.
+        Assert.Equal(new byte[] { 2, 3, 4 }, await Matches("NOT KeywordList01 = 'x'"));
+        Assert.Equal(new byte[] { 2, 3, 4 }, await Matches("KeywordList01 != 'x'"));
+        Assert.Equal(new byte[] { 2, 3, 4 }, await Matches("NOT Text01 = 'hello'"));
+        Assert.Equal(new byte[] { 1, 3, 4 }, await Matches("NOT (KeywordList01 IN ('y'))"));
+
+        // Önek: büyük/küçük harf duyarlı; % ve _ joker değil; Unicode.
+        Assert.Equal(new byte[] { 1, 2 }, await Matches("WorkflowId STARTS_WITH 'order-'"));
+        Assert.Equal(new byte[] { 1, 2, 3 }, await Matches("WorkflowId STARTS_WITH 'order'"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Keyword01 STARTS_WITH '50%_'"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Keyword01 STARTS_WITH '50%_off\\\\'"));
+        Assert.Equal(new byte[] { 4 }, await Matches("Keyword01 STARTS_WITH 'ça'"));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, await Matches("WorkflowId STARTS_WITH ''"));
+
+        // Bölümlenmiş run yalnızca bölüm sorulunca görünür (Temporal varsayılanı).
+        Assert.Equal(new byte[] { 5 }, await Matches("TemporalNamespaceDivision = 'TemporalScheduler'"));
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, await Matches("TemporalNamespaceDivision IS NULL OR TemporalNamespaceDivision IS NOT NULL"));
+        Assert.Equal(4, (await Store.CountAsync(new CatalogCountRequest(Realm, VisibilityQueries.Parse("", null, T0).Filter), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Filtered_listing_pages_with_the_cursor()
+    {
+        for (byte i = 1; i <= 7; i++)
+        {
+            string type = i % 2 == 0 ? "Other" : "OrderFlow";
+            await Store.UpsertAsync(Row($"w{i}", Guid.NewGuid(), 1, type, T0.AddSeconds(i), null, $$"""{"Int01":{{i}}}""", i), Ct);
+        }
+        var filter = VisibilityQueries.Parse("WorkflowType = 'OrderFlow' AND Int01 > 1", null, T0).Filter;
+        var markers = new List<byte>();
+        CatalogCursor? cursor = null;
+        do
+        {
+            var page = await Store.ListAsync(new CatalogListRequest(Realm, 2, cursor, filter), Ct);
+            markers.AddRange(page.Executions.Select(Marker));
+            cursor = page.Next;
+        }
+        while (cursor is not null);
+        Assert.Equal(new byte[] { 7, 5, 3 }, markers); // başlangıç azalan
+    }
+
+    [Fact]
     public async Task Text_index_follows_updates()
     {
         var run = Guid.NewGuid();
