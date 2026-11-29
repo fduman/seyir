@@ -64,7 +64,9 @@ public sealed record FlowStartRequest(
 }
 
 /// <summary>Bir child'ın ebeveyni: realm, çalıştırma ve child'ı başlatan olay.</summary>
-public sealed record FlowParent(string RealmId, string RealmName, string FlowId, string RunId, long InitiatedEventId);
+/// <param name="RootFlowId">Ebeveynin kökü (Temporal: root execution); null ise ebeveyn kendi köküdür.</param>
+public sealed record FlowParent(string RealmId, string RealmName, string FlowId, string RunId, long InitiatedEventId,
+    string? RootFlowId = null, string? RootRunId = null);
 
 /// <summary>
 /// Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı). <see cref="External"/>: signal'ı
@@ -434,6 +436,8 @@ public sealed partial class FlowMachine
             ParentFlowId = request.Parent?.FlowId ?? "",
             ParentRunId = request.Parent?.RunId ?? "",
             ParentInitiatedEventId = request.Parent?.InitiatedEventId ?? 0,
+            RootFlowId = request.Parent?.RootFlowId ?? request.Parent?.FlowId ?? "",
+            RootRunId = request.Parent?.RootRunId ?? request.Parent?.RunId ?? "",
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
@@ -973,6 +977,7 @@ public sealed partial class FlowMachine
         if (result == FlowOpResult.Ok && IsRunning && startDelay) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
             Info.ExecutionTime = Timestamp.FromDateTimeOffset(now); // run fiilen şimdi başlıyor
+            _catalogChanged = true;
             StartFirstTurn(now);
         }
         return result;
@@ -1582,8 +1587,13 @@ public sealed partial class FlowMachine
         ArgumentNullException.ThrowIfNull(info);
         return string.IsNullOrEmpty(info.ParentFlowId)
             ? null
-            : new FlowParent(info.ParentRealmId, info.ParentRealmName, info.ParentFlowId, info.ParentRunId, info.ParentInitiatedEventId);
+            : new FlowParent(info.ParentRealmId, info.ParentRealmName, info.ParentFlowId, info.ParentRunId, info.ParentInitiatedEventId,
+                RootOfParent(info) ? null : info.RootFlowId, RootOfParent(info) ? null : info.RootRunId);
     }
+
+    /// <summary>Ebeveyn kendi kökü mü (kök bilgisi yok ya da kök ebeveynin kendisi): FlowParent'ta kök boş bırakılır.</summary>
+    private static bool RootOfParent(FlowInfo info) => string.IsNullOrEmpty(info.RootFlowId)
+        || (info.RootFlowId == info.ParentFlowId && info.RootRunId == info.ParentRunId);
 
     // ------------------------------------------------------------------ iç işler: dış signal ve dış iptal
 

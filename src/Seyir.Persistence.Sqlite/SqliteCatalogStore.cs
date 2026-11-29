@@ -6,7 +6,8 @@ namespace Seyir.Persistence.Sqlite;
 
 /// <summary>
 /// ICatalogStore'un SQLite uygulaması (Temporal: SQLite visibility store). Zamanlar Unix mikrosaniye; sıralama
-/// Temporal SQL'inki: kapanış zamanı azalan (çalışanlar önde), başlangıç azalan, run kimliği.
+/// Temporal SQL'inki: kapanış zamanı azalan (çalışanlar önde), başlangıç azalan; eşitlikte run kimliği azalan
+/// (sayfa sınırı tek satır değeri karşılaştırmasıyla indeksten aransın).
 /// </summary>
 public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
 {
@@ -71,11 +72,11 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         await using var conn = await db.OpenAsync(ct);
         await using var select = conn.CreateCommand();
         const string closeKey = "COALESCE(close_time, 9223372036854775807)";
-        string after = request.After is null ? "" :
-            $" AND ({closeKey} < $ck OR ({closeKey} = $ck AND (start_time < $st OR (start_time = $st AND run_id > $rid))))";
+        // Satır değeri karşılaştırması: indeksin sırasıyla (hepsi azalan) aranır, önceki sayfalar taranmaz.
+        string after = request.After is null ? "" : $" AND ({closeKey}, start_time, run_id) < ($ck, $st, $rid)";
         select.CommandText =
             $"SELECT {closeKey}, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
-            $"WHERE realm_id = $realm{after} ORDER BY {closeKey} DESC, start_time DESC, run_id LIMIT $limit;";
+            $"WHERE realm_id = $realm{after} ORDER BY {closeKey} DESC, start_time DESC, run_id DESC LIMIT $limit;";
         select.Parameters.AddWithValue("$realm", request.Realm.Value.ToByteArray());
         select.Parameters.AddWithValue("$limit", request.PageSize + 1); // bir fazlası: sonraki sayfa var mı
         if (request.After is { } cursor)
@@ -110,6 +111,27 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         count.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
         return (long)(await count.ExecuteScalarAsync(ct))!;
     }
+
+    public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = "SELECT 1 FROM catalog_backfill WHERE cell_no = $cell;";
+        select.Parameters.AddWithValue("$cell", cell.Value);
+        return await select.ExecuteScalarAsync(ct) is not null;
+    }
+
+    public async ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) =>
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var insert = conn.CreateCommand();
+            insert.Transaction = tx;
+            insert.CommandText = "INSERT INTO catalog_backfill (cell_no, done_at) VALUES ($cell, $at) ON CONFLICT (cell_no) DO NOTHING;";
+            insert.Parameters.AddWithValue("$cell", cell.Value);
+            insert.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            await insert.ExecuteNonQueryAsync(token);
+            return true;
+        }, ct);
 
     /// <summary>Unix mikrosaniye (DateTimeOffset'in 100 ns'lik tik'i kırpılır).</summary>
     internal static long Micros(DateTimeOffset t) => (t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;

@@ -7,7 +7,8 @@ namespace Seyir.Persistence.Postgres;
 
 /// <summary>
 /// ICatalogStore'un PostgreSQL uygulaması (Temporal: PostgreSQL visibility store). Sıralama Temporal SQL'inki:
-/// kapanış zamanı azalan (çalışanlar önde), başlangıç azalan, run kimliği.
+/// kapanış zamanı azalan (çalışanlar önde), başlangıç azalan; eşitlikte run kimliği azalan (sayfa sınırı tek satır
+/// değeri karşılaştırmasıyla indeksten aransın).
 /// </summary>
 public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
 {
@@ -60,11 +61,11 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1);
-        string after = request.After is null ? "" :
-            $" AND ({CloseKey} < {CursorKey} OR ({CloseKey} = {CursorKey} AND (start_time < $4 OR (start_time = $4 AND run_id > $5))))";
+        // Satır değeri karşılaştırması: indeksin sırasıyla (hepsi azalan) aranır, önceki sayfalar taranmaz.
+        string after = request.After is null ? "" : $" AND ({CloseKey}, start_time, run_id) < ({CursorKey}, $4, $5)";
         await using var select = db.CreateCommand(
             $"SELECT close_time, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
-            $"WHERE realm_id = $1{after} ORDER BY {CloseKey} DESC, start_time DESC, run_id LIMIT $2");
+            $"WHERE realm_id = $1{after} ORDER BY {CloseKey} DESC, start_time DESC, run_id DESC LIMIT $2");
         select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
         select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.PageSize + 1 }); // bir fazlası: sonraki sayfa var mı
         if (request.After is { } cursor)
@@ -96,6 +97,20 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         await using var count = db.CreateCommand("SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $1");
         count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
         return (long)(await count.ExecuteScalarAsync(ct))!;
+    }
+
+    public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)
+    {
+        await using var select = db.CreateCommand("SELECT 1 FROM catalog_backfill WHERE cell_no = $1");
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        return await select.ExecuteScalarAsync(ct) is not null;
+    }
+
+    public async ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct)
+    {
+        await using var insert = db.CreateCommand("INSERT INTO catalog_backfill (cell_no, done_at) VALUES ($1, now()) ON CONFLICT (cell_no) DO NOTHING");
+        insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        await insert.ExecuteNonQueryAsync(ct);
     }
 
     private static NpgsqlParameter Nullable(object? value, NpgsqlDbType type) =>

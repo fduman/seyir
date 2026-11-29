@@ -127,6 +127,7 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
     private static readonly StoreOp UpdateWorkflowExecution = new("ExecutionStore", "UpdateWorkflowExecution");
     private static readonly StoreOp GetWorkflowExecution = new("ExecutionStore", "GetWorkflowExecution");
     private static readonly StoreOp GetCurrentExecution = new("ExecutionStore", "GetCurrentExecution");
+    private static readonly StoreOp ListConcreteExecutions = new("ExecutionStore", "ListConcreteExecutions");
 
     public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, CreateWorkflowExecution.Begin(), inner.CreateAsync(request, ct));
@@ -139,6 +140,9 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
 
     public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, GetCurrentExecution.Begin(), inner.GetCurrentAsync(cell, realm, flowId, ct));
+
+    public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, ListConcreteExecutions.Begin(), inner.ListRunsAsync(cell, after, limit, ct));
 }
 
 public sealed class MeteredJournalStore(IJournalStore inner, SeyirMetrics metrics) : IJournalStore
@@ -258,6 +262,8 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
     private static readonly StoreOp UpsertWorkflowExecution = new("VisibilityStore", "UpsertWorkflowExecution", visibility: true);
     private static readonly StoreOp ListWorkflowExecutions = new("VisibilityStore", "ListWorkflowExecutions", visibility: true);
     private static readonly StoreOp CountWorkflowExecutions = new("VisibilityStore", "CountWorkflowExecutions", visibility: true);
+    private static readonly StoreOp SeyirGetCatalogBackfill = new("VisibilityStore", "SeyirGetCatalogBackfill", visibility: true);
+    private static readonly StoreOp SeyirMarkCatalogBackfill = new("VisibilityStore", "SeyirMarkCatalogBackfill", visibility: true);
 
     public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, UpsertWorkflowExecution.Begin(), inner.UpsertAsync(entry, ct));
@@ -267,4 +273,10 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask<long> CountAsync(RealmId realm, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, CountWorkflowExecutions.Begin(), inner.CountAsync(realm, ct));
+
+    public ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetCatalogBackfill.Begin(), inner.IsBackfilledAsync(cell, ct));
+
+    public ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirMarkCatalogBackfill.Begin(), inner.MarkBackfilledAsync(cell, ct));
 }

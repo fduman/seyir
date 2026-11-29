@@ -1,3 +1,4 @@
+using Seyir.Persistence.Sqlite;
 using Temporalio.Client;
 using Temporalio.Exceptions;
 
@@ -59,5 +60,59 @@ public sealed class VisibilityTests
             Assert.Equal(RpcException.StatusCode.InvalidArgument, query.Code);
             await running.TerminateAsync("bitti");
         });
+    }
+
+    /// <summary>Görünürlük kaydı olmayan run'lar (catalog görevinden önce yazılmış) cell devralınınca taramayla yazılır.</summary>
+    [Fact]
+    public async Task Runs_without_visibility_rows_are_backfilled_when_the_cell_is_taken_over()
+    {
+        string db = TestServer.NewDatabasePath();
+        string ns = $"backfill-{Guid.NewGuid():N}";
+        try
+        {
+            await using (var first = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false))
+            {
+                var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{first.Port}") { Namespace = ns });
+                var handle = await client.StartWorkflowAsync("Absent", [], new WorkflowOptions("old-run", "vis-queue"));
+                await handle.TerminateAsync("bitti");
+                await WaitForCountAsync(client, 1);
+            }
+            // Yükseltmeden önceki durum: run'lar var, görünürlük kaydı ve tarama işareti yok.
+            await using (var sqlite = new SqliteDatabase($"Data Source={db}"))
+            await using (var conn = await sqlite.OpenAsync(Ct))
+            {
+                await using var clear = conn.CreateCommand();
+                clear.CommandText = "DELETE FROM executions_visibility; DELETE FROM catalog_backfill;";
+                await clear.ExecuteNonQueryAsync(Ct);
+            }
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+
+            await using var second = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false);
+            var again = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{second.Port}") { Namespace = ns });
+            await WaitForCountAsync(again, 1);
+            await foreach (var e in again.ListWorkflowsAsync(""))
+            {
+                Assert.Equal("old-run", e.Id);
+                Assert.Equal("Terminated", e.Status.ToString());
+            }
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            foreach (var suffix in new[] { "", "-wal", "-shm" })
+            {
+                File.Delete(db + suffix);
+            }
+        }
+    }
+
+    private static async Task WaitForCountAsync(TemporalClient client, long count)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while ((await client.CountWorkflowsAsync("")).Count != count)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"visibility count did not reach {count}");
+            await Task.Delay(50, Ct);
+        }
     }
 }

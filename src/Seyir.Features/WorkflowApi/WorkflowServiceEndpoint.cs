@@ -404,7 +404,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         if (!format.Supports(level))
         {
             throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                $"{feature} is unavailable until every node in the cluster is upgraded (cluster format {format.AppliedVersion}, needs {level})."));
+                $"{feature} is unavailable until every node in the cluster is upgraded (cluster format {format.Level}, needs {level})."));
         }
     }
 

@@ -31,7 +31,7 @@ public sealed record CatalogEntry(
 
 /// <summary>
 /// Sayfa sınırı: varsayılan sıradaki son satır (Temporal SQL: kapanış zamanı azalan, çalışanlar önde; başlangıç
-/// azalan; run kimliği).
+/// azalan; run kimliği azalan).
 /// </summary>
 public readonly record struct CatalogCursor(DateTimeOffset? CloseTime, DateTimeOffset StartTime, Guid RunId);
 
@@ -49,4 +49,9 @@ public interface ICatalogStore
     ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct);
 
     ValueTask<long> CountAsync(RealmId realm, CancellationToken ct);
+
+    /// <summary>Cell'in run'ları görünürlüğe bir kez tarandı mı (yükseltmeden önceki run'lar için backfill).</summary>
+    ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct);
+
+    ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct);
 }

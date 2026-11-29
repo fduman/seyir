@@ -143,7 +143,8 @@ public static class SeyirHost
         {
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>() },
         });
-        var format = new ClusterFormat();
+        var format = new ClusterFormat((store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps)
+            .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
         builder.Services.AddSingleton(format);
         // Temporal: metrics.breakdownByTaskQueue (varsayılan açık); yüksek kardinalitede kapatılabilir.
         bool breakdownByTaskQueue = config["Seyir:Metrics:BreakdownByTaskQueue"] is not { } breakdown || (bool.TryParse(breakdown, out bool b)
@@ -316,9 +317,10 @@ public static class SeyirHost
                 try
                 {
                     var others = (await members.ListLiveAsync(ct)).Where(m => m.NodeId != node.NodeId).ToList();
-                    if (others.FirstOrDefault(m => m.SchemaVersion < format.AppliedVersion) is { } stale)
+                    // Yalnızca contract düzeyinden eski üye yanlış okur; bir expand adımı geride olması olağan (kademeli yükseltme).
+                    if (others.FirstOrDefault(m => m.SchemaVersion < format.Level) is { } stale)
                     {
-                        MigrationLog.OlderMemberInNewerFormat(log, stale.NodeId, stale.SchemaVersion, format.AppliedVersion);
+                        MigrationLog.OlderMemberInNewerFormat(log, stale.NodeId, stale.SchemaVersion, format.Level);
                     }
                     int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
                     MigrationPlan plan;

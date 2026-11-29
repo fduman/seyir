@@ -17,7 +17,16 @@ public interface IFlowStore
     ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct);
 
     ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct);
+
+    /// <summary>
+    /// Cell'deki run'ların özetleri, (realm, flow, run) sırasıyla <paramref name="after"/>'dan sonrası, en çok
+    /// <paramref name="limit"/> tane (görünürlük backfill'i için tarama).
+    /// </summary>
+    ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct);
 }
+
+/// <summary>Taramada dönen run özeti: kimlik, kalıcı durum sürümü, sonraki olay kimliği ve kodlanmış FlowInfo.</summary>
+public sealed record FlowRunSummary(FlowRef Flow, long StateVersion, long NextEntryId, Blob Info);
 
 /// <summary>Flow koşullu yazısının sonucu. Koşul hatası beklenen bir durumdur; çağıran durumu yeniden yükler.</summary>
 public enum FlowWriteOutcome : byte

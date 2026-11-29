@@ -11,8 +11,20 @@ public static class CatalogEntries
     public static CatalogEntry Of(FlowMachine m, long version)
     {
         ArgumentNullException.ThrowIfNull(m);
-        var info = m.Info;
-        var execution = FlowExecutionInfo.Of(m);
+        return Of(m.Info, m.NextEventId, version);
+    }
+
+    /// <summary>Kalıcı kayıttan (backfill taraması; makine yüklenmez).</summary>
+    public static CatalogEntry Of(FlowRunSummary run)
+    {
+        ArgumentNullException.ThrowIfNull(run);
+        return Of(FlowCodec.Decode(run.Info, Seyir.Protocol.Persistence.FlowInfo.Parser), run.NextEntryId, run.StateVersion);
+    }
+
+    public static CatalogEntry Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId, long version)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        var execution = FlowExecutionInfo.Of(info, nextEventId);
         bool closed = info.CloseTime is not null;
         if (!closed)
         {

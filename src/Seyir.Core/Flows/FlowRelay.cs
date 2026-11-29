@@ -130,7 +130,9 @@ public static class RelayTarget
             FromTerminateIfRunning = terminateIfRunning,
             RealmName = realmName,
             Parent = new FlowParent(delivery.SourceRealmId, delivery.SourceRealmName, delivery.Source.WorkflowId, delivery.Source.RunId,
-                delivery.SourceInitiatedEventId),
+                delivery.SourceInitiatedEventId,
+                string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootWorkflowId,
+                string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootRunId),
         };
         var result = await engine.StartAsync(request, ct);
         if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected

@@ -24,7 +24,7 @@ public interface IRelayHandler
 /// <summary>Catalog kaydının (görünürlük güncellemesi) işleneceği yer. En az bir kez teslim edilir.</summary>
 public interface ICatalogHandler
 {
-    /// <summary>false: cell kaybedildi, işleyici durmalı.</summary>
+    /// <summary>false: cell kaybedildi, işleyici durmalı (ya da <see cref="CellLostException"/>).</summary>
     ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct);
 }
 
@@ -565,7 +565,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 
     /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
-        IReadOnlyList<LinkInfo> Children);
+        IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -641,7 +641,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
                 }
             }
         }
-        return new Work(link.Clone(), BatchEnd(m, link), m.IsRunning, m.Info.RealmName, m.FirstRunId, FlowMachine.ParentOf(m.Info), children);
+        return new Work(link.Clone(), BatchEnd(m, link), m.IsRunning, m.Info.RealmName, m.FirstRunId, FlowMachine.ParentOf(m.Info), children,
+            m.Info.RootFlowId, m.Info.RootRunId);
     }
 
     /// <summary>
@@ -761,6 +762,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             SourceInitiatedEventId = link.InitiatedEventId,
             SourceRealmId = source.Realm.ToString(),
             SourceRealmName = work.RealmName,
+            SourceRootWorkflowId = work.RootFlowId,
+            SourceRootRunId = work.RootRunId,
             RequestId = link.RequestId,
         };
         if (initiated.SignalExternalWorkflowExecutionInitiatedEventAttributes is { } signal)
@@ -786,7 +789,6 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     }
 }
 
-/// <summary>Relay'in sonucu kaynak run'a yazılamadı; aralık yeniden işlenir.</summary>
 /// <summary>
 /// Run'ın görünürlük kaydını o anki durumundan yazar (Temporal: visibility task executor mutable state'i okur).
 /// Kayıt sürümlüdür: aynı run'ın geç işlenen eski görevi yeni kaydı ezmez. Run artık yoksa görev atlanır.
@@ -810,4 +812,17 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog)
     }
 }
 
+/// <summary>Görünürlük deposu olmayan kurulum (gömülü düğüm, testler): catalog görevleri işlenmeden silinir.</summary>
+public sealed class DiscardCatalogHandler : ICatalogHandler
+{
+    public static readonly DiscardCatalogHandler Instance = new();
+
+    private DiscardCatalogHandler()
+    {
+    }
+
+    public ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct) => ValueTask.FromResult(true);
+}
+
+/// <summary>Relay'in sonucu kaynak run'a yazılamadı; aralık yeniden işlenir.</summary>
 public sealed class RelayNotRecordedException(string message) : Exception(message);

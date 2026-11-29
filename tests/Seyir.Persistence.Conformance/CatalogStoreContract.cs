@@ -80,4 +80,14 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Single(page.Executions);
         Assert.Null(page.Next);
     }
+
+    [Fact]
+    public async Task Backfill_marker_is_per_cell_and_idempotent()
+    {
+        Assert.False(await Store.IsBackfilledAsync(new CellId(3), Ct));
+        await Store.MarkBackfilledAsync(new CellId(3), Ct);
+        await Store.MarkBackfilledAsync(new CellId(3), Ct);
+        Assert.True(await Store.IsBackfilledAsync(new CellId(3), Ct));
+        Assert.False(await Store.IsBackfilledAsync(new CellId(4), Ct));
+    }
 }

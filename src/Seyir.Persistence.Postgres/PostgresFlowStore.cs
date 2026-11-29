@@ -239,6 +239,29 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return new FlowRecord(snapshot, inbox);
     }
 
+    public async ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var select = db.CreateCommand(
+            "SELECT realm_id, flow_id, run_id, state_version, next_entry_id, info, info_codec, info_ver FROM flow_run WHERE cell_no = $1" +
+            (after is null ? " ORDER BY realm_id, flow_id, run_id LIMIT $2" : " AND (realm_id, flow_id, run_id) > ($3, $4, $5) ORDER BY realm_id, flow_id, run_id LIMIT $2"));
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        if (after is { } a)
+        {
+            select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = a.Realm.Value });
+            select.Parameters.Add(new NpgsqlParameter<string> { TypedValue = a.FlowId });
+            select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = a.RunId });
+        }
+        var runs = new List<FlowRunSummary>();
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            runs.Add(new FlowRunSummary(new FlowRef(new RealmId(r.GetGuid(0)), r.GetString(1), r.GetGuid(2)), r.GetInt64(3), r.GetInt64(4), ReadBlob(r, 5)));
+        }
+        return runs;
+    }
+
     public async ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct)
     {
         await using var conn = await db.OpenConnectionAsync(ct);

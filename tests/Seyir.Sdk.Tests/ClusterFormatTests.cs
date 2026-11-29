@@ -26,6 +26,11 @@ public sealed class ClusterFormatTests
         format.Observe(3);
         Assert.Equal(5, format.AppliedVersion);
         Assert.True(format.Supports(ClusterFormat.Faz3));
+
+        var withContracts = new ClusterFormat([2, 5]);
+        withContracts.Observe(6); // 6 bir expand adımı
+        Assert.Equal(5, withContracts.Level);
+        Assert.Equal(6, withContracts.AppliedVersion);
     }
 
     /// <summary>Faz 2 düğümünün bıraktığı veritabanı: şema 4'te ve canlı (uzun ömürlü) üyelik kaydı.</summary>
@@ -85,7 +90,7 @@ public sealed class ClusterFormatTests
                 await Task.Delay(200, Ct); // biçim henüz yükselmedi ya da cell'ler yeniden dağıtılıyor
             }
         }
-        Assert.True(format.AppliedVersion >= ClusterFormat.Faz3, $"applied {format.AppliedVersion}"); // ardından gelen expand adımları da uygulanır
+        Assert.Equal(ClusterFormat.Faz4, format.Level); // sonraki contract adımları da (Faz 4) eski düğüm gidince uygulanır
     }
 
     [Fact]

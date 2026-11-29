@@ -153,19 +153,21 @@ Temporal'dan farklar:
 
 ## Görünürlük
 
-Run'ların görünürlük kayıtları (Temporal: visibility) `executions_visibility` tablosunda, Temporal SQL'in sütunları
-ve indeksleriyle durur. Kayıt flow yazısıyla aynı işlemde catalog kuyruğuna düşen görevden eşzamansız yazılır
+Run'ların görünürlük kayıtları (Temporal: visibility) `executions_visibility` tablosunda durur; sütunlar ve önceden
+ayrılmış tipli search attribute sütunları Temporal SQL'inkileri izler (`Text` sütunları henüz indekssiz, metin
+uzunlukları henüz sınırsız). Kayıt flow yazısıyla aynı işlemde catalog kuyruğuna düşen görevden eşzamansız yazılır
 (Temporal'ın visibility kuyruğu gibi): başlatılan, kapanan ya da search attribute'u veya memo'su değişen bir run
 listeye kısa bir gecikmeyle yansır. Görev veri taşımaz, işleyici run'ın o anki durumunu okur; kayıt run'ın durum
 sürümüyle yazılır, geç işlenen eski bir görev yeni kaydı ezmez. Geçmiş uzunluğu, boyutu ve süre Temporal gibi
-yalnızca kapanışta yazılır.
+yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en üst atasıdır.
 
 - `ListWorkflowExecutions`: Temporal'ın varsayılan sırası (çalışanlar önde, sonra kapanış ve başlangıç zamanı azalan),
   sayfa en çok 1000. `CountWorkflowExecutions`: namespace'teki run sayısı.
 - Henüz yok: sorgu dili (boş olmayan sorgu `InvalidArgument`), özel search attribute kaydı ve sütun eşlemesi,
   `ScanWorkflowExecutions`, eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
-- Kademeli yükseltmede Faz 3 düğümleri catalog kuyruğunu işlemez: onların tuttuğu cell'lerin görevleri yeni sürüm
-  düğüm cell'i devralınca işlenir.
+- Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
+  (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki
+  ve yükseltme sırasında eski düğümlerde değişen run'lar dahil). Tarama bitene kadar liste eksik olabilir.
 
 ## Bilinen eksikler
 

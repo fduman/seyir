@@ -215,6 +215,33 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         return new FlowRecord(snapshot, inbox);
     }
 
+    public async ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = Command(conn, null,
+            "SELECT realm_id, flow_id, run_id, state_version, next_entry_id, info, info_codec, info_ver FROM flow_run WHERE cell_no = $cell" +
+            (after is null ? "" : " AND (realm_id, flow_id, run_id) > ($realm, $flow, $run)") +
+            " ORDER BY realm_id, flow_id, run_id LIMIT $limit;");
+        if (after is { } a)
+        {
+            AddRunKey(select, cell, a);
+        }
+        else
+        {
+            select.Parameters.AddWithValue("$cell", cell.Value);
+        }
+        select.Parameters.AddWithValue("$limit", limit);
+        var runs = new List<FlowRunSummary>();
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            var flow = new FlowRef(new RealmId(new Guid(r.GetFieldValue<byte[]>(0))), r.GetString(1), new Guid(r.GetFieldValue<byte[]>(2)));
+            runs.Add(new FlowRunSummary(flow, r.GetInt64(3), r.GetInt64(4), SqliteBlobs.Read(r, 5)));
+        }
+        return runs;
+    }
+
     public async ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct)
     {
         await using var conn = await db.OpenAsync(ct);

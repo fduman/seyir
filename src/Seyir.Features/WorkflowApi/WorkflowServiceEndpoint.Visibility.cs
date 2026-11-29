@@ -52,9 +52,13 @@ public sealed partial class WorkflowServiceEndpoint
         }
     }
 
-    /// <summary>Sayfa jetonu: sürüm baytı, kapanış (µs; çalışan run'da yok), başlangıç (µs), run kimliği.</summary>
     private const byte PageTokenVersion = 1;
 
+    /// <summary>
+    /// Sayfa jetonu (34 bayt): sürüm, kapanış var mı, kapanış ve başlangıç (UTC tik, büyük uçlu), run kimliği. Jeton
+    /// namespace'e bağlı değildir (Temporal'ınki de değil); başka bir namespace'le kullanılırsa o namespace'in sırasında
+    /// aynı noktadan devam eder.
+    /// </summary>
     private static ByteString WritePageToken(CatalogCursor? cursor)
     {
         if (cursor is not { } c)
@@ -83,7 +87,8 @@ public sealed partial class WorkflowServiceEndpoint
         }
         long close = BinaryPrimitives.ReadInt64BigEndian(span[2..]);
         long start = BinaryPrimitives.ReadInt64BigEndian(span[10..]);
-        if (close < 0 || close > DateTimeOffset.MaxValue.UtcTicks || start < 0 || start > DateTimeOffset.MaxValue.UtcTicks)
+        if (close < 0 || close > DateTimeOffset.MaxValue.UtcTicks || start < 0 || start > DateTimeOffset.MaxValue.UtcTicks
+            || (span[1] == 0 && close != 0))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
         }

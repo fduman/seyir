@@ -98,6 +98,9 @@ message FlowInfo {
   // UpsertWorkflowSearchAttributes komutlarıyla birleşen arama öznitelikleri (dizinlenmez; describe'da döner).
   // SDK'lar sürümleme (Workflow.Patched → TemporalChangeVersion) için bunu yazar.
   temporal.api.common.v1.SearchAttributes search_attributes = 45;
+  // Zincirin kök workflow'u (Temporal: root_workflow_id, root_run_id): child'da en üst ata; boşsa run kendi köküdür.
+  string root_flow_id = 46;
+  string root_run_id = 47;
   reserved 25;
 }
 

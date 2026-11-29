@@ -15,7 +15,13 @@ public static class FlowExecutionInfo
     public static WorkflowExecutionInfo Of(FlowMachine m)
     {
         ArgumentNullException.ThrowIfNull(m);
-        var info = m.Info;
+        return Of(m.Info, m.NextEventId);
+    }
+
+    /// <param name="nextEventId">Sonraki olay kimliği (geçmiş uzunluğu = bu - 1).</param>
+    public static WorkflowExecutionInfo Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId)
+    {
+        ArgumentNullException.ThrowIfNull(info);
         var execution = new WorkflowExecution { WorkflowId = info.FlowId, RunId = info.RunId };
         var executionInfo = new WorkflowExecutionInfo
         {
@@ -25,13 +31,15 @@ public static class FlowExecutionInfo
             ExecutionTime = info.ExecutionTime ?? info.StartTime,
             CloseTime = info.CloseTime,
             Status = (WorkflowExecutionStatus)info.Status,
-            HistoryLength = m.NextEventId - 1,
+            HistoryLength = nextEventId - 1,
             HistorySizeBytes = info.HistorySizeBytes,
             TaskQueue = info.TaskQueue,
             Memo = info.Memo ?? new Memo(),
             SearchAttributes = info.SearchAttributes ?? new SearchAttributes(),
             FirstRunId = string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId,
-            RootExecution = execution,
+            RootExecution = string.IsNullOrEmpty(info.RootFlowId)
+                ? execution
+                : new WorkflowExecution { WorkflowId = info.RootFlowId, RunId = info.RootRunId },
         };
         if (!string.IsNullOrEmpty(info.ParentFlowId))
         {
