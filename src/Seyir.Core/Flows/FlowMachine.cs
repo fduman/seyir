@@ -333,6 +333,8 @@ public sealed partial class FlowMachine
     private readonly HashSet<long> _upsertLinks = [];
     private readonly HashSet<long> _deleteLinks = [];
     private readonly List<PendingTask> _tasks = [];
+    /// <summary>Görünürlük kaydını etkileyen bir değişiklik oldu (başlangıç, kapanış, search attribute, memo): yazıya catalog görevi eklenir.</summary>
+    private bool _catalogChanged;
     private bool _clearInbox;
     private FlowSuccessor? _successor;
     private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
@@ -500,6 +502,7 @@ public sealed partial class FlowMachine
             machine.ScheduleTurn(now, attempt: 1);
         }
         machine.UpdateWaitReasons(now);
+        machine._catalogChanged = true;
         return machine;
     }
 
@@ -1117,6 +1120,16 @@ public sealed partial class FlowMachine
         {
             _closedNow = false;
             AddCloseLink();
+        }
+        if (_catalogChanged)
+        {
+            _catalogChanged = false;
+            _tasks.Add(new PendingTask(CellQueueKind.Catalog, default, new CatalogRecord
+            {
+                RealmId = Info.RealmId,
+                FlowId = Info.FlowId,
+                RunId = Info.RunId,
+            }));
         }
         if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
             && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0)
@@ -2742,6 +2755,7 @@ public sealed partial class FlowMachine
     /// <summary>Arama özniteliklerini birleştirir (Temporal: boş değer alanı siler).</summary>
     private void MergeSearchAttributes(SearchAttributes upsert)
     {
+        _catalogChanged = true;
         Info.SearchAttributes ??= new SearchAttributes();
         foreach (var (name, value) in upsert.IndexedFields)
         {
@@ -2759,6 +2773,7 @@ public sealed partial class FlowMachine
     /// <summary>Memo'yu birleştirir (Temporal: boş değer alanı siler).</summary>
     private void MergeMemo(Memo upsert)
     {
+        _catalogChanged = true;
         Info.Memo ??= new Memo();
         foreach (var (name, value) in upsert.Fields)
         {
@@ -3381,6 +3396,7 @@ public sealed partial class FlowMachine
     private void Close(WorkflowExecutionStatus status, DateTimeOffset now)
     {
         _closedNow = true;
+        _catalogChanged = true;
         _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
             Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));
         Info.Status = (int)status;

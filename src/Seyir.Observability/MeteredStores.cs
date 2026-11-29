@@ -77,8 +77,11 @@ public static class MeteredStores
 /// Store adları Temporal'daki karşılıkları: flow, journal ve kuyruk ExecutionStore; lane TaskStore; cell kirası
 /// ShardStore; üyelik ve küme ayarları ClusterMetadataStore.
 /// </summary>
-public sealed class StoreOp(string store, string operation)
+public sealed class StoreOp(string store, string operation, bool visibility = false)
 {
+    /// <summary>Görünürlük deposu işlemi (<c>visibility_persistence_*</c> metrikleri).</summary>
+    public bool Visibility { get; } = visibility;
+
     public string Store { get; } = store;
 
     public string Operation { get; } = operation;
@@ -105,14 +108,14 @@ internal readonly record struct StoreCall(StoreOp Op, long Start, Activity? Span
 {
     public void Succeeded(SeyirMetrics metrics, string service)
     {
-        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start));
+        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start), visibility: Op.Visibility);
         Span?.Stop();
     }
 
     public void Failed(SeyirMetrics metrics, string service, Exception error)
     {
         bool expected = MeteredStores.IsExpected(error);
-        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start), error.GetType().Name, expected);
+        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start), error.GetType().Name, expected, Op.Visibility);
         SeyirTracing.Fail(Span, error, expected);
         Span?.Stop();
     }
@@ -247,4 +250,21 @@ public sealed class MeteredCellLeaseStore(ICellLeaseStore inner, SeyirMetrics me
 
     public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, AssertShardOwnership.Begin(), inner.AssertLeaseAsync(cell, expected, owner, ct));
+}
+
+/// <summary>Görünürlük deposu (Temporal: visibility persistence; işlem adları Temporal'ın visibility manager'ınınkiler).</summary>
+public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metrics) : ICatalogStore
+{
+    private static readonly StoreOp UpsertWorkflowExecution = new("VisibilityStore", "UpsertWorkflowExecution", visibility: true);
+    private static readonly StoreOp ListWorkflowExecutions = new("VisibilityStore", "ListWorkflowExecutions", visibility: true);
+    private static readonly StoreOp CountWorkflowExecutions = new("VisibilityStore", "CountWorkflowExecutions", visibility: true);
+
+    public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, UpsertWorkflowExecution.Begin(), inner.UpsertAsync(entry, ct));
+
+    public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, ListWorkflowExecutions.Begin(), inner.ListAsync(request, ct));
+
+    public ValueTask<long> CountAsync(RealmId realm, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, CountWorkflowExecutions.Begin(), inner.CountAsync(realm, ct));
 }

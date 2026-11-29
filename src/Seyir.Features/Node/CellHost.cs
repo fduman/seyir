@@ -13,6 +13,7 @@ namespace Seyir.Features.Node;
 /// <param name="ShouldOwn">Cell şu an bu düğüme mi düşüyor (taze üyelik, düğüm canlı, halkada sahip): devralmadan önce sorulur.</param>
 /// <param name="AcquireGate">Aynı anda devralınan cell sayısını sınırlar (açılışta veritabanına yığılma olmasın).</param>
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
+/// <param name="Catalog">Görünürlük deposu; yoksa catalog kuyruğu işlenmez.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
     IFlowStore Flows,
@@ -26,7 +27,8 @@ public sealed record CellHostServices(
     Func<CellId, bool> ShouldOwn,
     SemaphoreSlim AcquireGate,
     TimeSpan RetryDelay,
-    TimeProvider Time);
+    TimeProvider Time,
+    ICatalogStore? Catalog = null);
 
 /// <summary>
 /// Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Cell'i devralır;
@@ -151,12 +153,14 @@ public sealed class CellHost : IAsyncDisposable
             var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues);
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
+            var catalog = _services.Catalog is { } store ? new CatalogProcessor(cell, _services.Queue, new FlowCatalogHandler(engine, store), queues) : null;
             engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
             engine.AfterCommit = () =>
             {
                 dispatch.Notify();
                 alarms.Notify();
                 relay.Notify();
+                catalog?.Notify();
             };
 
             _context = cell;
@@ -167,7 +171,8 @@ public sealed class CellHost : IAsyncDisposable
             {
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
-                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token));
+                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token),
+                    catalog?.RunAsync(owned.Token) ?? Task.CompletedTask);
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin

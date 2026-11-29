@@ -236,3 +236,30 @@ public sealed class SqliteClusterSettingsStoreTests : ClusterSettingsStoreContra
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Görünürlük deposu sözleşmesi SQLite'ta (bellekte).</summary>
+public sealed class SqliteCatalogStoreTests : CatalogStoreContract
+{
+    private SqliteDatabase? _db;
+
+    protected override async Task<ICatalogStore> CreateStoreAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=catalog-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        return new SqliteCatalogStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

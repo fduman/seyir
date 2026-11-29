@@ -116,6 +116,7 @@ public sealed partial class FlowMachine
         }
         machine._unstartedSteps = machine._steps.Count;
         machine.RefreshTasks(now);
+        machine._catalogChanged = true;
         return machine;
     }
 

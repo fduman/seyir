@@ -224,6 +224,14 @@ message RelayRecord {
   int64 initiated_event_id = 4;
 }
 
+// Catalog (visibility) kuyruğu kaydı: run'ın görünürlük kaydı güncellenecek (Temporal: visibility task). Kayıt veri
+// taşımaz; işleyici run'ın o anki durumunu okur ve sürümüyle yazar (geç işlenen eski kayıt yeniyi ezmez).
+message CatalogRecord {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+}
+
 // Dispatch kuyruğu kaydı: matching'e verilecek iş.
 message DispatchRecord {
   string realm_id = 1;

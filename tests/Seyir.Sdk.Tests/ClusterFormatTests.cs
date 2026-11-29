@@ -85,7 +85,7 @@ public sealed class ClusterFormatTests
                 await Task.Delay(200, Ct); // biçim henüz yükselmedi ya da cell'ler yeniden dağıtılıyor
             }
         }
-        Assert.Equal(ClusterFormat.Faz3, format.AppliedVersion);
+        Assert.True(format.AppliedVersion >= ClusterFormat.Faz3, $"applied {format.AppliedVersion}"); // ardından gelen expand adımları da uygulanır
     }
 
     [Fact]

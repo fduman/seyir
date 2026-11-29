@@ -94,6 +94,7 @@ istek bir kez `frontend` sayılır. Namespace'i olmayan istekler ve kalıcılık
 | `service_error_with_type` | + `error_type` (Temporal değerleri: `serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted`, `context.DeadlineExceeded`, ...) |
 | `service_errors` | yalnızca beklenmeyen hatalar; istemci hataları ve iptal sayılmaz, süre dolması sayılır (Temporal gibi) |
 | `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `AppendHistoryNodes`, `GetTransferTasks`, `GetTimerTasks`, ...); iptal ve journal çakışması `persistence_errors`'a girmez |
+| `visibility_persistence_requests`, `visibility_persistence_latency`, `visibility_persistence_error_with_type`, `visibility_persistence_errors` | görünürlük deposu: `UpsertWorkflowExecution`, `ListWorkflowExecutions`, `CountWorkflowExecutions` |
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
 | `task_errors`, `task_terminal_failures` | `task_category` (`transfer`, `timer`, `outbound`, `visibility`): yeniden denenecek hata, park edilen task |
 | `membership_changed_count` | |
@@ -132,8 +133,8 @@ dışa aktarılır (kaynak adı `Seyir`).
 | --- | --- | --- |
 | `temporal.api.workflowservice.v1.WorkflowService/<Metot>` (her RPC; iç servis `seyir.node.v1.NodeService/<Metot>`) | server | `rpc.system=grpc`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`; WorkflowService'te `temporalWorkflowID`, `temporalRunID` (istekten, yanıttan ya da görev jetonundan) |
 | Aynı ad, iletilen istek ve düğüm servisi çağrısı | client | `rpc.*`; W3C `traceparent` ile karşı düğüme taşınır, karşı düğümün span'ı bunun altındadır |
-| `persistence.<Store>/<Metot>` (`ExecutionStore`, `TaskStore`, `ShardStore`, `ClusterMetadataStore`, `Queue`) | internal | `persistence.store`, `persistence.method` |
-| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`; Temporal'da karşılığı olmayanlar `Seyir` önekli). Spekülatif turn'ün teslimi ve zaman aşımı da kendi kök span'ını açar | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
+| `persistence.<Store>/<Metot>` (`ExecutionStore`, `TaskStore`, `ShardStore`, `ClusterMetadataStore`, `Queue`, `VisibilityStore`) | internal | `persistence.store`, `persistence.method` |
+| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`, `VisibilityUpsertExecution`; Temporal'da karşılığı olmayanlar `Seyir` önekli). Spekülatif turn'ün teslimi ve zaman aşımı da kendi kök span'ını açar | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
 
 İstemcinin gönderdiği `traceparent` RPC span'ının ebeveynidir; göndermezse span kök olur. Hata istisna olayı olarak
 yazılır. RPC span'ının durumu yalnızca sunucu kaynaklı hatalarda (Unknown, DeadlineExceeded, Internal, Unavailable, ...)
@@ -149,6 +150,22 @@ Temporal'dan farklar:
   `TransferStartChildExecution` ve `TransferCloseExecution` ayrıdır.
 - İç içe workflow kimlikleri (ör. update isteğinin `update_ref` alanı) etiketlenmez.
 - SDK'ların workflow başlığında taşıdığı trace bağlamı (`_tracer-data`) sunucuda okunmaz (Temporal'da da okunmaz).
+
+## Görünürlük
+
+Run'ların görünürlük kayıtları (Temporal: visibility) `executions_visibility` tablosunda, Temporal SQL'in sütunları
+ve indeksleriyle durur. Kayıt flow yazısıyla aynı işlemde catalog kuyruğuna düşen görevden eşzamansız yazılır
+(Temporal'ın visibility kuyruğu gibi): başlatılan, kapanan ya da search attribute'u veya memo'su değişen bir run
+listeye kısa bir gecikmeyle yansır. Görev veri taşımaz, işleyici run'ın o anki durumunu okur; kayıt run'ın durum
+sürümüyle yazılır, geç işlenen eski bir görev yeni kaydı ezmez. Geçmiş uzunluğu, boyutu ve süre Temporal gibi
+yalnızca kapanışta yazılır.
+
+- `ListWorkflowExecutions`: Temporal'ın varsayılan sırası (çalışanlar önde, sonra kapanış ve başlangıç zamanı azalan),
+  sayfa en çok 1000. `CountWorkflowExecutions`: namespace'teki run sayısı.
+- Henüz yok: sorgu dili (boş olmayan sorgu `InvalidArgument`), özel search attribute kaydı ve sütun eşlemesi,
+  `ScanWorkflowExecutions`, eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
+- Kademeli yükseltmede Faz 3 düğümleri catalog kuyruğunu işlemez: onların tuttuğu cell'lerin görevleri yeni sürüm
+  düğüm cell'i devralınca işlenir.
 
 ## Bilinen eksikler
 

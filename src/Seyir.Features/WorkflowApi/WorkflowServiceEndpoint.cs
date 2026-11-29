@@ -22,7 +22,8 @@ namespace Seyir.Features.WorkflowApi;
 /// başlatıp worker ile çalıştırması, activity yürütmesi, signal göndermesi ve sonucu beklemesi için gerekenler.
 /// Desteklenmeyen RPC'ler taban sınıfın Unimplemented yanıtını döner.
 /// </summary>
-public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers, ClusterFormat format) : WorkflowService.WorkflowServiceBase
+public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients peers, ClusterFormat format, ICatalogStore catalog)
+    : WorkflowService.WorkflowServiceBase
 {
     private const int TurnToken = 1;
     private const int StepToken = 2;

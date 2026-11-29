@@ -256,3 +256,25 @@ public sealed class PostgresClusterSettingsStoreTests(PostgresFixture fixture) :
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Görünürlük deposu sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresCatalogStoreTests(PostgresFixture fixture) : CatalogStoreContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<ICatalogStore> CreateStoreAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new PostgresCatalogStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

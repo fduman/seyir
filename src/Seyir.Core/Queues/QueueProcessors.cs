@@ -21,6 +21,13 @@ public interface IRelayHandler
     ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct);
 }
 
+/// <summary>Catalog kaydının (görünürlük güncellemesi) işleneceği yer. En az bir kez teslim edilir.</summary>
+public interface ICatalogHandler
+{
+    /// <summary>false: cell kaybedildi, işleyici durmalı.</summary>
+    ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct);
+}
+
 /// <summary>Zamanı gelen alarmın işleneceği yer (motor). En az bir kez teslim edilir.</summary>
 public interface IAlarmHandler
 {
@@ -139,6 +146,33 @@ public sealed class RelayProcessor
             // kaydın kendisinde değil başlatan olayda: span kategori adıyla (Temporal: CHASM task'ları gibi).
             return SeyirTracing.Source.HasListeners()
                 ? SeyirTracing.TraceQueueTaskAsync("OutboundTask", record.FlowId, record.RunId, task.Key, (handler, record, ct),
+                    static s => s.handler.HandleAsync(s.record, s.ct))
+                : handler.HandleAsync(record, ct);
+        });
+    }
+
+    /// <summary>Yeni bir yazı commit edildi.</summary>
+    public void Notify() => _loop.Notify();
+
+    public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
+}
+
+/// <summary>
+/// Catalog kuyruğu işleyicisi (Temporal: visibility queue). Dispatch ile aynı okuma sınırını kullanır ama ayrı
+/// döngüdedir: görünürlük deposu yavaşsa worker'lara iş dağıtımı beklemez.
+/// </summary>
+public sealed class CatalogProcessor
+{
+    private readonly ImmediateQueueLoop _loop;
+
+    public CatalogProcessor(CellContext cell, ICellQueueStore queue, ICatalogHandler handler, QueueProcessorOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(handler);
+        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Catalog, options, (task, ct) =>
+        {
+            var record = FlowCodec.Decode(task.Payload, CatalogRecord.Parser);
+            return SeyirTracing.Source.HasListeners()
+                ? SeyirTracing.TraceQueueTaskAsync("VisibilityUpsertExecution", record.FlowId, record.RunId, task.Key, (handler, record, ct),
                     static s => s.handler.HandleAsync(s.record, s.ct))
                 : handler.HandleAsync(record, ct);
         });
@@ -753,4 +787,27 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 }
 
 /// <summary>Relay'in sonucu kaynak run'a yazılamadı; aralık yeniden işlenir.</summary>
+/// <summary>
+/// Run'ın görünürlük kaydını o anki durumundan yazar (Temporal: visibility task executor mutable state'i okur).
+/// Kayıt sürümlüdür: aynı run'ın geç işlenen eski görevi yeni kaydı ezmez. Run artık yoksa görev atlanır.
+/// </summary>
+public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog) : ICatalogHandler
+{
+    public async ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (!Guid.TryParseExact(record.RealmId, "N", out var realm) || !Guid.TryParse(record.RunId, System.Globalization.CultureInfo.InvariantCulture, out var run))
+        {
+            return true; // bozuk kayıt: yeniden denemek düzeltmez
+        }
+        var flow = new FlowRef(new RealmId(realm), record.FlowId, run);
+        var entry = await engine.ReadAsync(flow, static (m, version) => CatalogEntries.Of(m, version), ct);
+        if (entry is not null)
+        {
+            await catalog.UpsertAsync(entry, ct);
+        }
+        return true;
+    }
+}
+
 public sealed class RelayNotRecordedException(string message) : Exception(message);

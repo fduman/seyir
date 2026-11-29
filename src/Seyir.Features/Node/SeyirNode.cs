@@ -68,8 +68,9 @@ public sealed class CellNotOwnedException(CellId cell, string? ownerAddress)
 /// çalıştırır (<see cref="CellController"/>) ve halkada kendine düşen lane'leri tutar (<see cref="LaneController"/>).
 /// gRPC uç noktaları flow'un motoruna <see cref="EngineForAsync"/>, lane'in yerine <see cref="RouteLaneAsync"/> ile
 /// ulaşır. Lane ile flow farklı düğümlerdeyse iş <paramref name="peers"/> üzerinden teslim edilir ve başlatılır;
-/// verilmemişse (tek düğüm, testler) yalnızca yerel lane'ler ve cell'ler kullanılır. Kapanırken önce cell'leri
-/// bırakır, sonra üyelikten ayrılır.
+/// verilmemişse (tek düğüm, testler) yalnızca yerel lane'ler ve cell'ler kullanılır. <paramref name="catalog"/>
+/// verilmemişse görünürlük kaydı yazılmaz (catalog görevleri kuyrukta bekler). Kapanırken önce cell'leri bırakır, sonra
+/// üyelikten ayrılır.
 /// </summary>
 public sealed class SeyirNode(
     ICellLeaseStore leases,
@@ -81,7 +82,8 @@ public sealed class SeyirNode(
     IClusterSettingsStore settings,
     SeyirNodeOptions options,
     INodeEvents? events = null,
-    IPeerNodes? peers = null) : BackgroundService
+    IPeerNodes? peers = null,
+    ICatalogStore? catalog = null) : BackgroundService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -250,7 +252,7 @@ public sealed class SeyirNode(
                 return await peers.DeliverAsync(o.Address, delivery, ct);
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
-                options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time);
+                options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

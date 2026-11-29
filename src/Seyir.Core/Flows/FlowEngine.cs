@@ -978,7 +978,17 @@ public sealed partial class FlowEngine
     /// Çalıştırmanın durumundan bir değer okur (yazmaz). Cell bırakıldıysa <see cref="CellLostException"/>: okuma
     /// yeni sahipten yapılmalı.
     /// </summary>
-    public async ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, T> read, CancellationToken ct)
+    public ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, T> read, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        return ReadAsync(flow, (machine, _) => read(machine), ct);
+    }
+
+    /// <summary>
+    /// <see cref="ReadAsync{T}(FlowRef, Func{FlowMachine, T}, CancellationToken)"/> gibi; okuyucu run'ın kalıcı durum
+    /// sürümünü de alır (her commit edilen yazıda artar; görünürlük kaydının sırası için).
+    /// </summary>
+    public async ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, long, T> read, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(read);
         var entry = Acquire(flow);
@@ -994,7 +1004,7 @@ public sealed partial class FlowEngine
                     ThrowIfLost();
                     return default;
                 }
-                var value = read(entry.Machine!);
+                var value = read(entry.Machine!, entry.StateVersion);
                 ThrowIfLost();
                 return value;
             }

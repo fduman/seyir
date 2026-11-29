@@ -67,6 +67,10 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     private readonly Histogram<long> _persistenceLatency;
     private readonly Counter<long> _persistenceErrorWithType;
     private readonly Counter<long> _persistenceErrors;
+    private readonly Counter<long> _visibilityRequests;
+    private readonly Histogram<long> _visibilityLatency;
+    private readonly Counter<long> _visibilityErrorWithType;
+    private readonly Counter<long> _visibilityErrors;
 
     private readonly Histogram<long> _scheduleToStart;
     private readonly Counter<long> _shardCreated;
@@ -108,6 +112,10 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _persistenceLatency = _meter.CreateHistogram("persistence_latency", "ms", "Store çağrısı süresi.", advice: MillisecondBuckets);
         _persistenceErrorWithType = _meter.CreateCounter<long>("persistence_error_with_type", description: "Store hataları, error_type etiketiyle.");
         _persistenceErrors = _meter.CreateCounter<long>("persistence_errors", description: "Store hataları (iptal sayılmaz).");
+        _visibilityRequests = _meter.CreateCounter<long>("visibility_persistence_requests", description: "Görünürlük deposu çağrıları (operation).");
+        _visibilityLatency = _meter.CreateHistogram("visibility_persistence_latency", "ms", "Görünürlük deposu çağrısı süresi.", advice: MillisecondBuckets);
+        _visibilityErrorWithType = _meter.CreateCounter<long>("visibility_persistence_error_with_type", description: "Görünürlük deposu hataları, error_type etiketiyle.");
+        _visibilityErrors = _meter.CreateCounter<long>("visibility_persistence_errors", description: "Görünürlük deposu hataları (iptal sayılmaz).");
 
         _scheduleToStart = _meter.CreateHistogram("task_schedule_to_start_latency", "ms", "Turn ya da activity denemesinin zamanlanmasından bir runner'a verilmesine (poll) kadar geçen süre.", advice: MillisecondBuckets);
         _shardCreated = _meter.CreateCounter<long>("sharditem_created_count", description: "Devralınan cell'ler (Temporal: shard).");
@@ -344,21 +352,23 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// çakışması) türüyle sayılır ama <c>persistence_errors</c>'a girmez (Temporal: ConditionFailed, ShardOwnershipLost).
     /// Store çağrıları namespace bilmez: <c>namespace</c> etiketi <see cref="Unknown"/>.
     /// </summary>
-    public void RecordPersistence(string service, string operation, long milliseconds, string? errorType = null, bool expected = false)
+    /// <param name="visibility">Görünürlük deposu çağrısı: <c>visibility_persistence_*</c> metrikleri (Temporal gibi ayrı).</param>
+    public void RecordPersistence(string service, string operation, long milliseconds, string? errorType = null, bool expected = false,
+        bool visibility = false)
     {
         var tags = new TagList { { "service_name", service }, { "operation", operation }, { "namespace", Unknown } };
-        _persistenceRequests.Add(1, tags);
-        _persistenceLatency.Record(milliseconds, tags);
+        (visibility ? _visibilityRequests : _persistenceRequests).Add(1, tags);
+        (visibility ? _visibilityLatency : _persistenceLatency).Record(milliseconds, tags);
         if (errorType is null)
         {
             return;
         }
         var typed = tags;
         typed.Add("error_type", errorType);
-        _persistenceErrorWithType.Add(1, typed);
+        (visibility ? _visibilityErrorWithType : _persistenceErrorWithType).Add(1, typed);
         if (!expected)
         {
-            _persistenceErrors.Add(1, tags);
+            (visibility ? _visibilityErrors : _persistenceErrors).Add(1, tags);
         }
     }
 

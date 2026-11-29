@@ -1,0 +1,103 @@
+using Npgsql;
+using NpgsqlTypes;
+using Seyir.Core;
+using Seyir.Core.Ports;
+
+namespace Seyir.Persistence.Postgres;
+
+/// <summary>
+/// ICatalogStore'un PostgreSQL uygulaması (Temporal: PostgreSQL visibility store). Sıralama Temporal SQL'inki:
+/// kapanış zamanı azalan (çalışanlar önde), başlangıç azalan, run kimliği.
+/// </summary>
+public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
+{
+    private const string CloseKey = "COALESCE(close_time, 'infinity'::timestamptz)";
+
+    /// <summary>İmlecin kapanış anahtarı: çalışan run'ın imleci kapanışsızdır (sonsuz).</summary>
+    private const string CursorKey = "COALESCE($3, 'infinity'::timestamptz)";
+
+    public async ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var e = entry;
+        await using var upsert = db.CreateCommand(
+            "INSERT INTO executions_visibility (realm_id, run_id, version, workflow_id, workflow_type_name, task_queue, status, " +
+            "start_time, execution_time, close_time, history_length, history_size_bytes, execution_duration, parent_workflow_id, " +
+            "parent_run_id, root_workflow_id, root_run_id, search_attributes, info, info_codec, info_ver) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) " +
+            "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
+            "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
+            "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
+            "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
+            "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
+            "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
+            "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver " +
+            "WHERE excluded.version >= executions_visibility.version");
+        var p = upsert.Parameters;
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = e.Realm.Value });
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = e.RunId });
+        p.Add(new NpgsqlParameter<long> { TypedValue = e.Version });
+        p.Add(new NpgsqlParameter<string> { TypedValue = e.FlowId });
+        p.Add(new NpgsqlParameter<string> { TypedValue = e.WorkflowType });
+        p.Add(new NpgsqlParameter<string> { TypedValue = e.TaskQueue });
+        p.Add(new NpgsqlParameter<short> { TypedValue = (short)e.Status });
+        p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = e.StartTime.ToUniversalTime() });
+        p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = e.ExecutionTime.ToUniversalTime() });
+        p.Add(Nullable(e.CloseTime?.ToUniversalTime(), NpgsqlDbType.TimestampTz));
+        p.Add(Nullable(e.HistoryLength, NpgsqlDbType.Bigint));
+        p.Add(Nullable(e.HistorySizeBytes, NpgsqlDbType.Bigint));
+        p.Add(Nullable(e.ExecutionDurationNanos, NpgsqlDbType.Bigint));
+        p.Add(Nullable(e.ParentFlowId, NpgsqlDbType.Text));
+        p.Add(Nullable(e.ParentRunId, NpgsqlDbType.Text));
+        p.Add(new NpgsqlParameter<string> { TypedValue = e.RootFlowId });
+        p.Add(new NpgsqlParameter<string> { TypedValue = e.RootRunId });
+        p.Add(Nullable(e.SearchAttributes, NpgsqlDbType.Jsonb));
+        PostgresFlowStore.AddBlob(p, e.Info);
+        await upsert.ExecuteNonQueryAsync(ct);
+    }
+
+    public async ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1);
+        string after = request.After is null ? "" :
+            $" AND ({CloseKey} < {CursorKey} OR ({CloseKey} = {CursorKey} AND (start_time < $4 OR (start_time = $4 AND run_id > $5))))";
+        await using var select = db.CreateCommand(
+            $"SELECT close_time, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
+            $"WHERE realm_id = $1{after} ORDER BY {CloseKey} DESC, start_time DESC, run_id LIMIT $2");
+        select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.PageSize + 1 }); // bir fazlası: sonraki sayfa var mı
+        if (request.After is { } cursor)
+        {
+            select.Parameters.Add(Nullable(cursor.CloseTime?.ToUniversalTime(), NpgsqlDbType.TimestampTz));
+            select.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursor.StartTime.ToUniversalTime() });
+            select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursor.RunId });
+        }
+        var executions = new List<Blob>();
+        CatalogCursor? last = null;
+        bool more = false;
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            if (executions.Count == request.PageSize)
+            {
+                more = true;
+                break;
+            }
+            DateTimeOffset? close = r.IsDBNull(0) ? null : r.GetFieldValue<DateTimeOffset>(0);
+            last = new CatalogCursor(close, r.GetFieldValue<DateTimeOffset>(1), r.GetGuid(2));
+            executions.Add(PostgresFlowStore.ReadBlob(r, 3));
+        }
+        return new CatalogPage(executions, more ? last : null);
+    }
+
+    public async ValueTask<long> CountAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var count = db.CreateCommand("SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $1");
+        count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        return (long)(await count.ExecuteScalarAsync(ct))!;
+    }
+
+    private static NpgsqlParameter Nullable(object? value, NpgsqlDbType type) =>
+        new() { NpgsqlDbType = type, Value = value ?? DBNull.Value };
+}

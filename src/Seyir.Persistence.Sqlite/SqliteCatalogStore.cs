@@ -1,0 +1,118 @@
+using Microsoft.Data.Sqlite;
+using Seyir.Core;
+using Seyir.Core.Ports;
+
+namespace Seyir.Persistence.Sqlite;
+
+/// <summary>
+/// ICatalogStore'un SQLite uygulaması (Temporal: SQLite visibility store). Zamanlar Unix mikrosaniye; sıralama
+/// Temporal SQL'inki: kapanış zamanı azalan (çalışanlar önde), başlangıç azalan, run kimliği.
+/// </summary>
+public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
+{
+    /// <summary>Çalışan run'ın sıralamadaki kapanış zamanı (Temporal: 9999-12-31).</summary>
+    private const long OpenCloseKey = long.MaxValue;
+
+    private const string Columns =
+        "realm_id, run_id, version, workflow_id, workflow_type_name, task_queue, status, start_time, execution_time, close_time, " +
+        "history_length, history_size_bytes, execution_duration, parent_workflow_id, parent_run_id, root_workflow_id, root_run_id, " +
+        "search_attributes, info, info_codec, info_ver";
+
+    public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        return Write(entry, ct);
+    }
+
+    private async ValueTask Write(CatalogEntry e, CancellationToken ct) =>
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var upsert = conn.CreateCommand();
+            upsert.Transaction = tx;
+            upsert.CommandText =
+                $"INSERT INTO executions_visibility ({Columns}) VALUES ($realm, $run, $version, $wid, $type, $tq, $status, $start, $exec, " +
+                "$close, $hlen, $hsize, $dur, $pwid, $prun, $rwid, $rrun, $sa, $data, $codec, $ver) " +
+                "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
+                "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
+                "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
+                "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
+                "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
+                "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
+                "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver " +
+                "WHERE excluded.version >= executions_visibility.version;";
+            var p = upsert.Parameters;
+            p.AddWithValue("$realm", e.Realm.Value.ToByteArray());
+            p.AddWithValue("$run", e.RunId.ToByteArray());
+            p.AddWithValue("$version", e.Version);
+            p.AddWithValue("$wid", e.FlowId);
+            p.AddWithValue("$type", e.WorkflowType);
+            p.AddWithValue("$tq", e.TaskQueue);
+            p.AddWithValue("$status", e.Status);
+            p.AddWithValue("$start", Micros(e.StartTime));
+            p.AddWithValue("$exec", Micros(e.ExecutionTime));
+            p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : (object)DBNull.Value);
+            p.AddWithValue("$hlen", (object?)e.HistoryLength ?? DBNull.Value);
+            p.AddWithValue("$hsize", (object?)e.HistorySizeBytes ?? DBNull.Value);
+            p.AddWithValue("$dur", (object?)e.ExecutionDurationNanos ?? DBNull.Value);
+            p.AddWithValue("$pwid", (object?)e.ParentFlowId ?? DBNull.Value);
+            p.AddWithValue("$prun", (object?)e.ParentRunId ?? DBNull.Value);
+            p.AddWithValue("$rwid", e.RootFlowId);
+            p.AddWithValue("$rrun", e.RootRunId);
+            p.AddWithValue("$sa", (object?)e.SearchAttributes ?? DBNull.Value);
+            SqliteBlobs.Add(upsert, e.Info);
+            await upsert.ExecuteNonQueryAsync(token);
+            return true;
+        }, ct);
+
+    public async ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1);
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        const string closeKey = "COALESCE(close_time, 9223372036854775807)";
+        string after = request.After is null ? "" :
+            $" AND ({closeKey} < $ck OR ({closeKey} = $ck AND (start_time < $st OR (start_time = $st AND run_id > $rid))))";
+        select.CommandText =
+            $"SELECT {closeKey}, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
+            $"WHERE realm_id = $realm{after} ORDER BY {closeKey} DESC, start_time DESC, run_id LIMIT $limit;";
+        select.Parameters.AddWithValue("$realm", request.Realm.Value.ToByteArray());
+        select.Parameters.AddWithValue("$limit", request.PageSize + 1); // bir fazlası: sonraki sayfa var mı
+        if (request.After is { } cursor)
+        {
+            select.Parameters.AddWithValue("$ck", cursor.CloseTime is { } c ? Micros(c) : OpenCloseKey);
+            select.Parameters.AddWithValue("$st", Micros(cursor.StartTime));
+            select.Parameters.AddWithValue("$rid", cursor.RunId.ToByteArray());
+        }
+        var executions = new List<Blob>();
+        CatalogCursor? last = null;
+        bool more = false;
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            if (executions.Count == request.PageSize)
+            {
+                more = true;
+                break;
+            }
+            long ck = r.GetInt64(0);
+            last = new CatalogCursor(ck == OpenCloseKey ? null : FromMicros(ck), FromMicros(r.GetInt64(1)), new Guid(r.GetFieldValue<byte[]>(2)));
+            executions.Add(SqliteBlobs.Read(r, 3));
+        }
+        return new CatalogPage(executions, more ? last : null);
+    }
+
+    public async ValueTask<long> CountAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var count = conn.CreateCommand();
+        count.CommandText = "SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $realm;";
+        count.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+        return (long)(await count.ExecuteScalarAsync(ct))!;
+    }
+
+    /// <summary>Unix mikrosaniye (DateTimeOffset'in 100 ns'lik tik'i kırpılır).</summary>
+    internal static long Micros(DateTimeOffset t) => (t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
+
+    internal static DateTimeOffset FromMicros(long micros) => DateTimeOffset.UnixEpoch.AddTicks(micros * 10);
+}
