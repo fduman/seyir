@@ -99,11 +99,20 @@ public sealed class DispatchProcessor
     public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(sink);
-        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Dispatch, options, async (task, ct) =>
+        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Dispatch, options, (task, ct) =>
         {
-            await sink.DispatchAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), ct);
-            return true;
+            var record = FlowCodec.Decode(task.Payload, DispatchRecord.Parser);
+            return SeyirTracing.Source.HasListeners()
+                ? SeyirTracing.TraceQueueTaskAsync(record.WorkCase == DispatchRecord.WorkOneofCase.Step ? "TransferActivityTask" : "TransferWorkflowTask",
+                    record.FlowId, record.RunId, task.Key, () => DispatchAsync(sink, record, ct))
+                : DispatchAsync(sink, record, ct);
         });
+    }
+
+    private static async ValueTask<bool> DispatchAsync(IDispatchSink sink, DispatchRecord record, CancellationToken ct)
+    {
+        await sink.DispatchAsync(record, ct);
+        return true;
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
@@ -123,8 +132,15 @@ public sealed class RelayProcessor
     public RelayProcessor(CellContext cell, ICellQueueStore queue, IRelayHandler handler, QueueProcessorOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(handler);
-        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Relay, options,
-            (task, ct) => handler.HandleAsync(FlowCodec.Decode(task.Payload, RelayRecord.Parser), ct));
+        _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Relay, options, (task, ct) =>
+        {
+            var record = FlowCodec.Decode(task.Payload, RelayRecord.Parser);
+            // Temporal'da sinyal, iptal, child başlatma ve kapanış bildirimi ayrı transfer task'larıdır; burada tür
+            // kaydın kendisinde değil başlatan olayda: span kategori adıyla (Temporal: CHASM task'ları gibi).
+            return SeyirTracing.Source.HasListeners()
+                ? SeyirTracing.TraceQueueTaskAsync("OutboundTask", record.FlowId, record.RunId, task.Key, () => handler.HandleAsync(record, ct))
+                : handler.HandleAsync(record, ct);
+        });
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
@@ -244,7 +260,7 @@ public sealed class AlarmProcessor
                     if (page.Tasks.Count > 0)
                     {
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from,
-                            task => _handler.HandleAsync(FlowCodec.Decode(task.Payload, AlarmRecord.Parser), ct), ct);
+                            task => HandleAsync(task, ct), ct);
                         if (!keepGoing)
                         {
                             return; // cell kaybedildi
@@ -269,6 +285,28 @@ public sealed class AlarmProcessor
             }
         }
     }
+
+    private ValueTask<bool> HandleAsync(QueuedTask task, CancellationToken ct)
+    {
+        var record = FlowCodec.Decode(task.Payload, AlarmRecord.Parser);
+        return SeyirTracing.Source.HasListeners()
+            ? SeyirTracing.TraceQueueTaskAsync(TaskTypeOf(record.WorkCase), record.FlowId, record.RunId, task.Key, () => _handler.HandleAsync(record, ct))
+            : _handler.HandleAsync(record, ct);
+    }
+
+    /// <summary>Temporal'ın timer task türü adı; karşılığı olmayanlar Seyir önekiyle.</summary>
+    internal static string TaskTypeOf(AlarmRecord.WorkOneofCase work) => work switch
+    {
+        AlarmRecord.WorkOneofCase.Timer => "UserTimer",
+        AlarmRecord.WorkOneofCase.TurnTimeout => "WorkflowTaskTimeout",
+        AlarmRecord.WorkOneofCase.StepTimeout => "ActivityTimeout",
+        AlarmRecord.WorkOneofCase.RunTimeout => "WorkflowRunTimeout",
+        AlarmRecord.WorkOneofCase.StepRetry => "ActivityRetryTimer",
+        AlarmRecord.WorkOneofCase.FirstTurn => "WorkflowBackoffTimer",
+        AlarmRecord.WorkOneofCase.TurnRetry => "SeyirWorkflowTaskRetryTimer",
+        AlarmRecord.WorkOneofCase.RelayRetry => "SeyirOutboundRetryTimer",
+        _ => "SeyirUnknownTimer",
+    };
 
     /// <summary>Kuyruktaki bir sonraki alarma kalan süre; en fazla <see cref="QueueProcessorOptions.IdleDelay"/>.</summary>
     private async ValueTask<TimeSpan> UntilNextAlarmAsync(QueueKey from, DateTimeOffset now, CancellationToken ct)

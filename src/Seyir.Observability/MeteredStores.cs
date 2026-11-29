@@ -7,104 +7,159 @@ using Seyir.Core.Queues;
 namespace Seyir.Observability;
 
 /// <summary>
-/// Store'ları sarar ve her çağrıyı <c>persistence_requests</c>, <c>persistence_latency</c> ve hata metriklerine yazar
+/// Store'ları sarar ve her çağrıyı <c>persistence_requests</c>, <c>persistence_latency</c> ve hata metriklerine yazar, span açar
 /// (Temporal: persistence metric clients). İşlem adları Temporal'ınkiler gibi CamelCase. Eşzamanlı tamamlanan çağrı
 /// allocation'sız; bekleyen çağrı havuzlanmış durum makinesiyle.
 /// </summary>
 public static class MeteredStores
 {
-    /// <summary><paramref name="start"/> iç çağrıdan önce alınır: argümanlar soldan sağa değerlendirilir.</summary>
-    internal static ValueTask<T> Track<T>(SeyirMetrics metrics, string service, string operation, long start, ValueTask<T> task)
+    internal static ValueTask<T> Track<T>(SeyirMetrics metrics, string service, StoreCall call, ValueTask<T> task)
     {
         if (task.IsCompletedSuccessfully)
         {
-            metrics.RecordPersistence(service, operation, Elapsed(start));
+            call.Succeeded(metrics, service);
             return task;
         }
-        return Await(metrics, service, operation, start, task);
+        return Await(metrics, service, call, task);
     }
 
-    internal static ValueTask Track(SeyirMetrics metrics, string service, string operation, long start, ValueTask task)
+    internal static ValueTask Track(SeyirMetrics metrics, string service, StoreCall call, ValueTask task)
     {
         if (task.IsCompletedSuccessfully)
         {
-            metrics.RecordPersistence(service, operation, Elapsed(start));
+            call.Succeeded(metrics, service);
             return task;
         }
-        return Await(metrics, service, operation, start, task);
+        return Await(metrics, service, call, task);
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
-    private static async ValueTask<T> Await<T>(SeyirMetrics metrics, string service, string operation, long start, ValueTask<T> task)
+    private static async ValueTask<T> Await<T>(SeyirMetrics metrics, string service, StoreCall call, ValueTask<T> task)
     {
         try
         {
             var result = await task.ConfigureAwait(false);
-            metrics.RecordPersistence(service, operation, Elapsed(start));
+            call.Succeeded(metrics, service);
             return result;
         }
         catch (Exception ex)
         {
-            metrics.RecordPersistence(service, operation, Elapsed(start), ex.GetType().Name, IsExpected(ex));
+            call.Failed(metrics, service, ex);
             throw;
         }
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder))]
-    private static async ValueTask Await(SeyirMetrics metrics, string service, string operation, long start, ValueTask task)
+    private static async ValueTask Await(SeyirMetrics metrics, string service, StoreCall call, ValueTask task)
     {
         try
         {
             await task.ConfigureAwait(false);
-            metrics.RecordPersistence(service, operation, Elapsed(start));
+            call.Succeeded(metrics, service);
         }
         catch (Exception ex)
         {
-            metrics.RecordPersistence(service, operation, Elapsed(start), ex.GetType().Name, IsExpected(ex));
+            call.Failed(metrics, service, ex);
             throw;
         }
     }
 
     /// <summary>İptal ve koşul çakışması store hatası sayılmaz (Temporal: ConditionFailed, ShardOwnershipLost, iptal).</summary>
-    private static bool IsExpected(Exception error) => error is OperationCanceledException or JournalConflictException;
+    internal static bool IsExpected(Exception error) => error is OperationCanceledException or JournalConflictException;
 
     /// <summary>Başlangıçtan bu yana geçen milisaniye (Temporal'ın OTel timer'ları gibi tam sayı).</summary>
     public static long Elapsed(long start) => (long)Stopwatch.GetElapsedTime(start).TotalMilliseconds;
 }
 
+/// <summary>
+/// Bir store işlemi: metrik adı (Temporal'ın persistence işlem adı) ve span adı
+/// (Temporal: <c>persistence.&lt;Store&gt;/&lt;Method&gt;</c>, öznitelikleri persistence.store ve persistence.method).
+/// Store adları Temporal'daki karşılıkları: flow, journal ve kuyruk ExecutionStore; lane TaskStore; cell kirası
+/// ShardStore; üyelik ve küme ayarları ClusterMetadataStore.
+/// </summary>
+public sealed class StoreOp(string store, string operation)
+{
+    public string Store { get; } = store;
+
+    public string Operation { get; } = operation;
+
+    public string SpanName { get; } = $"persistence.{store}/{operation}";
+
+    /// <summary>
+    /// İç çağrıdan önce çağrılır (argümanlar soldan sağa değerlendirilir). Span yaprak: Current olmaz, iç çağrı
+    /// senkron istisna fırlatsa bile çağıranın trace bağlamı bozulmaz.
+    /// </summary>
+    internal StoreCall Begin()
+    {
+        var span = SeyirTracing.StartLeaf(SpanName, ActivityKind.Internal);
+        if (span is not null)
+        {
+            span.SetTag("persistence.store", Store);
+            span.SetTag("persistence.method", Operation);
+        }
+        return new StoreCall(this, Stopwatch.GetTimestamp(), span);
+    }
+}
+
+internal readonly record struct StoreCall(StoreOp Op, long Start, Activity? Span)
+{
+    public void Succeeded(SeyirMetrics metrics, string service)
+    {
+        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start));
+        Span?.Stop();
+    }
+
+    public void Failed(SeyirMetrics metrics, string service, Exception error)
+    {
+        bool expected = MeteredStores.IsExpected(error);
+        metrics.RecordPersistence(service, Op.Operation, MeteredStores.Elapsed(Start), error.GetType().Name, expected);
+        SeyirTracing.Fail(Span, error, expected);
+        Span?.Stop();
+    }
+}
+
 public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : IFlowStore
 {
+    private static readonly StoreOp CreateWorkflowExecution = new("ExecutionStore", "CreateWorkflowExecution");
+    private static readonly StoreOp UpdateWorkflowExecution = new("ExecutionStore", "UpdateWorkflowExecution");
+    private static readonly StoreOp GetWorkflowExecution = new("ExecutionStore", "GetWorkflowExecution");
+    private static readonly StoreOp GetCurrentExecution = new("ExecutionStore", "GetCurrentExecution");
+
     public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "CreateWorkflowExecution", Stopwatch.GetTimestamp(), inner.CreateAsync(request, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, CreateWorkflowExecution.Begin(), inner.CreateAsync(request, ct));
 
     public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "UpdateWorkflowExecution", Stopwatch.GetTimestamp(), inner.UpdateAsync(request, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, UpdateWorkflowExecution.Begin(), inner.UpdateAsync(request, ct));
 
     public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "GetWorkflowExecution", Stopwatch.GetTimestamp(), inner.GetAsync(cell, flow, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, GetWorkflowExecution.Begin(), inner.GetAsync(cell, flow, ct));
 
     public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "GetCurrentExecution", Stopwatch.GetTimestamp(), inner.GetCurrentAsync(cell, realm, flowId, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, GetCurrentExecution.Begin(), inner.GetCurrentAsync(cell, realm, flowId, ct));
 }
 
 public sealed class MeteredJournalStore(IJournalStore inner, SeyirMetrics metrics) : IJournalStore
 {
+    private static readonly StoreOp AppendHistoryNodes = new("ExecutionStore", "AppendHistoryNodes");
+    private static readonly StoreOp ReadHistoryBranch = new("ExecutionStore", "ReadHistoryBranch");
+
     public ValueTask AppendAsync(JournalAppend append, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "AppendHistoryNodes", Stopwatch.GetTimestamp(), inner.AppendAsync(append, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, AppendHistoryNodes.Begin(), inner.AppendAsync(append, ct));
 
     public ValueTask<JournalPage> ReadAsync(JournalRead read, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "ReadHistoryBranch", Stopwatch.GetTimestamp(), inner.ReadAsync(read, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, ReadHistoryBranch.Begin(), inner.ReadAsync(read, ct));
 }
 
 /// <summary>Kuyruk işlemleri Temporal'ın kategori adlarıyla: dispatch transfer, alarm timer, relay outbound.</summary>
 public sealed class MeteredCellQueueStore(ICellQueueStore inner, SeyirMetrics metrics) : ICellQueueStore
 {
-    private static readonly string[] Get = Names("Get{0}Tasks");
-    private static readonly string[] RangeComplete = Names("RangeComplete{0}Tasks");
+    private static readonly StoreOp EnqueueMessageToDLQ = new("Queue", "EnqueueMessageToDLQ");
+    private static readonly StoreOp[] Get = Names("Get{0}Tasks");
+    private static readonly StoreOp[] RangeComplete = Names("RangeComplete{0}Tasks");
 
-    private static string[] Names(string format)
+    private static StoreOp[] Names(string format)
     {
-        var names = new string[Enum.GetValues<CellQueueKind>().Max(k => (int)k) + 1];
+        var names = new StoreOp[Enum.GetValues<CellQueueKind>().Max(k => (int)k) + 1];
         for (int i = 0; i < names.Length; i++)
         {
             string category = (CellQueueKind)i switch
@@ -115,65 +170,81 @@ public sealed class MeteredCellQueueStore(ICellQueueStore inner, SeyirMetrics me
                 CellQueueKind.Catalog => "Visibility",
                 _ => "Other",
             };
-            names[i] = string.Format(System.Globalization.CultureInfo.InvariantCulture, format, category);
+            names[i] = new StoreOp("ExecutionStore", string.Format(System.Globalization.CultureInfo.InvariantCulture, format, category));
         }
         return names;
     }
 
     public ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, Get[(int)kind], Stopwatch.GetTimestamp(), inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, Get[(int)kind].Begin(), inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct));
 
     public ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, RangeComplete[(int)kind], Stopwatch.GetTimestamp(), inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, RangeComplete[(int)kind].Begin(), inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct));
 
     public ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "EnqueueMessageToDLQ", Stopwatch.GetTimestamp(), inner.ParkAsync(cell, epoch, kind, key, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, EnqueueMessageToDLQ.Begin(), inner.ParkAsync(cell, epoch, kind, key, ct));
 }
 
 public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : ILaneStore
 {
+    private static readonly StoreOp UpdateTaskQueue = new("TaskStore", "UpdateTaskQueue");
+    private static readonly StoreOp CreateTasks = new("TaskStore", "CreateTasks");
+    private static readonly StoreOp GetTasks = new("TaskStore", "GetTasks");
+    private static readonly StoreOp CompleteTasksLessThan = new("TaskStore", "CompleteTasksLessThan");
+
     public ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, "UpdateTaskQueue", Stopwatch.GetTimestamp(), inner.AcquireAsync(lane, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, UpdateTaskQueue.Begin(), inner.AcquireAsync(lane, ct));
 
     public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, "CreateTasks", Stopwatch.GetTimestamp(), inner.AppendAsync(lane, epoch, tasks, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CreateTasks.Begin(), inner.AppendAsync(lane, epoch, tasks, ct));
 
     public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, "GetTasks", Stopwatch.GetTimestamp(), inner.ReadAsync(lane, afterTaskNo, limit, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, GetTasks.Begin(), inner.ReadAsync(lane, afterTaskNo, limit, ct));
 
     public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, "CompleteTasksLessThan", Stopwatch.GetTimestamp(), inner.CompleteAsync(lane, epoch, taskNo, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, taskNo, ct));
 }
 
 public sealed class MeteredMembershipStore(IMembershipStore inner, SeyirMetrics metrics) : IMembershipStore
 {
+    private static readonly StoreOp UpsertClusterMembership = new("ClusterMetadataStore", "UpsertClusterMembership");
+    private static readonly StoreOp GetClusterMembers = new("ClusterMetadataStore", "GetClusterMembers");
+    private static readonly StoreOp SeyirLeaveClusterMembership = new("ClusterMetadataStore", "SeyirLeaveClusterMembership");
+    private static readonly StoreOp PruneClusterMembership = new("ClusterMetadataStore", "PruneClusterMembership");
+
     public ValueTask<bool> HeartbeatAsync(MemberHeartbeat heartbeat, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "UpsertClusterMembership", Stopwatch.GetTimestamp(), inner.HeartbeatAsync(heartbeat, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, UpsertClusterMembership.Begin(), inner.HeartbeatAsync(heartbeat, ct));
 
     public ValueTask<IReadOnlyList<MemberRecord>> ListLiveAsync(CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "GetClusterMembers", Stopwatch.GetTimestamp(), inner.ListLiveAsync(ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, GetClusterMembers.Begin(), inner.ListLiveAsync(ct));
 
     public ValueTask LeaveAsync(string nodeId, Guid sessionId, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "SeyirLeaveClusterMembership", Stopwatch.GetTimestamp(), inner.LeaveAsync(nodeId, sessionId, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirLeaveClusterMembership.Begin(), inner.LeaveAsync(nodeId, sessionId, ct));
 
     public ValueTask<int> PruneAsync(TimeSpan expiredFor, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "PruneClusterMembership", Stopwatch.GetTimestamp(), inner.PruneAsync(expiredFor, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, PruneClusterMembership.Begin(), inner.PruneAsync(expiredFor, ct));
 }
 
 public sealed class MeteredClusterSettingsStore(IClusterSettingsStore inner, SeyirMetrics metrics) : IClusterSettingsStore
 {
+    private static readonly StoreOp SeyirGetOrInitClusterSetting = new("ClusterMetadataStore", "SeyirGetOrInitClusterSetting");
+
     public ValueTask<string> GetOrInitAsync(string name, string proposed, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "SeyirGetOrInitClusterSetting", Stopwatch.GetTimestamp(), inner.GetOrInitAsync(name, proposed, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetOrInitClusterSetting.Begin(), inner.GetOrInitAsync(name, proposed, ct));
 }
 
 public sealed class MeteredCellLeaseStore(ICellLeaseStore inner, SeyirMetrics metrics) : ICellLeaseStore
 {
+    private static readonly StoreOp GetOrCreateShard = new("ShardStore", "GetOrCreateShard");
+    private static readonly StoreOp UpdateShard = new("ShardStore", "UpdateShard");
+    private static readonly StoreOp AssertShardOwnership = new("ShardStore", "AssertShardOwnership");
+
     public ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "GetOrCreateShard", Stopwatch.GetTimestamp(), inner.GetOrCreateAsync(cell, initialState, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, GetOrCreateShard.Begin(), inner.GetOrCreateAsync(cell, initialState, ct));
 
     public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch nextEpoch, Guid owner, Blob state, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "UpdateShard", Stopwatch.GetTimestamp(), inner.UpdateAsync(cell, expected, nextEpoch, owner, state, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, UpdateShard.Begin(), inner.UpdateAsync(cell, expected, nextEpoch, owner, state, ct));
 
     public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, "AssertShardOwnership", Stopwatch.GetTimestamp(), inner.AssertLeaseAsync(cell, expected, owner, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, AssertShardOwnership.Begin(), inner.AssertLeaseAsync(cell, expected, owner, ct));
 }

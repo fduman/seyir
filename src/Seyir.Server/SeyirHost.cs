@@ -67,7 +67,7 @@ public static class SeyirHost
         services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService("seyir", serviceInstanceId: nodeId))
             .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter())
-            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter());
+            .WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
     }
 
     public static async Task<WebApplication> BuildAsync(string[] args)
@@ -152,7 +152,8 @@ public static class SeyirHost
         });
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
-        builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses));
+        builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses,
+            new TracingClientInterceptor()));
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());

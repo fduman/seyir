@@ -13,12 +13,11 @@ namespace Seyir.Observability;
 /// histogram. Temporal'da karşılığı olmayanlar <c>seyir_</c> önekiyle aynı biçimde adlandırılır. <c>service_name</c>
 /// etiketi Temporal'ın servis ayrımını taklit eder: istemci RPC'leri <c>frontend</c>, düğümler arası RPC'ler ve
 /// kalıcılık <c>history</c>, lane'ler <c>matching</c>. TagList stack'te tutulur; sıcak yolda allocation yok.
-/// OTel'e "Seyir" meter ve activity source adlarıyla bağlanır.
+/// OTel'e "Seyir" meter adıyla bağlanır (trace kaynağı: <see cref="Core.SeyirTracing"/>).
 /// </summary>
 public sealed class SeyirMetrics : IFlowObserver, IDisposable
 {
     public const string Name = "Seyir";
-    public static readonly ActivitySource Tracing = new(Name);
 
     public const string Frontend = "frontend";
     public const string History = "history";

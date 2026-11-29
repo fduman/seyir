@@ -41,6 +41,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
     [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
+        using var spans = new SpanRecorder();
         await using var a = await StartNodeAsync("node-a");
         await using var b = await StartNodeAsync("node-b");
         var (_, nodeB) = await SplitAsync(a, b);
@@ -69,6 +70,18 @@ public abstract class MultiNodeTests : IAsyncLifetime
             // Karşı düğümün zengin hatası (grpc-status-details-bin) iletimden sonra da SDK'nın tanıdığı istisnadır.
             await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() =>
                 client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "forwarding")));
+
+            // İletim tek trace: node-a'nın sunucu span'ı > iletimin istemci span'ı > node-b'nin sunucu span'ı.
+            const string start = "temporal.api.workflowservice.v1.WorkflowService/StartWorkflowExecution";
+            var owner = await spans.WaitAsync(s => s.DisplayName == start && s.Kind == System.Diagnostics.ActivityKind.Server
+                && Equals(SpanRecorder.Tag(s, SeyirTracing.WorkflowIdKey), id)
+                && spans.Spans.Any(c => c.Kind == System.Diagnostics.ActivityKind.Client && c.SpanId == s.ParentSpanId), "owner span");
+            var forward = await spans.WaitAsync(c => c.SpanId == owner.ParentSpanId, "forwarding span");
+            Assert.Equal(start, forward.DisplayName);
+            Assert.Equal(owner.TraceId, forward.TraceId);
+            var entry = await spans.WaitAsync(s => s.SpanId == forward.ParentSpanId, "entry span");
+            Assert.Equal(System.Diagnostics.ActivityKind.Server, entry.Kind);
+            Assert.Equal(id, SpanRecorder.Tag(entry, SeyirTracing.WorkflowIdKey));
         });
     }
 

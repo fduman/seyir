@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using Grpc.Core;
+using Grpc.Core.Interceptors;
 using Grpc.Net.Client;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
@@ -23,7 +25,12 @@ namespace Seyir.Features.WorkflowApi;
 /// <param name="nodeId">Bu düğümün adı (iletilen isteklere işaret olarak eklenir).</param>
 /// <param name="internalPort">Düğümler arası trafiğin dinlendiği port.</param>
 /// <param name="liveAddresses">Canlı üyelerin adresleri; artık üye olmayanların kanalları kapatılır.</param>
-public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlySet<string>> liveAddresses) : IPeerNodes, IDisposable
+/// <param name="interceptor">
+/// Giden çağrıları saran interceptor (tracing: istemci span'ı ve trace başlıkları). Verilirse HttpClient'ın kendi trace
+/// başlığı yazımı kapatılır: başlığı interceptor yazar, iki ayrı ebeveyn gitmez.
+/// </param>
+public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlySet<string>> liveAddresses,
+    Interceptor? interceptor = null) : IPeerNodes, IDisposable
 {
     /// <summary>
     /// Lane'e teslim süre sınırı. Senkron eşleşmede teslim içinden başlatma çağrılır; bu yüzden
@@ -89,10 +96,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         // Yeni bir adres: üyelikten çıkmış düğümlerin kanallarını kapat (adresler değiştikçe kanallar birikmesin).
         Retain(liveAddresses());
         // Lazy: GetOrAdd yarışında fazladan kanal açılıp sızmasın.
-        return _peers.GetOrAdd(address, static a => new Lazy<Peer>(() => Open(a))).Value;
+        return _peers.GetOrAdd(address, static (a, self) => new Lazy<Peer>(() => self.Open(a)), this).Value;
     }
 
-    private static Peer Open(string address)
+    private Peer Open(string address)
     {
         var channel = GrpcChannel.ForAddress($"http://{address}", new GrpcChannelOptions
         {
@@ -104,12 +111,14 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
                 KeepAlivePingDelay = TimeSpan.FromSeconds(30),
                 KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
                 ConnectTimeout = TimeSpan.FromSeconds(5),
+                ActivityHeadersPropagator = interceptor is null ? DistributedContextPropagator.Current : DistributedContextPropagator.CreateNoOutputPropagator(),
             },
             // Payload sınırı 2 MB, bir olay en çok iki payload taşır; tam history yanıtları daha büyük olabilir.
             MaxReceiveMessageSize = 64 * 1024 * 1024,
             MaxSendMessageSize = 64 * 1024 * 1024,
         });
-        return new Peer(channel, new WorkflowService.WorkflowServiceClient(channel), new NodeService.NodeServiceClient(channel));
+        var invoker = interceptor is null ? channel.CreateCallInvoker() : channel.Intercept(interceptor);
+        return new Peer(channel, new WorkflowService.WorkflowServiceClient(invoker), new NodeService.NodeServiceClient(invoker));
     }
 
     /// <summary>
