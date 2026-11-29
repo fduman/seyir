@@ -205,14 +205,14 @@ public sealed class FlowMachineTests
     {
         var m = Started();
         long started = StartTurn(m);
-        var child = new Command { CommandType = CommandType.ModifyWorkflowProperties };
+        var child = new Command { CommandType = CommandType.ScheduleNexusOperation };
 
         Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(started, Turn(child), T0));
         m.TakeChanges();
 
         Assert.True(m.IsRunning);
         Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, m.LastRejection!.Value.Cause);
-        Assert.Contains("ModifyWorkflowProperties", m.LastRejection!.Value.Message, StringComparison.Ordinal);
+        Assert.Contains("ScheduleNexusOperation", m.LastRejection!.Value.Message, StringComparison.Ordinal);
     }
 
     private static FlowMachine StartedWith(FlowMachineLimits limits)

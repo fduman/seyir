@@ -46,6 +46,9 @@ public sealed partial class FlowMachine
         }
 
         var info = baseInfo.Clone();
+        // Memo ve arama öznitelikleri R'deki hallerine: başlangıçtakinden, olaylar fold edilirken birleşir.
+        info.Memo = nodes.Count > 0 && nodes[0].Events.Count > 0 ? nodes[0].Events[0].WorkflowExecutionStartedEventAttributes?.Memo?.Clone() : null;
+        info.SearchAttributes = null;
         info.RunId = newRunId.ToString();
         info.CreateRequestId = requestId;
         info.Status = (int)WorkflowExecutionStatus.Running;
@@ -249,6 +252,12 @@ public sealed partial class FlowMachine
                 _links.Remove(e.ChildWorkflowExecutionTerminatedEventAttributes.InitiatedEventId);
                 break;
 
+            case EventType.UpsertWorkflowSearchAttributes:
+                MergeSearchAttributes(e.UpsertWorkflowSearchAttributesEventAttributes.SearchAttributes);
+                break;
+            case EventType.WorkflowPropertiesModified:
+                MergeMemo(e.WorkflowPropertiesModifiedEventAttributes.UpsertedMemo);
+                break;
             case EventType.WorkflowExecutionSignaled:
                 Info.SignalCount++;
                 if (e.WorkflowExecutionSignaledEventAttributes.RequestId is { Length: > 0 } signalRequest && !Info.SignalRequestIds.Contains(signalRequest))

@@ -48,6 +48,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 SdkMetadata = true,
                 // Başarısız activity'nin son heartbeat ayrıntıları saklanır, sonraki denemeye verilir.
                 ActivityFailureIncludeHeartbeat = true,
+                UpsertMemo = true, // ModifyWorkflowProperties
             },
         });
 
@@ -281,7 +282,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             (m, now) => m.RequestCancel(request.Reason, request.Identity, now), context);
         return result.Status switch
         {
-            FlowCallStatus.Ok => new RequestCancelWorkflowExecutionResponse(),
+            // Temporal: kapanmış workflow'a iptal başarılı bir işlemsizliktir (temizlik kodundaki CancelAsync atmasın).
+            FlowCallStatus.Ok or FlowCallStatus.Closed => new RequestCancelWorkflowExecutionResponse(),
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Reason or identity exceeds size limit.")),
             _ => throw ExecutionFailure(result.Status),
         };
@@ -475,7 +477,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        string? stickyQueue = node.Options.StickyExecution ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
+        // Eski sürüm düğüm sticky kaydı normal lane'e yazardı (kimse poll etmez): biçim gelene kadar sticky kapalı.
+        string? stickyQueue = node.Options.StickyExecution && format.Supports(ClusterFormat.Faz3) ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
         Require(string.IsNullOrEmpty(stickyQueue) || IsValidStickyName(stickyQueue), "Invalid sticky task queue name.");
         var engine = await EngineAsync(FlowOf(token), context);
         var completion = new TurnCompletion([.. request.Commands], request.Identity)

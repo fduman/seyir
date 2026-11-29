@@ -116,9 +116,15 @@ public sealed class SeyirNode(
         {
             return;
         }
-        _draining.Cancel();
-        _runtime?.Lanes.Close();
+        _draining.Cancel(); // poll'lar hemen boş döner
+        if (_runtime?.Lanes is { } lanes)
+        {
+            // Sticky işler normal kuyruğa (ScheduleToStart alarmını beklemesin), sonra lane'ler kapanır.
+            _closingLanes = lanes.DrainAndCloseAsync();
+        }
     }
+
+    private Task _closingLanes = Task.CompletedTask;
 
     /// <summary>Düğüm genelindeki lane'ler.</summary>
     public async ValueTask<LaneRegistry> LanesAsync(CancellationToken ct) => (await ReadyAsync(ct)).Lanes;
@@ -273,7 +279,8 @@ public sealed class SeyirNode(
             {
                 _stopped = true;
                 _runtime = null;
-                await lanes.DrainStickyAsync(); // sticky işler bekletilmeden normal kuyruğa (alarmı beklemesin)
+                await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin
+                await lanes.DrainStickyAsync(); // BeginDrain çağrılmadan durduysa: sticky işler normal kuyruğa
                 await cells.DisposeAsync(); // önce cell'ler bırakılır...
                 await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
             }

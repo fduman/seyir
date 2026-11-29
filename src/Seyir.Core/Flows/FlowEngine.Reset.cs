@@ -19,6 +19,9 @@ public sealed partial class FlowEngine
 {
     private sealed record ResetBase(FlowInfo Info, long NextEventId, long LastTxnId);
 
+    /// <summary>Signal'ları yeniden uygulanan continue-as-new zincirinin en çok kaç run ilerisi okunur.</summary>
+    private const int MaxReapplyChain = 100;
+
     /// <summary>
     /// Base run'ı R'ye (<see cref="FlowResetRequest.FinishEventId"/>) reset'ler (Temporal: workflowResetter): yeni run base'in
     /// journal dalından R'de çatallanır (olaylar kopyalanmaz), durumu [1, R)'den yeniden kurulur, R'deki turn ResetWorkflow
@@ -35,6 +38,7 @@ public sealed partial class FlowEngine
         {
             return new FlowResetResult(FlowCallStatus.Invalid, Error: "Reason exceeds size limit.");
         }
+        Guid? fixedBase = request.BaseRunId; // verilmediyse ilk turda güncel run'a sabitlenir (yeniden denemede kaymasın)
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
         {
             var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
@@ -46,7 +50,7 @@ public sealed partial class FlowEngine
             {
                 return new FlowResetResult(FlowCallStatus.Ok, current.RunId); // tekrar (Temporal: CreateRequestId ile)
             }
-            var baseRun = request.BaseRunId ?? current.RunId;
+            var baseRun = fixedBase ??= current.RunId;
             bool baseIsCurrent = baseRun == current.RunId;
             var snapshot = await ReadAsync(new FlowRef(request.Realm, request.FlowId, baseRun),
                 m => new ResetBase(m.Info.Clone(), m.NextEventId, m.Info.LastJournalTxnId), ct);
@@ -73,19 +77,46 @@ public sealed partial class FlowEngine
             {
                 return new FlowResetResult(FlowCallStatus.Invalid, Error: ex.Message);
             }
-            IReadOnlyList<HistoryEvent> after = request.ReapplySignals
-                ? [.. (await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
-                    .Where(e => e.EventType == EventType.WorkflowExecutionSignaled)]
-                : [];
+            // Yeniden uygulanacak signal'lar: base'in R'den sonrası ve continue-as-new zinciri boyunca sonraki run'ların
+            // hepsi, güncel run'a kadar (Temporal: reapplyContinueAsNewWorkflowEvents).
+            var after = new List<HistoryEvent>();
+            long currentNext = baseIsCurrent ? snapshot.NextEventId : -1; // zincir güncel run'a ulaştıysa onun ucu
+            if (request.ReapplySignals)
+            {
+                var runInfo = snapshot.Info;
+                long from = finish, to = snapshot.NextEventId;
+                for (int hop = 0; ; hop++)
+                {
+                    var events = await JournalReader.ReadAsync(_journal, _cell.Cell, JournalLocation.Of(runInfo), from, to, ct);
+                    after.AddRange(events.Where(e => e.EventType == EventType.WorkflowExecutionSignaled));
+                    if (Guid.Parse(runInfo.RunId) == current.RunId || hop >= MaxReapplyChain
+                        || events.LastOrDefault()?.WorkflowExecutionContinuedAsNewEventAttributes?.NewExecutionRunId is not { Length: > 0 } nextRun)
+                    {
+                        break;
+                    }
+                    var nextSnapshot = await ReadAsync(new FlowRef(request.Realm, request.FlowId, Guid.Parse(nextRun)),
+                        m => new ResetBase(m.Info.Clone(), m.NextEventId, m.Info.LastJournalTxnId), ct);
+                    if (nextSnapshot is null)
+                    {
+                        break;
+                    }
+                    (runInfo, from, to) = (nextSnapshot.Info, 1, nextSnapshot.NextEventId);
+                    if (Guid.Parse(runInfo.RunId) == current.RunId)
+                    {
+                        currentNext = nextSnapshot.NextEventId;
+                    }
+                }
+            }
 
             Guid newRun = default;
             string? refused = null;
             // Saf değil ama güvenli: her çağrı yeni run ve dal kimliği üretir, yazılmayan denemenin izi sahipsiz düğümlerdir.
             FlowOpResult Op(FlowMachine m, DateTimeOffset now)
             {
-                if (baseIsCurrent && (m.NextEventId != snapshot.NextEventId || m.Info.LastJournalTxnId != snapshot.LastTxnId))
+                if (baseIsCurrent && (m.NextEventId != snapshot.NextEventId || m.Info.LastJournalTxnId != snapshot.LastTxnId)
+                    || !baseIsCurrent && currentNext >= 0 && m.NextEventId != currentNext)
                 {
-                    return FlowOpResult.Stale;
+                    return FlowOpResult.Stale; // okunan signal'lardan sonra güncel run'a yazı girdi
                 }
                 var run = Guid.NewGuid();
                 FlowMachine next;
@@ -94,7 +125,7 @@ public sealed partial class FlowEngine
                     // Her deneme yeni dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
                     next = FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor, run, Guid.NewGuid(), requestId, now, _options.MachineLimits);
                     // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
-                    IReadOnlyList<HistoryEvent> reapply = baseIsCurrent && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
+                    IReadOnlyList<HistoryEvent> reapply = currentNext >= 0 && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
                     next.CompleteReset(baseRun, request.Reason, reapply, now);
                 }
                 catch (ResetRefusedException ex)

@@ -541,6 +541,30 @@ public sealed class DotnetSdkTests
     }
 
     [Fact]
+    public async Task Patched_workflow_upserts_memo_and_search_attributes()
+    {
+        // Workflow.Patched marker'la birlikte TemporalChangeVersion search attribute'unu upsert eder.
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        WorkflowExecutionDescription? description = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((PatchingWorkflow wf) => wf.RunAsync(), Options("patched"));
+            result = await handle.GetResultAsync();
+            description = await handle.DescribeAsync();
+        }), Ct);
+
+        Assert.Equal("yeni", result);
+        Assert.NotNull(description);
+        Assert.Equal("ikinci", await description.Memo["durum"].ToValueAsync<string>());
+        Assert.False(description.Memo.ContainsKey("silinecek"));
+        Assert.Equal("seyir", description.TypedSearchAttributes.Get(PatchingWorkflow.Key));
+    }
+
+    [Fact]
     public async Task Update_during_a_long_local_activity_is_handled_on_the_extended_task()
     {
         await using var server = await TestServer.StartAsync();
@@ -595,6 +619,7 @@ public sealed class DotnetSdkTests
 
     private static TemporalWorker NewWorker(TemporalClient client) => new(client, new TemporalWorkerOptions(TaskQueue)
         .AddWorkflow<GreetingWorkflow>()
+        .AddWorkflow<PatchingWorkflow>()
         .AddWorkflow<TimerWorkflow>()
         .AddWorkflow<FailingActivityWorkflow>()
         .AddWorkflow<FailingWorkflow>()
@@ -758,6 +783,23 @@ public static class GreetingActivities
     [Activity]
     public static string Charge() =>
         throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
+}
+
+[Workflow]
+public class PatchingWorkflow
+{
+    public static readonly Temporalio.Common.SearchAttributeKey<string> Key =
+        Temporalio.Common.SearchAttributeKey.CreateKeyword("SeyirTestKeyword");
+
+    [WorkflowRun]
+    public Task<string> RunAsync()
+    {
+        Workflow.UpsertMemo(MemoUpdate.ValueSet("durum", "birinci"), MemoUpdate.ValueSet("silinecek", 1));
+        string result = Workflow.Patched("v2") ? "yeni" : "eski";
+        Workflow.UpsertMemo(MemoUpdate.ValueSet("durum", "ikinci"), MemoUpdate.ValueUnset("silinecek"));
+        Workflow.UpsertTypedSearchAttributes(Key.ValueSet("seyir"));
+        return Task.FromResult(result);
+    }
 }
 
 [Workflow]

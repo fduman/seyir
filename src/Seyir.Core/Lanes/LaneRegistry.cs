@@ -155,6 +155,22 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     }
 
     /// <summary>
+    /// Düğüm kapanışı: önce sticky backlog'lar normal kuyruğa teslim edilir (normal lane'ler hâlâ açıkken; süre
+    /// <see cref="StickyHandOffLimit"/> ile sınırlı), sonra bütün lane'ler kapanır.
+    /// </summary>
+    public async Task DrainAndCloseAsync()
+    {
+        try
+        {
+            await DrainStickyAsync();
+        }
+        finally
+        {
+            Close();
+        }
+    }
+
+    /// <summary>
     /// Bütün lane'leri kapatır ve yenilerinin açılmasını engeller (düğüm kapanışı): bekleyen poll'lar boş döner,
     /// sonrakiler beklemez.
     /// </summary>

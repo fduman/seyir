@@ -4,7 +4,7 @@ namespace Seyir.Core.Ports;
 /// Temporal: ExecutionStore'un history kısmı. Düğümler flow transaction'ından ÖNCE yazılır (doğruluk kuralı 4);
 /// flow transaction'ı başarısız olursa sahipsiz düğümler okumada <see cref="JournalChain"/> ile elenir.
 /// Blob'lar Temporal HistoryEvent protobuf baytlarıdır; okuma yolunda parse edilmeden aktarılır.
-/// Dal (branch) oluşturma ve silme reset ile birlikte Faz 3'te gelir.
+/// Reset yeni dalı base'in düğümlerinden çatallar (olaylar kopyalanmaz); dal silme arşiv/GC işiyle gelecek.
 /// </summary>
 public interface IJournalStore
 {

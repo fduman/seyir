@@ -1,6 +1,7 @@
 using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Flows;
+using Seyir.Features.Node;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.ErrorDetails.V1;
 using Temporalio.Api.Update.V1;
@@ -10,7 +11,7 @@ namespace Seyir.Features.WorkflowApi;
 
 /// <summary>
 /// Update (Temporal: UpdateWorkflowExecution ve PollWorkflowExecutionUpdate). İstek flow'un sahibinde bellekte kabul
-/// edilir ve bir turn'le runner'a mesaj olarak gider (spekülatif turn henüz yok: bekleyen turn yoksa normal turn açılır).
+/// edilir ve bir turn'le runner'a mesaj olarak gider (bekleyen turn yoksa spekülatif turn, Temporal gibi).
 /// Çağıran istediği aşamayı (kabul ya da sonuç) en fazla 20 saniye bekler; süre dolunca ulaşılan aşamayla boş yanıt
 /// alır ve yeniden sorar (Temporal: LongPollExpirationInterval). Run continue-as-new ile kapanırken bekleyen update
 /// (run ID'si verilmemişse) yeni run'a yeniden verilir.
@@ -28,6 +29,8 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        // Eski sürüm lane sahibi turn'ün mesajlarını tanımaz: update worker'a ulaşmadan işlenmemiş sayılıp reddedilirdi.
+        RequireFormat(ClusterFormat.Faz3, "UpdateWorkflowExecution");
         Require(request.Request?.Meta is not null, "Update meta is not set on request.");
         var limits = node.Options.Engine.MachineLimits;
         var meta = request.Request!.Meta!;

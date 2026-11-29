@@ -35,7 +35,7 @@ internal static class FlowDescription
             HistorySizeBytes = info.HistorySizeBytes,
             TaskQueue = info.TaskQueue,
             Memo = info.Memo ?? new Memo(),
-            SearchAttributes = new SearchAttributes(),
+            SearchAttributes = info.SearchAttributes ?? new SearchAttributes(),
             FirstRunId = string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId,
             RootExecution = execution,
         };

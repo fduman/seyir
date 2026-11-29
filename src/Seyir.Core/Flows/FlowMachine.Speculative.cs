@@ -127,6 +127,7 @@ public sealed partial class FlowMachine
             ScheduledEventId = scheduled.EventId,
             Attempt = 1,
             ScheduledTime = Timestamp.FromDateTimeOffset(now),
+            OriginalScheduledTime = Timestamp.FromDateTimeOffset(now), // heartbeat zinciri spekülatif turn'le başlayabilir
             StartToCloseTimeout = Info.TurnTimeout,
             TaskQueue = sticky ? Info.StickyTaskQueue : Info.TaskQueue,
             Sticky = sticky,

@@ -1160,8 +1160,7 @@ public sealed partial class FlowMachine
             TimeoutType = TimeoutType.StartToClose,
         };
         Append(timedOut);
-        ClearSticky();
-        RescheduleAfterFailure(turn, now);
+        RescheduleAfterFailure(turn, now); // sticky'yi kendisi kapatır; sticky turn denemesi sayılmaz (Temporal ile aynı)
         LastRejection = new TurnRejection(WorkflowTaskFailedCause.Unspecified, "workflow task heartbeat timeout") { HeartbeatTimedOut = true };
         return FlowOpResult.Rejected;
     }
@@ -2646,12 +2645,71 @@ public sealed partial class FlowMachine
                     ? new(WorkflowTaskFailedCause.BadUpdateWorkflowExecutionMessage, "ProtocolMessageCommandAttributes.MessageId is not set.")
                     : null; // mesajın varlığı ve içeriği ValidateMessages'ta
 
+            case CommandType.UpsertWorkflowSearchAttributes:
+                // Dizinleme yok: öznitelikler olaya ve kayda yazılır (SDK sürümlemesi TemporalChangeVersion'ı böyle tutar).
+                var sa = command.UpsertWorkflowSearchAttributesCommandAttributes?.SearchAttributes;
+                if (sa is null || sa.IndexedFields.Count == 0)
+                {
+                    return new(WorkflowTaskFailedCause.BadSearchAttributes, "IndexedFields is empty on command.");
+                }
+                return sa.CalculateSize() > _limits.MaxPayloadBytes
+                    ? new(WorkflowTaskFailedCause.BadSearchAttributes, "SearchAttributes exceeds size limit.")
+                    : null;
+
+            case CommandType.ModifyWorkflowProperties:
+                var memo = command.ModifyWorkflowPropertiesCommandAttributes?.UpsertedMemo;
+                if (memo is null || memo.Fields.Count == 0)
+                {
+                    return new(WorkflowTaskFailedCause.BadModifyWorkflowPropertiesAttributes, "UpsertedMemo is not set on command.");
+                }
+                return memo.CalculateSize() + (Info.Memo?.CalculateSize() ?? 0) > _limits.MaxPayloadBytes
+                    ? new(WorkflowTaskFailedCause.BadModifyWorkflowPropertiesAttributes, "Memo exceeds size limit.")
+                    : null;
+
             default:
-                // Faz 1 kapsamı dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
-                // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez (Faz 3'te eklenecek).
+                // Kapsam dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
+                // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez.
                 return new(WorkflowTaskFailedCause.FeatureDisabled, $"Command {command.CommandType} is not supported by this Seyir server yet.");
         }
     }
+
+    /// <summary>Arama özniteliklerini birleştirir (Temporal: boş değer alanı siler).</summary>
+    private void MergeSearchAttributes(SearchAttributes upsert)
+    {
+        Info.SearchAttributes ??= new SearchAttributes();
+        foreach (var (name, value) in upsert.IndexedFields)
+        {
+            if (IsEmptyPayload(value))
+            {
+                Info.SearchAttributes.IndexedFields.Remove(name);
+            }
+            else
+            {
+                Info.SearchAttributes.IndexedFields[name] = value;
+            }
+        }
+    }
+
+    /// <summary>Memo'yu birleştirir (Temporal: boş değer alanı siler).</summary>
+    private void MergeMemo(Memo upsert)
+    {
+        Info.Memo ??= new Memo();
+        foreach (var (name, value) in upsert.Fields)
+        {
+            if (IsEmptyPayload(value))
+            {
+                Info.Memo.Fields.Remove(name);
+            }
+            else
+            {
+                Info.Memo.Fields[name] = value;
+            }
+        }
+    }
+
+    /// <summary>Temporal'ın "nil" değeri: veri yok ya da JSON null.</summary>
+    private static bool IsEmptyPayload(Payload value) =>
+        value.Data.IsEmpty || value.Data.Span.SequenceEqual("null"u8);
 
     /// <summary>Dış komutun hedefi geçerli mi (Temporal: CommandAttrValidator): workflow ID gerekli, adlar sınırlı, run ID UUID.</summary>
     private string? InvalidTarget(string ns, string workflowId, string runId, string command)
@@ -2725,6 +2783,28 @@ public sealed partial class FlowMachine
                 };
                 marker.MarkerRecordedEventAttributes.Details.Add(m.Details);
                 Append(marker);
+                break;
+            case CommandType.UpsertWorkflowSearchAttributes:
+                var upsert = command.UpsertWorkflowSearchAttributesCommandAttributes.SearchAttributes;
+                var upserted = NewEvent(EventType.UpsertWorkflowSearchAttributes, now);
+                upserted.UpsertWorkflowSearchAttributesEventAttributes = new UpsertWorkflowSearchAttributesEventAttributes
+                {
+                    WorkflowTaskCompletedEventId = completedEventId,
+                    SearchAttributes = upsert,
+                };
+                Append(upserted);
+                MergeSearchAttributes(upsert);
+                break;
+            case CommandType.ModifyWorkflowProperties:
+                var memoChange = command.ModifyWorkflowPropertiesCommandAttributes.UpsertedMemo;
+                var modified = NewEvent(EventType.WorkflowPropertiesModified, now);
+                modified.WorkflowPropertiesModifiedEventAttributes = new WorkflowPropertiesModifiedEventAttributes
+                {
+                    WorkflowTaskCompletedEventId = completedEventId,
+                    UpsertedMemo = memoChange,
+                };
+                Append(modified);
+                MergeMemo(memoChange);
                 break;
             case CommandType.CompleteWorkflowExecution:
                 var result = command.CompleteWorkflowExecutionCommandAttributes?.Result;

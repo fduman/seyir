@@ -17,7 +17,8 @@ kullanır; hangi veritabanının bağlanacağına `Seyir.Server` karar verir (mi
   - `WorkflowServiceEndpoint`: Temporal `WorkflowService`'in desteklenen alt kümesi (aşağıda). Desteklenmeyen
     RPC'ler taban sınıfın `Unimplemented` yanıtını döner.
   - `PeerClients`: düğüm başına paylaşılan kanal (Grpc.Net.Client); `IPeerNodes`'u uygular.
-  - `NodeServiceEndpoint`: düğümler arası iç servis (`OfferTask`, `StartTask`).
+  - `NodeServiceEndpoint`: düğümler arası iç servis (`OfferTask`, `StartTask`, `Deliver`, `OfferQuery`,
+    `ReadQueryHistory`).
 
 ## Düğümler arası iletim kuralları
 
@@ -33,16 +34,21 @@ kullanır; hangi veritabanının bağlanacağına `Seyir.Server` karar verir (mi
   (ör. `WorkflowExecutionAlreadyStarted`) aynen döner.
 - İç servis: `OfferTask` dispatch kaydını lane sahibine teslim eder; kayıt ancak lane kabul edince silinir.
   `StartTask` işi flow sahibinde başlatır ve aynı poll kimliğiyle yeniden denenmesi idempotenttir. Sahiplik ya da
-  erişilebilirlik sorunları `Unavailable` döner; dispatch bunları geçici sayar, park etmez.
+  erişilebilirlik sorunları `Unavailable` döner; dispatch bunları geçici sayar, park etmez. `Deliver` relay işini
+  (dış signal/iptal, child) hedefin sahibine teslim eder; `OfferQuery` ve `ReadQueryHistory` kalıcı olmayan query
+  görevlerini taşır.
 
 ## Desteklenen RPC'ler
 
-| RPC | Not |
+Davranış ve sınırlar kök README'dedir.
+
+| Grup | RPC'ler |
 | --- | --- |
-| `GetSystemInfo`, `DescribeNamespace` | Her namespace adı geçerlidir (realm kimliği addan türetilir). |
-| `StartWorkflowExecution` | Request ID ile idempotent. Yalnızca varsayılan ID politikaları (AllowDuplicate, Fail). |
-| `SignalWorkflowExecution` | Run ID'li ya da güncel çalıştırmaya; aynı request ID ile yinelenen signal bir kez kaydedilir. |
-| `PollWorkflowTaskQueue`, `RespondWorkflowTaskCompleted/Failed` | Sticky kuyruklar boş döner (her turn tam history ile). |
-| `PollActivityTaskQueue`, `RespondActivityTaskCompleted/Failed/Canceled`, `RecordActivityTaskHeartbeat` | Task token ile. |
-| `GetWorkflowExecutionHistory` | Sayfalı; `WaitNewEvent` ile kapanış olayı için long poll. |
-| `ShutdownWorker` | Kabul edilir, etkisiz. |
+| Sistem | `GetSystemInfo`, `DescribeNamespace` (her namespace adı geçerlidir; realm kimliği addan türetilir) |
+| Başlatma ve kontrol | `StartWorkflowExecution`, `SignalWithStartWorkflowExecution`, `SignalWorkflowExecution`, `RequestCancelWorkflowExecution`, `TerminateWorkflowExecution`, `ResetWorkflowExecution` |
+| Okuma | `DescribeWorkflowExecution`, `GetWorkflowExecutionHistory` (sayfalı, long poll), `QueryWorkflow` |
+| Update | `UpdateWorkflowExecution`, `PollWorkflowExecutionUpdate` |
+| Workflow worker | `PollWorkflowTaskQueue`, `RespondWorkflowTaskCompleted` (yeni turn cevapta dönebilir), `RespondWorkflowTaskFailed`, `RespondQueryTaskCompleted`, `ResetStickyTaskQueue`, `ShutdownWorker` |
+| Activity worker | `PollActivityTaskQueue`, `RecordActivityTaskHeartbeat`, `RespondActivityTask{Completed,Failed,Canceled}` (task token ile) |
+
+Diğer RPC'ler taban sınıfın `Unimplemented` yanıtını döner.

@@ -460,6 +460,11 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
+        if (record.WorkCase == AlarmRecord.WorkOneofCase.None)
+        {
+            // Bu sürümün tanımadığı alarm türü (daha yeni bir düğüm yazdı): silinmez, yeni sürüm işlesin.
+            throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} has a kind this server does not know.");
+        }
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
         return result.Status switch

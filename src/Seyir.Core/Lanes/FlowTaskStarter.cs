@@ -96,22 +96,30 @@ public sealed class FlowTaskStarter(
         IReadOnlyList<HistoryEvent> speculative = [];
         // Sticky kayıt yalnızca sticky lane'den alınır: kaydın kuyruğu poll eden worker'ın sticky kuyruğudur.
         string? stickyQueue = record.Sticky ? record.TaskQueue : null;
-        var result = await engine.UpdateAsync(flow, (m, now) =>
+        FlowCallResult result;
+        try
         {
-            var r = m.RecordTurnStarted(record.Turn.ScheduledEventId, poll.RequestId, poll.Identity, now, stickyQueue);
-            if (r == FlowOpResult.Ok)
+            result = await engine.UpdateAsync(flow, (m, now) =>
             {
-                var turn = m.Info.Turn;
-                started = new StartedTurn(flow, m.Info.WorkflowType, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt,
-                    m.Info.LastCompletedTurnStartedId, turn.ScheduledTime.ToDateTimeOffset(), turn.StartedTime.ToDateTimeOffset(), [])
+                var r = m.RecordTurnStarted(record.Turn.ScheduledEventId, poll.RequestId, poll.Identity, now, stickyQueue);
+                if (r == FlowOpResult.Ok)
                 {
-                    TaskQueue = m.Info.TaskQueue,
-                };
-                partial = stickyQueue is not null && m.IsSticky && m.Info.LastCompletedTurnStartedId > 0;
-                speculative = m.SpeculativeEvents(); // yazılmamış Scheduled ve Started (Temporal: speculative WFT olayları)
-            }
-            return r;
-        }, ct);
+                    var turn = m.Info.Turn;
+                    started = new StartedTurn(flow, m.Info.WorkflowType, turn.ScheduledEventId, turn.StartedEventId, turn.Attempt,
+                        m.Info.LastCompletedTurnStartedId, turn.ScheduledTime.ToDateTimeOffset(), turn.StartedTime.ToDateTimeOffset(), [])
+                    {
+                        TaskQueue = m.Info.TaskQueue,
+                    };
+                    partial = stickyQueue is not null && m.IsSticky && m.Info.LastCompletedTurnStartedId > 0;
+                    speculative = m.SpeculativeEvents(); // yazılmamış Scheduled ve Started (Temporal: speculative WFT olayları)
+                }
+                return r;
+            }, ct);
+        }
+        catch (CellLostException ex)
+        {
+            throw new TaskStartUnavailableException(flow, ex); // cell başlatırken gitti: poll yeniden denensin
+        }
         if (result.Status != FlowCallStatus.Ok || started is null)
         {
             return Stale(flow, result.Status);
@@ -120,6 +128,7 @@ public sealed class FlowTaskStarter(
         // Üst sınır WorkflowTaskStarted: araya giren olaylar (zaman aşımı, terminate) bu turn'ün history'sine girmez.
         using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         IReadOnlyList<HistoryEvent> history;
+        bool current;
         try
         {
             long from = partial ? started.PreviousStartedEventId + 1 : 1;
@@ -130,6 +139,9 @@ public sealed class FlowTaskStarter(
                 long last = history.Count > 0 ? history[^1].EventId : from - 1;
                 history = [.. history, .. speculative.Where(e => e.EventId > last)];
             }
+            // Okuma uzun sürebilir: turn bu arada zaman aşımına düşüp yeniden başlatıldıysa query ve update'ler ölü
+            // turn'e bağlanmaz (canlı denemenin işlenmemiş update eşleşmesi bozulurdu); yeni deneme onları taşır.
+            current = await engine.ReadAsync(flow, m => m.Info.Turn?.StartedEventId ?? 0, read.Token) == started.StartedEventId;
         }
         catch (CellLostException ex)
         {
@@ -139,7 +151,9 @@ public sealed class FlowTaskStarter(
         }
         // Turn'ü bekleyen query'ler bu turn'le cevaplanır (her denemede yeniden gönderilir).
         // Bekleyen update'ler de bu turn'le gider (her denemede yeniden).
-        return started with { History = history, Queries = engine.BufferedQueries(flow), Messages = engine.SendUpdates(flow, started.StartedEventId) };
+        return current
+            ? started with { History = history, Queries = engine.BufferedQueries(flow), Messages = engine.SendUpdates(flow, started.StartedEventId) }
+            : started with { History = history };
     }
 
     /// <summary>

@@ -95,6 +95,10 @@ message FlowInfo {
   // kısmını atanın dalından okur, kopyalamaz. Sırayla: ilk ata 1. düğümden başlar, her biri bir sonrakinin başına
   // kadar; journal_branch_id'nin kendi düğümleri sonuncunun end_node'undan başlar. Boşsa dalın atası yok.
   repeated JournalAncestor journal_ancestors = 44;
+  // UpsertWorkflowSearchAttributes komutlarıyla birleşen arama öznitelikleri (dizinlenmez; describe'da döner).
+  // SDK'lar sürümleme (Workflow.Patched → TemporalChangeVersion) için bunu yazar.
+  temporal.api.common.v1.SearchAttributes search_attributes = 45;
+  reserved 25;
 }
 
 message JournalAncestor {

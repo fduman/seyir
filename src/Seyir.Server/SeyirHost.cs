@@ -90,7 +90,9 @@ public static class SeyirHost
             // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             CellCount = int.TryParse(config["Seyir:CellCount"], System.Globalization.CultureInfo.InvariantCulture, out int cells) ? cells : nodeOptions.CellCount,
-            StickyExecution = !bool.TryParse(config["Seyir:StickyExecution"], out bool sticky) || sticky,
+            // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
+            StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
+                ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
         };
         builder.Services.AddSingleton(nodeOptions);
         var format = new ClusterFormat();
@@ -137,11 +139,10 @@ public static class SeyirHost
                 return (conn, new PostgresSchemaSession(conn));
             };
         }
-        format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true));
+        format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true, startup: true));
         // Bekleyen contract adımı eski düğümler ayrılınca uygulanır (yeniden başlatma beklemeden); bilinmeyen bir
         // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
-        var watch = TimeSpan.TryParse(config["Seyir:Migration:WatchInterval"], System.Globalization.CultureInfo.InvariantCulture, out var w) && w > TimeSpan.Zero
-            ? w : TimeSpan.FromSeconds(30);
+        var watch = WatchIntervalOf(config["Seyir:Migration:WatchInterval"]);
         app.Lifetime.ApplicationStarted.Register(() =>
             _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger));
 
@@ -181,10 +182,22 @@ public static class SeyirHost
     /// ayrıldıktan sonra izleyicide (<see cref="WatchSchemaAsync"/>) ya da sonraki açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
     /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
     /// </summary>
+    /// <summary>İzleyici aralığı: saniye ("30") ya da <c>hh:mm:ss</c>; 100 ms ile 1 sa arası, yoksa 30 sn.</summary>
+    internal static TimeSpan WatchIntervalOf(string? value)
+    {
+        var interval = value is null ? TimeSpan.FromSeconds(30)
+            : double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds) ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed
+            : throw new InvalidOperationException($"Seyir:Migration:WatchInterval must be seconds or hh:mm:ss, not '{value}'.");
+        return interval < TimeSpan.FromMilliseconds(100) || interval > TimeSpan.FromHours(1)
+            ? throw new InvalidOperationException($"Seyir:Migration:WatchInterval must be between 100 ms and 1 hour, not {interval}.")
+            : interval;
+    }
+
     /// <returns>Uygulanmış en yüksek şema sürümü (küme biçimi).</returns>
     private static async Task<int> MigrateAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
-        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log, bool logWaits)
+        IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log, bool logWaits, bool startup = false)
     {
         await RunAsync(MigrationRunner.ContractGateClosed);
         IReadOnlyList<MemberRecord>? others = null;
@@ -200,6 +213,12 @@ public static class SeyirHost
         int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen
             : others is null ? MigrationRunner.ContractGateClosed
             : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
+        if (startup && !operatorOpenedGate && others is { Count: > 0 })
+        {
+            // Başka canlı düğüm varken açılışta contract adımı uygulanmaz: anlık üye listesi, kaydı geçici düşmüş
+            // eski bir düğümü kaçırabilir. İzleyici bunu erteleme süresiyle (birkaç temiz denetim) yapar.
+            gate = MigrationRunner.ContractGateClosed;
+        }
         if (logWaits && others is not null && UnreachableAddress(node.Address, others))
         {
             ClusterLog.UnreachableAddress(log, node.NodeId, node.Address);
@@ -234,10 +253,10 @@ public static class SeyirHost
         IHostApplicationLifetime lifetime, ILogger log)
     {
         var ct = lifetime.ApplicationStopping;
-        using var timer = new PeriodicTimer(interval);
         int clearTicks = 0;
         try
         {
+            using var timer = new PeriodicTimer(interval);
             while (await timer.WaitForNextTickAsync(ct))
             {
                 try
@@ -256,7 +275,11 @@ public static class SeyirHost
                         // Kilitsiz okuma: uyumluluk denetimi ve uygulanabilecek adım var mı.
                         plan = await runner.PlanAsync(session, runner.LatestVersion, gate, ct);
                     }
-                    format.Observe(plan.CurrentVersion);
+                    if (plan.CurrentVersion > format.AppliedVersion)
+                    {
+                        format.Observe(plan.CurrentVersion); // başka bir düğüm uyguladı
+                        MigrationLog.FormatRaised(log, format.AppliedVersion);
+                    }
                     if (plan.Pending.Count == 0)
                     {
                         clearTicks = 0;
