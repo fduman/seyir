@@ -74,9 +74,29 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
 | `Seyir:Address` | Diğer düğümlerin bu düğümün **iç portuna** ulaştığı `host:port`. Varsayılan `localhost:{InternalPort}`: **çok makinede mutlaka verilmeli**. |
 | `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez. |
+| `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli. |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`; küme biçimi Faz 3'e geçmeden zaten kapalıdır). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
+
+## Metrikler
+
+Adlar ve etiketler Temporal sunucusununkiler; Temporal için kurulmuş panolar ve uyarılar aynı sorgularla çalışır.
+Süreler milisaniye (tam sayı histogram). `service_name` etiketi Temporal'ın servis ayrımını taklit eder: istemci
+RPC'leri `frontend`, düğümler arası RPC'ler ve kalıcılık `history`, lane'ler `matching`.
+
+| Metrik | Etiketler |
+| --- | --- |
+| `service_requests`, `service_latency` | `operation` (RPC adı), `namespace` |
+| `service_error_with_type` | + `error_type` (ör. `NotFound`, `WorkflowExecutionAlreadyStarted`) |
+| `service_errors` | yalnızca beklenmeyen hatalar (istemci hataları sayılmaz, Temporal gibi) |
+| `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `UpdateWorkflowExecution`, `AppendHistoryNodes`, ...) |
+| `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
+| `task_errors`, `task_terminal_failures` | `task_category` (`dispatch`, `alarm`, `relay`): yeniden denenecek hata, park edilen task |
+| `membership_changed_count` | |
+
+Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors`, `seyir_membership_heartbeat_failures`,
+`seyir_cluster_live_members`.
 
 ## Bilinen eksikler
 

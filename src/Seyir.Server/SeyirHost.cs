@@ -1,6 +1,8 @@
+using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Npgsql;
 using OpenTelemetry.Metrics;
+using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Seyir.Core.Ports;
 using Seyir.Features.Node;
@@ -18,6 +20,58 @@ namespace Seyir.Server;
 /// </summary>
 public static class SeyirHost
 {
+    /// <summary>
+    /// Store'lar kendi tipleriyle kaydedilir, arayüzlerden ise ölçüm sarmalayıcısıyla verilir (persistence_* metrikleri).
+    /// </summary>
+    private static void AddStores<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLease, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFlow, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TJournal,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TQueue, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLane, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSettings>(
+        IServiceCollection services,
+        Func<IServiceProvider, IMembershipStore> membership)
+        where TLease : class, ICellLeaseStore where TFlow : class, IFlowStore where TJournal : class, IJournalStore
+        where TQueue : class, ICellQueueStore where TLane : class, ILaneStore where TSettings : class, IClusterSettingsStore
+    {
+        services.AddSingleton<TLease>().AddSingleton<TFlow>().AddSingleton<TJournal>().AddSingleton<TQueue>().AddSingleton<TLane>()
+            .AddSingleton<TSettings>();
+        services.AddSingleton<ICellLeaseStore>(sp => new MeteredCellLeaseStore(sp.GetRequiredService<TLease>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<IFlowStore>(sp => new MeteredFlowStore(sp.GetRequiredService<TFlow>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<IJournalStore>(sp => new MeteredJournalStore(sp.GetRequiredService<TJournal>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<ICellQueueStore>(sp => new MeteredCellQueueStore(sp.GetRequiredService<TQueue>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<ILaneStore>(sp => new MeteredLaneStore(sp.GetRequiredService<TLane>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<IClusterSettingsStore>(sp => new MeteredClusterSettingsStore(sp.GetRequiredService<TSettings>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<IMembershipStore>(sp => new MeteredMembershipStore(membership(sp), sp.GetRequiredService<SeyirMetrics>()));
+    }
+
+    /// <summary>
+    /// Metrik ve trace'ler yalnızca OTLP adresi verilmişse dışa aktarılır (<c>Seyir:Otlp:Endpoint</c> ya da standart
+    /// <c>OTEL_EXPORTER_OTLP_ENDPOINT</c>); yoksa collector'a boşuna bağlanılmaz. Protokol ve başlıklar OTel'in standart
+    /// ortam değişkenleriyle (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS) ayarlanır. Kaynak: service.name=seyir,
+    /// service.instance.id=düğüm kimliği.
+    /// </summary>
+    private static void AddTelemetryExport(IServiceCollection services, ConfigurationManager config, string nodeId)
+    {
+        string? endpoint = config["Seyir:Otlp:Endpoint"];
+        if (string.IsNullOrEmpty(endpoint) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT")))
+        {
+            return;
+        }
+        Uri? uri = null;
+        if (!string.IsNullOrEmpty(endpoint) && !Uri.TryCreate(endpoint, UriKind.Absolute, out uri))
+        {
+            throw new InvalidOperationException($"Seyir:Otlp:Endpoint must be an absolute URI, not '{endpoint}'.");
+        }
+        void Exporter(OpenTelemetry.Exporter.OtlpExporterOptions o)
+        {
+            if (uri is not null)
+            {
+                o.Endpoint = uri;
+            }
+        }
+        services.AddOpenTelemetry()
+            .ConfigureResource(r => r.AddService("seyir", serviceInstanceId: nodeId))
+            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter(Exporter))
+            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter(Exporter));
+    }
+
     public static async Task<WebApplication> BuildAsync(string[] args)
     {
         var builder = WebApplication.CreateBuilder(args);
@@ -28,24 +82,14 @@ public static class SeyirHost
         {
             case "sqlite":
                 builder.Services.AddSingleton(_ => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db"));
-                builder.Services.AddSingleton<ICellLeaseStore, SqliteCellLeaseStore>();
-                builder.Services.AddSingleton<IFlowStore, SqliteFlowStore>();
-                builder.Services.AddSingleton<IJournalStore, SqliteJournalStore>();
-                builder.Services.AddSingleton<ICellQueueStore, SqliteCellQueueStore>();
-                builder.Services.AddSingleton<ILaneStore, SqliteLaneStore>();
-                builder.Services.AddSingleton<IMembershipStore>(sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
-                builder.Services.AddSingleton<IClusterSettingsStore, SqliteClusterSettingsStore>();
+                AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
+                    SqliteClusterSettingsStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                 break;
             case "postgres":
                 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
                     config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.")));
-                builder.Services.AddSingleton<ICellLeaseStore, PostgresCellLeaseStore>();
-                builder.Services.AddSingleton<IFlowStore, PostgresFlowStore>();
-                builder.Services.AddSingleton<IJournalStore, PostgresJournalStore>();
-                builder.Services.AddSingleton<ICellQueueStore, PostgresCellQueueStore>();
-                builder.Services.AddSingleton<ILaneStore, PostgresLaneStore>();
-                builder.Services.AddSingleton<IMembershipStore, PostgresMembershipStore>();
-                builder.Services.AddSingleton<IClusterSettingsStore, PostgresClusterSettingsStore>();
+                AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
+                    PostgresClusterSettingsStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
                 break;
             default:
                 throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
@@ -104,10 +148,9 @@ public static class SeyirHost
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
-        builder.Services.AddGrpc();
-        builder.Services.AddOpenTelemetry()
-            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter())
-            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter());
+        builder.Services.AddSingleton<TelemetryInterceptor>();
+        builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());
+        AddTelemetryExport(builder.Services, config, nodeOptions.NodeId);
 
         var app = builder.Build();
 
