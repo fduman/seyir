@@ -176,6 +176,12 @@ public sealed partial class FlowMachine
             return;
         }
         _materializing = true;
+        if (!_speculativeCommitObserved)
+        {
+            // Başka bir yazı spekülatif turn'ü kalıcı turn'e çevirdi (Temporal: reason=close_transaction).
+            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: "close_transaction"));
+        }
+        _speculativeCommitObserved = false;
         try
         {
             long reserved = scheduled.EventId;
@@ -247,18 +253,16 @@ public sealed partial class FlowMachine
             return false;
         }
         // Komut ya da heartbeat (Temporal: force_create_new_workflow_task) yazılır.
+        // Nedenler Temporal'ın denetim sırasıyla (workflow_task_state_machine.go).
+        long shipped = NextEventId - (Info.LastCompletedTurnStartedId + 2); // önceki Completed'dan sonraki olaylar
         commitReason = completion.Commands.Count > 0 ? "worker_returned_commands"
             : completion.ForceNewTurn ? "force_create_task"
+            : shipped > 0 && !completion.DiscardSpeculativeWithEvents ? "interleaved_events"
+            : shipped > MaxDiscardedSpeculativeEvents ? "too_many_interleaved_events"
             : !completion.Messages.All(m => m.Body.Is(Rejection.Descriptor)) ? "update_accepted"
             : null;
         if (commitReason is not null)
         {
-            return false;
-        }
-        long shipped = NextEventId - (Info.LastCompletedTurnStartedId + 2); // önceki Completed'dan sonraki olaylar
-        if (shipped > 0 && (!completion.DiscardSpeculativeWithEvents || shipped > MaxDiscardedSpeculativeEvents))
-        {
-            commitReason = completion.DiscardSpeculativeWithEvents ? "too_many_interleaved_events" : "interleaved_events";
             return false;
         }
         foreach (var message in completion.Messages)

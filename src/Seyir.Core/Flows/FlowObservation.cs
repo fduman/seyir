@@ -14,7 +14,7 @@ public enum FlowObservationKind : byte
     SpeculativeCommitted,
     /// <summary>Spekülatif turn hiçbir şey yazılmadan atıldı.</summary>
     SpeculativeRolledBack,
-    /// <summary>Turn ya da activity denemesi bir runner'a verildi (<see cref="FlowObservation.Reason"/>: Workflow ya da Activity; <see cref="FlowObservation.Total"/>: zamanlanmadan başlamaya).</summary>
+    /// <summary>Turn ya da activity denemesi bir runner'a poll'la verildi (<see cref="FlowObservation.TaskType"/>; <see cref="FlowObservation.Total"/>: zamanlanmadan başlamaya).</summary>
     TaskStarted,
 }
 
@@ -33,6 +33,9 @@ public enum ActivityResult : byte
 /// </summary>
 /// <param name="AttemptDuration">Activity denemesinin başlangıcından sonuca (zaman aşımında yok; Temporal: activity_start_to_close_latency).</param>
 /// <param name="Total">Activity'nin ilk zamanlanmasından ya da run'ın başlangıcından kapanışa.</param>
+/// <param name="TaskQueue">Activity'nin ya da turn'ün task queue'su (sticky turn'de normal kuyruğun adı); null ise run'ınki.</param>
+/// <param name="TaskType">Workflow ya da Activity (Temporal: task_type).</param>
+/// <param name="Sticky">Turn sticky kuyruktan başladı (Temporal: partition=__sticky__).</param>
 public readonly record struct FlowObservation(
     FlowObservationKind Kind,
     WorkflowExecutionStatus Status = WorkflowExecutionStatus.Unspecified,
@@ -41,4 +44,7 @@ public readonly record struct FlowObservation(
     TimeoutType TimeoutType = TimeoutType.Unspecified,
     TimeSpan? AttemptDuration = null,
     TimeSpan? Total = null,
-    string? Reason = null);
+    string? Reason = null,
+    string? TaskQueue = null,
+    string? TaskType = null,
+    bool Sticky = false);

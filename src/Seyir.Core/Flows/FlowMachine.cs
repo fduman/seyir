@@ -337,6 +337,9 @@ public sealed partial class FlowMachine
     private FlowSuccessor? _successor;
     private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
     private readonly List<FlowObservation> _observations = [];
+    private bool _speculativeCommitObserved;
+    public const string TaskTypeWorkflow = "Workflow";
+    public const string TaskTypeActivity = "Activity";
     private bool _closedNow;         // run bu işlemde kapandı: kapanış işleri (ebeveyne bildirim, kapanış politikası) eklenecek
     private bool _turnNeededAfterCommands;
 
@@ -581,7 +584,12 @@ public sealed partial class FlowMachine
         }
         turn.RequestId = requestId;
         turn.StartedTime = Timestamp.FromDateTimeOffset(now);
-        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, Reason: "Workflow", Total: turn.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
+        if (requestId != InlineTurnRequestId) // Temporal yalnızca poll'la başlayan turn'leri ölçer
+        {
+            // Sticky turn normal kuyruğun adıyla, partition=__sticky__ (Temporal: StickyPartition.MetricTag).
+            _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeWorkflow, TaskQueue: Info.TaskQueue,
+                Sticky: turn.Sticky, Total: turn.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
+        }
         if (turn.Speculative)
         {
             StartSpeculative(turn, started, now); // olay yazılmaz; zaman aşımı motorun bellekteki zamanlayıcısında
@@ -641,6 +649,7 @@ public sealed partial class FlowMachine
         if (commitReason is not null)
         {
             _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: commitReason));
+            _speculativeCommitObserved = true; // bu turn'ün çevrilmesi close_transaction sayılmaz
         }
 
         // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
@@ -748,7 +757,7 @@ public sealed partial class FlowMachine
         }
 
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
-        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, Reason: "Activity",
+        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeActivity, TaskQueue: step.Scheduled.TaskQueue?.Name,
             Total: step.AttemptScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
         step.RequestId = requestId;
         step.Identity = identity;
@@ -814,7 +823,7 @@ public sealed partial class FlowMachine
         var retryState = RetryStateFor(step, failure, now, out var backoff);
         if (retryState == RetryState.InProgress)
         {
-            RetryStepLater(step, failure, identity, backoff, now);
+            RetryStepLater(step, failure, identity, backoff, now, ActivityResult.Failed);
             return FlowOpResult.Ok;
         }
         var failed = NewEvent(EventType.ActivityTaskFailed, now);
@@ -1083,7 +1092,8 @@ public sealed partial class FlowMachine
     /// </summary>
     /// <summary>
     /// Son alımdan bu yana biriken gözlemler (metrik için; bkz. <see cref="FlowObservation"/>). Motor bunları yalnızca
-    /// yazı commit edilince kullanır; yazılamayan işlemde makine atılır, gözlemleri de onunla gider.
+    /// yazı commit edilince kullanır; yazılamayan işlemde makine atılır, gözlemleri de onunla gider. <see cref="TakeChanges"/>
+    /// de gözlem üretebilir (geçmiş sınırı yüzünden sonlandırma, spekülatif turn'ün çevrilmesi): ondan sonra çağrılmalı.
     /// </summary>
     public IReadOnlyList<FlowObservation> TakeObservations()
     {
@@ -1249,7 +1259,7 @@ public sealed partial class FlowMachine
             : RetryState.Timeout;
         if (retryState == RetryState.InProgress)
         {
-            RetryStepLater(step, failure, step.Identity, backoff, now);
+            RetryStepLater(step, failure, step.Identity, backoff, now, ActivityResult.TimedOut, type);
             return FlowOpResult.Ok;
         }
         if (retryState == RetryState.Timeout && type is TimeoutType.StartToClose or TimeoutType.Heartbeat)
@@ -1275,7 +1285,7 @@ public sealed partial class FlowMachine
             _backoffSteps--;
             _unstartedSteps++;
         }
-        FinishStep(step, timedOut, now);
+        FinishStep(step, timedOut, now, type); // olayın hatası ScheduleToClose'a çevrilmiş olabilir; etiket ateşlenen zamanlayıcı
         return FlowOpResult.Ok;
     }
 
@@ -1395,15 +1405,17 @@ public sealed partial class FlowMachine
     /// <summary>Denemeyi kapatır ve sonrakini geri çekilmeden sonra dağıtılmak üzere kurar; journal'a yazılmaz.</summary>
     /// <summary>Activity sonucu gözlemi (Temporal: RecordActivityCompletionMetrics); zaman aşımında deneme süresi yok.</summary>
     private void ObserveStep(FlowObservationKind kind, StepInfo step, ActivityResult result, TimeoutType timeout, DateTimeOffset now) =>
-        _observations.Add(new FlowObservation(kind, ActivityType: step.Scheduled?.ActivityType?.Name ?? "", Result: result, TimeoutType: timeout,
+        _observations.Add(new FlowObservation(kind, ActivityType: step.Scheduled?.ActivityType?.Name is { Length: > 0 } type ? type : null,
+            TaskQueue: step.Scheduled?.TaskQueue?.Name, Result: result, TimeoutType: timeout,
             AttemptDuration: result != ActivityResult.TimedOut && step.StartedTime is { } started ? now - started.ToDateTimeOffset() : null,
             Total: kind == FlowObservationKind.ActivityClosed && step.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
 
-    private void RetryStepLater(StepInfo step, Failure failure, string identity, TimeSpan backoff, DateTimeOffset now)
+    /// <param name="result">Denemenin sonucu çağıran yoldan (worker hatası Failed, zaman aşımı TimedOut): hatanın biçiminden değil.</param>
+    /// <param name="timer">Zaman aşımında ateşlenen zamanlayıcı (Temporal: timeout_type etiketi).</param>
+    private void RetryStepLater(StepInfo step, Failure failure, string identity, TimeSpan backoff, DateTimeOffset now,
+        ActivityResult result, TimeoutType timer = TimeoutType.Unspecified)
     {
-        ObserveStep(FlowObservationKind.ActivityAttemptFailed, step,
-            failure.TimeoutFailureInfo is null ? ActivityResult.Failed : ActivityResult.TimedOut,
-            failure.TimeoutFailureInfo?.TimeoutType ?? TimeoutType.Unspecified, now);
+        ObserveStep(FlowObservationKind.ActivityAttemptFailed, step, result, timer, now);
         // Sonraki denemeye taşınan hata kırpılır: nedeni ve heartbeat ayrıntısı (ayrıca tutulur) her denemede
         // iç içe büyümesin.
         var last = failure.Clone();
@@ -2105,17 +2117,17 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>Step'i bitirir: (başladıysa) ActivityTaskStarted + sonuç olayı birlikte, journal'a ya da gelen kutusuna.</summary>
-    private void FinishStep(StepInfo step, HistoryEvent outcome, DateTimeOffset now)
+    /// <param name="timer">Zaman aşımında ateşlenen zamanlayıcı (Temporal: timeout_type etiketi; olaydaki tür yeniden yazılmış olabilir).</param>
+    private void FinishStep(StepInfo step, HistoryEvent outcome, DateTimeOffset now, TimeoutType timer = TimeoutType.Unspecified)
     {
-        var (result, timeout) = outcome.EventType switch
+        var result = outcome.EventType switch
         {
-            EventType.ActivityTaskCompleted => (ActivityResult.Succeeded, TimeoutType.Unspecified),
-            EventType.ActivityTaskCanceled => (ActivityResult.Canceled, TimeoutType.Unspecified),
-            EventType.ActivityTaskTimedOut => (ActivityResult.TimedOut,
-                outcome.ActivityTaskTimedOutEventAttributes.Failure?.TimeoutFailureInfo?.TimeoutType ?? TimeoutType.Unspecified),
-            _ => (ActivityResult.Failed, TimeoutType.Unspecified),
+            EventType.ActivityTaskCompleted => ActivityResult.Succeeded,
+            EventType.ActivityTaskCanceled => ActivityResult.Canceled,
+            EventType.ActivityTaskTimedOut => ActivityResult.TimedOut,
+            _ => ActivityResult.Failed,
         };
-        ObserveStep(FlowObservationKind.ActivityClosed, step, result, timeout, now);
+        ObserveStep(FlowObservationKind.ActivityClosed, step, result, timer, now);
 
         _steps.Remove(step.ScheduledEventId);
         _upsertSteps.Remove(step.ScheduledEventId);

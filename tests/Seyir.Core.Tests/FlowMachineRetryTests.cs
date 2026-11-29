@@ -380,7 +380,7 @@ public sealed class FlowMachineRetryTests
         m.RecordStepStarted(id, "p", "w", T0.AddSeconds(1));
         m.FailStep(id, AppFailure(), "w", T0.AddSeconds(3));
         var retried = m.TakeObservations();
-        Assert.Contains(retried, o => o.Kind == FlowObservationKind.TaskStarted && o.Reason == "Activity" && o.Total == TimeSpan.FromSeconds(1));
+        Assert.Contains(retried, o => o.Kind == FlowObservationKind.TaskStarted && o.TaskType == FlowMachine.TaskTypeActivity && o.Total == TimeSpan.FromSeconds(1));
         var failed = Assert.Single(retried, o => o.Kind == FlowObservationKind.ActivityAttemptFailed);
         Assert.Equal((ActivityResult.Failed, TimeSpan.FromSeconds(2), "Charge"), (failed.Result, failed.AttemptDuration, failed.ActivityType));
 
@@ -393,6 +393,40 @@ public sealed class FlowMachineRetryTests
         Assert.Equal(ActivityResult.Succeeded, closed.Result);
         Assert.Equal(retry.AddSeconds(1) - T0, closed.Total); // ilk zamanlamadan
         Assert.Empty(m.TakeObservations()); // alınan gözlemler temizlenir
+    }
+
+    [Fact]
+    public void Final_timeout_is_observed_with_the_timer_that_fired_not_the_rewritten_type()
+    {
+        // StartToClose doldu, sonraki deneme ScheduleToClose'u aşardı: olay ScheduleToClose yazar, metrik StartToClose
+        // (Temporal: timeout_type ateşlenen zamanlayıcı).
+        var (m, id) = WithActivity(a =>
+        {
+            a.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(5));
+            a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(5.5));
+        });
+        m.RecordStepStarted(id, "p", "w", T0);
+        var timeout = SingleAlarm(m.TakeChanges(), a => a.StepTimeout is { TimeoutType: (int)TimeoutType.StartToClose });
+        m.TakeObservations();
+        m.FireAlarm(timeout, T0.AddSeconds(5));
+
+        var closed = Assert.Single(m.TakeObservations(), o => o.Kind == FlowObservationKind.ActivityClosed);
+        Assert.Equal((ActivityResult.TimedOut, TimeoutType.StartToClose), (closed.Result, closed.TimeoutType));
+        Assert.Null(closed.AttemptDuration);
+    }
+
+    [Fact]
+    public void Worker_failure_carrying_timeout_info_is_observed_as_a_failure()
+    {
+        var (m, id) = WithActivity();
+        m.RecordStepStarted(id, "p", "w", T0);
+        m.TakeObservations();
+        var failure = new Failure { Message = "iç zaman aşımı", TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = TimeoutType.StartToClose } };
+        m.FailStep(id, failure, "w", T0.AddSeconds(1));
+
+        var retried = Assert.Single(m.TakeObservations(), o => o.Kind == FlowObservationKind.ActivityAttemptFailed);
+        Assert.Equal(ActivityResult.Failed, retried.Result); // yol worker hatası: biçimine bakılmaz
+        Assert.Equal(TimeSpan.FromSeconds(1), retried.AttemptDuration);
     }
 
     [Fact]

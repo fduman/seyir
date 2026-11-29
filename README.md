@@ -74,6 +74,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
 | `Seyir:Address` | Diğer düğümlerin bu düğümün **iç portuna** ulaştığı `host:port`. Varsayılan `localhost:{InternalPort}`: **çok makinede mutlaka verilmeli**. |
 | `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez. |
+| `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
 | `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli. |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`; küme biçimi Faz 3'e geçmeden zaten kapalıdır). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
@@ -96,18 +97,22 @@ istek bir kez `frontend` sayılır. Namespace'i olmayan istekler ve kalıcılık
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
 | `task_errors`, `task_terminal_failures` | `task_category` (`transfer`, `timer`, `outbound`, `visibility`): yeniden denenecek hata, park edilen task |
 | `membership_changed_count` | |
-| `workflow_success`, `workflow_failed`, `workflow_cancel`, `workflow_timeout`, `workflow_terminate`, `workflow_continued_as_new`, `workflow_schedule_to_close_latency` | `operation=CompletionStats`, `namespace`, `workflowType`, `taskqueue=__omitted__` |
-| `activity_success`, `activity_fail`, `activity_task_fail`, `activity_cancel`, `activity_timeout`, `activity_task_timeout` (`timeout_type`), `activity_start_to_close_latency`, `activity_end_to_end_latency`, `activity_schedule_to_close_latency` | + `activityType`; `*_task_*` yeniden denenen denemeleri de sayar, diğerleri yalnızca son sonucu |
-| `task_schedule_to_start_latency` | `task_type` (`Workflow`, `Activity`), `namespace`, `taskqueue=__omitted__` |
-| `speculative_workflow_task_commits` (`reason`), `speculative_workflow_task_rollbacks` | spekülatif turn kalıcı yazıldı ya da hiçbir şey yazılmadan atıldı |
+| `workflow_success`, `workflow_failed`, `workflow_cancel`, `workflow_timeout`, `workflow_terminate`, `workflow_continued_as_new`, `workflow_schedule_to_close_latency` | `operation=CompletionStats`, `namespace`, `workflowType`, `taskqueue` |
+| `activity_success`, `activity_fail`, `activity_task_fail`, `activity_cancel`, `activity_timeout`, `activity_task_timeout` (`timeout_type`: ateşlenen zamanlayıcı), `activity_start_to_close_latency`, `activity_end_to_end_latency`, `activity_schedule_to_close_latency` | + `activityType`, `taskqueue` activity'nin kendi kuyruğu; `*_task_*` yeniden denenen denemeleri de sayar, diğerleri yalnızca son sonucu |
+| `task_schedule_to_start_latency` | `operation` (`RecordWorkflowTaskStarted`, `RecordActivityTaskStarted`), `task_type`, `partition` (`__normal__`, `__sticky__`), `namespace`, `taskqueue`; yalnızca poll'la başlayan task'lar (cevapta dönen turn sayılmaz) |
+| `speculative_workflow_task_commits` (`reason`: `worker_returned_commands`, `force_create_task`, `interleaved_events`, `too_many_interleaved_events`, `update_accepted`, `close_transaction`), `speculative_workflow_task_rollbacks` | spekülatif turn kalıcı yazıldı ya da hiçbir şey yazılmadan atıldı |
 
 Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
 `seyir_cluster_live_members`, `seyir_speculative_workflow_task_lost` (spekülatif turn yazılamadan kayboldu; bekleyen
-update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır.
+update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
+belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
 - Seyir'de namespace kaydı yok; namespace adını istemci verir. Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000
-  ayrı namespace etiketlenir, sonrakiler `_unknown_`.
+  ayrı namespace etiketlenir, sonrakiler `_unknown_`. `taskqueue`, `workflowType` ve `activityType` için de ayrı ayrı
+  1000 değer sınırı var. `taskqueue` Temporal'ın varsayılanı gibi gerçek adı taşır; `Seyir:Metrics:BreakdownByTaskQueue=false`
+  ile `__omitted__` yazılır.
+- Etiketlerden `namespace_state` ve `versioning_behavior` yok.
 - `service_errors_resource_exhausted` Temporal'ın `resource_exhausted_cause` ve `resource_exhausted_scope` etiketlerini
   taşımaz.
 - OTLP'den Prometheus'a aktarımda collector varsayılan olarak sonek ekler (`service_requests_total`,

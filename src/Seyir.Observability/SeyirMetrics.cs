@@ -27,7 +27,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// <summary>Boş ya da tanınmayan namespace (Temporal: NamespaceUnknownTag).</summary>
     public const string Unknown = "_unknown_";
 
-    /// <summary>Task queue etiketi kapalıyken yazılan değer (Temporal: breakdownMetricsByTaskQueue kapalı, varsayılan).</summary>
+    /// <summary>Task queue etiketi kapalıyken yazılan değer (Temporal: metrics.breakdownByTaskQueue=false).</summary>
     public const string Omitted = "__omitted__";
 
     /// <summary>
@@ -36,7 +36,19 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// </summary>
     public const int MaxNamespaces = 1000;
 
+    /// <summary>Etiketlenen en fazla ayrı task queue, workflow tipi ve activity tipi (her biri ayrı; adları istemci verir).</summary>
+    public const int MaxTagValues = 1000;
+
     private readonly ConcurrentDictionary<string, byte> _namespaces = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _taskQueues = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _workflowTypes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _activityTypes = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// <c>taskqueue</c> etiketi gerçek adı mı taşır (Temporal: metrics.breakdownByTaskQueue, varsayılan açık). Kapalıysa
+    /// <see cref="Omitted"/>. Ayar: <c>Seyir:Metrics:BreakdownByTaskQueue</c>.
+    /// </summary>
+    public bool BreakdownByTaskQueue { get; init; } = true;
 
     /// <summary>Temporal'ın milisaniye histogram sınırları (common/metrics/config.go, defaultPerUnitHistogramBoundaries).</summary>
     private static readonly InstrumentAdvice<long> MillisecondBuckets = new()
@@ -98,7 +110,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _persistenceErrorWithType = _meter.CreateCounter<long>("persistence_error_with_type", description: "Store hataları, error_type etiketiyle.");
         _persistenceErrors = _meter.CreateCounter<long>("persistence_errors", description: "Store hataları (iptal sayılmaz).");
 
-        _scheduleToStart = _meter.CreateHistogram("task_schedule_to_start_latency", "ms", "Task'ın lane'e girişinden runner'a verilmesine kadar geçen süre.", advice: MillisecondBuckets);
+        _scheduleToStart = _meter.CreateHistogram("task_schedule_to_start_latency", "ms", "Turn ya da activity denemesinin zamanlanmasından bir runner'a verilmesine (poll) kadar geçen süre.", advice: MillisecondBuckets);
         _shardCreated = _meter.CreateCounter<long>("sharditem_created_count", description: "Devralınan cell'ler (Temporal: shard).");
         _shardRemoved = _meter.CreateCounter<long>("sharditem_removed_count", description: "Kaybedilen cell'ler.");
         _cellLeaseErrors = _meter.CreateCounter<long>("seyir_cell_lease_errors", description: "Cell devralma ve kira yenileme hataları (event etiketiyle).");
@@ -134,47 +146,60 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     }
 
     /// <summary>Etiket olarak yazılacak namespace: boşsa ya da ayrı ad sınırı aşıldıysa <see cref="Unknown"/>.</summary>
-    public string BoundNamespace(string ns)
+    public string BoundNamespace(string ns) => Bound(_namespaces, ns, MaxNamespaces);
+
+    private string TaskQueueTag(string? queue) => BreakdownByTaskQueue ? Bound(_taskQueues, queue, MaxTagValues) : Omitted;
+
+    /// <summary>Sınırlı küme: boş değer ya da sınırdan sonra gelen yeni değer <see cref="Unknown"/> (eşzamanlı eklemede sınır az aşılabilir).</summary>
+    private static string Bound(ConcurrentDictionary<string, byte> seen, string? value, int max)
     {
-        if (string.IsNullOrEmpty(ns))
+        if (string.IsNullOrEmpty(value))
         {
             return Unknown;
         }
-        if (_namespaces.ContainsKey(ns))
+        if (seen.ContainsKey(value))
         {
-            return ns;
+            return value;
         }
-        if (_namespaces.Count >= MaxNamespaces)
+        if (seen.Count >= max)
         {
             return Unknown;
         }
-        _namespaces.TryAdd(ns, 0);
-        return ns;
+        seen.TryAdd(value, 0);
+        return value;
     }
 
     // ------------------------------------------------------------------ workflow ve activity (IFlowObserver)
 
     /// <summary>
     /// Commit edilmiş işlemin gözlemleri Temporal'ın history metriklerine (workflow/metrics.go): kapanış sayaçları,
-    /// activity sonuçları ve süreleri, task_schedule_to_start_latency, spekülatif turn sayaçları. Task queue Temporal'ın
-    /// varsayılanı gibi etiketlenmez (<see cref="Omitted"/>).
+    /// activity sonuçları ve süreleri, task_schedule_to_start_latency, spekülatif turn sayaçları. Activity metrikleri
+    /// activity'nin kendi task queue'suyla, sticky turn normal kuyruğun adıyla etiketlenir (Temporal gibi).
     /// </summary>
     public void Observed(string ns, string workflowType, string taskQueue, IReadOnlyList<FlowObservation> observations)
     {
         ArgumentNullException.ThrowIfNull(observations);
         string tagNs = BoundNamespace(ns);
+        string tagType = Bound(_workflowTypes, workflowType, MaxTagValues);
         foreach (var o in observations)
         {
             switch (o.Kind)
             {
                 case FlowObservationKind.WorkflowClosed:
-                    RecordWorkflowClosed(tagNs, workflowType, o);
+                    RecordWorkflowClosed(tagNs, tagType, TaskQueueTag(o.TaskQueue ?? taskQueue), o);
                     break;
                 case FlowObservationKind.ActivityClosed or FlowObservationKind.ActivityAttemptFailed:
-                    RecordActivity(tagNs, workflowType, o);
+                    RecordActivity(tagNs, tagType, TaskQueueTag(o.TaskQueue ?? taskQueue), o);
                     break;
-                case FlowObservationKind.TaskStarted when o.Total is { } latency:
-                    var started = new TagList { { "service_name", History }, { "namespace", tagNs }, { "taskqueue", Omitted }, { "task_type", o.Reason } };
+                case FlowObservationKind.TaskStarted when o.Total is { } latency && latency >= TimeSpan.Zero:
+                    // Temporal: GetPerTaskQueuePartitionTypeScope (taskqueue, task_type, partition) + işlem adı.
+                    var started = new TagList
+                    {
+                        { "service_name", History },
+                        { "operation", o.TaskType == FlowMachine.TaskTypeActivity ? "RecordActivityTaskStarted" : "RecordWorkflowTaskStarted" },
+                        { "namespace", tagNs }, { "taskqueue", TaskQueueTag(o.TaskQueue ?? taskQueue) }, { "task_type", o.TaskType },
+                        { "partition", o.Sticky ? "__sticky__" : "__normal__" },
+                    };
                     _scheduleToStart.Record(Milliseconds(latency), started);
                     break;
                 case FlowObservationKind.SpeculativeCommitted:
@@ -195,7 +220,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _speculativeLost.Add(1, tags);
     }
 
-    private void RecordWorkflowClosed(string ns, string workflowType, FlowObservation o)
+    private void RecordWorkflowClosed(string ns, string workflowType, string taskQueue, FlowObservation o)
     {
         if ((int)o.Status >= _workflowClosed.Length || _workflowClosed[(int)o.Status] is not { } counter)
         {
@@ -203,7 +228,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         }
         var tags = new TagList
         {
-            { "service_name", History }, { "operation", "CompletionStats" }, { "namespace", ns }, { "taskqueue", Omitted },
+            { "service_name", History }, { "operation", "CompletionStats" }, { "namespace", ns }, { "taskqueue", taskQueue },
             { "workflowType", workflowType },
         };
         counter.Add(1, tags);
@@ -214,7 +239,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     }
 
     /// <summary>Temporal: RecordActivityCompletionMetrics. İşlem adı sonucu veren yola göre.</summary>
-    private void RecordActivity(string ns, string workflowType, FlowObservation o)
+    private void RecordActivity(string ns, string workflowType, string taskQueue, FlowObservation o)
     {
         bool closed = o.Kind == FlowObservationKind.ActivityClosed;
         string operation = o.Result switch
@@ -226,8 +251,8 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         };
         var tags = new TagList
         {
-            { "service_name", History }, { "operation", operation }, { "namespace", ns }, { "taskqueue", Omitted },
-            { "workflowType", workflowType }, { "activityType", o.ActivityType },
+            { "service_name", History }, { "operation", operation }, { "namespace", ns }, { "taskqueue", taskQueue },
+            { "workflowType", workflowType }, { "activityType", Bound(_activityTypes, o.ActivityType, MaxTagValues) },
         };
         if (o.AttemptDuration is { } attempt && attempt >= TimeSpan.Zero)
         {

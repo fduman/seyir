@@ -143,7 +143,13 @@ public static class SeyirHost
         });
         var format = new ClusterFormat();
         builder.Services.AddSingleton(format);
-        builder.Services.AddSingleton<SeyirMetrics>();
+        // Temporal: metrics.breakdownByTaskQueue (varsayılan açık); yüksek kardinalitede kapatılabilir.
+        bool breakdownByTaskQueue = config["Seyir:Metrics:BreakdownByTaskQueue"] is not { } breakdown || (bool.TryParse(breakdown, out bool b)
+            ? b : throw new InvalidOperationException($"Seyir:Metrics:BreakdownByTaskQueue must be true or false, not '{breakdown}'."));
+        builder.Services.AddSingleton(sp => new SeyirMetrics(sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())
+        {
+            BreakdownByTaskQueue = breakdownByTaskQueue,
+        });
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
         builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses));

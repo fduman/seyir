@@ -329,6 +329,7 @@ public sealed partial class FlowEngine
             case FlowWriteOutcome.Committed:
                 var flow = FlowCodec.RefOf(machine.Info);
                 AfterCommit?.Invoke();
+                Observe(machine, machine.TakeObservations());
                 await RememberAsync(flow, machine, stateVersion: 1);
                 return new CreateResult(CreateStatus.Committed, flow.RunId);
             case FlowWriteOutcome.LeaseLost when _cell.IsFencedByOwnRenewal(t):
@@ -403,10 +404,10 @@ public sealed partial class FlowEngine
                                 // Yazılacak bir şey yok ama işlem oldu (ör. spekülatif turn açıldı, başladı ya da atıldı).
                                 // Bırakılmış cell'in bayat durumuyla karar verilmesin (yazı olmadığı için epoch denetimi yok).
                                 ThrowIfLost();
-                                Observe(machine, observations); // ör. spekülatif turn yazılmadan atıldı
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
+                                Observe(machine, observations); // ör. spekülatif turn yazılmadan atıldı
                             }
                             entry.SpeculativeAtRisk = false;
                             return new FlowCallResult(Map(result), flow.RunId);
@@ -448,14 +449,17 @@ public sealed partial class FlowEngine
                         {
                             case WriteResult.Committed:
                                 entry.SpeculativeAtRisk = false;
-                                Observe(machine, observations);
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 _updates.AfterCommit(flow, machine, continuing);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
                                 AfterCommit?.Invoke();
+                                // Gözlemler en sonda: yazı commit edildi, bildirim hiçbir commit sonrası işi engellemez.
+                                Observe(machine, observations);
                                 if (next is not null)
                                 {
+                                    // Ardıl run'ın doğuşundaki gözlemler (ör. geçmiş sınırıyla hemen sonlandırma) da bu yazıda.
+                                    Observe(next, next.TakeObservations());
                                     await RememberAsync(FlowCodec.RefOf(next.Info), next, stateVersion: 1);
                                 }
                                 return new FlowCallResult(Map(result), flow.RunId, rejection);
@@ -566,20 +570,40 @@ public sealed partial class FlowEngine
         }
     }
 
+    /// <summary>
+    /// Commit edilmiş işlemin gözlemlerini bildirir. Gözlemcinin hatası yutulur: yazı commit edildi, metrik hatası onu
+    /// başarısız göstermemeli. Sonucu belirsiz kalan yazının (hata fırlatan ama işlenmiş olabilecek) gözlemleri
+    /// bildirilmez; o sonuçlar eksik sayılır, iki kez sayılmaz.
+    /// </summary>
     private void Observe(FlowMachine machine, IReadOnlyList<FlowObservation> observations)
     {
-        if (observations.Count > 0)
+        if (observations.Count == 0)
+        {
+            return;
+        }
+        try
         {
             _options.Observer.Observed(machine.Info.RealmName, machine.Info.WorkflowType, machine.Info.TaskQueue, observations);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Bilerek yutulur (port uygulamaları istisna fırlatmamalı; fırlatırsa çekirdek işi bozulmasın).
         }
     }
 
     /// <summary>Spekülatif turn'ü olan makine önbellekten düştü: turn'ü bekleyen query ve update'ler yeniden denensin.</summary>
     private void SpeculativeLost(FlowRef flow, string ns)
     {
-        _options.Observer.SpeculativeTurnLost(ns);
         _queries.Clear(flow);
         _updates.Clear(flow);
+        try
+        {
+            _options.Observer.SpeculativeTurnLost(ns);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Bilerek yutulur: bkz. Observe.
+        }
     }
 
     /// <summary>

@@ -102,7 +102,8 @@ public sealed class MetricsTests
             await client.ExecuteWorkflowAsync((FailingActivityWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"charge-{Guid.NewGuid():N}", queue));
         }, Ct);
 
-        (string, string)[] Flow(string type) => [("namespace", ns), ("workflowType", type), ("taskqueue", "__omitted__")];
+        // taskqueue gerçek adı taşır (Temporal: metrics.breakdownByTaskQueue varsayılan açık).
+        (string, string)[] Flow(string type) => [("namespace", ns), ("workflowType", type), ("taskqueue", queue)];
         Assert.True(recorder.Has("workflow_success", [.. Flow("ResumingWorkflow"), ("operation", "CompletionStats"), ("service_name", "history")]));
         Assert.True(recorder.Has("workflow_schedule_to_close_latency", Flow("ResumingWorkflow")));
         Assert.True(recorder.Has("activity_task_fail", Flow("ResumingWorkflow")));
@@ -111,8 +112,13 @@ public sealed class MetricsTests
         Assert.True(recorder.Has("activity_fail", Flow("FailingActivityWorkflow")));
         Assert.True(recorder.Has("activity_start_to_close_latency", Flow("ResumingWorkflow")));
         Assert.True(recorder.Has("activity_schedule_to_close_latency", Flow("ResumingWorkflow")));
-        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Workflow")));
-        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Activity")));
+        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Workflow"), ("taskqueue", queue),
+            ("operation", "RecordWorkflowTaskStarted")));
+        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Activity"), ("partition", "__normal__"),
+            ("operation", "RecordActivityTaskStarted")));
+        Assert.True(recorder.Has("activity_end_to_end_latency", Flow("ResumingWorkflow")));
+        // Yeniden denenen activity bir kez başarı sayılır.
+        Assert.Single(recorder.Measurements, m => m.Instrument == "activity_success" && Equals(m.Tags["workflowType"], "ResumingWorkflow"));
     }
 
     [Theory]
