@@ -35,7 +35,16 @@ public sealed record CatalogEntry(
 /// </summary>
 public readonly record struct CatalogCursor(DateTimeOffset? CloseTime, DateTimeOffset StartTime, Guid RunId);
 
-public sealed record CatalogListRequest(RealmId Realm, int PageSize, CatalogCursor? After);
+/// <param name="Filter">Görünürlük sorgusunun filtresi; null ise realm'deki bütün kayıtlar.</param>
+public sealed record CatalogListRequest(RealmId Realm, int PageSize, CatalogCursor? After, CatalogFilter? Filter = null);
+
+/// <param name="GroupBy">Gruplanacak sütun (Temporal: GROUP BY ExecutionStatus); null ise yalnızca toplam.</param>
+public sealed record CatalogCountRequest(RealmId Realm, CatalogFilter? Filter = null, CatalogColumn? GroupBy = null);
+
+/// <summary>Grup değeri sütunun saklanan değeri (status için sayı); sütunu boş satırların grubu null.</summary>
+public sealed record CatalogGroup(object? Value, long Count);
+
+public sealed record CatalogCount(long Count, IReadOnlyList<CatalogGroup> Groups);
 
 /// <summary><see cref="Next"/> null ise sonraki sayfa yok.</summary>
 public sealed record CatalogPage(IReadOnlyList<Blob> Executions, CatalogCursor? Next);
@@ -48,7 +57,7 @@ public interface ICatalogStore
 
     ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct);
 
-    ValueTask<long> CountAsync(RealmId realm, CancellationToken ct);
+    ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct);
 
     /// <summary>Cell'in run'ları görünürlüğe bir kez tarandı mı (yükseltmeden önceki run'lar için backfill).</summary>
     ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct);

@@ -1,5 +1,6 @@
 using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 
 namespace Seyir.Persistence.Conformance;
 
@@ -39,7 +40,7 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         await Store.UpsertAsync(Entry("a", run, 5, T0, marker: 6), Ct); // aynı sürüm yeniden yazılır (tekrar teslim)
         await Store.UpsertAsync(Entry("a", run, 7, T0, T0.AddMinutes(1), marker: 7), Ct);
         Assert.Equal(7, Marker((await Store.ListAsync(new CatalogListRequest(Realm, 10, null), Ct)).Executions.Single()));
-        Assert.Equal(1, await Store.CountAsync(Realm, Ct));
+        Assert.Equal(1, (await Store.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
     }
 
     [Fact]
@@ -69,7 +70,7 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Equal(3, pages);
         Assert.Equal(new byte[] { 1, 2, 3 }, markers.Take(3));
         Assert.Equal(new byte[] { 4, 5 }, markers.Skip(3).Order()); // aynı kapanış: sırası run kimliğinden
-        Assert.Equal(5, await Store.CountAsync(Realm, Ct));
+        Assert.Equal(5, (await Store.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
     }
 
     [Fact]
@@ -89,5 +90,74 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         await Store.MarkBackfilledAsync(new CellId(3), Ct);
         Assert.True(await Store.IsBackfilledAsync(new CellId(3), Ct));
         Assert.False(await Store.IsBackfilledAsync(new CellId(4), Ct));
+    }
+
+    private static long Micros(DateTimeOffset t) => (t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
+
+    private static CatalogEntry Row(string id, Guid run, int status, string type, DateTimeOffset start, DateTimeOffset? close, string? attributes,
+        byte marker) =>
+        new(Realm, id, run, 1, type, "orders", status, start, start, close, close is null ? null : 10, null,
+            close is { } c ? (c - start).Ticks * 100 : null, null, null, id, run.ToString(), attributes,
+            new Blob(new[] { marker }, new BlobFormat(BlobFormat.Protobuf, 1)));
+
+    [Fact]
+    public async Task Visibility_queries_filter_with_temporal_semantics()
+    {
+        var b = Guid.NewGuid();
+        await Store.UpsertAsync(Row("a", Guid.NewGuid(), 1, "OrderFlow", T0, null,
+            $$"""{"Keyword01":"alpha-1","Int01":3,"Bool01":true,"Double01":1.5,"KeywordList01":["x","y"],"Text01":"hello brave world","Datetime01":{{Micros(T0)}}}""", 1), Ct);
+        await Store.UpsertAsync(Row("b", b, 2, "OrderFlow", T0.AddSeconds(1), T0.AddMinutes(1),
+            """{"Keyword01":"beta","Int01":7,"KeywordList01":["y"],"Text01":"goodbye"}""", 2), Ct);
+        await Store.UpsertAsync(Row("c", Guid.NewGuid(), 3, "Other", T0.AddSeconds(2), T0.AddSeconds(3), null, 3), Ct);
+        await Store.UpsertAsync(Row("other-realm", Guid.NewGuid(), 1, "OrderFlow", T0, null, null, 9) with { Realm = new RealmId(Guid.NewGuid()) }, Ct);
+
+        async Task<byte[]> Matches(string query)
+        {
+            var filter = VisibilityQueries.Parse(query, null, T0.AddHours(1)).Filter;
+            var page = await Store.ListAsync(new CatalogListRequest(Realm, 100, null, filter), Ct);
+            return [.. page.Executions.Select(Marker).Order()];
+        }
+
+        Assert.Equal(new byte[] { 1 }, await Matches("ExecutionStatus = 'Running'"));
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("ExecutionStatus IN ('Completed', 'Failed')"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Keyword01 STARTS_WITH 'alp'"));
+        Assert.Equal(new byte[] { 1, 2 }, await Matches("Keyword01 NOT STARTS_WITH 'ALP'")); // önek büyük/küçük harf duyarlı; boş sütun dışarıda
+        Assert.Equal(new byte[] { 1 }, await Matches("Int01 >= 3 AND Int01 < 7"));
+        Assert.Equal(new byte[] { 1, 2 }, await Matches("Int01 BETWEEN 3 AND 7"));
+        Assert.Equal(new byte[] { 1, 2 }, await Matches("KeywordList01 = 'y'"));
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("KeywordList01 != 'x'"));
+        Assert.Equal(new byte[] { 1 }, await Matches("KeywordList01 IN ('x', 'z')"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Text01 = 'brave nothing'"));
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("Text01 != 'hello'"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Bool01 = true"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Double01 > 1"));
+        Assert.Equal(new byte[] { 1 }, await Matches("CloseTime IS NULL"));
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("StartTime > '2026-11-29T08:00:00.5Z'"));
+        Assert.Equal(new byte[] { 1 }, await Matches("Datetime01 = '2026-11-29T08:00:00Z'"));
+        Assert.Equal(new byte[] { 1, 2, 3 }, await Matches("StartTime < NOW() - '30m'"));
+        Assert.Equal(new byte[] { 1, 3 }, await Matches("WorkflowType = 'Other' OR WorkflowId = 'a'"));
+        Assert.Equal(new byte[] { 3 }, await Matches("NOT (WorkflowType = 'OrderFlow')"));
+        Assert.Equal(new byte[] { 2 }, await Matches($"RunId = '{b}'"));
+        Assert.Empty(await Matches("RunId = 'not-a-run-id'"));
+        Assert.Equal(new byte[] { 2 }, await Matches("ExecutionDuration > '30s'"));
+
+        var grouped = VisibilityQueries.Parse("GROUP BY ExecutionStatus", null, T0);
+        var count = await Store.CountAsync(new CatalogCountRequest(Realm, grouped.Filter, grouped.GroupBy), Ct);
+        Assert.Equal(3, count.Count);
+        Assert.Equal(new (object?, long)[] { (1L, 1L), (2L, 1L), (3L, 1L) }, count.Groups.Select(g => (g.Value, g.Count)));
+        var filtered = VisibilityQueries.Parse("WorkflowType = 'OrderFlow'", null, T0);
+        Assert.Equal(2, (await Store.CountAsync(new CatalogCountRequest(Realm, filtered.Filter), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Text_index_follows_updates()
+    {
+        var run = Guid.NewGuid();
+        await Store.UpsertAsync(Row("t", run, 1, "OrderFlow", T0, null, """{"Text01":"first words"}""", 1), Ct);
+        await Store.UpsertAsync(Row("t", run, 1, "OrderFlow", T0, null, """{"Text01":"second words"}""", 1) with { Version = 2 }, Ct);
+        var first = VisibilityQueries.Parse("Text01 = 'first'", null, T0).Filter;
+        var second = VisibilityQueries.Parse("Text01 = 'second'", null, T0).Filter;
+        Assert.Empty((await Store.ListAsync(new CatalogListRequest(Realm, 10, null, first), Ct)).Executions);
+        Assert.Single((await Store.ListAsync(new CatalogListRequest(Realm, 10, null, second), Ct)).Executions);
     }
 }

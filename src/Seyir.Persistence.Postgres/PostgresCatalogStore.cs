@@ -63,9 +63,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         ArgumentOutOfRangeException.ThrowIfLessThan(request.PageSize, 1);
         // Satır değeri karşılaştırması: indeksin sırasıyla (hepsi azalan) aranır, önceki sayfalar taranmaz.
         string after = request.After is null ? "" : $" AND ({CloseKey}, start_time, run_id) < ({CursorKey}, $4, $5)";
-        await using var select = db.CreateCommand(
-            $"SELECT close_time, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
-            $"WHERE realm_id = $1{after} ORDER BY {CloseKey} DESC, start_time DESC, run_id DESC LIMIT $2");
+        await using var select = db.CreateCommand();
         select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
         select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.PageSize + 1 }); // bir fazlası: sonraki sayfa var mı
         if (request.After is { } cursor)
@@ -74,6 +72,11 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
             select.Parameters.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = cursor.StartTime.ToUniversalTime() });
             select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursor.RunId });
         }
+        // Filtre parametreleri sabit parametrelerden sonra numaralanır.
+        string where = request.Filter is { } filter ? " AND " + new PostgresCatalogFilter(select.Parameters).Render(filter) : "";
+        select.CommandText =
+            $"SELECT close_time, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
+            $"WHERE realm_id = $1{where}{after} ORDER BY {CloseKey} DESC, start_time DESC, run_id DESC LIMIT $2";
         var executions = new List<Blob>();
         CatalogCursor? last = null;
         bool more = false;
@@ -92,11 +95,26 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         return new CatalogPage(executions, more ? last : null);
     }
 
-    public async ValueTask<long> CountAsync(RealmId realm, CancellationToken ct)
+    public async ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct)
     {
-        await using var count = db.CreateCommand("SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $1");
-        count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
-        return (long)(await count.ExecuteScalarAsync(ct))!;
+        ArgumentNullException.ThrowIfNull(request);
+        await using var count = db.CreateCommand();
+        count.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
+        string where = request.Filter is { } filter ? " AND " + new PostgresCatalogFilter(count.Parameters).Render(filter) : "";
+        if (request.GroupBy is not { } group)
+        {
+            count.CommandText = $"SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $1{where}";
+            return new CatalogCount((long)(await count.ExecuteScalarAsync(ct))!, []);
+        }
+        count.CommandText = $"SELECT {group.Name}, COUNT(*) FROM executions_visibility WHERE realm_id = $1{where} GROUP BY {group.Name} ORDER BY {group.Name}";
+        var groups = new List<CatalogGroup>();
+        await using var r = await count.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            object? value = r.IsDBNull(0) ? null : r.GetValue(0);
+            groups.Add(new CatalogGroup(value is short s ? (long)s : value, r.GetInt64(1)));
+        }
+        return new CatalogCount(groups.Sum(g => g.Count), groups);
     }
 
     public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)

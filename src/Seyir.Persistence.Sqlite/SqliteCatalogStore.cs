@@ -74,9 +74,10 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         const string closeKey = "COALESCE(close_time, 9223372036854775807)";
         // Satır değeri karşılaştırması: indeksin sırasıyla (hepsi azalan) aranır, önceki sayfalar taranmaz.
         string after = request.After is null ? "" : $" AND ({closeKey}, start_time, run_id) < ($ck, $st, $rid)";
+        string where = request.Filter is { } filter ? " AND " + new SqliteCatalogFilter(select).Render(filter) : "";
         select.CommandText =
             $"SELECT {closeKey}, start_time, run_id, info, info_codec, info_ver FROM executions_visibility " +
-            $"WHERE realm_id = $realm{after} ORDER BY {closeKey} DESC, start_time DESC, run_id DESC LIMIT $limit;";
+            $"WHERE realm_id = $realm{where}{after} ORDER BY {closeKey} DESC, start_time DESC, run_id DESC LIMIT $limit;";
         select.Parameters.AddWithValue("$realm", request.Realm.Value.ToByteArray());
         select.Parameters.AddWithValue("$limit", request.PageSize + 1); // bir fazlası: sonraki sayfa var mı
         if (request.After is { } cursor)
@@ -103,13 +104,26 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         return new CatalogPage(executions, more ? last : null);
     }
 
-    public async ValueTask<long> CountAsync(RealmId realm, CancellationToken ct)
+    public async ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(request);
         await using var conn = await db.OpenAsync(ct);
         await using var count = conn.CreateCommand();
-        count.CommandText = "SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $realm;";
-        count.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
-        return (long)(await count.ExecuteScalarAsync(ct))!;
+        string where = request.Filter is { } filter ? " AND " + new SqliteCatalogFilter(count).Render(filter) : "";
+        count.Parameters.AddWithValue("$realm", request.Realm.Value.ToByteArray());
+        if (request.GroupBy is not { } group)
+        {
+            count.CommandText = $"SELECT COUNT(*) FROM executions_visibility WHERE realm_id = $realm{where};";
+            return new CatalogCount((long)(await count.ExecuteScalarAsync(ct))!, []);
+        }
+        count.CommandText = $"SELECT {group.Name}, COUNT(*) FROM executions_visibility WHERE realm_id = $realm{where} GROUP BY {group.Name} ORDER BY {group.Name};";
+        var groups = new List<CatalogGroup>();
+        await using var r = await count.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            groups.Add(new CatalogGroup(r.IsDBNull(0) ? null : r.GetValue(0), r.GetInt64(1)));
+        }
+        return new CatalogCount(groups.Sum(g => g.Count), groups);
     }
 
     public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)

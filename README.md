@@ -154,17 +154,28 @@ Temporal'dan farklar:
 ## Görünürlük
 
 Run'ların görünürlük kayıtları (Temporal: visibility) `executions_visibility` tablosunda durur; sütunlar ve önceden
-ayrılmış tipli search attribute sütunları Temporal SQL'inkileri izler (`Text` sütunları henüz indekssiz, metin
-uzunlukları henüz sınırsız). Kayıt flow yazısıyla aynı işlemde catalog kuyruğuna düşen görevden eşzamansız yazılır
+ayrılmış tipli search attribute sütunları Temporal SQL'inkileri izler (metin uzunlukları henüz sınırsız). Kayıt flow yazısıyla aynı işlemde catalog kuyruğuna düşen görevden eşzamansız yazılır
 (Temporal'ın visibility kuyruğu gibi): başlatılan, kapanan ya da search attribute'u veya memo'su değişen bir run
 listeye kısa bir gecikmeyle yansır. Görev veri taşımaz, işleyici run'ın o anki durumunu okur; kayıt run'ın durum
 sürümüyle yazılır, geç işlenen eski bir görev yeni kaydı ezmez. Geçmiş uzunluğu, boyutu ve süre Temporal gibi
 yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en üst atasıdır.
 
-- `ListWorkflowExecutions`: Temporal'ın varsayılan sırası (çalışanlar önde, sonra kapanış ve başlangıç zamanı azalan),
-  sayfa en çok 1000. `CountWorkflowExecutions`: namespace'teki run sayısı.
-- Henüz yok: sorgu dili (boş olmayan sorgu `InvalidArgument`), özel search attribute kaydı ve sütun eşlemesi,
-  `ScanWorkflowExecutions`, eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
+- `ListWorkflowExecutions` ve `ScanWorkflowExecutions`: Temporal'ın varsayılan sırası (çalışanlar önde, sonra kapanış
+  ve başlangıç zamanı azalan), sayfa en çok 1000. `CountWorkflowExecutions`: sorguya uyan run sayısı; `GROUP BY
+  ExecutionStatus` (ya da `TemporalNamespaceDivision`) ile gruplar.
+- Sorgu dili Temporal'ınki (SQL visibility kuralları; ayrıştırıcı Seyir'in, kütüphanesiz): `AND`, `OR`, `NOT`,
+  parantez; `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN`, `BETWEEN`, `STARTS_WITH`, `IS [NOT] NULL`; zamanlar
+  RFC 3339, nanosaniye ya da `NOW()` / `NOW() - '5m'`; `ExecutionStatus` adı ya da sayısıyla; `ExecutionDuration`
+  nanosaniye ya da süre (`'10s'`, `'2d'`, `'00:10:30'`). KeywordList için `=` ve `IN` içerme demektir; Text için `=`
+  kelimelerden birinin geçmesi (tam metin: SQLite FTS5, PostgreSQL tsvector). `ORDER BY` ve `LIMIT` desteklenmez.
+  Hata mesajları Temporal'ınki gibi (`invalid query: invalid search attribute: Foo`); Temporal'ın paylaşılan sorgu
+  test vakaları Seyir'in testlerinde de koşar.
+- Temporal'dan farklar: `RunId` için yalnızca `=`, `!=`, `IN`, `NOT IN` (run kimliği uuid olarak saklanır; geçersiz
+  kimlik hiçbir run'a uymaz); `StateTransitionCount` henüz sayılmaz (boş); olumsuzlanmış KeywordList ve Text koşulları
+  attribute'u olmayan run'ları da kapsar (Temporal SQLite gibi; Temporal PostgreSQL dışarıda bırakır); PostgreSQL'de
+  metin araması 'simple' yapılandırmasıyla.
+- Henüz yok: özel search attribute kaydı ve sütun eşlemesi (sorgu yalnızca sistem, önceden tanımlı ve ayrılmış sütun
+  adlarını tanır), eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
 - Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
   (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki
   ve yükseltme sırasında eski düğümlerde değişen run'lar dahil). Tarama bitene kadar liste eksik olabilir.

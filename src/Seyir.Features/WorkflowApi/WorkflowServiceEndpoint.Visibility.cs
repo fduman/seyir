@@ -4,6 +4,8 @@ using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
+using Temporalio.Api.Common.V1;
 using Temporalio.Api.Workflow.V1;
 using Temporalio.Api.WorkflowService.V1;
 
@@ -12,7 +14,7 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Görünürlük RPC'leri (Temporal: frontend'in visibility manager'ı). Kayıtlar catalog kuyruğundan eşzamansız yazılır:
 /// yeni başlatılan ya da kapanan bir run listeye kısa bir gecikmeyle düşer (Temporal gibi). Görünürlük deposu
-/// paylaşılır; istek iletilmez, her düğüm yerel olarak yanıtlar. Sorgu dili henüz yok: boş olmayan sorgu reddedilir.
+/// paylaşılır; istek iletilmez, her düğüm yerel olarak yanıtlar. Sorgu dili Temporal'ınki (SQL visibility kuralları).
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
 {
@@ -23,10 +25,15 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        RequireNoQuery(request.Query);
+        var query = ParseQuery(request.Query);
+        if (query.GroupBy is not null)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: operation is not supported: 'GROUP BY' clause is only supported by CountWorkflowExecutions"));
+        }
         int pageSize = request.PageSize <= 0 || request.PageSize > MaxVisibilityPageSize ? MaxVisibilityPageSize : request.PageSize;
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
-        var page = await catalog.ListAsync(new CatalogListRequest(realm, pageSize, ReadPageToken(request.NextPageToken)), context.CancellationToken);
+        var page = await catalog.ListAsync(new CatalogListRequest(realm, pageSize, ReadPageToken(request.NextPageToken), query.Filter),
+            context.CancellationToken);
         var response = new ListWorkflowExecutionsResponse { NextPageToken = WritePageToken(page.Next) };
         foreach (var blob in page.Executions)
         {
@@ -39,16 +46,65 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        RequireNoQuery(request.Query);
+        var query = ParseQuery(request.Query);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
-        return new CountWorkflowExecutionsResponse { Count = await catalog.CountAsync(realm, context.CancellationToken) };
+        var count = await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter, query.GroupBy), context.CancellationToken);
+        var response = new CountWorkflowExecutionsResponse { Count = count.Count };
+        foreach (var group in count.Groups)
+        {
+            var aggregation = new CountWorkflowExecutionsResponse.Types.AggregationGroup { Count = group.Count };
+            aggregation.GroupValues.Add(GroupPayload(query.GroupBy!, group.Value));
+            response.Groups.Add(aggregation);
+        }
+        return response;
     }
 
-    private static void RequireNoQuery(string query)
+    /// <summary>Temporal: ScanWorkflowExecutions (kullanımdan kalkıyor); List ile aynı sırada ve aynı sorguyla.</summary>
+    public override async Task<ScanWorkflowExecutionsResponse> ScanWorkflowExecutions(ScanWorkflowExecutionsRequest request, ServerCallContext context)
     {
-        if (!string.IsNullOrWhiteSpace(query))
+        ArgumentNullException.ThrowIfNull(request);
+        var list = await ListWorkflowExecutions(new ListWorkflowExecutionsRequest
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "Visibility queries are not supported yet; only an empty query is accepted."));
+            Namespace = request.Namespace,
+            PageSize = request.PageSize,
+            NextPageToken = request.NextPageToken,
+            Query = request.Query,
+        }, context);
+        var response = new ScanWorkflowExecutionsResponse { NextPageToken = list.NextPageToken };
+        response.Executions.Add(list.Executions);
+        return response;
+    }
+
+    /// <summary>
+    /// Temporal: grup değeri Keyword search attribute payload'ı olarak (status adıyla, json/plain, <c>type</c> Keyword;
+    /// SDK'lar türü buradan okur); boş değer binary/null.
+    /// </summary>
+    private static Payload GroupPayload(CatalogColumn column, object? value)
+    {
+        if (value is null)
+        {
+            return new Payload { Metadata = { ["encoding"] = ByteString.CopyFromUtf8("binary/null"), ["type"] = ByteString.CopyFromUtf8("Keyword") } };
+        }
+        string text = column.Name == "status" && value is long status
+            ? ((Temporalio.Api.Enums.V1.WorkflowExecutionStatus)(int)status).ToString()
+            : Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "";
+        return new Payload
+        {
+            Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain"), ["type"] = ByteString.CopyFromUtf8("Keyword") },
+            Data = ByteString.CopyFromUtf8("\"" + System.Text.Json.JsonEncodedText.Encode(text).Value + "\""),
+        };
+    }
+
+    /// <summary>Sorguyu çevirir; hatalar Temporal gibi <c>InvalidArgument</c> ve "invalid query: " önekiyle.</summary>
+    private static VisibilityQuery ParseQuery(string query)
+    {
+        try
+        {
+            return VisibilityQueries.Parse(query ?? "", customAttributes: null, DateTimeOffset.UtcNow);
+        }
+        catch (VisibilityQueryException ex)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: " + ex.Message));
         }
     }
 

@@ -51,13 +51,27 @@ public sealed class VisibilityTests
             Assert.True(listed[1].HistoryLength > 0);
             Assert.Equal(2, (await client.CountWorkflowsAsync("")).Count);
 
+            // Sorgu dili (Temporal SQL visibility kuralları).
+            var byId = new List<string>();
+            await foreach (var e in client.ListWorkflowsAsync("WorkflowId = 'vis-running' AND ExecutionStatus = 'Running'"))
+            {
+                byId.Add(e.Id);
+            }
+            Assert.Equal(["vis-running"], byId);
+            Assert.Equal(1, (await client.CountWorkflowsAsync("ExecutionStatus = 'Terminated' AND CloseTime IS NOT NULL")).Count);
+            var grouped = await client.CountWorkflowsAsync("GROUP BY ExecutionStatus");
+            Assert.Equal(2, grouped.Count);
+            Assert.Equal(2, grouped.Groups.Count);
+            Assert.All(grouped.Groups, g => Assert.Equal(1, g.Count));
+
             var query = await Assert.ThrowsAsync<RpcException>(async () =>
             {
-                await foreach (var _ in client.ListWorkflowsAsync("WorkflowType = 'Absent'"))
+                await foreach (var _ in client.ListWorkflowsAsync("Foo = 'bar'"))
                 {
                 }
             });
             Assert.Equal(RpcException.StatusCode.InvalidArgument, query.Code);
+            Assert.Equal("invalid query: invalid search attribute: Foo", query.Message);
             await running.TerminateAsync("bitti");
         });
     }

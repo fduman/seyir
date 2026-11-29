@@ -271,8 +271,8 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
     public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, ListWorkflowExecutions.Begin(), inner.ListAsync(request, ct));
 
-    public ValueTask<long> CountAsync(RealmId realm, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Frontend, CountWorkflowExecutions.Begin(), inner.CountAsync(realm, ct));
+    public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, CountWorkflowExecutions.Begin(), inner.CountAsync(request, ct));
 
     public ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetCatalogBackfill.Begin(), inner.IsBackfilledAsync(cell, ct));
