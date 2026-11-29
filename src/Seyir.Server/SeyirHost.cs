@@ -42,34 +42,32 @@ public static class SeyirHost
     }
 
     /// <summary>
-    /// Metrik ve trace'ler yalnızca OTLP adresi verilmişse dışa aktarılır (<c>Seyir:Otlp:Endpoint</c> ya da standart
-    /// <c>OTEL_EXPORTER_OTLP_ENDPOINT</c>); yoksa collector'a boşuna bağlanılmaz. Protokol ve başlıklar OTel'in standart
-    /// ortam değişkenleriyle (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS) ayarlanır. Kaynak: service.name=seyir,
-    /// service.instance.id=düğüm kimliği.
+    /// Metrik ve trace'ler yalnızca bir OTLP adresi verilmişse dışa aktarılır: <c>Seyir:Otlp:Endpoint</c> ya da OTel'in
+    /// standart anahtarları (<c>OTEL_EXPORTER_OTLP_ENDPOINT</c>, <c>..._METRICS_ENDPOINT</c>, <c>..._TRACES_ENDPOINT</c>;
+    /// ortam değişkeni, appsettings ya da komut satırı). Yoksa collector'a boşuna bağlanılmaz. <c>Seyir:Otlp:Endpoint</c>
+    /// standart anahtara yazılır: OTel http/protobuf'ta sinyal yollarını (/v1/metrics, /v1/traces) kendisi ekler.
+    /// Protokol ve başlıklar standart anahtarlarla (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS). Kaynak:
+    /// service.name=seyir, service.instance.id=düğüm kimliği.
     /// </summary>
     private static void AddTelemetryExport(IServiceCollection services, ConfigurationManager config, string nodeId)
     {
-        string? endpoint = config["Seyir:Otlp:Endpoint"];
-        if (string.IsNullOrEmpty(endpoint) && string.IsNullOrEmpty(Environment.GetEnvironmentVariable("OTEL_EXPORTER_OTLP_ENDPOINT")))
+        if (config["Seyir:Otlp:Endpoint"] is { Length: > 0 } endpoint)
+        {
+            if (!Uri.TryCreate(endpoint, UriKind.Absolute, out _))
+            {
+                throw new InvalidOperationException($"Seyir:Otlp:Endpoint must be an absolute URI, not '{endpoint}'.");
+            }
+            config["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint;
+        }
+        string[] keys = ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"];
+        if (!keys.Any(k => !string.IsNullOrEmpty(config[k])))
         {
             return;
         }
-        Uri? uri = null;
-        if (!string.IsNullOrEmpty(endpoint) && !Uri.TryCreate(endpoint, UriKind.Absolute, out uri))
-        {
-            throw new InvalidOperationException($"Seyir:Otlp:Endpoint must be an absolute URI, not '{endpoint}'.");
-        }
-        void Exporter(OpenTelemetry.Exporter.OtlpExporterOptions o)
-        {
-            if (uri is not null)
-            {
-                o.Endpoint = uri;
-            }
-        }
         services.AddOpenTelemetry()
             .ConfigureResource(r => r.AddService("seyir", serviceInstanceId: nodeId))
-            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter(Exporter))
-            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter(Exporter));
+            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter())
+            .WithTracing(t => t.AddSource(SeyirMetrics.Name).AddOtlpExporter());
     }
 
     public static async Task<WebApplication> BuildAsync(string[] args)

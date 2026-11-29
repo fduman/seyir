@@ -1,61 +1,171 @@
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
+using Grpc.Core;
+using Microsoft.Extensions.DependencyInjection;
+using OpenTelemetry.Metrics;
+using Seyir.Core;
+using Seyir.Core.Ports;
+using Seyir.Observability;
+using Seyir.Server;
 using Temporalio.Client;
 using Temporalio.Exceptions;
 
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
-/// Metrikler Temporal sunucusunun adları ve etiketleriyle çıkar (service_requests, service_latency,
-/// service_error_with_type, persistence_*): Temporal için kurulmuş panolar aynı sorgularla çalışır. Sayımlar
-/// süreç genelinde dinlenir; testin kendi namespace'iyle süzülür.
+/// Metrikler Temporal sunucusunun adları, etiketleri ve hata türü değerleriyle çıkar: Temporal için kurulmuş panolar
+/// ve uyarılar aynı sorgularla çalışır. Dinleyici süreç geneli; ölçümler testin kendi meter'ıyla süzülür.
 /// </summary>
 public sealed class MetricsTests
 {
-    private sealed record Measurement(string Instrument, long Value, IReadOnlyDictionary<string, object?> Tags);
+    private sealed record Measurement(string Instrument, string? Unit, long Value, IReadOnlyDictionary<string, object?> Tags);
+
+    private sealed class Recorder : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+
+        public Recorder(Meter meter)
+        {
+            _listener.InstrumentPublished = (instrument, l) =>
+            {
+                if (ReferenceEquals(instrument.Meter, meter))
+                {
+                    l.EnableMeasurementEvents(instrument);
+                }
+            };
+            _listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
+            {
+                var copy = new Dictionary<string, object?>(StringComparer.Ordinal);
+                foreach (var tag in tags)
+                {
+                    copy[tag.Key] = tag.Value;
+                }
+                Measurements.Enqueue(new Measurement(instrument.Name, instrument.Unit, value, copy));
+            });
+            _listener.Start();
+        }
+
+        public ConcurrentQueue<Measurement> Measurements { get; } = new();
+
+        public bool Has(string instrument, params (string Key, string Value)[] tags) => Measurements.Any(m => m.Instrument == instrument
+            && tags.All(t => m.Tags.TryGetValue(t.Key, out var v) && Equals(v, t.Value)));
+
+        public void Dispose() => _listener.Dispose();
+    }
+
+    private static SeyirMetrics NewMetrics() =>
+        new(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>());
 
     [Fact]
-    public async Task Rpc_and_persistence_metrics_use_temporal_names_and_tags()
+    public async Task Rpc_and_persistence_metrics_use_temporal_names_tags_and_error_types()
     {
-        var measurements = new ConcurrentQueue<Measurement>();
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, l) =>
-        {
-            if (instrument.Meter.Name == "Seyir")
-            {
-                l.EnableMeasurementEvents(instrument);
-            }
-        };
-        listener.SetMeasurementEventCallback<long>((instrument, value, tags, _) =>
-        {
-            var copy = new Dictionary<string, object?>(StringComparer.Ordinal);
-            foreach (var tag in tags)
-            {
-                copy[tag.Key] = tag.Value;
-            }
-            measurements.Enqueue(new Measurement(instrument.Name, value, copy));
-        });
-        listener.Start();
-
         await using var server = await TestServer.StartAsync();
+        using var recorder = new Recorder(server.Services.GetRequiredService<SeyirMetrics>().Meter);
         string ns = $"metrics-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
         var options = new WorkflowOptions($"metrics-{Guid.NewGuid():N}", "metrics-queue");
         var handle = await client.StartWorkflowAsync("Absent", [], options);
         await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() => client.StartWorkflowAsync("Absent", [], options));
         await handle.DescribeAsync();
+        await handle.TerminateAsync("bitti");
+        await handle.GetResultAsync().ContinueWith(_ => { }, Ct); // sonucu long poll'la bekler
 
-        bool Has(string instrument, params (string Key, string Value)[] tags) => measurements.Any(m => m.Instrument == instrument
-            && tags.All(t => m.Tags.TryGetValue(t.Key, out var v) && Equals(v, t.Value)));
+        Assert.True(recorder.Has("service_requests", ("service_name", "frontend"), ("operation", "StartWorkflowExecution"), ("namespace", ns)));
+        Assert.True(recorder.Has("service_latency", ("operation", "DescribeWorkflowExecution"), ("namespace", ns)));
+        Assert.True(recorder.Has("service_requests", ("operation", "PollWorkflowExecutionHistory"), ("namespace", ns)));
+        Assert.True(recorder.Has("service_requests", ("operation", "GetSystemInfo"), ("namespace", "_unknown_")));
+        // Zaten çalışan workflow: istemci hatası, Temporal'ın türüyle sayılır ama service_errors'a girmez.
+        Assert.True(recorder.Has("service_error_with_type", ("operation", "StartWorkflowExecution"), ("namespace", ns),
+            ("error_type", "serviceerror.WorkflowExecutionAlreadyStarted")));
+        Assert.False(recorder.Has("service_errors", ("operation", "StartWorkflowExecution"), ("namespace", ns)));
+        Assert.True(recorder.Has("persistence_requests", ("service_name", "history"), ("operation", "CreateWorkflowExecution"),
+            ("namespace", "_unknown_")));
+        // Süreler Temporal'ın OTel çıktısı gibi milisaniye, tam sayı histogram.
+        Assert.All(recorder.Measurements.Where(m => m.Instrument.EndsWith("_latency", StringComparison.Ordinal)), m => Assert.Equal("ms", m.Unit));
+    }
 
-        Assert.True(Has("service_requests", ("service_name", "frontend"), ("operation", "StartWorkflowExecution"), ("namespace", ns)));
-        Assert.True(Has("service_latency", ("operation", "DescribeWorkflowExecution"), ("namespace", ns)));
-        // Zaten çalışan workflow: istemci hatası, türüyle sayılır ama service_errors'a girmez.
-        Assert.True(Has("service_error_with_type", ("operation", "StartWorkflowExecution"), ("namespace", ns),
-            ("error_type", "WorkflowExecutionAlreadyStarted")));
-        Assert.False(Has("service_errors", ("operation", "StartWorkflowExecution"), ("namespace", ns)));
-        Assert.True(Has("persistence_requests", ("service_name", "history"), ("operation", "CreateWorkflowExecution")));
-        Assert.True(Has("persistence_latency", ("operation", "CreateWorkflowExecution")));
-        Assert.True(Has("sharditem_created_count"));
+    [Theory]
+    [InlineData(StatusCode.NotFound, false, "serviceerror.NotFound", true)]
+    [InlineData(StatusCode.InvalidArgument, false, "serviceerror.InvalidArgument", true)]
+    [InlineData(StatusCode.Unavailable, false, "serviceerror.Unavailable", false)]
+    [InlineData(StatusCode.ResourceExhausted, false, "serviceerror.ResourceExhausted", false)]
+    [InlineData(StatusCode.Cancelled, false, "serviceerror.Canceled", true)]
+    public void Rpc_errors_map_to_temporal_error_types(StatusCode code, bool deadline, string type, bool expected) =>
+        Assert.Equal((type, expected), TelemetryInterceptor.ErrorTypeOf(new Grpc.Core.RpcException(new Status(code, "x")), deadline));
+
+    [Fact]
+    public void Deadline_is_an_unexpected_error_and_plain_cancellation_is_expected()
+    {
+        Assert.Equal(("context.DeadlineExceeded", false), TelemetryInterceptor.ErrorTypeOf(new OperationCanceledException(), deadlinePassed: true));
+        Assert.Equal(("context.Canceled", true), TelemetryInterceptor.ErrorTypeOf(new OperationCanceledException(), deadlinePassed: false));
+        Assert.Equal(("serviceerror.Unknown", false), TelemetryInterceptor.ErrorTypeOf(new InvalidOperationException(), deadlinePassed: false));
+    }
+
+    private sealed class FakeJournal(Func<ValueTask> append) : IJournalStore
+    {
+        public ValueTask AppendAsync(JournalAppend a, CancellationToken ct) => append();
+
+        public ValueTask<JournalPage> ReadAsync(JournalRead read, CancellationToken ct) => ValueTask.FromResult(new JournalPage([], JournalPageStatus.Complete, null));
+    }
+
+    [Fact]
+    public async Task Store_calls_are_measured_and_only_unexpected_failures_count_as_persistence_errors()
+    {
+        using var metrics = NewMetrics();
+        using var recorder = new Recorder(metrics.Meter);
+        var append = new JournalAppend(new CellId(1), Guid.NewGuid(), Guid.NewGuid(), 1, 1, 0, 1, default);
+        async ValueTask Run(Func<ValueTask> inner)
+        {
+            try
+            {
+                await new MeteredJournalStore(new FakeJournal(inner), metrics).AppendAsync(append, Ct);
+            }
+            catch (Exception ex) when (ex is not Xunit.Sdk.XunitException)
+            {
+            }
+        }
+
+        await Run(() => ValueTask.CompletedTask); // eşzamanlı
+        await Run(async () => await Task.Yield()); // bekleyen
+        await Run(() => ValueTask.FromException(new JournalConflictException("çakışma")));
+        await Run(async () => { await Task.Yield(); throw new OperationCanceledException(); });
+        await Run(async () => { await Task.Yield(); throw new IOException("disk"); });
+
+        Assert.Equal(5, recorder.Measurements.Count(m => m.Instrument == "persistence_requests" && Equals(m.Tags["operation"], "AppendHistoryNodes")));
+        Assert.True(recorder.Has("persistence_error_with_type", ("error_type", "JournalConflictException")));
+        Assert.True(recorder.Has("persistence_error_with_type", ("error_type", "OperationCanceledException")));
+        // Çakışma ve iptal beklenen hata: persistence_errors yalnızca disk hatasını sayar.
+        Assert.Single(recorder.Measurements, m => m.Instrument == "persistence_errors");
+    }
+
+    [Fact]
+    public void Cell_ownership_maps_to_shard_counters_without_a_cell_label()
+    {
+        using var metrics = NewMetrics();
+        using var recorder = new Recorder(metrics.Meter);
+        metrics.RecordCellOwnership(7, "acquired");
+        metrics.RecordCellOwnership(7, "lost");
+        metrics.RecordCellOwnership(7, "renewal_failed");
+
+        Assert.True(recorder.Has("sharditem_created_count"));
+        Assert.True(recorder.Has("sharditem_removed_count"));
+        Assert.True(recorder.Has("seyir_cell_lease_errors", ("event", "renewal_failed")));
+        Assert.DoesNotContain(recorder.Measurements, m => m.Tags.ContainsKey("cell"));
+    }
+
+    [Fact]
+    public async Task Otlp_export_is_off_without_an_endpoint_and_on_with_one()
+    {
+        await using (var off = await TestServer.StartAsync())
+        {
+            Assert.Null(off.Services.GetService<MeterProvider>());
+        }
+        await using (var on = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: true,
+            "--Seyir:Otlp:Endpoint=http://localhost:1"))
+        {
+            Assert.NotNull(on.Services.GetService<MeterProvider>());
+        }
+        await Assert.ThrowsAsync<InvalidOperationException>(() => TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(),
+            deleteOnDispose: true, "--Seyir:Otlp:Endpoint=yanlis"));
     }
 }

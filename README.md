@@ -81,22 +81,37 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 
 ## Metrikler
 
-Adlar ve etiketler Temporal sunucusununkiler; Temporal için kurulmuş panolar ve uyarılar aynı sorgularla çalışır.
-Süreler milisaniye (tam sayı histogram). `service_name` etiketi Temporal'ın servis ayrımını taklit eder: istemci
-RPC'leri `frontend`, düğümler arası RPC'ler ve kalıcılık `history`, lane'ler `matching`.
+Adlar, etiketler ve hata türü değerleri Temporal sunucusununkiler; Temporal için kurulmuş panolar ve uyarılar aynı
+sorgularla çalışır. Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler (1 ms ile 1000 sn arası).
+`service_name` etiketi Temporal'ın servis ayrımını taklit eder: istemci RPC'leri `frontend`; iç porttan gelenler
+(başka düğümün ilettiği istekler, düğüm servisi) ve kalıcılık `history`; lane'ler `matching`. Böylece iletilen bir
+istek bir kez `frontend` sayılır. Namespace'i olmayan istekler ve kalıcılık çağrıları `namespace="_unknown_"`.
 
 | Metrik | Etiketler |
 | --- | --- |
-| `service_requests`, `service_latency` | `operation` (RPC adı), `namespace` |
-| `service_error_with_type` | + `error_type` (ör. `NotFound`, `WorkflowExecutionAlreadyStarted`) |
-| `service_errors` | yalnızca beklenmeyen hatalar (istemci hataları sayılmaz, Temporal gibi) |
-| `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `UpdateWorkflowExecution`, `AppendHistoryNodes`, ...) |
+| `service_requests` (istek başında), `service_latency` | `operation` (RPC adı; long poll'lu history okuması `PollWorkflowExecutionHistory`), `namespace` |
+| `service_error_with_type` | + `error_type` (Temporal değerleri: `serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted`, `context.DeadlineExceeded`, ...) |
+| `service_errors` | yalnızca beklenmeyen hatalar; istemci hataları ve iptal sayılmaz, süre dolması sayılır (Temporal gibi) |
+| `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `AppendHistoryNodes`, `GetTransferTasks`, `GetTimerTasks`, ...); iptal ve journal çakışması `persistence_errors`'a girmez |
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
-| `task_errors`, `task_terminal_failures` | `task_category` (`dispatch`, `alarm`, `relay`): yeniden denenecek hata, park edilen task |
+| `task_errors`, `task_terminal_failures` | `task_category` (`transfer`, `timer`, `outbound`, `visibility`): yeniden denenecek hata, park edilen task |
 | `membership_changed_count` | |
 
-Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors`, `seyir_membership_heartbeat_failures`,
+Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
 `seyir_cluster_live_members`.
+
+Temporal'dan farklar:
+- Seyir'de namespace kaydı yok; namespace adını istemci verir. Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000
+  ayrı namespace etiketlenir, sonrakiler `_unknown_`.
+- `service_errors_resource_exhausted` Temporal'ın `resource_exhausted_cause` ve `resource_exhausted_scope` etiketlerini
+  taşımaz.
+- OTLP'den Prometheus'a aktarımda collector varsayılan olarak sonek ekler (`service_requests_total`,
+  `service_latency_milliseconds_bucket`). Temporal'ın hazır panoları tally çıktısının adlarını (`service_requests`,
+  `service_latency_bucket`) ve saniye cinsinden süreleri bekler. Collector'da sonekleri kapatın
+  (Prometheus exporter: `add_metric_suffixes: false`); süre panellerinde birim farkı (ms/sn) panoda düzeltilmeli.
+- Kaynak özniteliği `service.name=seyir`dir. Collector kaynak özniteliklerini etikete çeviriyorsa
+  (`resource_to_telemetry_conversion`), bu öznitelik metrikteki `service_name` etiketiyle çakışır; çevirmeyin ya da
+  yeniden adlandırın.
 
 ## Bilinen eksikler
 

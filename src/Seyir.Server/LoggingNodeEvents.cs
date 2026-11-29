@@ -50,7 +50,7 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
     {
         string queue = QueueName(kind);
         int id = cell.Value;
-        metrics.RecordProcessorError(id, queue);
+        metrics.RecordProcessorError(TaskCategory(kind));
         LogProcessorFailed(error, id, queue, consecutiveFailures);
     }
 
@@ -58,7 +58,7 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
     {
         string queue = QueueName(kind);
         int id = cell.Value;
-        metrics.RecordParkedTask(id, queue);
+        metrics.RecordParkedTask(TaskCategory(kind));
         LogTaskParked(error, id, queue, key.FireAtTicks, key.TaskId);
     }
 
@@ -74,6 +74,16 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         metrics.RecordMembershipFailure();
         LogMembershipFailed(error, nodeId);
     }
+
+    /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
+    private static string TaskCategory(CellQueueKind kind) => kind switch
+    {
+        CellQueueKind.Dispatch => "transfer",
+        CellQueueKind.Alarm => "timer",
+        CellQueueKind.Relay => "outbound",
+        CellQueueKind.Catalog => "visibility",
+        _ => "other",
+    };
 
     private static string QueueName(CellQueueKind kind) => kind switch
     {
