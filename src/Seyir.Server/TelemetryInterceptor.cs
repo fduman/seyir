@@ -118,11 +118,8 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             if (!Volatile.Read(ref _resolved))
             {
                 var fields = message.Descriptor;
-                _execution = Field(fields, "workflow_execution", FieldType.Message) ?? Field(fields, "execution", FieldType.Message);
-                if (_execution?.MessageType.FullName != WorkflowExecution.Descriptor.FullName)
-                {
-                    _execution = null;
-                }
+                var executionField = Field(fields, "workflow_execution", FieldType.Message) ?? Field(fields, "execution", FieldType.Message);
+                _execution = executionField?.MessageType.FullName == WorkflowExecution.Descriptor.FullName ? executionField : null;
                 _workflowId = Field(fields, "workflow_id", FieldType.String);
                 _runId = Field(fields, "run_id", FieldType.String);
                 _taskToken = Field(fields, "task_token", FieldType.Bytes);
@@ -132,10 +129,10 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             string? runId = _runId?.Accessor.GetValue(message) as string;
             if (_execution?.Accessor.GetValue(message) is WorkflowExecution execution)
             {
-                workflowId = execution.WorkflowId;
-                runId = execution.RunId;
+                workflowId = execution.WorkflowId is { Length: > 0 } w ? w : workflowId;
+                runId = execution.RunId is { Length: > 0 } r ? r : runId;
             }
-            else if (string.IsNullOrEmpty(workflowId) && _taskToken?.Accessor.GetValue(message) is ByteString { IsEmpty: false } bytes)
+            if (string.IsNullOrEmpty(workflowId) && _taskToken?.Accessor.GetValue(message) is ByteString { IsEmpty: false } bytes)
             {
                 try
                 {

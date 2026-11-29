@@ -111,7 +111,7 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
                 KeepAlivePingDelay = TimeSpan.FromSeconds(30),
                 KeepAlivePingTimeout = TimeSpan.FromSeconds(10),
                 ConnectTimeout = TimeSpan.FromSeconds(5),
-                ActivityHeadersPropagator = interceptor is null ? DistributedContextPropagator.Current : DistributedContextPropagator.CreateNoOutputPropagator(),
+                ActivityHeadersPropagator = interceptor is null ? DistributedContextPropagator.Current : null,
             },
             // Payload sınırı 2 MB, bir olay en çok iki payload taşır; tam history yanıtları daha büyük olabilir.
             MaxReceiveMessageSize = 64 * 1024 * 1024,

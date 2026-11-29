@@ -101,6 +101,8 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
 
     private async Task HandOffAsync(IReadOnlyList<LaneTask> tasks)
     {
+        // Lane'i kapatan isteğin bağlamından kopar (Temporal: arka plan işi context.Background ile).
+        System.Diagnostics.Activity.Current = null;
         if (tasks.Count == 0 || StickyHandOff is not { } handOff)
         {
             return;

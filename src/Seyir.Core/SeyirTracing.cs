@@ -32,7 +32,38 @@ public static class SeyirTracing
         var span = Source.StartActivity(name, kind);
         if (span is not null)
         {
-            Activity.Current = previous;
+            // Durmuş bir span Current yapılamaz (atama sessizce yok sayılır, leaf Current kalırdı): onun yerine null.
+            Activity.Current = previous is { IsStopped: false } ? previous : null;
+        }
+        return span;
+    }
+
+    /// <summary>
+    /// Ayrı bir işe (RPC'den ya da kuyruk görevinden kopan zamanlayıcı, teslim) kök consumer span'ı açar
+    /// (Temporal: queue.Execute/&lt;TaskType&gt;): bu işin store ve düğümler arası span'ları çoktan bitmiş bir RPC'nin
+    /// altına değil buna bağlanır. Yalnızca async metodun başında çağrılmalı: Current değişikliği o metodun bağlamında
+    /// kalır. Dinleyici yoksa yalnızca bağlamı temizler ve null döner.
+    /// </summary>
+    public static Activity? StartDetachedTask(string taskType, string flowId, string runId, long? taskId = null)
+    {
+        if (Activity.Current is not null)
+        {
+            Activity.Current = null;
+        }
+        if (!Source.HasListeners())
+        {
+            return null;
+        }
+        var span = Source.StartActivity("queue.Execute/" + taskType, ActivityKind.Consumer);
+        if (span is not null)
+        {
+            span.SetTag(WorkflowIdKey, flowId);
+            span.SetTag(RunIdKey, runId);
+            span.SetTag("queue.task.type", taskType);
+            if (taskId is { } id)
+            {
+                span.SetTag("queue.task.id", id);
+            }
         }
         return span;
     }
@@ -55,27 +86,21 @@ public static class SeyirTracing
     /// <summary>
     /// Kuyruk görevinin işlenişini span'a sarar (Temporal: queue.Execute/&lt;TaskType&gt;, consumer). Span işleyici
     /// boyunca Current'tır: işleyicinin store çağrıları ve düğümler arası istekleri onun altında görünür. Span köktür:
-    /// döngüyü başlatan bağlamdan kalmış bir span'a bağlanmaz.
+    /// döngüyü başlatan bağlamdan kalmış bir span'a bağlanmaz. Yeniden denenecek geçici hatalar (iptal, cell ya da
+    /// lane kaybı) span'ı hatalı yapmaz; yalnızca istisna olayı yazılır. Durum <paramref name="state"/> ile geçer:
+    /// çağıran statik lambda verir, dinleyici yokken closure ayrılmaz.
     /// </summary>
-    internal static async ValueTask<bool> TraceQueueTaskAsync(string taskType, string flowId, string runId, QueueKey key,
-        Func<ValueTask<bool>> handle)
+    internal static async ValueTask<bool> TraceQueueTaskAsync<TState>(string taskType, string flowId, string runId, QueueKey key,
+        TState state, Func<TState, ValueTask<bool>> handle)
     {
-        Activity.Current = null; // yalnızca bu async metodun bağlamında
-        using var span = Source.StartActivity("queue.Execute/" + taskType, ActivityKind.Consumer);
-        if (span is not null)
-        {
-            span.SetTag(WorkflowIdKey, flowId);
-            span.SetTag(RunIdKey, runId);
-            span.SetTag("queue.task.type", taskType);
-            span.SetTag("queue.task.id", key.TaskId);
-        }
+        using var span = StartDetachedTask(taskType, flowId, runId, key.TaskId);
         try
         {
-            return await handle().ConfigureAwait(false);
+            return await handle(state).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            Fail(span, ex, ex is OperationCanceledException);
+            Fail(span, ex, PageProcessor.IsTransient(ex));
             throw;
         }
     }

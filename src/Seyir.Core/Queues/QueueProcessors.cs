@@ -104,7 +104,7 @@ public sealed class DispatchProcessor
             var record = FlowCodec.Decode(task.Payload, DispatchRecord.Parser);
             return SeyirTracing.Source.HasListeners()
                 ? SeyirTracing.TraceQueueTaskAsync(record.WorkCase == DispatchRecord.WorkOneofCase.Step ? "TransferActivityTask" : "TransferWorkflowTask",
-                    record.FlowId, record.RunId, task.Key, () => DispatchAsync(sink, record, ct))
+                    record.FlowId, record.RunId, task.Key, (sink, record, ct), static s => DispatchAsync(s.sink, s.record, s.ct))
                 : DispatchAsync(sink, record, ct);
         });
     }
@@ -138,7 +138,8 @@ public sealed class RelayProcessor
             // Temporal'da sinyal, iptal, child başlatma ve kapanış bildirimi ayrı transfer task'larıdır; burada tür
             // kaydın kendisinde değil başlatan olayda: span kategori adıyla (Temporal: CHASM task'ları gibi).
             return SeyirTracing.Source.HasListeners()
-                ? SeyirTracing.TraceQueueTaskAsync("OutboundTask", record.FlowId, record.RunId, task.Key, () => handler.HandleAsync(record, ct))
+                ? SeyirTracing.TraceQueueTaskAsync("OutboundTask", record.FlowId, record.RunId, task.Key, (handler, record, ct),
+                    static s => s.handler.HandleAsync(s.record, s.ct))
                 : handler.HandleAsync(record, ct);
         });
     }
@@ -290,7 +291,8 @@ public sealed class AlarmProcessor
     {
         var record = FlowCodec.Decode(task.Payload, AlarmRecord.Parser);
         return SeyirTracing.Source.HasListeners()
-            ? SeyirTracing.TraceQueueTaskAsync(TaskTypeOf(record.WorkCase), record.FlowId, record.RunId, task.Key, () => _handler.HandleAsync(record, ct))
+            ? SeyirTracing.TraceQueueTaskAsync(TaskTypeOf(record.WorkCase), record.FlowId, record.RunId, task.Key, (_handler, record, ct),
+                static s => s._handler.HandleAsync(s.record, s.ct))
             : _handler.HandleAsync(record, ct);
     }
 
@@ -409,7 +411,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     /// <summary>Ardışık başarısızlık sayısı (geri çekilme için).</summary>
     public int ConsecutiveFailures => _failures;
 
-    private static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
+    internal static bool IsTransient(Exception ex) => ex is OperationCanceledException or TimeoutException
         or CommitOutcomeUnknownException or CellLostException or Lanes.LaneLostException or Lanes.LaneUnavailableException
         or Lanes.TaskStartUnavailableException or RelayUnavailableException;
 

@@ -130,16 +130,25 @@ dışa aktarılır (kaynak adı `Seyir`).
 
 | Span | Tür | Öznitelikler |
 | --- | --- | --- |
-| `temporal.api.workflowservice.v1.WorkflowService/<Metot>` (her RPC; iç servis `seyir.node.v1.NodeService/<Metot>`) | server | `rpc.system=grpc`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`, `temporalWorkflowID`, `temporalRunID` (istekten, yanıttan ya da görev jetonundan) |
+| `temporal.api.workflowservice.v1.WorkflowService/<Metot>` (her RPC; iç servis `seyir.node.v1.NodeService/<Metot>`) | server | `rpc.system=grpc`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`; WorkflowService'te `temporalWorkflowID`, `temporalRunID` (istekten, yanıttan ya da görev jetonundan) |
 | Aynı ad, iletilen istek ve düğüm servisi çağrısı | client | `rpc.*`; W3C `traceparent` ile karşı düğüme taşınır, karşı düğümün span'ı bunun altındadır |
 | `persistence.<Store>/<Metot>` (`ExecutionStore`, `TaskStore`, `ShardStore`, `ClusterMetadataStore`, `Queue`) | internal | `persistence.store`, `persistence.method` |
-| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`; Temporal'da karşılığı olmayanlar `Seyir` önekli) | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
+| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`; Temporal'da karşılığı olmayanlar `Seyir` önekli). Spekülatif turn'ün teslimi ve zaman aşımı da kendi kök span'ını açar | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
 
 İstemcinin gönderdiği `traceparent` RPC span'ının ebeveynidir; göndermezse span kök olur. Hata istisna olayı olarak
-yazılır; span durumu yalnızca sunucu kaynaklı hatalarda (Unknown, DeadlineExceeded, Internal, Unavailable, ...) Error,
-istemci hatalarında (NotFound, AlreadyExists, ...) değil (OTel RPC kuralları). Temporal'dan farklar: `TEMPORAL_OTEL_DEBUG`
-ile istek ve yanıt gövdelerini span'a yazan hata ayıklama kipi ve `worker_task.id` özniteliği yok; SDK'ların workflow
-başlığında taşıdığı trace bağlamı (`_tracer-data`) sunucuda okunmaz (Temporal'da da okunmaz).
+yazılır. RPC span'ının durumu yalnızca sunucu kaynaklı hatalarda (Unknown, DeadlineExceeded, Internal, Unavailable, ...)
+Error, istemci hatalarında (NotFound, AlreadyExists, ...) değil (OTel RPC kuralları). Store ve kuyruk span'ları beklenmeyen
+hatada Error olur; iptal, journal çakışması ve yeniden denenecek geçici hatalar (cell ya da lane kaybı, erişilemeyen düğüm)
+yalnızca istisna olayıdır. Örneklenmeyen trace'in bağlamı da düğümler arasında taşınır.
+
+Temporal'dan farklar:
+- `TEMPORAL_OTEL_DEBUG` ile istek ve yanıt gövdelerini span'a yazan hata ayıklama kipi ve `worker_task.id` özniteliği yok.
+- Persistence span'larında Temporal'ın `deadline` ve `timeout` öznitelikleri yok.
+- Temporal store ve kuyruk span'larına durum koymaz, yalnızca istisna olayı yazar.
+- Relay görevleri tek adla (`OutboundTask`); Temporal'da `TransferSignalExecution`, `TransferCancelExecution`,
+  `TransferStartChildExecution` ve `TransferCloseExecution` ayrıdır.
+- İç içe workflow kimlikleri (ör. update isteğinin `update_ref` alanı) etiketlenmez.
+- SDK'ların workflow başlığında taşıdığı trace bağlamı (`_tracer-data`) sunucuda okunmaz (Temporal'da da okunmaz).
 
 ## Bilinen eksikler
 

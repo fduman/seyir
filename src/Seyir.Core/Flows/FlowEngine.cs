@@ -521,6 +521,8 @@ public sealed partial class FlowEngine
             // Ayrı görevde: eşleşen poller turn'ü başlatmak için bu flow'un kilidini ister; çağıran da beklemesin.
             _ = Task.Run(async () =>
             {
+                // RPC'den kopar: teslim, yazıyı yapan isteğin span'ına değil kendi span'ına bağlanır.
+                using var span = SeyirTracing.StartDetachedTask("TransferWorkflowTask", dispatch.FlowId, dispatch.RunId);
                 try
                 {
                     await direct(dispatch, CancellationToken.None);
@@ -551,6 +553,8 @@ public sealed partial class FlowEngine
 
     private async Task FireSpeculativeTimeoutAsync(FlowRef flow, SpeculativeTimeout timeout)
     {
+        // Zamanlayıcı, turn'ü açan isteğin (çoktan bitmiş) bağlamını taşır: kendi kök span'ı.
+        using var span = SeyirTracing.StartDetachedTask("WorkflowTaskTimeout", flow.FlowId, flow.RunId.ToString());
         bool cached;
         lock (_entriesLock)
         {

@@ -17,13 +17,40 @@ public sealed class TracingClientInterceptor : Interceptor
         ClientInterceptorContext<TRequest, TResponse> context, AsyncUnaryCallContinuation<TRequest, TResponse> continuation)
     {
         ArgumentNullException.ThrowIfNull(continuation);
+        if (!SeyirTracing.Source.HasListeners())
+        {
+            return continuation(request, context);
+        }
         var rpc = RpcName.Of(context.Method.FullName);
         var span = SeyirTracing.StartLeaf(rpc.SpanName, ActivityKind.Client);
         if (span is null)
         {
-            return continuation(request, context);
+            // Örneklenmedi: bağlam yine de taşınsın, karşı düğüm yeni bir kök trace başlatıp örneklemeyi bozmasın.
+            return Activity.Current is { IsStopped: false } current && current.Source == SeyirTracing.Source
+                ? continuation(request, WithTraceHeaders(context, current))
+                : continuation(request, context);
         }
         rpc.Tag(span);
+        AsyncUnaryCall<TResponse> call;
+        try
+        {
+            call = continuation(request, WithTraceHeaders(context, span));
+        }
+        catch (Exception ex)
+        {
+            SeyirTracing.Fail(span, ex, expected: false);
+            span.Stop();
+            throw;
+        }
+        return new AsyncUnaryCall<TResponse>(FinishAsync(call.ResponseAsync, span), call.ResponseHeadersAsync, call.GetStatus,
+            call.GetTrailers, call.Dispose);
+    }
+
+    private static ClientInterceptorContext<TRequest, TResponse> WithTraceHeaders<TRequest, TResponse>(
+        ClientInterceptorContext<TRequest, TResponse> context, Activity span)
+        where TRequest : class
+        where TResponse : class
+    {
         var headers = new Metadata();
         if (context.Options.Headers is { } existing)
         {
@@ -37,20 +64,7 @@ public sealed class TracingClientInterceptor : Interceptor
         {
             headers.Add("tracestate", state);
         }
-        AsyncUnaryCall<TResponse> call;
-        try
-        {
-            call = continuation(request, new ClientInterceptorContext<TRequest, TResponse>(context.Method, context.Host,
-                context.Options.WithHeaders(headers)));
-        }
-        catch (Exception ex)
-        {
-            SeyirTracing.Fail(span, ex, expected: false);
-            span.Stop();
-            throw;
-        }
-        return new AsyncUnaryCall<TResponse>(FinishAsync(call.ResponseAsync, span), call.ResponseHeadersAsync, call.GetStatus,
-            call.GetTrailers, call.Dispose);
+        return new ClientInterceptorContext<TRequest, TResponse>(context.Method, context.Host, context.Options.WithHeaders(headers));
     }
 
     /// <summary>OTel RPC semantik kuralları: istemci span'ı OK dışındaki her kodda hatalıdır.</summary>
