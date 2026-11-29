@@ -336,6 +336,7 @@ public sealed partial class FlowMachine
     private bool _clearInbox;
     private FlowSuccessor? _successor;
     private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
+    private readonly List<FlowObservation> _observations = [];
     private bool _closedNow;         // run bu işlemde kapandı: kapanış işleri (ebeveyne bildirim, kapanış politikası) eklenecek
     private bool _turnNeededAfterCommands;
 
@@ -580,6 +581,7 @@ public sealed partial class FlowMachine
         }
         turn.RequestId = requestId;
         turn.StartedTime = Timestamp.FromDateTimeOffset(now);
+        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, Reason: "Workflow", Total: turn.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
         if (turn.Speculative)
         {
             StartSpeculative(turn, started, now); // olay yazılmaz; zaman aşımı motorun bellekteki zamanlayıcısında
@@ -631,9 +633,14 @@ public sealed partial class FlowMachine
             }
             return Reject(turn, error, completion.Identity, now);
         }
-        if (TryDiscardSpeculative(completion))
+        if (TryDiscardSpeculative(completion, out string? commitReason))
         {
+            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeRolledBack));
             return FlowOpResult.Ok; // yalnızca ret: hiçbir şey yazılmaz
+        }
+        if (commitReason is not null)
+        {
+            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: commitReason));
         }
 
         // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
@@ -741,6 +748,8 @@ public sealed partial class FlowMachine
         }
 
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
+        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, Reason: "Activity",
+            Total: step.AttemptScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
         step.RequestId = requestId;
         step.Identity = identity;
         step.LastHeartbeatTime = null;
@@ -1072,6 +1081,21 @@ public sealed partial class FlowMachine
     /// Birikmiş değişiklikleri verir ve sıfırlar. Bu işlemde gelen kutusuna eklenen olaylar bundan sonra kalıcı
     /// gelen kutusunun parçası sayılır (yazı başarısız olursa makine zaten atılır).
     /// </summary>
+    /// <summary>
+    /// Son alımdan bu yana biriken gözlemler (metrik için; bkz. <see cref="FlowObservation"/>). Motor bunları yalnızca
+    /// yazı commit edilince kullanır; yazılamayan işlemde makine atılır, gözlemleri de onunla gider.
+    /// </summary>
+    public IReadOnlyList<FlowObservation> TakeObservations()
+    {
+        if (_observations.Count == 0)
+        {
+            return [];
+        }
+        FlowObservation[] taken = [.. _observations];
+        _observations.Clear();
+        return taken;
+    }
+
     public FlowChanges TakeChanges()
     {
         if (HasPendingChanges)
@@ -1369,8 +1393,17 @@ public sealed partial class FlowMachine
     };
 
     /// <summary>Denemeyi kapatır ve sonrakini geri çekilmeden sonra dağıtılmak üzere kurar; journal'a yazılmaz.</summary>
+    /// <summary>Activity sonucu gözlemi (Temporal: RecordActivityCompletionMetrics); zaman aşımında deneme süresi yok.</summary>
+    private void ObserveStep(FlowObservationKind kind, StepInfo step, ActivityResult result, TimeoutType timeout, DateTimeOffset now) =>
+        _observations.Add(new FlowObservation(kind, ActivityType: step.Scheduled?.ActivityType?.Name ?? "", Result: result, TimeoutType: timeout,
+            AttemptDuration: result != ActivityResult.TimedOut && step.StartedTime is { } started ? now - started.ToDateTimeOffset() : null,
+            Total: kind == FlowObservationKind.ActivityClosed && step.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
+
     private void RetryStepLater(StepInfo step, Failure failure, string identity, TimeSpan backoff, DateTimeOffset now)
     {
+        ObserveStep(FlowObservationKind.ActivityAttemptFailed, step,
+            failure.TimeoutFailureInfo is null ? ActivityResult.Failed : ActivityResult.TimedOut,
+            failure.TimeoutFailureInfo?.TimeoutType ?? TimeoutType.Unspecified, now);
         // Sonraki denemeye taşınan hata kırpılır: nedeni ve heartbeat ayrıntısı (ayrıca tutulur) her denemede
         // iç içe büyümesin.
         var last = failure.Clone();
@@ -2074,6 +2107,16 @@ public sealed partial class FlowMachine
     /// <summary>Step'i bitirir: (başladıysa) ActivityTaskStarted + sonuç olayı birlikte, journal'a ya da gelen kutusuna.</summary>
     private void FinishStep(StepInfo step, HistoryEvent outcome, DateTimeOffset now)
     {
+        var (result, timeout) = outcome.EventType switch
+        {
+            EventType.ActivityTaskCompleted => (ActivityResult.Succeeded, TimeoutType.Unspecified),
+            EventType.ActivityTaskCanceled => (ActivityResult.Canceled, TimeoutType.Unspecified),
+            EventType.ActivityTaskTimedOut => (ActivityResult.TimedOut,
+                outcome.ActivityTaskTimedOutEventAttributes.Failure?.TimeoutFailureInfo?.TimeoutType ?? TimeoutType.Unspecified),
+            _ => (ActivityResult.Failed, TimeoutType.Unspecified),
+        };
+        ObserveStep(FlowObservationKind.ActivityClosed, step, result, timeout, now);
+
         _steps.Remove(step.ScheduledEventId);
         _upsertSteps.Remove(step.ScheduledEventId);
         _deleteSteps.Add(step.ScheduledEventId);
@@ -3326,6 +3369,8 @@ public sealed partial class FlowMachine
     private void Close(WorkflowExecutionStatus status, DateTimeOffset now)
     {
         _closedNow = true;
+        _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
+            Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));
         Info.Status = (int)status;
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;

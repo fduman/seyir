@@ -96,9 +96,14 @@ istek bir kez `frontend` sayılır. Namespace'i olmayan istekler ve kalıcılık
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
 | `task_errors`, `task_terminal_failures` | `task_category` (`transfer`, `timer`, `outbound`, `visibility`): yeniden denenecek hata, park edilen task |
 | `membership_changed_count` | |
+| `workflow_success`, `workflow_failed`, `workflow_cancel`, `workflow_timeout`, `workflow_terminate`, `workflow_continued_as_new`, `workflow_schedule_to_close_latency` | `operation=CompletionStats`, `namespace`, `workflowType`, `taskqueue=__omitted__` |
+| `activity_success`, `activity_fail`, `activity_task_fail`, `activity_cancel`, `activity_timeout`, `activity_task_timeout` (`timeout_type`), `activity_start_to_close_latency`, `activity_end_to_end_latency`, `activity_schedule_to_close_latency` | + `activityType`; `*_task_*` yeniden denenen denemeleri de sayar, diğerleri yalnızca son sonucu |
+| `task_schedule_to_start_latency` | `task_type` (`Workflow`, `Activity`), `namespace`, `taskqueue=__omitted__` |
+| `speculative_workflow_task_commits` (`reason`), `speculative_workflow_task_rollbacks` | spekülatif turn kalıcı yazıldı ya da hiçbir şey yazılmadan atıldı |
 
 Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
-`seyir_cluster_live_members`.
+`seyir_cluster_live_members`, `seyir_speculative_workflow_task_lost` (spekülatif turn yazılamadan kayboldu; bekleyen
+update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır.
 
 Temporal'dan farklar:
 - Seyir'de namespace kaydı yok; namespace adını istemci verir. Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000

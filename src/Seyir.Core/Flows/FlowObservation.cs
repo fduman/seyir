@@ -1,0 +1,44 @@
+using Temporalio.Api.Enums.V1;
+
+namespace Seyir.Core.Flows;
+
+public enum FlowObservationKind : byte
+{
+    /// <summary>Run kapandı (<see cref="FlowObservation.Status"/>; <see cref="FlowObservation.Total"/>: başlangıçtan kapanışa).</summary>
+    WorkflowClosed,
+    /// <summary>Activity son kez sonuçlandı; başka deneme yok.</summary>
+    ActivityClosed,
+    /// <summary>Activity denemesi başarısız oldu ya da zaman aşımına düştü; yeniden denenecek.</summary>
+    ActivityAttemptFailed,
+    /// <summary>Spekülatif turn kalıcı turn'e çevrildi (<see cref="FlowObservation.Reason"/>: neden atılamadığı).</summary>
+    SpeculativeCommitted,
+    /// <summary>Spekülatif turn hiçbir şey yazılmadan atıldı.</summary>
+    SpeculativeRolledBack,
+    /// <summary>Turn ya da activity denemesi bir runner'a verildi (<see cref="FlowObservation.Reason"/>: Workflow ya da Activity; <see cref="FlowObservation.Total"/>: zamanlanmadan başlamaya).</summary>
+    TaskStarted,
+}
+
+public enum ActivityResult : byte
+{
+    Succeeded,
+    Failed,
+    Canceled,
+    TimedOut,
+}
+
+/// <summary>
+/// Durum makinesinin bir işlemde gözlemlediği, metriğe dönüşecek sonuç (Temporal: workflow/activity completion metrics,
+/// speculative workflow task commit/rollback). Makine I/O yapmaz; motor bunları yalnızca yazı commit edildikten sonra
+/// <see cref="Ports.IFlowObserver"/>'a verir: yazılamayan bir işlemin sonucu sayılmaz.
+/// </summary>
+/// <param name="AttemptDuration">Activity denemesinin başlangıcından sonuca (zaman aşımında yok; Temporal: activity_start_to_close_latency).</param>
+/// <param name="Total">Activity'nin ilk zamanlanmasından ya da run'ın başlangıcından kapanışa.</param>
+public readonly record struct FlowObservation(
+    FlowObservationKind Kind,
+    WorkflowExecutionStatus Status = WorkflowExecutionStatus.Unspecified,
+    string? ActivityType = null,
+    ActivityResult Result = ActivityResult.Succeeded,
+    TimeoutType TimeoutType = TimeoutType.Unspecified,
+    TimeSpan? AttemptDuration = null,
+    TimeSpan? Total = null,
+    string? Reason = null);

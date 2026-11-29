@@ -136,7 +136,11 @@ public static class SeyirHost
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
         };
-        builder.Services.AddSingleton(nodeOptions);
+        // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
+        builder.Services.AddSingleton(sp => nodeOptions with
+        {
+            Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>() },
+        });
         var format = new ClusterFormat();
         builder.Services.AddSingleton(format);
         builder.Services.AddSingleton<SeyirMetrics>();

@@ -84,6 +84,37 @@ public sealed class MetricsTests
         Assert.All(recorder.Measurements.Where(m => m.Instrument.EndsWith("_latency", StringComparison.Ordinal)), m => Assert.Equal("ms", m.Unit));
     }
 
+    [Fact]
+    public async Task Workflow_activity_and_task_metrics_use_temporal_names_and_tags()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var recorder = new Recorder(server.Services.GetRequiredService<SeyirMetrics>().Meter);
+        string ns = $"flowmetrics-{Guid.NewGuid():N}";
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        const string queue = "flow-metrics";
+        using var worker = new Temporalio.Worker.TemporalWorker(client, new Temporalio.Worker.TemporalWorkerOptions(queue)
+            .AddWorkflow<ResumingWorkflow>().AddWorkflow<FailingActivityWorkflow>()
+            .AddActivity(GreetingActivities.ResumeAsync).AddActivity(GreetingActivities.Charge));
+        await worker.ExecuteAsync(async () =>
+        {
+            // İlk deneme düşer, ikinci başarır; diğerinde activity yeniden denenmeden başarısız olur.
+            await client.ExecuteWorkflowAsync((ResumingWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"resume-{Guid.NewGuid():N}", queue));
+            await client.ExecuteWorkflowAsync((FailingActivityWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"charge-{Guid.NewGuid():N}", queue));
+        }, Ct);
+
+        (string, string)[] Flow(string type) => [("namespace", ns), ("workflowType", type), ("taskqueue", "__omitted__")];
+        Assert.True(recorder.Has("workflow_success", [.. Flow("ResumingWorkflow"), ("operation", "CompletionStats"), ("service_name", "history")]));
+        Assert.True(recorder.Has("workflow_schedule_to_close_latency", Flow("ResumingWorkflow")));
+        Assert.True(recorder.Has("activity_task_fail", Flow("ResumingWorkflow")));
+        Assert.True(recorder.Has("activity_success", [.. Flow("ResumingWorkflow"), ("operation", "RespondActivityTaskCompleted")]));
+        Assert.False(recorder.Has("activity_fail", Flow("ResumingWorkflow"))); // yeniden denenen hata son hata değil
+        Assert.True(recorder.Has("activity_fail", Flow("FailingActivityWorkflow")));
+        Assert.True(recorder.Has("activity_start_to_close_latency", Flow("ResumingWorkflow")));
+        Assert.True(recorder.Has("activity_schedule_to_close_latency", Flow("ResumingWorkflow")));
+        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Workflow")));
+        Assert.True(recorder.Has("task_schedule_to_start_latency", ("namespace", ns), ("task_type", "Activity")));
+    }
+
     [Theory]
     [InlineData(StatusCode.NotFound, false, "serviceerror.NotFound", true)]
     [InlineData(StatusCode.InvalidArgument, false, "serviceerror.InvalidArgument", true)]

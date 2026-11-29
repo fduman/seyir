@@ -238,16 +238,27 @@ public sealed partial class FlowMachine
     /// (Temporal: skipWorkflowTaskCompletedEvent). Önceki turn'ün Completed olayından sonra olay varsa (worker onları bu
     /// turn'le gördü) yalnızca worker aynı olayları yeniden alabiliyorsa ve olaylar az ise atılır. Atılmadıysa false.
     /// </summary>
-    private bool TryDiscardSpeculative(TurnCompletion completion)
+    /// <param name="commitReason">Spekülatif turn atılamadıysa nedeni (Temporal: speculative_workflow_task_commits'in reason etiketi).</param>
+    private bool TryDiscardSpeculative(TurnCompletion completion, out string? commitReason)
     {
-        if (!HasSpeculativeTurn || completion.Commands.Count > 0 || completion.ForceNewTurn
-            || !completion.Messages.All(m => m.Body.Is(Rejection.Descriptor)))
+        commitReason = null;
+        if (!HasSpeculativeTurn)
         {
-            return false; // komut ya da heartbeat (Temporal: force_create_new_workflow_task) yazılır
+            return false;
+        }
+        // Komut ya da heartbeat (Temporal: force_create_new_workflow_task) yazılır.
+        commitReason = completion.Commands.Count > 0 ? "worker_returned_commands"
+            : completion.ForceNewTurn ? "force_create_task"
+            : !completion.Messages.All(m => m.Body.Is(Rejection.Descriptor)) ? "update_accepted"
+            : null;
+        if (commitReason is not null)
+        {
+            return false;
         }
         long shipped = NextEventId - (Info.LastCompletedTurnStartedId + 2); // önceki Completed'dan sonraki olaylar
         if (shipped > 0 && (!completion.DiscardSpeculativeWithEvents || shipped > MaxDiscardedSpeculativeEvents))
         {
+            commitReason = completion.DiscardSpeculativeWithEvents ? "too_many_interleaved_events" : "interleaved_events";
             return false;
         }
         foreach (var message in completion.Messages)

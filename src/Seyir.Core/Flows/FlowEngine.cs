@@ -36,6 +36,9 @@ public sealed record FlowEngineOptions
     public int MaxBufferedQueries { get; init; } = 1;
 
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Commit edilmiş işlemlerin gözlemleri (metrik); varsayılan hiçbir şey yapmaz.</summary>
+    public Ports.IFlowObserver Observer { get; init; } = Ports.NullFlowObserver.Instance;
 }
 
 public enum FlowCallStatus : byte
@@ -378,6 +381,7 @@ public sealed partial class FlowEngine
                         bool wasClosed = !machine.IsRunning;
                         var result = operation(machine, now);
                         var changes = machine.TakeChanges();
+                        var observations = machine.TakeObservations(); // yalnızca commit edilirse bildirilir
                         // Kapanışla aynı yazıda doğan ardıl run (continue-as-new, retry, cron ya da TerminateExisting).
                         var successor = machine.TakeSuccessor();
                         // Reset'in yeni run'ı hazır kurulmuş gelir (yeniden kurma, işlemin içinde).
@@ -399,6 +403,7 @@ public sealed partial class FlowEngine
                                 // Yazılacak bir şey yok ama işlem oldu (ör. spekülatif turn açıldı, başladı ya da atıldı).
                                 // Bırakılmış cell'in bayat durumuyla karar verilmesin (yazı olmadığı için epoch denetimi yok).
                                 ThrowIfLost();
+                                Observe(machine, observations); // ör. spekülatif turn yazılmadan atıldı
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
@@ -443,6 +448,7 @@ public sealed partial class FlowEngine
                         {
                             case WriteResult.Committed:
                                 entry.SpeculativeAtRisk = false;
+                                Observe(machine, observations);
                                 committed?.Invoke(machine, result);
                                 UnblockQueriesIfIdle(flow, machine);
                                 _updates.AfterCommit(flow, machine, continuing);
@@ -560,9 +566,18 @@ public sealed partial class FlowEngine
         }
     }
 
-    /// <summary>Spekülatif turn'ü olan makine önbellekten düştü: turn'ü bekleyen query ve update'ler yeniden denensin.</summary>
-    private void SpeculativeLost(FlowRef flow)
+    private void Observe(FlowMachine machine, IReadOnlyList<FlowObservation> observations)
     {
+        if (observations.Count > 0)
+        {
+            _options.Observer.Observed(machine.Info.RealmName, machine.Info.WorkflowType, machine.Info.TaskQueue, observations);
+        }
+    }
+
+    /// <summary>Spekülatif turn'ü olan makine önbellekten düştü: turn'ü bekleyen query ve update'ler yeniden denensin.</summary>
+    private void SpeculativeLost(FlowRef flow, string ns)
+    {
+        _options.Observer.SpeculativeTurnLost(ns);
         _queries.Clear(flow);
         _updates.Clear(flow);
     }
@@ -1179,7 +1194,7 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>
-    private sealed class Entry(FlowRef flow, Action<FlowRef> speculativeLost) : IDisposable
+    private sealed class Entry(FlowRef flow, Action<FlowRef, string> speculativeLost) : IDisposable
     {
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public FlowMachine? Machine { get; set; }
@@ -1195,7 +1210,7 @@ public sealed partial class FlowEngine
         {
             if (Machine?.HasSpeculativeTurn == true || SpeculativeAtRisk)
             {
-                speculativeLost(flow);
+                speculativeLost(flow, Machine?.Info.RealmName ?? "");
             }
             SpeculativeAtRisk = false;
             Machine = null;

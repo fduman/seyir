@@ -20,14 +20,7 @@ namespace Seyir.Server;
 /// </summary>
 public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers) : Interceptor
 {
-    /// <summary>
-    /// Etiketlenen en fazla ayrı namespace. Seyir'de namespace kaydı yok, adı istemci verir: sınırsız etiket OTel'in
-    /// seri sınırını doldurup gerçek serileri taşma kovasına iterdi. Sınırdan sonra gelen yeni adlar <c>_unknown_</c>.
-    /// </summary>
-    internal const int MaxNamespaces = 1000;
-
     private static readonly ConcurrentDictionary<string, string> Operations = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, byte> _namespaces = new(StringComparer.Ordinal);
 
     public override async Task<TResponse> UnaryServerHandler<TRequest, TResponse>(TRequest request, ServerCallContext context,
         UnaryServerMethod<TRequest, TResponse> continuation)
@@ -39,7 +32,7 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         string operation = request is GetWorkflowExecutionHistoryRequest { WaitNewEvent: true }
             ? "PollWorkflowExecutionHistory"
             : Operations.GetOrAdd(context.Method, static m => m[(m.LastIndexOf('/') + 1)..]);
-        string ns = Bounded(NamespaceField<TRequest>.Read(request));
+        string ns = metrics.BoundNamespace(NamespaceField<TRequest>.Read(request));
         metrics.RecordRequestStarted(service, operation, ns);
         try
         {
@@ -53,24 +46,6 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             metrics.RecordRequestFinished(service, operation, ns, MeteredStores.Elapsed(start), type, expected);
             throw;
         }
-    }
-
-    private string Bounded(string ns)
-    {
-        if (ns.Length == 0)
-        {
-            return SeyirMetrics.Unknown;
-        }
-        if (_namespaces.ContainsKey(ns))
-        {
-            return ns;
-        }
-        if (_namespaces.Count >= MaxNamespaces)
-        {
-            return SeyirMetrics.Unknown;
-        }
-        _namespaces.TryAdd(ns, 0);
-        return ns;
     }
 
     /// <summary>İsteğin "namespace" alanı; tip başına bir kez bulunur (kapanış ya da delegate allocation'ı yok).</summary>

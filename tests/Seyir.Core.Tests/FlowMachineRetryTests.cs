@@ -373,6 +373,29 @@ public sealed class FlowMachineRetryTests
     }
 
     [Fact]
+    public void Activity_retry_and_final_result_are_observed_for_metrics()
+    {
+        var (m, id) = WithActivity();
+        m.TakeObservations();
+        m.RecordStepStarted(id, "p", "w", T0.AddSeconds(1));
+        m.FailStep(id, AppFailure(), "w", T0.AddSeconds(3));
+        var retried = m.TakeObservations();
+        Assert.Contains(retried, o => o.Kind == FlowObservationKind.TaskStarted && o.Reason == "Activity" && o.Total == TimeSpan.FromSeconds(1));
+        var failed = Assert.Single(retried, o => o.Kind == FlowObservationKind.ActivityAttemptFailed);
+        Assert.Equal((ActivityResult.Failed, TimeSpan.FromSeconds(2), "Charge"), (failed.Result, failed.AttemptDuration, failed.ActivityType));
+
+        var retry = m.Steps[id].RetryAt!.ToDateTimeOffset();
+        m.FireAlarm(new AlarmRecord { RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
+            StepRetry = new StepRetry { ScheduledEventId = id, Attempt = 2 } }, retry);
+        m.RecordStepStarted(id, "p2", "w", retry);
+        m.CompleteStep(id, null, "w", retry.AddSeconds(1), attempt: 2);
+        var closed = Assert.Single(m.TakeObservations(), o => o.Kind == FlowObservationKind.ActivityClosed);
+        Assert.Equal(ActivityResult.Succeeded, closed.Result);
+        Assert.Equal(retry.AddSeconds(1) - T0, closed.Total); // ilk zamanlamadan
+        Assert.Empty(m.TakeObservations()); // alınan gözlemler temizlenir
+    }
+
+    [Fact]
     public void Retry_exhausted_by_schedule_to_close_is_reported_as_schedule_to_close_timeout()
     {
         var (m, id) = WithActivity(a =>

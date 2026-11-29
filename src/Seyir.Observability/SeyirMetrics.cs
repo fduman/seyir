@@ -1,5 +1,9 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Diagnostics.Metrics;
+using Seyir.Core.Flows;
+using Seyir.Core.Ports;
+using Temporalio.Api.Enums.V1;
 
 namespace Seyir.Observability;
 
@@ -11,7 +15,7 @@ namespace Seyir.Observability;
 /// kalıcılık <c>history</c>, lane'ler <c>matching</c>. TagList stack'te tutulur; sıcak yolda allocation yok.
 /// OTel'e "Seyir" meter ve activity source adlarıyla bağlanır.
 /// </summary>
-public sealed class SeyirMetrics : IDisposable
+public sealed class SeyirMetrics : IFlowObserver, IDisposable
 {
     public const string Name = "Seyir";
     public static readonly ActivitySource Tracing = new(Name);
@@ -22,6 +26,17 @@ public sealed class SeyirMetrics : IDisposable
 
     /// <summary>Boş ya da tanınmayan namespace (Temporal: NamespaceUnknownTag).</summary>
     public const string Unknown = "_unknown_";
+
+    /// <summary>Task queue etiketi kapalıyken yazılan değer (Temporal: breakdownMetricsByTaskQueue kapalı, varsayılan).</summary>
+    public const string Omitted = "__omitted__";
+
+    /// <summary>
+    /// Etiketlenen en fazla ayrı namespace. Seyir'de namespace kaydı yok, adı istemci verir: sınırsız etiket OTel'in
+    /// seri sınırını doldurup gerçek serileri taşma kovasına iterdi. Sınırdan sonra gelen yeni adlar <see cref="Unknown"/>.
+    /// </summary>
+    public const int MaxNamespaces = 1000;
+
+    private readonly ConcurrentDictionary<string, byte> _namespaces = new(StringComparer.Ordinal);
 
     /// <summary>Temporal'ın milisaniye histogram sınırları (common/metrics/config.go, defaultPerUnitHistogramBoundaries).</summary>
     private static readonly InstrumentAdvice<long> MillisecondBuckets = new()
@@ -52,6 +67,21 @@ public sealed class SeyirMetrics : IDisposable
     private readonly Counter<long> _membershipFailures;
     private volatile int _liveMembers;
 
+    private readonly Counter<long>[] _workflowClosed;
+    private readonly Histogram<long> _workflowScheduleToClose;
+    private readonly Counter<long> _activitySuccess;
+    private readonly Counter<long> _activityFail;
+    private readonly Counter<long> _activityTaskFail;
+    private readonly Counter<long> _activityCancel;
+    private readonly Counter<long> _activityTaskTimeout;
+    private readonly Counter<long> _activityTimeout;
+    private readonly Histogram<long> _activityEndToEnd;
+    private readonly Histogram<long> _activityStartToClose;
+    private readonly Histogram<long> _activityScheduleToClose;
+    private readonly Counter<long> _speculativeCommits;
+    private readonly Counter<long> _speculativeRollbacks;
+    private readonly Counter<long> _speculativeLost;
+
     public SeyirMetrics(IMeterFactory meters)
     {
         ArgumentNullException.ThrowIfNull(meters);
@@ -77,7 +107,175 @@ public sealed class SeyirMetrics : IDisposable
         _membershipChanged = _meter.CreateCounter<long>("membership_changed_count", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
         _membershipFailures = _meter.CreateCounter<long>("seyir_membership_heartbeat_failures", description: "Başarısız üyelik heartbeat'leri.");
         _meter.CreateObservableGauge("seyir_cluster_live_members", () => _liveMembers, description: "Bu düğümün gördüğü canlı üye sayısı.");
+
+        _workflowClosed = new Counter<long>[(int)WorkflowExecutionStatus.Paused + 1];
+        foreach (var (status, name) in new[]
+        {
+            (WorkflowExecutionStatus.Completed, "workflow_success"), (WorkflowExecutionStatus.Canceled, "workflow_cancel"),
+            (WorkflowExecutionStatus.Failed, "workflow_failed"), (WorkflowExecutionStatus.TimedOut, "workflow_timeout"),
+            (WorkflowExecutionStatus.Terminated, "workflow_terminate"), (WorkflowExecutionStatus.ContinuedAsNew, "workflow_continued_as_new"),
+        })
+        {
+            _workflowClosed[(int)status] = _meter.CreateCounter<long>(name, description: "Kapanan run'lar (Temporal: workflow completion stats).");
+        }
+        _workflowScheduleToClose = _meter.CreateHistogram("workflow_schedule_to_close_latency", "ms", "Run'ın başlangıcından kapanışına.", advice: MillisecondBuckets);
+        _activitySuccess = _meter.CreateCounter<long>("activity_success", description: "Başarıyla biten activity'ler (yeniden denemeler sayılmaz).");
+        _activityFail = _meter.CreateCounter<long>("activity_fail", description: "Başarısız olup artık yeniden denenmeyecek activity'ler.");
+        _activityTaskFail = _meter.CreateCounter<long>("activity_task_fail", description: "Başarısız activity denemeleri (yeniden denemeler dahil).");
+        _activityCancel = _meter.CreateCounter<long>("activity_cancel", description: "İptal edilen activity'ler.");
+        _activityTaskTimeout = _meter.CreateCounter<long>("activity_task_timeout", description: "Activity deneme zaman aşımları (yeniden denemeler dahil).");
+        _activityTimeout = _meter.CreateCounter<long>("activity_timeout", description: "Son zaman aşımları (yeniden denenmeyecek).");
+        _activityEndToEnd = _meter.CreateHistogram("activity_end_to_end_latency", "ms", "Deneme süresi (Temporal: eski ad, activity_start_to_close_latency ile aynı).", advice: MillisecondBuckets);
+        _activityStartToClose = _meter.CreateHistogram("activity_start_to_close_latency", "ms", "Deneme süresi.", advice: MillisecondBuckets);
+        _activityScheduleToClose = _meter.CreateHistogram("activity_schedule_to_close_latency", "ms", "İlk zamanlamadan son sonuca (yeniden denemeler ve beklemeler dahil).", advice: MillisecondBuckets);
+        _speculativeCommits = _meter.CreateCounter<long>("speculative_workflow_task_commits", description: "Atılamayıp kalıcı yazılan spekülatif turn'ler (reason).");
+        _speculativeRollbacks = _meter.CreateCounter<long>("speculative_workflow_task_rollbacks", description: "Hiçbir şey yazılmadan atılan spekülatif turn'ler.");
+        _speculativeLost = _meter.CreateCounter<long>("seyir_speculative_workflow_task_lost", description: "Yazılamadan kaybolan spekülatif turn'ler; bekleyen update ve query'ler yeniden denenir.");
     }
+
+    /// <summary>Etiket olarak yazılacak namespace: boşsa ya da ayrı ad sınırı aşıldıysa <see cref="Unknown"/>.</summary>
+    public string BoundNamespace(string ns)
+    {
+        if (string.IsNullOrEmpty(ns))
+        {
+            return Unknown;
+        }
+        if (_namespaces.ContainsKey(ns))
+        {
+            return ns;
+        }
+        if (_namespaces.Count >= MaxNamespaces)
+        {
+            return Unknown;
+        }
+        _namespaces.TryAdd(ns, 0);
+        return ns;
+    }
+
+    // ------------------------------------------------------------------ workflow ve activity (IFlowObserver)
+
+    /// <summary>
+    /// Commit edilmiş işlemin gözlemleri Temporal'ın history metriklerine (workflow/metrics.go): kapanış sayaçları,
+    /// activity sonuçları ve süreleri, task_schedule_to_start_latency, spekülatif turn sayaçları. Task queue Temporal'ın
+    /// varsayılanı gibi etiketlenmez (<see cref="Omitted"/>).
+    /// </summary>
+    public void Observed(string ns, string workflowType, string taskQueue, IReadOnlyList<FlowObservation> observations)
+    {
+        ArgumentNullException.ThrowIfNull(observations);
+        string tagNs = BoundNamespace(ns);
+        foreach (var o in observations)
+        {
+            switch (o.Kind)
+            {
+                case FlowObservationKind.WorkflowClosed:
+                    RecordWorkflowClosed(tagNs, workflowType, o);
+                    break;
+                case FlowObservationKind.ActivityClosed or FlowObservationKind.ActivityAttemptFailed:
+                    RecordActivity(tagNs, workflowType, o);
+                    break;
+                case FlowObservationKind.TaskStarted when o.Total is { } latency:
+                    var started = new TagList { { "service_name", History }, { "namespace", tagNs }, { "taskqueue", Omitted }, { "task_type", o.Reason } };
+                    _scheduleToStart.Record(Milliseconds(latency), started);
+                    break;
+                case FlowObservationKind.SpeculativeCommitted:
+                    var commit = new TagList { { "service_name", History }, { "namespace", tagNs }, { "reason", o.Reason } };
+                    _speculativeCommits.Add(1, commit);
+                    break;
+                case FlowObservationKind.SpeculativeRolledBack:
+                    var rollback = new TagList { { "service_name", History }, { "namespace", tagNs } };
+                    _speculativeRollbacks.Add(1, rollback);
+                    break;
+            }
+        }
+    }
+
+    public void SpeculativeTurnLost(string ns)
+    {
+        var tags = new TagList { { "service_name", History }, { "namespace", BoundNamespace(ns) } };
+        _speculativeLost.Add(1, tags);
+    }
+
+    private void RecordWorkflowClosed(string ns, string workflowType, FlowObservation o)
+    {
+        if ((int)o.Status >= _workflowClosed.Length || _workflowClosed[(int)o.Status] is not { } counter)
+        {
+            return;
+        }
+        var tags = new TagList
+        {
+            { "service_name", History }, { "operation", "CompletionStats" }, { "namespace", ns }, { "taskqueue", Omitted },
+            { "workflowType", workflowType },
+        };
+        counter.Add(1, tags);
+        if (o.Total is { } total && total > TimeSpan.Zero)
+        {
+            _workflowScheduleToClose.Record(Milliseconds(total), tags);
+        }
+    }
+
+    /// <summary>Temporal: RecordActivityCompletionMetrics. İşlem adı sonucu veren yola göre.</summary>
+    private void RecordActivity(string ns, string workflowType, FlowObservation o)
+    {
+        bool closed = o.Kind == FlowObservationKind.ActivityClosed;
+        string operation = o.Result switch
+        {
+            ActivityResult.Succeeded => "RespondActivityTaskCompleted",
+            ActivityResult.Canceled => "RespondActivityTaskCanceled",
+            ActivityResult.TimedOut => "TimerActiveTaskActivityTimeout",
+            _ => "RespondActivityTaskFailed",
+        };
+        var tags = new TagList
+        {
+            { "service_name", History }, { "operation", operation }, { "namespace", ns }, { "taskqueue", Omitted },
+            { "workflowType", workflowType }, { "activityType", o.ActivityType },
+        };
+        if (o.AttemptDuration is { } attempt && attempt >= TimeSpan.Zero)
+        {
+            _activityEndToEnd.Record(Milliseconds(attempt), tags);
+            _activityStartToClose.Record(Milliseconds(attempt), tags);
+        }
+        if (closed && o.Total is { } total && total >= TimeSpan.Zero)
+        {
+            _activityScheduleToClose.Record(Milliseconds(total), tags);
+        }
+        switch (o.Result)
+        {
+            case ActivityResult.Failed:
+                _activityTaskFail.Add(1, tags);
+                if (closed)
+                {
+                    _activityFail.Add(1, tags);
+                }
+                break;
+            case ActivityResult.Canceled:
+                _activityCancel.Add(1, tags);
+                break;
+            case ActivityResult.Succeeded:
+                _activitySuccess.Add(1, tags);
+                break;
+            case ActivityResult.TimedOut:
+                var timeout = tags;
+                timeout.Add("timeout_type", TimeoutName(o.TimeoutType));
+                _activityTaskTimeout.Add(1, timeout);
+                if (closed)
+                {
+                    _activityTimeout.Add(1, timeout);
+                }
+                break;
+        }
+    }
+
+    /// <summary>Temporal'ın enum adı (api-go kısa biçimi: ScheduleToStart).</summary>
+    private static string TimeoutName(TimeoutType type) => type switch
+    {
+        TimeoutType.StartToClose => "StartToClose",
+        TimeoutType.ScheduleToStart => "ScheduleToStart",
+        TimeoutType.ScheduleToClose => "ScheduleToClose",
+        TimeoutType.Heartbeat => "Heartbeat",
+        _ => "Unspecified",
+    };
+
+    private static long Milliseconds(TimeSpan duration) => (long)duration.TotalMilliseconds;
 
     /// <summary>Testler için: bu örneğin meter'ı (süreç genelindeki dinleyicide kendi sunucusunu süzmek için).</summary>
     public Meter Meter => _meter;
@@ -141,12 +339,6 @@ public sealed class SeyirMetrics : IDisposable
     }
 
     // ------------------------------------------------------------------ lane ve cell
-
-    public void RecordScheduleToStart(string ns, string taskQueue, long milliseconds)
-    {
-        var tags = new TagList { { "service_name", Matching }, { "namespace", ns }, { "taskqueue", taskQueue } };
-        _scheduleToStart.Record(milliseconds, tags);
-    }
 
     public void RecordCellOwnership(int cell, string change)
     {
