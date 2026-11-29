@@ -10,8 +10,9 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Activity'nin task token yerine kimlikle tamamlanması (Temporal: ...ById; SDK'larda async activity handle'ı
 /// workflow ID + run ID + activity ID ile). Run ID verilmemişse güncel run. Step kimliğiyle aynı işlemde bulunur ve
-/// güncel denemesi tamamlanır. Temporal'dan farkı: başlamamış activity reddedilir (NotFound); Temporal started olayını
-/// kendisi uydurup tamamlar.
+/// güncel denemesi tamamlanır. Temporal'dan farkı: CompletedById başlamamış (hiç dağıtılmamış ya da yeniden deneme
+/// beklemesindeki) activity'yi reddeder (NotFound); Temporal yalnızca burada started olayını kendisi yazıp tamamlar.
+/// Failed, Canceled ve Heartbeat ById Temporal'da da başlamamış activity için NotFound döner.
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
 {
@@ -22,7 +23,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId,
+        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
             (m, step, now) => m.CompleteStep(step.ScheduledEventId, request.Result, request.Identity, now, step.Attempt), context);
         return new RespondActivityTaskCompletedByIdResponse();
     }
@@ -34,7 +35,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId,
+        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
             (m, step, now) => m.FailStep(step.ScheduledEventId, request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now,
                 step.Attempt, request.LastHeartbeatDetails), context);
         return new RespondActivityTaskFailedByIdResponse();
@@ -47,7 +48,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId,
+        await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
             (m, step, now) => m.CancelStep(step.ScheduledEventId, request.Details, request.Identity, now, step.Attempt), context);
         return new RespondActivityTaskCanceledByIdResponse();
     }
@@ -60,7 +61,7 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         bool cancelRequested = false;
-        var status = await UpdateStepByIdCoreAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId,
+        var status = await UpdateStepByIdCoreAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
             (m, step, now) => m.RecordStepHeartbeat(step.ScheduledEventId, request.Details, now, out cancelRequested, step.Attempt), context);
         return status switch
         {
@@ -70,10 +71,10 @@ public sealed partial class WorkflowServiceEndpoint
         };
     }
 
-    private async ValueTask UpdateStepByIdAsync(string ns, string workflowId, string runId, string activityId,
+    private async ValueTask UpdateStepByIdAsync(string ns, string workflowId, string runId, string activityId, string identity,
         Func<FlowMachine, StepInfo, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
-        var status = await UpdateStepByIdCoreAsync(ns, workflowId, runId, activityId, op, context);
+        var status = await UpdateStepByIdCoreAsync(ns, workflowId, runId, activityId, identity, op, context);
         if (status != FlowCallStatus.Ok)
         {
             throw TaskFailure(status, "Activity task");
@@ -81,8 +82,9 @@ public sealed partial class WorkflowServiceEndpoint
     }
 
     private async ValueTask<FlowCallStatus> UpdateStepByIdCoreAsync(string ns, string workflowId, string runId, string activityId,
-        Func<FlowMachine, StepInfo, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
+        string identity, Func<FlowMachine, StepInfo, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
+        RequireIdentity(identity);
         Require(!string.IsNullOrEmpty(workflowId), "WorkflowId is required.");
         Require(!string.IsNullOrEmpty(activityId), "ActivityId is required.");
         var realm = RealmNames.IdOf(NamespaceOf(ns));

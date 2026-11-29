@@ -596,6 +596,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        RequireIdentity(request.Identity);
         var token = ReadToken(request.TaskToken, StepToken);
         await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCompletedResponse();
@@ -608,6 +609,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        RequireIdentity(request.Identity);
         var token = ReadToken(request.TaskToken, StepToken);
         await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId,
             request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now, token.Attempt, request.LastHeartbeatDetails), context);
@@ -621,6 +623,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        RequireIdentity(request.Identity);
         var token = ReadToken(request.TaskToken, StepToken);
         await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCanceledResponse();
@@ -945,6 +948,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
         return token;
     }
+
+    /// <summary>Temporal: Identity length exceeds limit (kimlik olaya yazılır).</summary>
+    private void RequireIdentity(string identity) =>
+        Require(System.Text.Encoding.UTF8.GetByteCount(identity ?? "") <= node.Options.Engine.MachineLimits.MaxIdBytes, "Identity length exceeds limit.");
 
     private static FlowRef FlowOf(TaskToken token) =>
         new(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.FlowId, Guid.Parse(token.RunId, CultureInfo.InvariantCulture));

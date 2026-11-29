@@ -309,6 +309,69 @@ public sealed class FlowMachineRetryTests
         Assert.Equal(RetryState.Timeout, timedOut.RetryState);
     }
 
+    /// <summary>1. deneme düşer, 2. deneme geri çekilmeden sonra dağıtılır (başlamaz).</summary>
+    private static (FlowMachine Machine, long Step, DateTimeOffset Retry) WithUnstartedSecondAttempt()
+    {
+        var (m, id) = WithActivity(a => a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(60)));
+        m.RecordStepStarted(id, "p", "w", T0);
+        m.FailStep(id, AppFailure(), "w", T0.AddSeconds(0.1));
+        var retry = m.Steps[id].RetryAt!.ToDateTimeOffset();
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(new AlarmRecord { RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
+            StepRetry = new StepRetry { ScheduledEventId = id, Attempt = 2 } }, retry));
+        m.TakeChanges();
+        return (m, id, retry);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)] // alarm geç işlendi: 2. denemenin ScheduleToStart'ı da dolmuş, ama son tarihi ScheduleToClose'dan sonra
+    public void Unstarted_retry_attempt_times_out_as_schedule_to_close_even_when_the_alarm_is_late(int lateSeconds)
+    {
+        var (m, id, _) = WithUnstartedSecondAttempt();
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(SingleAlarmOf(m, id), T0.AddSeconds(60 + lateSeconds)));
+        var timedOut = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskTimedOut).ActivityTaskTimedOutEventAttributes;
+        Assert.Equal(TimeoutType.ScheduleToClose, timedOut.Failure.TimeoutFailureInfo.TimeoutType);
+    }
+
+    [Fact]
+    public void Schedule_to_close_during_retry_backoff_is_reported_as_schedule_to_close()
+    {
+        var (m, id) = WithActivity(a =>
+        {
+            a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(60));
+            a.RetryPolicy = new RetryPolicy { InitialInterval = Duration.FromTimeSpan(TimeSpan.FromSeconds(50)) };
+        });
+        m.RecordStepStarted(id, "p", "w", T0);
+        m.FailStep(id, AppFailure(), "w", T0.AddSeconds(1)); // geri çekilme 51. saniyeye kadar
+        m.TakeChanges();
+        Assert.NotNull(m.Steps[id].RetryAt);
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(SingleAlarmOf(m, id), T0.AddSeconds(60)));
+        var timedOut = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskTimedOut).ActivityTaskTimedOutEventAttributes;
+        Assert.Equal(TimeoutType.ScheduleToClose, timedOut.Failure.TimeoutFailureInfo.TimeoutType);
+    }
+
+    [Theory]
+    [InlineData(true)]  // ScheduleToStart alarmı ateşlenir
+    [InlineData(false)] // ScheduleToClose alarmı önce gelir (ScheduleToStart'ınki gecikti)
+    public void Explicit_schedule_to_start_timeout_keeps_its_type(bool scheduleToStartAlarm)
+    {
+        var (m, id) = WithActivity(a =>
+        {
+            a.ScheduleToStartTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(2));
+            a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(10));
+        });
+        var alarm = scheduleToStartAlarm
+            ? new AlarmRecord { RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
+                StepTimeout = new StepTimeout { ScheduledEventId = id, Attempt = 1, TimeoutType = (int)TimeoutType.ScheduleToStart } }
+            : SingleAlarmOf(m, id);
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(scheduleToStartAlarm ? 2 : 10)));
+        var timedOut = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskTimedOut).ActivityTaskTimedOutEventAttributes;
+        Assert.Equal(TimeoutType.ScheduleToStart, timedOut.Failure.TimeoutFailureInfo.TimeoutType);
+        Assert.Equal(RetryState.Timeout, timedOut.RetryState);
+    }
+
     [Fact]
     public void Retry_exhausted_by_schedule_to_close_is_reported_as_schedule_to_close_timeout()
     {

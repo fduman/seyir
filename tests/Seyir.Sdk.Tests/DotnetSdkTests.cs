@@ -561,7 +561,8 @@ public sealed class DotnetSdkTests
             result = await handle.GetResultAsync();
 
             // Tamamlanmış activity artık bulunamaz.
-            await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() => activity.CompleteAsync("ikinci"));
+            var again = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() => activity.CompleteAsync("ikinci"));
+            Assert.Equal(Temporalio.Exceptions.RpcException.StatusCode.NotFound, again.Code);
         }), Ct);
 
         Assert.Equal("dışarıdan", result);

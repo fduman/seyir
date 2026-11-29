@@ -1189,11 +1189,13 @@ public sealed partial class FlowMachine
             return FlowOpResult.Stale;
         }
         bool started = step.StartedTime is not null;
-        // Aynı anda dolan zaman aşımlarında Temporal türe göre sıralar (timerSequence: ScheduleToStart ScheduleToClose'dan
-        // önce): ScheduleToStart yalnızca ScheduleToClose'a eşitlendiyse ikisi aynı anda dolar ve başlamamış activity
-        // ScheduleToStart ile kapanır.
+        // Temporal zaman aşımlarını önce son tarihe, eşitse türe göre sıralar (timerSequence: ScheduleToStart
+        // ScheduleToClose'dan önce). Başlamamış denemenin ScheduleToStart son tarihi ScheduleToClose'unkinden geç değilse
+        // (eşitlenmiş ya da eşit verilmiş süreler) activity ScheduleToStart ile kapanır. Saate değil son tarihlere bakılır:
+        // alarm geç işlense de sonuç aynı.
         if (type == TimeoutType.ScheduleToClose && !started && step.RetryAt is null
-            && Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart && step.AttemptScheduledTime.ToDateTimeOffset() + toStart <= now)
+            && Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart && Positive(step.Scheduled.ScheduleToCloseTimeout) is { } toClose
+            && step.AttemptScheduledTime.ToDateTimeOffset() + toStart <= step.ScheduledTime.ToDateTimeOffset() + toClose)
         {
             type = TimeoutType.ScheduleToStart;
         }

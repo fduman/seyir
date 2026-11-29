@@ -165,8 +165,8 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; `ExecuteMultiOperation`, geçmişi tersten okuma,
   `DescribeTaskQueue`, `GetClusterInfo`. Child'larda `root_workflow_execution` doldurulmaz; turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
-  yok sayılır. Activity'yi ID ile tamamlama (`...ById`) başlamamış activity'yi reddeder (Temporal started olayını kendisi
-  yazıp tamamlar).
+  yok sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
+  Temporal started olayını kendisi yazıp tamamlar.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
   schedule-to-start, verilmezse 10 sn, en fazla 30 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal
