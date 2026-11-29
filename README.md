@@ -10,7 +10,9 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 - Faz 1 (tek düğüm, workflow + activity + timer + signal) kapandı: etiket `faz-1`.
 - Faz 2 (küme) kapandı: etiket `faz-2`.
 - Faz 3 (Temporal özellik kapsamı: sticky, query, update, child, dış signal/iptal, retry, cron, reset, local activity)
-  kapanış incelemesinde. `temporalio/features` paketi ve Python SDK testleri Faz 4'ün başına ertelendi.
+  kapandı: etiket `faz-3`.
+- Faz 4 sürüyor. 4a: `temporalio/features` Python ve .NET paketleri Seyir'e karşı geçiyor (Nexus, schedule ve standalone
+  activity dışında; ayrıntı `eng/features/`). Sıradaki: OpenTelemetry.
 
 ## Katmanlar (hafifletilmiş Clean Architecture)
 
@@ -211,6 +213,8 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 - `Seyir.Architecture.Tests`: katman kuralları (çekirdek altyapı bilmez, Features adapter bilmez, düğüm taşıma bilmez).
 - `Seyir.Sdk.Tests`: resmî Temporal .NET SDK'sı gerçek bir Seyir sunucusunda workflow çalıştırır (tel uyumunun
   kanıtı). İki düğümlü testler: iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca devralma.
+- `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
+  Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser.
 
 ## Çalıştırma
@@ -220,4 +224,5 @@ dotnet test --solution Seyir.slnx              # SQLite ile, kurulum gerekmez
 dotnet run --project src/Seyir.Server          # localhost:7233, Seyir:Store=sqlite varsayılan
 dotnet run --project src/Seyir.Server -- --Seyir:Store=postgres --Seyir:Postgres:ConnectionString="Host=..."
 dotnet run -c Release --project bench/Seyir.Benchmarks
+eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir
 ```
