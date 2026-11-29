@@ -162,10 +162,11 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
   (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
   bütün düğümler bu sürüme yükseltilmeli.
-- **Eksik özellikler:** Nexus; `ExecuteMultiOperation`, ID'li activity RPC'leri (`...ById`), geçmişi tersten okuma,
+- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; `ExecuteMultiOperation`, geçmişi tersten okuma,
   `DescribeTaskQueue`, `GetClusterInfo`. Child'larda `root_workflow_execution` doldurulmaz; turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
-  yok sayılır.
+  yok sayılır. Activity'yi ID ile tamamlama (`...ById`) başlamamış activity'yi reddeder (Temporal started olayını kendisi
+  yazıp tamamlar).
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
   schedule-to-start, verilmezse 10 sn, en fazla 30 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal

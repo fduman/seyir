@@ -1189,6 +1189,14 @@ public sealed partial class FlowMachine
             return FlowOpResult.Stale;
         }
         bool started = step.StartedTime is not null;
+        // Aynı anda dolan zaman aşımlarında Temporal türe göre sıralar (timerSequence: ScheduleToStart ScheduleToClose'dan
+        // önce): ScheduleToStart yalnızca ScheduleToClose'a eşitlendiyse ikisi aynı anda dolar ve başlamamış activity
+        // ScheduleToStart ile kapanır.
+        if (type == TimeoutType.ScheduleToClose && !started && step.RetryAt is null
+            && Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart && step.AttemptScheduledTime.ToDateTimeOffset() + toStart <= now)
+        {
+            type = TimeoutType.ScheduleToStart;
+        }
         if ((type == TimeoutType.ScheduleToStart && (started || step.RetryAt is not null))
             || (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && !started))
         {
@@ -1218,9 +1226,10 @@ public sealed partial class FlowMachine
             RetryStepLater(step, failure, step.Identity, backoff, now);
             return FlowOpResult.Ok;
         }
-        if (retryState == RetryState.Timeout && type != TimeoutType.ScheduleToClose)
+        if (retryState == RetryState.Timeout && type is TimeoutType.StartToClose or TimeoutType.Heartbeat)
         {
-            // Sonraki deneme ScheduleToClose'u aşacaktı: Temporal sonucu ScheduleToClose zaman aşımı olarak yazar.
+            // Sonraki deneme ScheduleToClose'u aşacaktı: Temporal sonucu ScheduleToClose zaman aşımı olarak yazar
+            // (ScheduleToStart zaten yeniden denenmez, kendi türüyle yazılır).
             failure = TimeoutFailure(TimeoutType.ScheduleToClose, step);
         }
         // Önceki denemenin hatası yalnızca son olaya neden olarak eklenir (zincir bir katmandan derin olmaz).

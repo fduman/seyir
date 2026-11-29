@@ -541,6 +541,33 @@ public sealed class DotnetSdkTests
     }
 
     [Fact]
+    public async Task Activity_is_completed_asynchronously_by_id()
+    {
+        // Async activity handle'ı workflow/run/activity kimliğiyle (Temporal: ...ById RPC'leri).
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        string? result = null;
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var options = Options("deferred");
+            var started = GreetingActivities.DeferredStarted.GetOrAdd(options.Id!, _ => new());
+            var handle = await client.StartWorkflowAsync((DeferredWorkflow wf) => wf.RunAsync(), options);
+            var info = await started.Task.WaitAsync(Ct);
+            var activity = client.GetAsyncActivityHandle(info.WorkflowId!, info.WorkflowRunId!, info.ActivityId);
+            await activity.HeartbeatAsync(new() { Details = ["yarısı"] });
+            await activity.CompleteAsync("dışarıdan");
+            result = await handle.GetResultAsync();
+
+            // Tamamlanmış activity artık bulunamaz.
+            await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() => activity.CompleteAsync("ikinci"));
+        }), Ct);
+
+        Assert.Equal("dışarıdan", result);
+    }
+
+    [Fact]
     public async Task Patched_workflow_upserts_memo_and_search_attributes()
     {
         // Workflow.Patched marker'la birlikte TemporalChangeVersion search attribute'unu upsert eder.
@@ -637,7 +664,9 @@ public sealed class DotnetSdkTests
         .AddWorkflow<UpdatableWorkflow>()
         .AddWorkflow<LocalActivityWorkflow>()
         .AddWorkflow<ResumingWorkflow>()
+        .AddWorkflow<DeferredWorkflow>()
         .AddActivity(GreetingActivities.ResumeAsync)
+        .AddActivity(GreetingActivities.Deferred)
         .AddActivity(GreetingActivities.SlowAsync)
         .AddActivity(GreetingActivities.Flaky)
         .AddActivity(GreetingActivities.Greet)
@@ -780,6 +809,17 @@ public static class GreetingActivities
         return $"kaldığı yerden: {await info.HeartbeatDetailAtAsync<string>(0)}";
     }
 
+    /// <summary>Async tamamlanan activity: kimliğini bildirir, sonucu dışarıdan (ID ile) gelir.</summary>
+    public static readonly System.Collections.Concurrent.ConcurrentDictionary<string, TaskCompletionSource<ActivityInfo>> DeferredStarted = new();
+
+    [Activity]
+    public static string Deferred()
+    {
+        var info = ActivityExecutionContext.Current.Info;
+        DeferredStarted.GetOrAdd(info.WorkflowId!, _ => new()).TrySetResult(info);
+        throw new CompleteAsyncException();
+    }
+
     [Activity]
     public static string Charge() =>
         throw new Temporalio.Exceptions.ApplicationFailureException("kart reddedildi", nonRetryable: true);
@@ -824,6 +864,14 @@ public class LocalActivityWorkflow
 
     [WorkflowUpdate]
     public Task<string> PingAsync() => Task.FromResult("pong");
+}
+
+[Workflow]
+public class DeferredWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Workflow.ExecuteActivityAsync(() => GreetingActivities.Deferred(),
+        new ActivityOptions { StartToCloseTimeout = TimeSpan.FromSeconds(30), HeartbeatTimeout = TimeSpan.FromSeconds(20) });
 }
 
 [Workflow]

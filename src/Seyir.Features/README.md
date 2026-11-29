@@ -49,6 +49,6 @@ Davranış ve sınırlar kök README'dedir.
 | Okuma | `DescribeWorkflowExecution`, `GetWorkflowExecutionHistory` (sayfalı, long poll), `QueryWorkflow` |
 | Update | `UpdateWorkflowExecution`, `PollWorkflowExecutionUpdate` |
 | Workflow worker | `PollWorkflowTaskQueue`, `RespondWorkflowTaskCompleted` (yeni turn cevapta dönebilir), `RespondWorkflowTaskFailed`, `RespondQueryTaskCompleted`, `ResetStickyTaskQueue`, `ShutdownWorker` |
-| Activity worker | `PollActivityTaskQueue`, `RecordActivityTaskHeartbeat`, `RespondActivityTask{Completed,Failed,Canceled}` (task token ile) |
+| Activity worker | `PollActivityTaskQueue`, `RecordActivityTaskHeartbeat`, `RespondActivityTask{Completed,Failed,Canceled}` (task token ile), `RecordActivityTaskHeartbeatById`, `RespondActivityTask{Completed,Failed,Canceled}ById` |
 
 Diğer RPC'ler taban sınıfın `Unimplemented` yanıtını döner.

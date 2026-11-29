@@ -296,6 +296,20 @@ public sealed class FlowMachineRetryTests
     }
 
     [Fact]
+    public void Unstarted_activity_with_only_schedule_to_close_times_out_as_schedule_to_start()
+    {
+        // ScheduleToStart ScheduleToClose'a eşitlenir; ikisi aynı anda dolar, Temporal türe göre sıralar (features:
+        // eager_activity/non_remote_activities_worker). Alarmların sırası belirsiz: ScheduleToClose önce gelse de sonuç aynı.
+        var (m, id) = WithActivity(a => a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(3)));
+        var scheduleToClose = SingleAlarmOf(m, id);
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(scheduleToClose, T0.AddSeconds(3)));
+        var timedOut = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskTimedOut).ActivityTaskTimedOutEventAttributes;
+        Assert.Equal(TimeoutType.ScheduleToStart, timedOut.Failure.TimeoutFailureInfo.TimeoutType);
+        Assert.Equal(RetryState.Timeout, timedOut.RetryState);
+    }
+
+    [Fact]
     public void Retry_exhausted_by_schedule_to_close_is_reported_as_schedule_to_close_timeout()
     {
         var (m, id) = WithActivity(a =>
