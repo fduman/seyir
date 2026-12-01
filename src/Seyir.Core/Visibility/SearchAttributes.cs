@@ -122,7 +122,7 @@ public sealed class SearchAttributeSchema
     /// null. Boş değer (binary/null ya da boş liste) upsert'te alanı siler, her tipte geçerlidir.
     /// </summary>
     /// <param name="deletable">
-    /// Kayıtsız olsa da silinebilecek adlar (run'da önceden duran, ör. kayıt zorunlu olmadan önce upsert edilmiş):
+    /// Kayıtsız olsa da silinebilecek adlar (run'da önceden duran, ör. kaydı sonradan kaldırılmış):
     /// yalnızca boş değerle (silme) kabul edilir.
     /// </param>
     public SearchAttributeError? Validate(SearchAttributes? attributes, SearchAttributeLimits limits, Func<string, bool>? deletable = null)

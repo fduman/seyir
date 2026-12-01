@@ -37,8 +37,7 @@ public sealed record SeyirNodeOptions
 
     /// <summary>
     /// Sticky yürütme açık mı (Temporal: sticky task queue). Kapalıysa worker'ların sticky öznitelikleri yok sayılır ve
-    /// her turn normal kuyruğa bütün history'yle gider. Eski sürümlü düğümler sticky'yi tanımaz: karışık sürümlü
-    /// kümede bütün düğümler yükseltilene kadar kapalı tutulmalı.
+    /// her turn normal kuyruğa bütün history'yle gider.
     /// </summary>
     public bool StickyExecution { get; init; } = true;
 

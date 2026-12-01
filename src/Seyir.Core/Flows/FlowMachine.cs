@@ -2771,7 +2771,7 @@ public sealed partial class FlowMachine
                 {
                     return new(WorkflowTaskFailedCause.BadSearchAttributes, "IndexedFields is empty on command.");
                 }
-                // Kayıt zorunlu olmadan önce run'a yazılmış kayıtsız adlar silinebilir.
+                // Run'da duran ama artık kayıtlı olmayan adlar (ör. RemoveSearchAttributes sonrası) silinebilir.
                 var existing = Info.SearchAttributes;
                 if (InvalidSearchAttributes(sa, sameRealm: true, name => existing?.IndexedFields.ContainsKey(name) == true) is { } badUpsert)
                 {

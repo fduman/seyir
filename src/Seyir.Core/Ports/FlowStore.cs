@@ -20,7 +20,7 @@ public interface IFlowStore
 
     /// <summary>
     /// Cell'deki run'ların özetleri, (realm, flow, run) sırasıyla <paramref name="after"/>'dan sonrası, en çok
-    /// <paramref name="limit"/> tane (görünürlük backfill'i için tarama).
+    /// <paramref name="limit"/> tane (cell taraması; ör. silinen namespace'in run'larını bulmak).
     /// </summary>
     ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct);
 }

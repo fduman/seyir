@@ -253,6 +253,5 @@ public sealed class SearchAttributeSchemaTests
         Assert.Equal(FlowOpResult.Ok, n.CompleteTurn(n.Info.Turn.StartedEventId,
             new TurnCompletion([Can(Attributes(("Amount", Json("3"))))], "w") { SearchAttributeSchema = Schema }, t0));
         Assert.Equal(["Amount"], n.TakeSuccessor()!.Request.SearchAttributes!.IndexedFields.Keys);
-
     }
 }

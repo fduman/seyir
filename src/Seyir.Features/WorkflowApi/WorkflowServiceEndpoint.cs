@@ -378,7 +378,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// <summary>
     /// Özellik, kümedeki bütün düğümler onu tanıyana kadar kapalı (<see cref="ClusterFormat"/>): kademeli yükseltme
     /// sürerken eski bir düğüm yazılanı yanlış okurdu. Şu an kapılı özellik yok; yeni bir contract adımıyla gelen özellik
-    /// bununla açılır.
+    /// bununla açılır. Bekleyen bir contract adımı sonraki expand adımlarını da bekletir: bir özellik o adımlardan birinin
+    /// tablosuna dayanıyorsa <see cref="ClusterFormat.AppliedVersion"/>'a da bakmalı.
     /// </summary>
     private void RequireFormat(int level, string feature)
     {

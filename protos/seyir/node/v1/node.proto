@@ -92,7 +92,7 @@ message Delivery {
   string source_realm_name = 9;
   // Doluysa hedef bu zincirin run'ı olmalı (Temporal: first_execution_run_id; kapanış politikası continue-as-new'den sonra da uygulanır).
   string first_run_id = 15;
-  // Gönderenin kökü (child'ın kök bilgisi için); boşsa gönderen kendi köküdür (eski düğümler göndermez).
+  // Gönderenin kökü (child'ın kök bilgisi için); boşsa gönderen kendi köküdür.
   string source_root_workflow_id = 16;
   string source_root_run_id = 17;
   oneof work {

@@ -16,15 +16,6 @@ public static class CatalogEntries
         return Of(m.Info, m.NextEventId, version, schema);
     }
 
-    /// <summary>Kalıcı kayıttan (backfill taraması; makine yüklenmez).</summary>
-    public static CatalogEntry Of(FlowRunSummary run, Func<RealmId, SearchAttributeSchema> schemaOf)
-    {
-        ArgumentNullException.ThrowIfNull(run);
-        ArgumentNullException.ThrowIfNull(schemaOf);
-        var info = FlowCodec.Decode(run.Info, Seyir.Protocol.Persistence.FlowInfo.Parser);
-        return Of(info, run.NextEntryId, run.StateVersion, schemaOf(new RealmId(Guid.ParseExact(info.RealmId, "N"))));
-    }
-
     public static CatalogEntry Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId, long version, SearchAttributeSchema schema)
     {
         ArgumentNullException.ThrowIfNull(info);

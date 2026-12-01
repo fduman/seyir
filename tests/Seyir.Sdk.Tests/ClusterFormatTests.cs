@@ -33,7 +33,10 @@ public sealed class ClusterFormatTests
         Assert.Equal(6, withContracts.AppliedVersion);
     }
 
-    /// <summary>Faz 2 düğümünün bıraktığı veritabanı: şema 4'te ve canlı (uzun ömürlü) üyelik kaydı.</summary>
+    /// <summary>İlk contract adımından önceki şema: eski sürüm bir düğümün bıraktığı veritabanı.</summary>
+    private static readonly int OldSchema = SqliteSchema.Steps.First(s => s.Phase == MigrationPhase.Contract).Version - 1;
+
+    /// <summary>Eski sürüm düğümün bıraktığı veritabanı: <see cref="OldSchema"/>'da ve canlı (uzun ömürlü) üyelik kaydı.</summary>
     private static async Task<string> DatabaseWithOldNodeAsync()
     {
         string db = TestServer.NewDatabasePath();
@@ -42,10 +45,10 @@ public sealed class ClusterFormatTests
             await using (var conn = await sqlite.OpenAsync(Ct))
             await using (var session = new SqliteSchemaSession(conn))
             {
-                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, 4, contractGateOpen: false, Ct);
+                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, OldSchema, contractGateOpen: false, Ct);
             }
             Assert.True(await new SqliteMembershipStore(sqlite).HeartbeatAsync(
-                new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, 4, TimeSpan.FromMinutes(10)), Ct));
+                new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, OldSchema, TimeSpan.FromMinutes(10)), Ct));
         }
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         return db;
@@ -58,7 +61,7 @@ public sealed class ClusterFormatTests
         await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
             "--Seyir:Migration:WatchInterval=00:00:00.300");
         var format = server.Services.GetRequiredService<ClusterFormat>();
-        Assert.Equal(4, format.AppliedVersion); // contract adımı eski düğümü bekliyor
+        Assert.Equal(OldSchema, format.AppliedVersion); // contract adımı eski düğümü bekliyor
 
         // Eski düğüm ayrıldı: bekleyen adımlar yeniden başlatma olmadan (birkaç temiz turdan sonra) uygulanır.
         var members = server.Services.GetRequiredService<IMembershipStore>();

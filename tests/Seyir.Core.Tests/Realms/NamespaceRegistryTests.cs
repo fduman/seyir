@@ -5,7 +5,7 @@ using Temporalio.Api.Enums.V1;
 
 namespace Seyir.Core.Tests.Realms;
 
-/// <summary>Namespace kaydı: kimlik kuralı, zorunluluk, eski verinin yeniden bağlanması, durum kuralları, önbellek.</summary>
+/// <summary>Namespace kaydı: kimlik kuralı, zorunluluk, durum kuralları, önbellek.</summary>
 public sealed class NamespaceRegistryTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -174,6 +174,9 @@ public sealed class NamespaceRegistryTests
             await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
         }
         Assert.Equal(reads, store.Reads); // bilinmeyen ad tabloyu en çok MissRefreshInterval'da bir yeniden okur
+        time.Advance(NamespaceRegistry.MissRefreshInterval);
+        await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
+        Assert.Equal(reads + 1, store.Reads);
         // Kayıt olunca hemen görülür.
         await registry.RegisterAsync("typo", "", "", null, NoData, Ct);
         Assert.Equal("typo", (await registry.ResolveAsync("typo", startsWork: false, Ct)).Name);

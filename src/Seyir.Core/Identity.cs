@@ -33,8 +33,8 @@ public readonly record struct Epoch(long Value) : IComparable<Epoch>
 }
 
 /// <summary>
-/// Realm (Temporal namespace) adları. Faz 1: realm kimliği addan türetilir (SHA-256'nın ilk 16 baytı), her ad
-/// geçerlidir; kayıt, saklama süresi ve arşiv ayarları ileride realm kataloğuyla gelecek.
+/// Realm (Temporal namespace) adları. Addan türetilen kimlik (SHA-256'nın ilk 16 baytı) namespace kaydının varsayılan
+/// kimliğidir; kayıt ve ayarlar <c>NamespaceRegistry</c>'de.
 /// </summary>
 public static class RealmNames
 {
