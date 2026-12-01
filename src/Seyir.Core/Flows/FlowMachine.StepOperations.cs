@@ -166,6 +166,12 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
+        // start_delay yalnızca standalone activity'de (Temporal).
+        bool startDelay = !restoreOriginal && mask.Any(p => NormalizePath(p) == "startdelay");
+        if (startDelay && (!IsStandaloneActivity || IsNegative(options.StartDelay) || IsTooLong(options.StartDelay)))
+        {
+            return FlowOpResult.Invalid;
+        }
         // Önce hepsi doğrulanır: geçersiz istek hiçbir step'i değiştirmesin.
         var nexts = new List<(StepInfo Step, ActivityTaskScheduledEventAttributes? Next)>();
         foreach (var step in steps)
@@ -204,12 +210,40 @@ public sealed partial class FlowMachine
                 step.Scheduled = next;
                 RearmStepTimeouts(step, now);
                 ApplyToWaitingAttempt(step, previous, now);
+                if (startDelay)
+                {
+                    ApplyStartDelay(step, options.StartDelay, now);
+                }
             }
             _upsertSteps.Add(step.ScheduledEventId);
-            updated = OptionsOf(step.Scheduled);
+            updated = OptionsOf(step);
         }
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
+    }
+
+    /// <summary>Step'in güncel seçenekleri, başlangıç gecikmesi dahil (standalone activity).</summary>
+    public static ActivityOptions OptionsOf(StepInfo step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+        var options = OptionsOf(step.Scheduled);
+        options.StartDelay = step.StartDelay;
+        return options;
+    }
+
+    /// <summary>
+    /// Başlangıç gecikmesi değişti: ilk deneme henüz gecikmede bekliyorsa dağıtımı zamanlamadan itibaren yeni gecikmeye
+    /// (geçmişse hemen) kaydırılır.
+    /// </summary>
+    private void ApplyStartDelay(StepInfo step, Duration? delay, DateTimeOffset now)
+    {
+        step.StartDelay = Positive(delay) is null ? null : delay;
+        if (step.StartedTime is not null || step.Attempt != 1 || step.LastFailure is not null || step.RetryAt is null)
+        {
+            return;
+        }
+        var at = step.ScheduledTime.ToDateTimeOffset() + (Positive(delay) ?? TimeSpan.Zero);
+        AddStepRetryAlarm(step, at < now ? now : at);
     }
 
     /// <summary>Step'in güncel seçenekleri (Temporal: PendingActivityInfo.activity_options).</summary>
@@ -452,7 +486,7 @@ public sealed partial class FlowMachine
     [
         "taskqueue.name", "taskqueue", "scheduletoclosetimeout", "scheduletostarttimeout", "starttoclosetimeout", "heartbeattimeout",
         "retrypolicy", "retrypolicy.initialinterval", "retrypolicy.backoffcoefficient", "retrypolicy.maximuminterval",
-        "retrypolicy.maximumattempts", "retrypolicy.nonretryableerrortypes", "priority",
+        "retrypolicy.maximumattempts", "retrypolicy.nonretryableerrortypes", "priority", "startdelay",
     ];
 
     /// <summary>Maske yolu: snake_case ya da camelCase kabul edilir.</summary>

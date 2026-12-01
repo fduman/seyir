@@ -77,6 +77,9 @@ public sealed record FlowStartRequest(
     /// yazılır; başlatan istemcinin worker'ı onu yanıtta alır. Gecikmeli ya da cron'lu başlatmada yok sayılır.
     /// </summary>
     public FlowEagerTurn? EagerTurn { get; init; }
+
+    /// <summary>Standalone activity (Temporal: StartActivityExecution): yürütme turn'süz, tek step'li bir flow'dur.</summary>
+    public StandaloneActivity? Activity { get; init; }
 }
 
 /// <summary>Eager başlatmada ilk turn'ü alacak worker (poll kimliği ve istek kimliği).</summary>
@@ -544,7 +547,11 @@ public sealed partial class FlowMachine
         {
             machine.AddAlarmTask(end, machine.NewAlarmRecord(r => r.RunTimeout = new RunTimeout()));
         }
-        if (delay > TimeSpan.Zero)
+        if (request.Activity is { } activity)
+        {
+            machine.StartStandaloneActivity(activity, now);
+        }
+        else if (delay > TimeSpan.Zero)
         {
             info.FirstTurnTime = Timestamp.FromDateTimeOffset(now + delay);
             machine.AddAlarmTask(now + delay, machine.NewAlarmRecord(r => r.FirstTurn = new FirstTurn()));
@@ -930,7 +937,7 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi. İptal istenmemişse geçersizdir.</summary>
+    /// <summary>Runner, iptal isteğine uyarak step'i iptal edilmiş bildirdi. İptal istenmemişse reddedilir.</summary>
     public FlowOpResult CancelStep(long scheduledEventId, Payloads? details, string identity, DateTimeOffset now, int attempt = 0)
     {
         if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
@@ -939,7 +946,7 @@ public sealed partial class FlowMachine
         }
         if (step.CancelRequestedEventId == 0)
         {
-            return FlowOpResult.Invalid;
+            return FlowOpResult.Rejected; // Temporal: iptal istenmeden iptal bildirilemez (FailedPrecondition)
         }
         if (TooLarge(details))
         {
@@ -2229,6 +2236,10 @@ public sealed partial class FlowMachine
             _ => ActivityResult.Failed,
         };
         ObserveStep(FlowObservationKind.ActivityClosed, step, result, timer, now);
+        if (IsStandaloneActivity)
+        {
+            Info.ActivityStep = step.Clone();
+        }
 
         _steps.Remove(step.ScheduledEventId);
         _upsertSteps.Remove(step.ScheduledEventId);
@@ -2245,12 +2256,12 @@ public sealed partial class FlowMachine
                 Attempt = step.Attempt,
                 LastFailure = step.LastFailure,
             };
-            AddExternal(now, started, outcome);
+            FinishStepEvents(now, started, outcome);
         }
         else
         {
             _unstartedSteps--;
-            AddExternal(now, outcome);
+            FinishStepEvents(now, outcome);
         }
     }
 
@@ -3222,7 +3233,7 @@ public sealed partial class FlowMachine
     /// üretilir): StartToClose ve ScheduleToStart yoksa ScheduleToClose'a eşitlenir ve onu aşamaz; ayarlanmamış süreler
     /// olayda yer almaz.
     /// </summary>
-    private void ScheduleStep(ScheduleActivityTaskCommandAttributes a, long completedEventId, DateTimeOffset now)
+    private StepInfo ScheduleStep(ScheduleActivityTaskCommandAttributes a, long completedEventId, DateTimeOffset now, TimeSpan startDelay = default)
     {
         var scheduleToClose = Positive(a.ScheduleToCloseTimeout);
         var startToClose = Positive(a.StartToCloseTimeout) ?? scheduleToClose;
@@ -3262,7 +3273,21 @@ public sealed partial class FlowMachine
         _steps[step.ScheduledEventId] = step;
         _unstartedSteps++;
         _upsertSteps.Add(step.ScheduledEventId);
-        AddStepTasks(step, now);
+        if (startDelay > TimeSpan.Zero)
+        {
+            step.StartDelay = Duration.FromTimeSpan(startDelay);
+            // Standalone activity'nin başlangıç gecikmesi: ilk deneme gecikme sonunda dağıtılır (ScheduleToClose zamanlamadan).
+            if (Positive(attrs.ScheduleToCloseTimeout) is { } toClose)
+            {
+                AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0);
+            }
+            RedispatchStep(step, now, startDelay);
+        }
+        else
+        {
+            AddStepTasks(step, now);
+        }
+        return step;
     }
 
     /// <summary>Zamanlanan step'in kaydı (canlı yol ve reset'in yeniden kurması ortak kullanır).</summary>
@@ -3548,6 +3573,10 @@ public sealed partial class FlowMachine
             Identity = identity,
         };
         Append(terminated);
+        if (IsStandaloneActivity)
+        {
+            TerminateStandaloneStep(reason, now);
+        }
         Close(WorkflowExecutionStatus.Terminated, now);
     }
 

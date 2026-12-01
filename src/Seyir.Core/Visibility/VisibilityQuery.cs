@@ -78,6 +78,35 @@ public static partial class VisibilityQueries
     private const string StateTransitionCount = "StateTransitionCount";
     private const string NamespaceDivision = "TemporalNamespaceDivision";
 
+    /// <summary>Bölüm search attribute'unun adı.</summary>
+    public const string NamespaceDivisionName = NamespaceDivision;
+
+    /// <summary>Standalone activity'lerin görünürlük bölümü (workflow listesine düşmez).</summary>
+    public const string ActivityDivision = "__temporal_activity";
+
+    /// <summary>
+    /// ListActivityExecutions/CountActivityExecutions sorgusu: workflow sorgusuyla aynı dil, ek olarak <c>ActivityId</c> ve
+    /// <c>ActivityType</c> (kaydın kimlik ve tür sütunları); yalnızca standalone activity bölümü.
+    /// </summary>
+    public static VisibilityQuery ParseActivityQuery(string query, IReadOnlyDictionary<string, CatalogColumn>? customAttributes, DateTimeOffset now)
+    {
+        var aliases = new Dictionary<string, CatalogColumn>(StringComparer.Ordinal)
+        {
+            ["ActivityId"] = SystemColumns["WorkflowId"],
+            ["ActivityType"] = SystemColumns["WorkflowType"],
+        };
+        if (customAttributes is not null)
+        {
+            foreach (var (name, column) in customAttributes)
+            {
+                aliases.TryAdd(name, column);
+            }
+        }
+        var parsed = Parse(query, aliases, now);
+        CatalogFilter division = new CatalogCompare(PredefinedColumns[NamespaceDivision], CatalogOperator.Equal, ActivityDivision);
+        return new VisibilityQuery(parsed.Where is null ? division : new CatalogAnd(parsed.Where, division), parsed.GroupBy, true);
+    }
+
     private static Dictionary<string, CatalogColumn> BuildPreallocated()
     {
         var columns = new Dictionary<string, CatalogColumn>(StringComparer.Ordinal);

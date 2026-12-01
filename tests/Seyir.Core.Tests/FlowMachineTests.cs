@@ -719,7 +719,7 @@ public sealed class FlowMachineTests
         m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
         long id = m.Steps.Keys.Single();
         m.RecordStepStarted(id, "p", "worker", T0);
-        Assert.Equal(FlowOpResult.Invalid, m.CancelStep(id, null, "worker", T0));
+        Assert.Equal(FlowOpResult.Rejected, m.CancelStep(id, null, "worker", T0));
     }
 
     [Fact]

@@ -239,6 +239,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private async ValueTask<(FlowEngine Engine, FlowStartRequest Start)> PrepareStartAsync(StartFields f, FlowSignal? signal, ServerCallContext context)
     {
         Require(!string.IsNullOrEmpty(f.WorkflowId), "WorkflowId is required.");
+        Require(!FlowMachine.IsActivityFlowId(f.WorkflowId), "WorkflowId is reserved.");
         Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
@@ -719,12 +720,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
 
         var scheduled = step.Step.Scheduled;
+        // Standalone activity'de workflow yok: yürütmenin run kimliği activity_run_id'de (Temporal gibi).
+        bool standalone = FlowMachine.IsActivityFlowId(step.Flow.FlowId);
         return new PollActivityTaskQueueResponse
         {
             TaskToken = Token(ns, step.Flow, StepToken, step.Step.ScheduledEventId, 0, step.Step.Attempt),
             WorkflowNamespace = ns,
-            WorkflowType = new WorkflowType { Name = step.WorkflowType },
-            WorkflowExecution = Execution(step.Flow),
+            WorkflowType = standalone ? null : new WorkflowType { Name = step.WorkflowType },
+            WorkflowExecution = standalone ? null : Execution(step.Flow),
+            ActivityRunId = standalone ? step.Flow.RunId.ToString() : "",
             ActivityType = scheduled.ActivityType,
             ActivityId = step.Step.ActivityId,
             Header = scheduled.Header,
@@ -1401,6 +1405,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid =>
             new RpcException(new Status(StatusCode.NotFound, $"{what} not found.")),
+        // Temporal: ErrActivityTaskNotCancelRequested.
+        FlowCallStatus.Rejected => new RpcException(new Status(StatusCode.FailedPrecondition,
+            "unable to mark activity as canceled without activity being request canceled first")),
         _ => Failure(status),
     };
 

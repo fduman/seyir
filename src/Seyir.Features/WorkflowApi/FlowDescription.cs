@@ -91,7 +91,7 @@ internal static class FlowDescription
         return end is { } e ? Timestamp.FromDateTimeOffset(e) : null;
     }
 
-    private static PendingActivityInfo PendingActivity(StepInfo step)
+    internal static PendingActivityInfo PendingActivity(StepInfo step)
     {
         var scheduled = step.Scheduled;
         var pending = new PendingActivityInfo

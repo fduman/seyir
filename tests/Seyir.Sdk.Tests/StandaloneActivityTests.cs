@@ -1,0 +1,99 @@
+extern alias protocol;
+using Grpc.Core;
+using protocol::Temporalio.Api.Enums.V1;
+using protocol::Temporalio.Api.WorkflowService.V1;
+using ActivityType = protocol::Temporalio.Api.Common.V1.ActivityType;
+using Duration = Google.Protobuf.WellKnownTypes.Duration;
+using Payload = protocol::Temporalio.Api.Common.V1.Payload;
+using Payloads = protocol::Temporalio.Api.Common.V1.Payloads;
+using TaskQueue = protocol::Temporalio.Api.TaskQueue.V1.TaskQueue;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
+
+namespace Seyir.Sdk.Tests;
+
+/// <summary>Standalone activity'nin tel davranışı: başlatma, worker'ın alıp tamamlaması, sonuç, görünürlük.</summary>
+public sealed class StandaloneActivityTests
+{
+    private static StartActivityExecutionRequest Start(string id, string queue) => new()
+    {
+        Namespace = "default",
+        ActivityId = id,
+        ActivityType = new ActivityType { Name = "Charge" },
+        TaskQueue = new TaskQueue { Name = queue },
+        StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+        RequestId = Guid.NewGuid().ToString(),
+        Input = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("1") } } },
+    };
+
+    [Fact]
+    public async Task Activity_runs_completes_and_is_listed_apart_from_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string id = $"act-{Guid.NewGuid():N}";
+        string queue = $"q-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            var started = await service.StartActivityExecutionAsync(Start(id, queue), cancellationToken: Ct);
+            Assert.True(started.Started);
+
+            // Aynı kimlikle ikinci başlatma: varsayılan çakışma politikası Fail.
+            var again = await Assert.ThrowsAsync<RpcException>(async () => await service.StartActivityExecutionAsync(Start(id, queue), cancellationToken: Ct));
+            Assert.Equal(StatusCode.AlreadyExists, again.StatusCode);
+            var existing = Start(id, queue);
+            existing.IdConflictPolicy = ActivityIdConflictPolicy.UseExisting;
+            var reused = await service.StartActivityExecutionAsync(existing, cancellationToken: Ct);
+            Assert.False(reused.Started);
+            Assert.Equal(started.RunId, reused.RunId);
+
+            var task = await service.PollActivityTaskQueueAsync(new PollActivityTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, Identity = "worker",
+            }, cancellationToken: Ct);
+            Assert.Equal(id, task.ActivityId);
+            Assert.Equal(started.RunId, task.ActivityRunId);
+            Assert.Null(task.WorkflowExecution);
+
+            var described = await service.DescribeActivityExecutionAsync(new DescribeActivityExecutionRequest
+            {
+                Namespace = "default", ActivityId = id, IncludeInput = true,
+            }, cancellationToken: Ct);
+            Assert.Equal(PendingActivityState.Started, described.Info.RunState);
+            Assert.Equal(ActivityExecutionStatus.Running, described.Info.Status);
+            Assert.Equal("1", described.Input.Payloads_[0].Data.ToStringUtf8());
+
+            await service.RespondActivityTaskCompletedAsync(new RespondActivityTaskCompletedRequest
+            {
+                Namespace = "default", TaskToken = task.TaskToken, Identity = "worker",
+                Result = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("2") } } },
+            }, cancellationToken: Ct);
+            var outcome = await service.PollActivityExecutionAsync(new PollActivityExecutionRequest { Namespace = "default", ActivityId = id },
+                cancellationToken: Ct);
+            Assert.Equal("2", outcome.Outcome.Result.Payloads_[0].Data.ToStringUtf8());
+
+            var listed = await TaskQueueTests.WaitAsync(() => service.ListActivityExecutionsAsync(new ListActivityExecutionsRequest
+            {
+                Namespace = "default", Query = $"ActivityId = '{id}'",
+            }, cancellationToken: Ct).ResponseAsync, r => r.Executions.Count == 1 && r.Executions[0].Status == ActivityExecutionStatus.Completed);
+            Assert.Equal("Charge", listed.Executions[0].ActivityType.Name);
+            Assert.Equal(queue, listed.Executions[0].TaskQueue);
+            var count = await service.CountActivityExecutionsAsync(new CountActivityExecutionsRequest
+            {
+                Namespace = "default", Query = $"TaskQueue = '{queue}' GROUP BY ExecutionStatus",
+            }, cancellationToken: Ct);
+            Assert.Equal(1, count.Count);
+            var workflows = await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest
+            {
+                Namespace = "default", Query = $"TaskQueue = '{queue}'",
+            }, cancellationToken: Ct);
+            Assert.Equal(0, workflows.Count);
+
+            var missing = await Assert.ThrowsAsync<RpcException>(async () => await service.DescribeActivityExecutionAsync(new DescribeActivityExecutionRequest
+            {
+                Namespace = "default", ActivityId = "nope",
+            }, cancellationToken: Ct));
+            Assert.Equal(StatusCode.NotFound, missing.StatusCode);
+        });
+    }
+}

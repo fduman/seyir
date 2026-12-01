@@ -9,6 +9,7 @@ option csharp_namespace = "Seyir.Protocol.Persistence";
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "temporal/api/activity/v1/message.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
@@ -110,6 +111,16 @@ message FlowInfo {
   temporal.api.sdk.v1.UserMetadata user_metadata = 49;
   // Öncelik ve adalet anahtarı (Temporal: priority); continue-as-new, retry ve cron'da devralınır.
   temporal.api.common.v1.Priority priority = 50;
+
+  // Yürütme türü: 0 workflow, 1 standalone activity (Temporal: StartActivityExecution). Standalone activity'nin turn'ü
+  // yoktur; tek step'i bitince yürütme o sonuçla kapanır.
+  int32 kind = 51;
+  // Standalone activity'nin sonucu (kapanınca).
+  temporal.api.activity.v1.ActivityExecutionOutcome activity_outcome = 52;
+  // Standalone activity'ye iptal isteğinin nedeni.
+  string activity_canceled_reason = 53;
+  // Standalone activity'nin kapanıştaki step kaydı (Describe: deneme, son başlama, heartbeat ...).
+  StepInfo activity_step = 54;
 }
 
 message JournalAncestor {
@@ -192,6 +203,8 @@ message StepInfo {
   bool reset_attempt_requested = 22;
   // Seçenekler ilk kez değiştirildiğinde zamanlamadaki hâli (restore_original_options için).
   temporal.api.history.v1.ActivityTaskScheduledEventAttributes original_scheduled = 23;
+  // Standalone activity'nin başlangıç gecikmesi (Temporal: start_delay; seçeneklerle değiştirilebilir).
+  google.protobuf.Duration start_delay = 24;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.

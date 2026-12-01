@@ -29,9 +29,21 @@ public static class CatalogEntries
         }
         var start = info.StartTime.ToDateTimeOffset();
         DateTimeOffset? close = closed ? info.CloseTime!.ToDateTimeOffset() : null;
+        // Standalone activity: kendi kimliğiyle ve bölümüyle (workflow listesinde çıkmaz; ListActivityExecutions bölümü sorgular).
+        bool activity = info.Kind == FlowMachine.StandaloneActivityKind;
+        var searchAttributes = info.SearchAttributes;
+        if (activity)
+        {
+            searchAttributes = searchAttributes?.Clone() ?? new Temporalio.Api.Common.V1.SearchAttributes();
+            searchAttributes.IndexedFields[VisibilityQueries.NamespaceDivisionName] = new Temporalio.Api.Common.V1.Payload
+            {
+                Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
+                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + VisibilityQueries.ActivityDivision + "\""),
+            };
+        }
         return new CatalogEntry(
             new RealmId(Guid.ParseExact(info.RealmId, "N")),
-            info.FlowId,
+            activity ? FlowMachine.ActivityIdOf(info.FlowId) : info.FlowId,
             Guid.Parse(info.RunId, System.Globalization.CultureInfo.InvariantCulture),
             version,
             info.WorkflowType,
@@ -47,7 +59,7 @@ public static class CatalogEntries
             string.IsNullOrEmpty(info.ParentFlowId) ? null : info.ParentRunId,
             execution.RootExecution.WorkflowId,
             execution.RootExecution.RunId,
-            schema.ToCatalogJson(info.SearchAttributes),
+            schema.ToCatalogJson(searchAttributes),
             FlowCodec.Encode(execution));
     }
 }

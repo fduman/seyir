@@ -85,11 +85,12 @@ public sealed partial class WorkflowServiceEndpoint
         string identity, Func<FlowMachine, StepInfo, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
         RequireIdentity(identity);
-        Require(!string.IsNullOrEmpty(workflowId), "WorkflowId is required.");
         Require(!string.IsNullOrEmpty(activityId), "ActivityId is required.");
+        // Workflow kimliği boşsa hedef standalone activity'dir (Temporal: run ID o zaman activity'nin run'ı).
+        string flowId = string.IsNullOrEmpty(workflowId) ? FlowMachine.ActivityFlowId(activityId) : workflowId;
         var realm = await RealmAsync(ns, context);
-        var engine = await EngineAsync(realm, workflowId, context);
-        var flow = await ResolveRunAsync(engine, realm, new WorkflowExecution { WorkflowId = workflowId, RunId = runId ?? "" }, context);
+        var engine = await EngineAsync(realm, flowId, context);
+        var flow = await ResolveRunAsync(engine, realm, new WorkflowExecution { WorkflowId = flowId, RunId = runId ?? "" }, context);
         var result = await engine.UpdateAsync(flow, (m, now) =>
             m.Steps.Values.FirstOrDefault(s => s.ActivityId == activityId) is { } step ? op(m, step, now) : FlowOpResult.Stale,
             context.CancellationToken);

@@ -414,8 +414,15 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   göndermeyen worker düşer; sahiplik değişirse kayıt sonraki heartbeat'lerle dolar. `ShutdownWorker`'daki son heartbeat
   de kaydedilir. Sorgu görünürlük dilinin WHERE ifadesi: `WorkerInstanceKey`, `WorkerIdentity`, `HostName`,
   `TaskQueue`, `DeploymentName`, `BuildId`, `SdkName`, `SdkVersion`, `Status`, `StartTime`, `HeartbeatTime`.
-- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; worker deployment ve versioning; batch işlemleri;
-  workflow rule'ları; workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
+- **Standalone activity:** `StartActivityExecution`, `Describe/Poll/List/Count/RequestCancel/Terminate/Delete
+  ActivityExecution` ve operatör komutları (`Pause/Unpause/Reset/UpdateActivityExecutionOptions`, `start_delay` dahil).
+  Yürütme turn'süz, tek step'li bir flow'dur: dağıtım, denemeler, zaman aşımları, heartbeat ve pause/reset workflow
+  activity'siyle aynı kod. Step bitince yürütme o sonuçla kapanır; sonuç ve son step kaydı Describe ve Poll için saklanır.
+  Kimlik alanı workflow'lardan ayrı (aynı kimlik ikisinde de kullanılabilir); ID reuse/conflict politikaları Temporal'ınki.
+  Görünürlükte ayrı bölümdedir (`TemporalNamespaceDivision`): workflow listesinde çıkmaz; activity sorgusu workflow
+  sorgu dilinde, ek olarak `ActivityId` ve `ActivityType`. Tamamlanma callback'leri (`completion_callbacks`) yok.
+- **Eksik özellikler:** Nexus; schedule'lar; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
+  workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
   denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
@@ -477,8 +484,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
-  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 631 test geçiyor. Dışarıda kalanlar
-  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule, standalone activity,
+  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 674 test geçiyor. Dışarıda kalanlar
+  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule,
   worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
   test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
   ör. `test_workflow_buffered_metrics_worker_heartbeat`, `-m requires_local_server` ile elle koşulabilir).

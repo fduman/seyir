@@ -10,8 +10,6 @@ tests/test_client.py::test_schedule_trigger_immediately
 tests/test_client.py::test_schedule_workflow_search_attribute_update
 tests/worker/test_workflow.py::test_workflow_headers_with_codec
 tests/worker/test_extstore.py::test_store_metadata_schedule_action
-# standalone activity
-tests/worker/test_extstore.py::test_store_metadata_standalone_activity
 # worker deployment ve versioning
 tests/worker/test_worker.py::test_child_workflows_can_use_versioning_override
 tests/worker/test_worker.py::test_continue_as_new_with_ramping_version
@@ -30,6 +28,8 @@ tests/worker/test_interceptor.py::test_worker_interceptor
 # Zamanlamaya bağlı: SDK'nın yerel zaman aşımı iptali (StartToClose + 5 sn) testin 5 sn'lik bekleyişiyle yarışıyor;
 # sunucu zaman aşımını Temporal'dan erken bildirdiği için Seyir'de bekleyiş iptalden önce bitiyor.
 tests/worker/test_activity.py::test_sync_activity_cancel_after_return_does_not_kill_thread_pool_worker
+# Ortama bağlı: dış sunucuda python_test_keyword_list search attribute'unun önceden kaydedilmiş olmasını bekliyor
+tests/test_activity.py::test_search_attributes
 # Ortama bağlı: kaynak pyproject.toml'u ve ağ davranışı
 tests/test_service.py::test_version
 tests/test_service.py::test_connect_timeout_bounds_tcp_connection
