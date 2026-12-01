@@ -9,8 +9,8 @@ using Temporalio.Client;
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
-/// Kademeli yükseltme: eski sürüm bir düğüm canlıyken, kalıcı verisini onun yanlış okuyacağı özellikler kapalıdır;
-/// düğüm ayrılınca contract adımı kendiliğinden uygulanır ve özellikler açılır. Daha yeni bir biçim gören düğüm kapanır.
+/// Kademeli yükseltme: eski sürüm bir düğüm canlıyken contract adımları bekler; düğüm ayrılınca kendiliğinden uygulanır.
+/// Daha yeni bir biçim gören düğüm kapanır.
 /// </summary>
 public sealed class ClusterFormatTests
 {
@@ -21,11 +21,11 @@ public sealed class ClusterFormatTests
     {
         var format = new ClusterFormat();
         format.Observe(4);
-        Assert.False(format.Supports(ClusterFormat.Faz3));
+        Assert.False(format.Supports(5));
         format.Observe(5);
         format.Observe(3);
         Assert.Equal(5, format.AppliedVersion);
-        Assert.True(format.Supports(ClusterFormat.Faz3));
+        Assert.True(format.Supports(5));
 
         var withContracts = new ClusterFormat([2, 5]);
         withContracts.Observe(6); // 6 bir expand adımı
@@ -51,46 +51,42 @@ public sealed class ClusterFormatTests
         return db;
     }
 
-    private static async Task<Temporalio.Exceptions.RpcException.StatusCode> CodeOfAsync(Func<Task> call)
-    {
-        var error = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(call);
-        return error.Code;
-    }
-
     [Fact]
-    public async Task Features_that_need_every_node_wait_until_the_old_node_leaves()
+    public async Task Contract_steps_wait_until_the_old_node_leaves()
     {
         string db = await DatabaseWithOldNodeAsync();
         await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
             "--Seyir:Migration:WatchInterval=00:00:00.300");
         var format = server.Services.GetRequiredService<ClusterFormat>();
         Assert.Equal(4, format.AppliedVersion); // contract adımı eski düğümü bekliyor
-        var client = await server.ConnectAsync();
-        var delayed = new WorkflowOptions($"format-{Guid.NewGuid():N}", "sdk-sample") { StartDelay = TimeSpan.FromMinutes(1) };
-        const Temporalio.Exceptions.RpcException.StatusCode refused = Temporalio.Exceptions.RpcException.StatusCode.FailedPrecondition;
 
-        Assert.Equal(refused, await CodeOfAsync(() => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), delayed)));
-        var cron = new WorkflowOptions($"cron-{Guid.NewGuid():N}", "sdk-sample") { CronSchedule = "@hourly" };
-        Assert.Equal(refused, await CodeOfAsync(() => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), cron)));
-
-        // Eski düğüm ayrıldı: biçim yeniden başlatma olmadan (birkaç temiz turdan sonra) yükselir.
+        // Eski düğüm ayrıldı: bekleyen adımlar yeniden başlatma olmadan (birkaç temiz turdan sonra) uygulanır.
         var members = server.Services.GetRequiredService<IMembershipStore>();
         await members.LeaveAsync("old-node", OldSession, Ct);
+        int latest = SqliteSchema.Steps.Max(s => s.Version);
         var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (format.AppliedVersion < latest)
+        {
+            Assert.True(DateTime.UtcNow < deadline, $"schema stayed at {format.AppliedVersion}");
+            await Task.Delay(200, Ct);
+        }
+
+        // Şema tamamlandı: düğüm normal çalışır ("default" ilk kullanımda kaydedilir).
+        var client = await server.ConnectAsync();
         while (true)
         {
             try
             {
-                await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(), delayed);
+                await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(),
+                    new WorkflowOptions($"format-{Guid.NewGuid():N}", "sdk-sample") { StartDelay = TimeSpan.FromMinutes(1) });
                 break;
             }
-            catch (Temporalio.Exceptions.RpcException e) when (e.Code is refused or Temporalio.Exceptions.RpcException.StatusCode.Unavailable
+            catch (Temporalio.Exceptions.RpcException e) when (e.Code == Temporalio.Exceptions.RpcException.StatusCode.Unavailable
                 && DateTime.UtcNow < deadline)
             {
-                await Task.Delay(200, Ct); // biçim henüz yükselmedi ya da cell'ler yeniden dağıtılıyor
+                await Task.Delay(200, Ct); // cell'ler yeniden dağıtılıyor
             }
         }
-        Assert.Equal(ClusterFormat.Faz4, format.Level); // sonraki contract adımları da (Faz 4) eski düğüm gidince uygulanır
     }
 
     [Fact]

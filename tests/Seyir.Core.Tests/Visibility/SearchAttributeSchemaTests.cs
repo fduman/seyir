@@ -236,7 +236,7 @@ public sealed class SearchAttributeSchemaTests
     }
 
     [Fact]
-    public void Continue_as_new_carries_only_the_commands_attributes_and_waits_for_the_cluster_format()
+    public void Continue_as_new_carries_only_the_commands_attributes()
     {
         var t0 = new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
         static Command Can(SearchAttributes? attributes) => new()
@@ -254,10 +254,5 @@ public sealed class SearchAttributeSchemaTests
             new TurnCompletion([Can(Attributes(("Amount", Json("3"))))], "w") { SearchAttributeSchema = Schema }, t0));
         Assert.Equal(["Amount"], n.TakeSuccessor()!.Request.SearchAttributes!.IndexedFields.Keys);
 
-        var o = RunningWith(null, t0);
-        Assert.Equal(FlowOpResult.Rejected, o.CompleteTurn(o.Info.Turn.StartedEventId,
-            new TurnCompletion([Can(Attributes(("Amount", Json("3"))))], "w") { SearchAttributeSchema = Schema, NewRunSearchAttributes = false }, t0));
-        Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, o.LastRejection!.Value.Cause);
-        Assert.True(o.IsRunning);
     }
 }

@@ -27,9 +27,6 @@ public sealed class NamespaceInvalidStateException(string name, NamespaceState s
 /// <summary>Namespace kaydı geçersiz (Temporal: InvalidArgument; mesaj Temporal'ınki).</summary>
 public sealed class NamespaceRequestException(string message) : Exception(message);
 
-/// <summary>Namespace kaydı küme yükseltmesi bitmeden değiştirilemez (FailedPrecondition).</summary>
-public sealed class NamespaceUnavailableException(string message) : Exception(message);
-
 /// <summary>Namespace kayıtları depodan okunamıyor ve eski liste de yok (Unavailable).</summary>
 public sealed class NamespaceRegistryUnavailableException(string message, Exception inner) : Exception(message, inner);
 
@@ -42,14 +39,12 @@ public sealed class NamespaceConflictException(string message) : Exception(messa
 /// değil, tablo için en çok <see cref="MissRefreshInterval"/>'da bir), böylece başka düğümde yeni kaydedilen namespace
 /// hemen kullanılabilir. Depo okunamazsa en çok <see cref="StaleLimit"/> eski liste kullanılır.
 /// <para>
-/// Kayıt zorunluluğu: <paramref name="enforce"/> doğru değilken (küme Faz 4 biçimine ve namespace tablosuna geçmeden
-/// önce Faz 3 düğümleri her adı kabul eder; tablo henüz olmayabilir) depo kullanılmaz: kayıtlar bellekte tutulur ve her ad
-/// kabul edilir. Görünürlük deposu yoksa (gömülü düğüm, testler) de öyle. Zorunluyken <paramref name="autoRegister"/>
-/// açıksa bilinmeyen ad ilk kullanımda kaydedilir; kapalıyken de "default" ile görünürlük kaydı olan bir realm'in adı (kayıt
-/// zorunlu olmadan önce kullanılmış namespace) kendiliğinden kaydedilir; addan türetilen kimlik eski veriyi yeniden bağlar.
+/// Kayıt zorunludur; yalnızca "default" ilk kullanımda kendiliğinden kaydedilir. <paramref name="autoRegister"/> açıksa
+/// (geliştirme) bilinmeyen her ad ilk kullanımda kaydedilir. Görünürlük deposu yoksa (gömülü düğüm, testler) kayıtlar
+/// bellekte tutulur ve her ad kabul edilir.
 /// </para>
 /// </summary>
-public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time = null, Func<bool>? enforce = null, bool autoRegister = false)
+public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time = null, bool autoRegister = false)
 {
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
 
@@ -59,8 +54,6 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
 
     /// <summary>Tek bir depo okumasının süre sınırı: takılan veritabanı istekleri sınırsız bekletmez.</summary>
     public static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(5);
-
-    private const int MaxMissingNames = 10_000;
 
     /// <summary>Temporal: system.namespaceMinRetentionLocal.</summary>
     public static readonly TimeSpan MinRetention = TimeSpan.FromHours(1);
@@ -76,7 +69,6 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     private static readonly NamespaceState[] Usable = [NamespaceState.Registered, NamespaceState.Deprecated];
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly Func<bool> _enforce = enforce ?? (static () => true);
     private readonly Lock _sync = new();
     private volatile Snapshot? _snapshot;
     private Snapshot? _lastLoaded;
@@ -84,20 +76,10 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     private long _generation;
     private long? _failedAt;
 
-    /// <summary>
-    /// Kısa süre önce bulunamamış (kayıtsız, görünürlük kaydı da olmayan) adlar: yanlış yapılandırılmış istemci her istekte
-    /// depoya gitmesin. Kayıt değişince temizlenir.
-    /// </summary>
-    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _missing = new(StringComparer.Ordinal);
-
-    /// <summary>Kayıtların okunduğu depo; zorunluluk yokken (ya da depo yoksa) null: kayıtlar bellekte.</summary>
-    private ICatalogStore? Store => store is not null && _enforce() ? store : null;
-
-    /// <summary>Bellekteki liste: ada ve kimliğe göre. <paramref name="fromStore"/>: depodan okundu (yoksa bellek kayıtları).</summary>
-    private sealed class Snapshot(IReadOnlyList<NamespaceRecord> records, long loadedAt, bool fromStore)
+    /// <summary>Bellekteki liste: ada ve kimliğe göre.</summary>
+    private sealed class Snapshot(IReadOnlyList<NamespaceRecord> records, long loadedAt)
     {
         public long LoadedAt { get; } = loadedAt;
-        public bool FromStore { get; } = fromStore;
         public Dictionary<string, NamespaceRecord> ByName { get; } = records.ToDictionary(r => r.Name, StringComparer.Ordinal);
         public Dictionary<RealmId, NamespaceRecord> ById { get; } = records.ToDictionary(r => r.Id);
         public IReadOnlyList<NamespaceRecord> All { get; } = records;
@@ -129,7 +111,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         {
             return record;
         }
-        if (Store is null)
+        if (store is null)
         {
             return null;
         }
@@ -140,7 +122,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     public async ValueTask<NamespaceRecord?> FindAsync(RealmId id, CancellationToken ct)
     {
         var snapshot = await SnapshotAsync(ct);
-        if (snapshot.ById.TryGetValue(id, out var record) || Store is null)
+        if (snapshot.ById.TryGetValue(id, out var record) || store is null)
         {
             return record;
         }
@@ -158,7 +140,6 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     public async ValueTask<NamespaceRecord> RegisterAsync(string name, string description, string ownerEmail, TimeSpan? retention,
         IReadOnlyDictionary<string, string> data, CancellationToken ct)
     {
-        RequireWritable();
         ValidateName(name);
         var period = ValidateRetention(retention);
         for (int attempt = 0; attempt < WriteAttempts; attempt++)
@@ -191,7 +172,6 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     public async ValueTask<NamespaceRecord> UpdateAsync(string name, Func<NamespaceRecord, NamespaceRecord> change, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(change);
-        RequireWritable();
         for (int attempt = 0; attempt < WriteAttempts; attempt++)
         {
             var snapshot = await SnapshotAsync(ct, force: attempt > 0);
@@ -200,7 +180,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
                 throw new NamespaceNotFoundException(name);
             }
             var updated = change(current) with { Version = current.Version + 1, UpdatedAt = _time.GetUtcNow() };
-            if (Store is not { } db)
+            if (store is not { } db)
             {
                 Replace(snapshot, updated);
                 return updated;
@@ -251,28 +231,9 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         }
     }
 
-    /// <summary>
-    /// Depo varken zorunluluktan önce kayıt değiştirilemez: bellekteki kayıt kaybolur ve başka düğümler görmez (tablo henüz
-    /// olmayabilir).
-    /// </summary>
-    private void RequireWritable()
-    {
-        if (store is not null && !_enforce())
-        {
-            throw new NamespaceUnavailableException("Namespace registration is unavailable until every node in the cluster is upgraded.");
-        }
-    }
-
-    /// <summary>
-    /// Küme açılışında: "default" kayıtlı değilse kaydedilir (Temporal: varsayılan namespace). Zorunluluktan önce gerekmez:
-    /// her ad kabul edilir ve zorunluluk gelince "default" ilk kullanımda kaydedilir.
-    /// </summary>
+    /// <summary>Küme açılışında: "default" kayıtlı değilse kaydedilir (Temporal: varsayılan namespace).</summary>
     public async ValueTask EnsureDefaultAsync(CancellationToken ct)
     {
-        if (store is not null && !_enforce())
-        {
-            return;
-        }
         if (await FindAsync(RealmNames.Default, ct) is null)
         {
             try
@@ -290,19 +251,9 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     private async ValueTask<NamespaceRecord?> AutoRegisterAsync(string name, CancellationToken ct)
     {
         var id = RealmNames.IdOf(name);
-        var db = Store;
-        if (db is not null && _missing.TryGetValue(name, out long missedAt) && _time.GetElapsedTime(missedAt) < MissRefreshInterval)
-        {
-            return null;
-        }
-        bool allowed = db is null || autoRegister || name == RealmNames.Default || await db.HasExecutionsAsync(id, ct);
+        bool allowed = store is null || autoRegister || name == RealmNames.Default;
         if (!allowed || name.Length > MaxNameLength)
         {
-            if (_missing.Count >= MaxMissingNames)
-            {
-                _missing.Clear();
-            }
-            _missing[name] = _time.GetTimestamp();
             return null;
         }
         var snapshot = await SnapshotAsync(ct);
@@ -321,16 +272,16 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
 
     private async ValueTask<bool> InsertAsync(NamespaceRecord record, CancellationToken ct)
     {
-        if (Store is not { } db)
+        if (store is not { } db)
         {
             lock (_sync)
             {
-                var snapshot = _snapshot is { FromStore: false } memory ? memory : new Snapshot([], _time.GetTimestamp(), fromStore: false);
+                var snapshot = _snapshot ?? new Snapshot([], _time.GetTimestamp());
                 if (snapshot.ByName.ContainsKey(record.Name) || snapshot.ById.ContainsKey(record.Id))
                 {
                     return false;
                 }
-                _snapshot = new Snapshot([.. snapshot.All, record], snapshot.LoadedAt, fromStore: false);
+                _snapshot = new Snapshot([.. snapshot.All, record], snapshot.LoadedAt);
                 return true;
             }
         }
@@ -347,7 +298,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         lock (_sync)
         {
             var latest = _snapshot ?? snapshot; // değişiklik sırasında eklenen kayıt kaybolmasın
-            _snapshot = new Snapshot([.. latest.All.Where(r => r.Id != updated.Id), updated], latest.LoadedAt, latest.FromStore);
+            _snapshot = new Snapshot([.. latest.All.Where(r => r.Id != updated.Id), updated], latest.LoadedAt);
         }
     }
 
@@ -359,7 +310,6 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             _snapshot = null;
             _loading = null; // değişiklikten önce başlamış okuma yeni isteklere verilmez
         }
-        _missing.Clear();
     }
 
     /// <summary>
@@ -370,12 +320,11 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     /// </summary>
     private async ValueTask<Snapshot> SnapshotAsync(CancellationToken ct, bool missRefresh = false, bool force = false)
     {
-        if (Store is null)
+        if (store is null)
         {
-            return _snapshot is { FromStore: false } memory ? memory : new Snapshot([], _time.GetTimestamp(), fromStore: false);
+            return _snapshot ?? new Snapshot([], _time.GetTimestamp());
         }
-        // Bellek kayıtları (zorunluluktan önce) depoya geçişte atılır.
-        var current = _snapshot is { FromStore: true } loaded ? loaded : null;
+        var current = _snapshot;
         bool usable = current is not null && _time.GetElapsedTime(current.LoadedAt) < StaleLimit;
         if (!force && current is not null && Fresh(current, missRefresh))
         {
@@ -412,7 +361,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         {
             using var timeout = new CancellationTokenSource(LoadTimeout, _time);
             var records = await store!.ListNamespacesAsync(timeout.Token);
-            var loaded = new Snapshot(records, _time.GetTimestamp(), fromStore: true);
+            var loaded = new Snapshot(records, _time.GetTimestamp());
             lock (_sync)
             {
                 if (_generation == generation)

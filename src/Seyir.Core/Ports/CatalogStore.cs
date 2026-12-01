@@ -86,11 +86,6 @@ public interface ICatalogStore
 
     ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct);
 
-    /// <summary>Cell'in run'ları görünürlüğe bir kez tarandı mı (yükseltmeden önceki run'lar için backfill).</summary>
-    ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct);
-
-    ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct);
-
     /// <summary>Realm'e kayıtlı özel search attribute'lar (Temporal: namespace'in takma ad eşlemesi).</summary>
     ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct);
 
@@ -114,7 +109,4 @@ public interface ICatalogStore
     /// değilse ya da yeni ad başka kayıtta kullanılıyorsa değiştirmeden false döner.
     /// </summary>
     ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct);
-
-    /// <summary>Realm'in görünürlük kaydı var mı (kayıt zorunlu olmadan önce kullanılmış namespace).</summary>
-    ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct);
 }

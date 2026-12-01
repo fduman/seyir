@@ -14,9 +14,7 @@ public sealed class NamespaceRegistryTests
     private sealed class FakeStore : ICatalogStore
     {
         public List<NamespaceRecord> Rows { get; } = [];
-        public HashSet<RealmId> WithExecutions { get; } = [];
         public int Reads { get; private set; }
-        public int ExecutionChecks { get; private set; }
         public bool Fail { get; set; }
 
         public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
@@ -48,17 +46,9 @@ public sealed class NamespaceRegistryTests
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
-        {
-            ExecutionChecks++;
-            return ValueTask.FromResult(WithExecutions.Contains(realm));
-        }
-
         public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => throw new NotSupportedException();
-        public ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct) => throw new NotSupportedException();
-        public ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) => throw new NotSupportedException();
@@ -85,31 +75,20 @@ public sealed class NamespaceRegistryTests
     }
 
     [Fact]
-    public async Task Registration_is_required_once_enforced_except_for_namespaces_with_existing_data()
+    public async Task Registration_is_required_except_for_default_and_the_development_setting()
     {
         var store = new FakeStore();
-        bool enforced = false;
-        var registry = new NamespaceRegistry(store, new FakeTimeProvider(), () => enforced);
-        // Biçim gelmeden: her ad kabul edilir (Faz 3 düğümleri gibi); depo (tablo henüz olmayabilir) okunmaz, kayıt değişmez.
-        Assert.Equal(RealmNames.IdOf("early"), (await registry.ResolveAsync("early", startsWork: true, Ct)).Id);
-        await registry.EnsureDefaultAsync(Ct);
-        Assert.Equal((0, 0), (store.Reads, store.Rows.Count));
-        await Assert.ThrowsAsync<NamespaceUnavailableException>(async () => await registry.RegisterAsync("early", "", "", null, NoData, Ct));
-
-        enforced = true;
+        var registry = new NamespaceRegistry(store, new FakeTimeProvider());
         var missing = await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
         Assert.Equal("Namespace typo is not found.", missing.Message);
+        Assert.DoesNotContain(store.Rows, r => r.Name == "typo");
 
-        // Kayıt zorunlu olmadan önce kullanılmış namespace (görünürlük kaydı var): addan türetilen kimlikle kaydedilir.
-        store.WithExecutions.Add(RealmNames.IdOf("legacy"));
-        Assert.Equal(RealmNames.IdOf("legacy"), (await registry.ResolveAsync("legacy", startsWork: false, Ct)).Id);
-        Assert.Contains(store.Rows, r => r.Name == "legacy");
-        // "default" her zaman kendiliğinden kaydedilir; zorunluluktan önceki bellek kayıtları depoya geçişte atılır.
+        // "default" ilk kullanımda kendiliğinden kaydedilir (açılışta kaydedilemediyse).
         Assert.Equal(RealmNames.IdOf(RealmNames.Default), (await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct)).Id);
-        Assert.Null(await registry.FindAsync("early", Ct));
+        Assert.Contains(store.Rows, r => r.Name == RealmNames.Default);
 
         // Geliştirme ayarı: örtük kayıt açık.
-        var auto = new NamespaceRegistry(store, new FakeTimeProvider(), () => true, autoRegister: true);
+        var auto = new NamespaceRegistry(store, new FakeTimeProvider(), autoRegister: true);
         Assert.Equal("anything", (await auto.ResolveAsync("anything", startsWork: true, Ct)).Name);
     }
 
@@ -188,11 +167,13 @@ public sealed class NamespaceRegistryTests
         var time = new FakeTimeProvider();
         var registry = new NamespaceRegistry(store, time);
         await registry.EnsureDefaultAsync(Ct);
+        await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
+        int reads = store.Reads;
         for (int i = 0; i < 5; i++)
         {
             await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
         }
-        Assert.Equal(1, store.ExecutionChecks);
+        Assert.Equal(reads, store.Reads); // bilinmeyen ad tabloyu en çok MissRefreshInterval'da bir yeniden okur
         // Kayıt olunca hemen görülür.
         await registry.RegisterAsync("typo", "", "", null, NoData, Ct);
         Assert.Equal("typo", (await registry.ResolveAsync("typo", startsWork: false, Ct)).Name);

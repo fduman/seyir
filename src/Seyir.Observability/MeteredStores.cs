@@ -262,8 +262,6 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
     private static readonly StoreOp UpsertWorkflowExecution = new("VisibilityStore", "UpsertWorkflowExecution", visibility: true);
     private static readonly StoreOp ListWorkflowExecutions = new("VisibilityStore", "ListWorkflowExecutions", visibility: true);
     private static readonly StoreOp CountWorkflowExecutions = new("VisibilityStore", "CountWorkflowExecutions", visibility: true);
-    private static readonly StoreOp SeyirGetCatalogBackfill = new("VisibilityStore", "SeyirGetCatalogBackfill", visibility: true);
-    private static readonly StoreOp SeyirMarkCatalogBackfill = new("VisibilityStore", "SeyirMarkCatalogBackfill", visibility: true);
 
     public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, UpsertWorkflowExecution.Begin(), inner.UpsertAsync(entry, ct));
@@ -273,12 +271,6 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, CountWorkflowExecutions.Begin(), inner.CountAsync(request, ct));
-
-    public ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetCatalogBackfill.Begin(), inner.IsBackfilledAsync(cell, ct));
-
-    public ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirMarkCatalogBackfill.Begin(), inner.MarkBackfilledAsync(cell, ct));
 
     // Takma ad eşlemesi Temporal'da namespace kaydındadır (metadata store); Seyir'de görünürlük deposunun tablosunda.
     private static readonly StoreOp SeyirListSearchAttributes = new("MetadataStore", "SeyirListSearchAttributes");
@@ -298,7 +290,6 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
     private static readonly StoreOp ListNamespaces = new("MetadataStore", "ListNamespaces");
     private static readonly StoreOp CreateNamespace = new("MetadataStore", "CreateNamespace");
     private static readonly StoreOp UpdateNamespace = new("MetadataStore", "UpdateNamespace");
-    private static readonly StoreOp SeyirHasExecutions = new("VisibilityStore", "SeyirHasExecutions", visibility: true);
 
     public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, ListNamespaces.Begin(), inner.ListNamespacesAsync(ct));
@@ -308,7 +299,4 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, UpdateNamespace.Begin(), inner.UpdateNamespaceAsync(record, expectedVersion, ct));
-
-    public ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirHasExecutions.Begin(), inner.HasExecutionsAsync(realm, ct));
 }

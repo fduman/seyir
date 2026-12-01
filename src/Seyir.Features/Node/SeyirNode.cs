@@ -74,8 +74,7 @@ public sealed class CellNotOwnedException(CellId cell, string? ownerAddress)
 /// gRPC uç noktaları flow'un motoruna <see cref="EngineForAsync"/>, lane'in yerine <see cref="RouteLaneAsync"/> ile
 /// ulaşır. Lane ile flow farklı düğümlerdeyse iş <paramref name="peers"/> üzerinden teslim edilir ve başlatılır;
 /// verilmemişse (tek düğüm, testler) yalnızca yerel lane'ler ve cell'ler kullanılır. <paramref name="catalog"/>
-/// verilmemişse görünürlük kaydı yazılmaz (catalog görevleri silinir). Cell'ler görünürlüğe <paramref name="format"/>
-/// Faz 4'e ulaşınca bir kez taranır (verilmemişse hemen). Kapanırken önce cell'leri bırakır, sonra
+/// verilmemişse görünürlük kaydı yazılmaz (catalog görevleri silinir). Kapanırken önce cell'leri bırakır, sonra
 /// üyelikten ayrılır.
 /// </summary>
 public sealed class SeyirNode(
@@ -89,8 +88,7 @@ public sealed class SeyirNode(
     SeyirNodeOptions options,
     INodeEvents? events = null,
     IPeerNodes? peers = null,
-    ICatalogStore? catalog = null,
-    ClusterFormat? format = null) : BackgroundService
+    ICatalogStore? catalog = null) : BackgroundService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -101,11 +99,10 @@ public sealed class SeyirNode(
     public SeyirNodeOptions Options => options;
 
     /// <summary>
-    /// Kayıtlı namespace'ler. Kayıt küme Faz 4 biçimine ve namespace tablosuna geçince zorunludur (öncesinde Faz 3 düğümleri
-    /// her adı kabul eder); <see cref="SeyirNodeOptions.AutoRegisterNamespaces"/> geliştirme için örtük kaydı açık tutar.
+    /// Kayıtlı namespace'ler (kayıt zorunlu); <see cref="SeyirNodeOptions.AutoRegisterNamespaces"/> geliştirme için örtük
+    /// kaydı açar.
     /// </summary>
-    public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time,
-        format is { } f ? () => f.Supports(ClusterFormat.Faz4) && f.AppliedVersion >= ClusterFormat.NamespacesSchema : null, options.AutoRegisterNamespaces);
+    public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time, options.AutoRegisterNamespaces);
 
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
@@ -270,7 +267,7 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                format is { } f ? () => f.Supports(ClusterFormat.Faz4) : null, SearchAttributes);
+                SearchAttributes: SearchAttributes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

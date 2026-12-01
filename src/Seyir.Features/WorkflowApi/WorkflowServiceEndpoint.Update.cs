@@ -29,8 +29,6 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        // Eski sürüm lane sahibi turn'ün mesajlarını tanımaz: update worker'a ulaşmadan işlenmemiş sayılıp reddedilirdi.
-        RequireFormat(ClusterFormat.Faz3, "UpdateWorkflowExecution");
         Require(request.Request?.Meta is not null, "Update meta is not set on request.");
         var limits = node.Options.Engine.MachineLimits;
         var meta = request.Request!.Meta!;

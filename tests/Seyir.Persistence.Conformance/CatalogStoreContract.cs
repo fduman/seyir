@@ -82,16 +82,6 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Null(page.Next);
     }
 
-    [Fact]
-    public async Task Backfill_marker_is_per_cell_and_idempotent()
-    {
-        Assert.False(await Store.IsBackfilledAsync(new CellId(3), Ct));
-        await Store.MarkBackfilledAsync(new CellId(3), Ct);
-        await Store.MarkBackfilledAsync(new CellId(3), Ct);
-        Assert.True(await Store.IsBackfilledAsync(new CellId(3), Ct));
-        Assert.False(await Store.IsBackfilledAsync(new CellId(4), Ct));
-    }
-
     private static long Micros(DateTimeOffset t) => (t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
 
     private static CatalogEntry Row(string id, Guid run, int status, string type, DateTimeOffset start, DateTimeOffset? close, string? attributes,
@@ -265,15 +255,6 @@ public abstract class CatalogStoreContract : IAsyncLifetime
             (after.Name, after.FormerName, after.State, after.Version, after.DeletedAt));
         // Ad boşaldı: yeni kayıt alabilir.
         Assert.True(await Store.InsertNamespaceAsync(orders with { Id = new RealmId(Guid.NewGuid()) }, Ct));
-    }
-
-    [Fact]
-    public async Task Existing_executions_are_detected_per_realm()
-    {
-        Assert.False(await Store.HasExecutionsAsync(Realm, Ct));
-        await Store.UpsertAsync(Row("w", Guid.NewGuid(), 1, "T", T0, null, null, 1), Ct);
-        Assert.True(await Store.HasExecutionsAsync(Realm, Ct));
-        Assert.False(await Store.HasExecutionsAsync(new RealmId(Guid.NewGuid()), Ct));
     }
 
     [Fact]

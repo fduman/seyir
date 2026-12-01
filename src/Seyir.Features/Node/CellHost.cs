@@ -15,7 +15,6 @@ namespace Seyir.Features.Node;
 /// <param name="AcquireGate">Aynı anda devralınan cell sayısını sınırlar (açılışta veritabanına yığılma olmasın).</param>
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
 /// <param name="Catalog">Görünürlük deposu; yoksa catalog görevleri yazılmadan silinir (kuyruk büyümesin).</param>
-/// <param name="CatalogBackfillReady">Cell'lerin görünürlüğe taranabileceği an (küme biçimi); yoksa hemen.</param>
 /// <param name="SearchAttributes">Search attribute şemaları (görünürlük kaydının sütunları); yoksa depodan okunur.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
@@ -32,7 +31,6 @@ public sealed record CellHostServices(
     TimeSpan RetryDelay,
     TimeProvider Time,
     ICatalogStore? Catalog = null,
-    Func<bool>? CatalogBackfillReady = null,
     SearchAttributeRegistry? SearchAttributes = null);
 
 /// <summary>
@@ -183,11 +181,7 @@ public sealed class CellHost : IAsyncDisposable
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
                 var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token),
-                    catalog.RunAsync(owned.Token),
-                    _services.Catalog is { } visibility
-                        ? new CatalogBackfill(cell, _services.Flows, visibility, SearchAttributeRegistryOf(visibility),
-                            _services.CatalogBackfillReady ?? (static () => true), queues).RunAsync(owned.Token)
-                        : Task.CompletedTask);
+                    catalog.RunAsync(owned.Token));
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin

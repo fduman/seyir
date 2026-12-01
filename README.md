@@ -77,7 +77,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez. |
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
 | `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli. |
-| `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`; küme biçimi Faz 3'e geçmeden zaten kapalıdır). Geçersiz değer açılışı durdurur. |
+| `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
 
@@ -194,15 +194,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   `[]`) alanı siler; NUL karakterli metin reddedilir. Boyut aşımı (değer ya da upsert'in birleşmiş hali) Temporal gibi
   workflow'u sonlandırır. Continue-as-new yeni run'a yalnızca komuttaki search attribute'ları, retry ve cron
   başlangıçtakileri taşır. `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun adlarını döner.
-- Yükseltme: Faz 3 düğümleri kayıtsız adlarla upsert'i kabul ediyordu; Faz 4 kayıt ister. Bu adları kullanan
-  workflow'lar ilk düğüm yükseltilir yükseltilmez kaydedilmelidir (kayıt eski düğümler canlıyken de yapılabilir);
-  kaydedilene kadar o upsert'leri içeren turn'ler yeniden denenir, kayıttan sonra kendiliğinden ilerler. Run'da
-  önceden duran kayıtsız bir ad yalnızca silinebilir. Search attribute'lu başlatma, child ve continue-as-new küme Faz 4
-  biçimine geçene kadar reddedilir (Faz 3 düğümleri bunları yeni run'a aktarmaz).
 - Henüz yok: eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
-- Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
-  (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki
-  ve yükseltme sırasında eski düğümlerde değişen run'lar dahil). Tarama bitene kadar liste eksik olabilir.
 
 ## Namespace'ler
 
@@ -215,12 +207,9 @@ tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk g�
 yeni kaydedilen namespace hemen kullanılabilir). Child, dış signal ve dış iptal komutlarının hedef namespace'i de
 kayıttan çözülür.
 
-- Kimlik: ilk kayıtta addan türetilir (önceki sürümlerin verisi bu kimliğe bağlıdır); o kimlik daha önce kullanılmışsa
-  (silinmiş bir namespace'in) rastgeledir.
-- Yükseltme: küme Faz 4 biçimine geçene kadar kayıtsız ad ilk kullanımda kaydedilir (Faz 3 düğümleri her adı kabul
-  eder). Sonrasında da görünürlük kaydı olan bir namespace (kayıt zorunlu olmadan önce kullanılmış) ilk kullanımda
-  kendiliğinden kaydedilir; yalnızca poller'ı olan, hiç run'ı olmayan namespace'ler elle kaydedilmelidir.
-  `Seyir:Namespaces:AutoRegister=true` geliştirme için örtük kaydı açık tutar.
+- Kimlik: ilk kayıtta addan türetilir; o kimlik daha önce kullanılmışsa (silinmiş bir namespace'in) rastgeledir.
+- `default` açılışta kaydedilemezse ilk kullanımda kaydedilir. `Seyir:Namespaces:AutoRegister=true` geliştirme için
+  örtük kaydı açar (bilinmeyen her ad ilk kullanımda kaydedilir).
 
 ## Bilinen eksikler
 
@@ -261,9 +250,7 @@ kayıttan çözülür.
   İlk turn gecikmesi (başlatma gecikmesi, `BackoffStartInterval`) sırasında gelen signal ve iptal isteği journal'a
   yazılır ama turn'ü erkene almaz (Temporal ile aynı).
   Bilinen sınırlar: ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o journal sahipsiz kalır
-  (temizliği arşiv/GC işinde). Hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz. Faz 3b ve öncesinde
-  başlamış run'larda zincir boyu süre kayıtlı olmadığı için ardıllar yalnızca run süresiyle sınırlanır. Yeni alarm
-  türü (`FirstTurn`) eski sürüm düğümlerce tanınmaz: karışık sürümlü kümede kullanılmamalı.
+  (temizliği arşiv/GC işinde). Hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz.
 - **Dış signal ve dış iptal:** `SignalExternalWorkflowExecution` ve `RequestCancelExternalWorkflowExecution` komutları
   ayrı bir relay kuyruğuyla hedefe teslim edilir (hedef başka düğümdeyse iç `Deliver` çağrısıyla). Sonuç olayları
   (`ExternalWorkflowExecutionSignaled`, `...CancelRequested`, `...Failed`) Temporal ile aynıdır: kendine gönderilen,
@@ -281,8 +268,7 @@ kayıttan çözülür.
   ebeveyn kapanınca başlamış child'lara `ParentClosePolicy` uygulanır (varsayılan Terminate). Temporal'dan farkı: child'ın
   ilk turn'ü başlatmayla aynı yazıda açılır (Temporal bunu ebeveyn Started'ı yazdıktan sonra ayrı bir çağrıyla yapar).
   Kapanış işleri kapanmış run'da da ertelenip yeniden denenir. Ebeveyn, başlatma sonucu yazılmadan kapanırsa kapanış
-  politikası o child'a da uygulanır (child'ın ilk turn'ü başlatmayla açıldığı için). Child workflow kullanmadan önce
-  kümedeki bütün düğümler bu sürüme yükseltilmeli: eski düğümler kapanış işlerini ve child başlatmayı tanımaz.
+  politikası o child'a da uygulanır (child'ın ilk turn'ü başlatmayla açıldığı için).
 - **Query:** `QueryWorkflow` Temporal gibi çalışır. Bekleyen ya da çalışan workflow task yoksa query, workflow'un task
   queue'sunda bekleyen bir worker'a kalıcı olmadan verilir (worker bütün geçmişi replay edip cevaplar; cevap
   `RespondQueryTaskCompleted` ile görevi veren düğüme yönlendirilir). Workflow task bekliyor ya da çalışıyorsa query o
@@ -293,8 +279,7 @@ kayıttan çözülür.
   seen for task queue recently") ile biter; task queue başına en fazla 1000 query bekler. İstemci süre vermediyse query
   en fazla bir dakika bekler (başka düğüme iletilen istekte iletimin iki dakikalık süresi geçerlidir). Run sticky ise
   query önce worker'ın sticky kuyruğuna geçmişsiz gider; sticky worker süresinde cevaplamazsa sticky kapanır ve query
-  normal kuyruğa bütün geçmişle gider. Query kullanmadan önce kümedeki bütün düğümler bu sürüme yükseltilmeli
-  (iç `OfferQuery` ve `ReadQueryHistory` çağrıları).
+  normal kuyruğa bütün geçmişle gider.
 - **Update:** `UpdateWorkflowExecution` ve `PollWorkflowExecutionUpdate` Temporal gibi çalışır: istek bellekte
   kabul edilir, bir workflow task'la worker'a mesaj olarak gider; kabul (`WorkflowExecutionUpdateAccepted`, istekle
   birlikte) ve sonuç (`WorkflowExecutionUpdateCompleted`) geçmişe yazılır, ret hiçbir olay yazmaz. Aynı update kimliği
@@ -305,8 +290,7 @@ kayıttan çözülür.
   araya giren signal ya da zaman aşımı olursa task olaylarıyla birlikte normal task'a çevrilir. Spekülatif task'ın zaman
   aşımları (başlama için 5 sn, sticky'de sticky süresi; tamamlama için workflow task süresi) bellektedir; düğüm çökerse
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
-  (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener. Update kullanmadan önce kümedeki
-  bütün düğümler bu sürüme yükseltilmeli.
+  (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; `ExecuteMultiOperation`, geçmişi tersten okuma,
   `DescribeTaskQueue`, `GetClusterInfo`. Child'larda `root_workflow_execution` doldurulmaz; turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
@@ -320,8 +304,7 @@ kayıttan çözülür.
   `ShutdownWorker` sticky kuyruğu kapatır. Sticky kuyruklar kalıcı değildir, bellekte tutulur (her worker sürecinin
   kuyruğu veritabanında satır bırakmaz). Kuyruk başka düğüme geçerken ya da düğüm düzgün kapanırken içindeki işler normal
   kuyruğa aktarılır. Düğüm çökerse işler sticky süresi dolunca normal kuyruğa geçer; iş kaybolmaz, yalnızca bir kez tam
-  replay olur. Sticky, küme biçimi Faz 3'e geçince (bütün düğümler yükseltilince) kendiliğinden açılır; o zamana kadar
-  worker'ların sticky öznitelikleri yok sayılır. `Seyir:StickyExecution=false` ile kalıcı olarak kapatılabilir.
+  replay olur. `Seyir:StickyExecution=false` ile kapatılabilir.
 - **Reset:** Temporal gibi `ResetWorkflowExecution`. Yeni run, base run'ın geçmişini bir turn sonu olayında
   (`WorkflowTaskCompleted`, `Failed`, `TimedOut`; ya da hiç tamamlanmamış turn için `WorkflowTaskStarted`) paylaşır: journal dalı o noktada çatallanır, olaylar kopyalanmaz. Durum
   bu geçmişten yeniden kurulur; bekleyen activity'ler ilk denemeden, timer'lar kendi zamanlarıyla yeniden kurulur. O noktadaki
@@ -332,17 +315,14 @@ kayıttan çözülür.
   Base'den sonraki continue-as-new run'larının signal'ları da (güncel run'a kadar, en çok 100 run) yeniden uygulanır.
   Henüz yok: bekleyen child'ı olan noktaya reset (reddedilir), update'lerin yeniden uygulanması (base'deki update'ler
   yeni run'a geçmez; `ResetReapplyType`'ın update seçeneği yok sayılır), reset sonrası işlemler.
-- **Kademeli yükseltme:** kalıcı verisini ya da iç mesajlarını eski sürüm düğümlerin yanlış okuyacağı özellikler
-  (reset; update; başlatma gecikmesi, cron ve workflow retry politikası) kümedeki bütün canlı düğümler yeni sürüme
-  geçene kadar `FailedPrecondition` ile reddedilir; sticky öznitelikleri yok sayılır. Geçiş, şemadaki bir contract adımıyla (küme biçimi) kendiliğinden olur: eski
-  düğümler ayrılınca adım uygulanır (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`;
-  eski üye üst üste üç denetimde görülmezse), sonra eski sürüm düğümler açılmayı reddeder; daha yeni bir biçim gören
-  düğüm kendini kapatır (çıkış kodu 1). Biçimden eski bir canlı üye görülürse kritik kayıt düşülür. Yeni sürüm
-  çalışmaya başladıktan sonra eski sürüm düğüm başlatılmamalı (geri dönüş, eski imajla ölçekleme). Continue-as-new,
-  child ve workflow retry'ın kendi ürettiği gecikmeli başlangıçlar bu kapıya bakmaz: bunları kullanan workflow'lar
-  varken Faz 2'den kademeli yükseltme desteklenmez, önce bütün düğümler durdurulup yükseltilmeli. Ayrıca Faz 2 düğümleri
-  tanımadıkları alarmları (activity yeniden deneme beklemesi dahil) siler: Faz 2'den Faz 3'e geçiş, bütün düğümler
-  durdurularak yapılmalı. Faz 3 düğümleri tanımadıkları alarmı silmez, yeniden dener.
+- **Kademeli yükseltme:** şema değişiklikleri expand/contract adımlarıyla gelir. Expand adımları eski düğümler canlıyken
+  de uygulanır; contract adımı kümedeki bütün canlı düğümler yeni sürümü bildiğinde uygulanır: eski düğümler ayrılınca
+  (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`; eski üye üst üste üç denetimde
+  görülmezse), sonra eski sürüm düğümler açılmayı reddeder; daha yeni bir biçim gören düğüm kendini kapatır (çıkış kodu
+  1). Biçimden eski bir canlı üye görülürse kritik kayıt düşülür. Yeni sürüm çalışmaya başladıktan sonra eski sürüm düğüm
+  başlatılmamalı (geri dönüş, eski imajla ölçekleme). Kalıcı verisini eski düğümlerin yanlış okuyacağı yeni özellikler
+  contract adımı uygulanana kadar `FailedPrecondition` ile reddedilir. Alpha sürümler arasında yükseltme desteklenmez:
+  sürüm değiştirirken veritabanı sıfırdan kurulmalı.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Diğer:** namespace silme, saklama süresi ve arşiv yok.
 

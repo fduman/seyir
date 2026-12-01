@@ -208,7 +208,15 @@ public static class SeyirHost
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
         var node = app.Services.GetRequiredService<SeyirNode>();
         app.Lifetime.ApplicationStopping.Register(node.BeginDrain);
-        await node.Namespaces.EnsureDefaultAsync(CancellationToken.None); // Temporal: "default" hazır
+        try
+        {
+            await node.Namespaces.EnsureDefaultAsync(CancellationToken.None); // Temporal: "default" hazır
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Açılışı durdurmaz: "default" ilk kullanımda da kendiliğinden kaydedilir.
+            ClusterLog.DefaultNamespaceNotRegistered(app.Logger, ex);
+        }
 
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
         app.MapGrpcService<WorkflowServiceEndpoint>();
@@ -386,6 +394,10 @@ internal static partial class ClusterLog
     [LoggerMessage(EventId = 1101, Level = LogLevel.Warning,
         Message = "Node {NodeId} advertises address {Address}, which other live nodes cannot reach (another node uses it, or it is a loopback address while other nodes are remote). Set Seyir:Address to an address the other nodes can reach.")]
     public static partial void UnreachableAddress(ILogger logger, string nodeId, string address);
+
+    [LoggerMessage(EventId = 1102, Level = LogLevel.Warning,
+        Message = "The default namespace could not be registered at startup; it is registered on first use.")]
+    public static partial void DefaultNamespaceNotRegistered(ILogger logger, Exception error);
 }
 
 internal static partial class MigrationLog

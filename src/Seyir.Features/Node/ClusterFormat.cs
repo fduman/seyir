@@ -13,15 +13,6 @@ public sealed class ClusterFormat(IEnumerable<int>? contractVersions = null)
 {
     private readonly int[]? _contracts = contractVersions?.Order().ToArray();
 
-    /// <summary>Faz 3 biçimi (şema adımı 5): reset'in journal ataları ve ilk turn gecikmesi alarmı.</summary>
-    public const int Faz3 = 5;
-
-    /// <summary>Faz 4 biçimi (şema adımı 7): bütün düğümler catalog görevi üretir; cell'ler görünürlüğe bir kez taranır.</summary>
-    public const int Faz4 = 7;
-
-    /// <summary>Namespace tablosunun şema adımı (expand): kayıt zorunluluğu Faz 4 biçimi ve bu tabloyla gelir.</summary>
-    public const int NamespacesSchema = 10;
-
     private int _applied;
 
     /// <summary>Bilinen en yüksek uygulanmış şema sürümü.</summary>

@@ -126,27 +126,6 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         return new CatalogCount(groups.Sum(g => g.Count), groups);
     }
 
-    public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)
-    {
-        await using var conn = await db.OpenAsync(ct);
-        await using var select = conn.CreateCommand();
-        select.CommandText = "SELECT 1 FROM catalog_backfill WHERE cell_no = $cell;";
-        select.Parameters.AddWithValue("$cell", cell.Value);
-        return await select.ExecuteScalarAsync(ct) is not null;
-    }
-
-    public async ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) =>
-        await db.WriteAsync(async (conn, tx, token) =>
-        {
-            await using var insert = conn.CreateCommand();
-            insert.Transaction = tx;
-            insert.CommandText = "INSERT INTO catalog_backfill (cell_no, done_at) VALUES ($cell, $at) ON CONFLICT (cell_no) DO NOTHING;";
-            insert.Parameters.AddWithValue("$cell", cell.Value);
-            insert.Parameters.AddWithValue("$at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            await insert.ExecuteNonQueryAsync(token);
-            return true;
-        }, ct);
-
     public async ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct)
     {
         await using var conn = await db.OpenAsync(ct);
@@ -279,15 +258,6 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             update.Parameters.AddWithValue("$expected", expectedVersion);
             return await update.ExecuteNonQueryAsync(token) == 1;
         }, ct);
-    }
-
-    public async ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
-    {
-        await using var conn = await db.OpenAsync(ct);
-        await using var select = conn.CreateCommand();
-        select.CommandText = "SELECT 1 FROM executions_visibility WHERE realm_id = $realm LIMIT 1;";
-        select.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
-        return await select.ExecuteScalarAsync(ct) is not null;
     }
 
     private static void AddNamespace(SqliteParameterCollection p, NamespaceRecord r)

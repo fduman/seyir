@@ -171,12 +171,6 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     public SearchAttributeSchema? SearchAttributeSchema { get; init; }
 
     /// <summary>
-    /// Child ve continue-as-new komutları search attribute taşıyabilir mi: küme Faz 4 biçimine geçmeden önce Faz 3
-    /// düğümleri bunları yeni run'a aktarmaz (retry/cron ardılı, child başlatma), bu yüzden reddedilir.
-    /// </summary>
-    public bool NewRunSearchAttributes { get; init; } = true;
-
-    /// <summary>
     /// Komutlardaki hedef namespace adlarının çözülmüş kimlikleri (child, dış signal ve dış iptal). Namespace kimliği
     /// kayıttan gelir (addan türetilmemiş olabilir); yoksa addan türetilir (testler, kayıtsız kurulum).
     /// </summary>
@@ -663,7 +657,6 @@ public sealed partial class FlowMachine
         var commands = completion.Commands;
         LastUpdateOutcomes = [];
         _turnSchema = completion.SearchAttributeSchema;
-        _turnAllowsNewRunAttributes = completion.NewRunSearchAttributes;
         _turnTargets = completion.TargetRealms;
         var validation = ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
         _turnSchema = null; // makine önbellekte kalır; şema yalnızca bu doğrulama için
@@ -1608,8 +1601,8 @@ public sealed partial class FlowMachine
         return new FlowSuccessor(request, Guid.NewGuid(), CopyStartPayloads: true, copyLastCompletion);
     }
 
-    /// <summary>Zincirin ilk run'ı (eski kayıtlarda alan boş: run'ın kendisi).</summary>
-    public string FirstRunId => string.IsNullOrEmpty(Info.FirstRunId) ? Info.RunId : Info.FirstRunId;
+    /// <summary>Zincirin ilk run'ı.</summary>
+    public string FirstRunId => Info.FirstRunId;
 
     /// <summary>Kayıttaki ebeveyn (yoksa null).</summary>
     public static FlowParent? ParentOf(FlowInfo info)
@@ -1845,10 +1838,6 @@ public sealed partial class FlowMachine
         if (!string.IsNullOrEmpty(a.CronSchedule) && CronValidation.Validate(a.CronSchedule, DateTimeOffset.UtcNow) is { } cronError)
         {
             return new(bad, $"invalid CronSchedule on StartChildWorkflowExecutionCommand: {cronError}");
-        }
-        if (NewRunAttributesDisabled(a.SearchAttributes) is { } disabled)
-        {
-            return disabled;
         }
         if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: ns.Length == 0 || TargetRealm(ns).Id == Info.RealmId) is { } badChildAttributes)
         {
@@ -2811,7 +2800,6 @@ public sealed partial class FlowMachine
     }
 
     private SearchAttributeSchema? _turnSchema;
-    private bool _turnAllowsNewRunAttributes = true;
 
     /// <summary>
     /// Komuttaki search attribute'lar (Temporal: searchattribute.Validator). Başka realm'e giden child'ınkiler ve şema
@@ -2827,13 +2815,6 @@ public sealed partial class FlowMachine
             ? schema.Validate(attributes, SearchAttributeLimits.Default, deletable)
             : SearchAttributeSchema.TotalSizeError(attributes, SearchAttributeLimits.Default);
     }
-
-    /// <summary>Küme Faz 4 biçiminde değilken child ve continue-as-new search attribute taşıyamaz (Faz 3 gibi reddedilir).</summary>
-    private TurnRejection? NewRunAttributesDisabled(SearchAttributes? attributes) =>
-        !_turnAllowsNewRunAttributes && attributes is { IndexedFields.Count: > 0 }
-            ? new(WorkflowTaskFailedCause.FeatureDisabled,
-                "Search attributes on child workflows and continue-as-new require every node to be upgraded (cluster format Faz 4).")
-            : null;
 
     /// <summary>Upsert uygulanmış hali (Temporal: payload.MergeMapOfPayload).</summary>
     private static SearchAttributes Merged(SearchAttributes? current, SearchAttributes upsert)
@@ -3086,10 +3067,6 @@ public sealed partial class FlowMachine
         if (!string.IsNullOrEmpty(a.CronSchedule) && CronValidation.Validate(a.CronSchedule, DateTimeOffset.UtcNow) is { } cronError)
         {
             return new(bad, cronError);
-        }
-        if (NewRunAttributesDisabled(a.SearchAttributes) is { } disabled)
-        {
-            return disabled;
         }
         if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: true) is { } badAttributes)
         {

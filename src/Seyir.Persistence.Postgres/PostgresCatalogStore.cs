@@ -117,20 +117,6 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         return new CatalogCount(groups.Sum(g => g.Count), groups);
     }
 
-    public async ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct)
-    {
-        await using var select = db.CreateCommand("SELECT 1 FROM catalog_backfill WHERE cell_no = $1");
-        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
-        return await select.ExecuteScalarAsync(ct) is not null;
-    }
-
-    public async ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct)
-    {
-        await using var insert = db.CreateCommand("INSERT INTO catalog_backfill (cell_no, done_at) VALUES ($1, now()) ON CONFLICT (cell_no) DO NOTHING");
-        insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
-        await insert.ExecuteNonQueryAsync(ct);
-    }
-
     public async ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct)
     {
         await using var select = db.CreateCommand("SELECT name, column_name, value_type FROM search_attributes WHERE realm_id = $1 ORDER BY name");
@@ -231,13 +217,6 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         {
             return false; // ad eşzamanlı olarak başka kayda verildi
         }
-    }
-
-    public async ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
-    {
-        await using var select = db.CreateCommand("SELECT 1 FROM executions_visibility WHERE realm_id = $1 LIMIT 1");
-        select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
-        return await select.ExecuteScalarAsync(ct) is not null;
     }
 
     private static void AddNamespace(NpgsqlParameterCollection p, NamespaceRecord r)

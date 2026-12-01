@@ -36,7 +36,7 @@ public static class FlowExecutionInfo
             TaskQueue = info.TaskQueue,
             Memo = info.Memo ?? new Memo(),
             SearchAttributes = info.SearchAttributes ?? new SearchAttributes(),
-            FirstRunId = string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId,
+            FirstRunId = info.FirstRunId,
             RootExecution = string.IsNullOrEmpty(info.RootFlowId)
                 ? execution
                 : new WorkflowExecution { WorkflowId = info.RootFlowId, RunId = info.RootRunId },

@@ -154,8 +154,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
-            // Faz 3 düğümleri başlangıçtaki search attribute'ları retry/cron ardılına aktarmaz.
-            RequireFormat(ClusterFormat.Faz4, "SearchAttributes");
             var schema = await node.SearchAttributes.GetAsync(realm, f.SearchAttributes.IndexedFields.Keys, context.CancellationToken);
             if (schema.Validate(f.SearchAttributes, SearchAttributeLimits.Default) is { } badAttributes)
             {
@@ -177,11 +175,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 throw new RpcException(new Status(StatusCode.InvalidArgument, cronError));
             }
             Require(PositiveOrNull(f.StartDelay) is null, "CronSchedule and WorkflowStartDelay cannot be used together.");
-        }
-        // İlk turn gecikmesi (başlatma gecikmesi, cron, retry geri çekilmesi) eski düğümlerin tanımadığı bir alarmla bekler.
-        if (PositiveOrNull(f.StartDelay) is not null || !string.IsNullOrEmpty(f.CronSchedule) || f.RetryPolicy is not null)
-        {
-            RequireFormat(ClusterFormat.Faz3, "WorkflowStartDelay, CronSchedule and RetryPolicy");
         }
 
         // Temporal: TerminateIfRunning (eski) = çakışmada TerminateExisting + kapanmışta AllowDuplicate.
@@ -313,7 +306,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.RequestId), "RequestId is not set."); // Temporal: errRequestIDNotSet
-        RequireFormat(ClusterFormat.Faz3, "ResetWorkflowExecution"); // eski düğümler journal atalarını okumaz
         if (request.PostResetOperations.Count > 0)
         {
             throw new RpcException(new Status(StatusCode.Unimplemented, "PostResetOperations are not supported."));
@@ -365,16 +357,12 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         // Temporal sırası: önce kapanış, sonra zincir denetimi.
         FlowOpResult Guarded(FlowMachine m, DateTimeOffset now) =>
             !m.IsRunning ? FlowOpResult.Closed
-            : first is { } f && Guid.Parse(FirstRunOf(m.Info), CultureInfo.InvariantCulture) != f ? FlowOpResult.Stale
+            : first is { } f && Guid.Parse(m.Info.FirstRunId, CultureInfo.InvariantCulture) != f ? FlowOpResult.Stale
             : op(m, now);
         return string.IsNullOrEmpty(execution.RunId)
             ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, Guarded, context.CancellationToken)
             : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), Guarded, context.CancellationToken);
     }
-
-    /// <summary>Zincirin ilk run'ı (eski kayıtlarda alan boş: run'ın kendisi).</summary>
-    private static string FirstRunOf(Seyir.Protocol.Persistence.FlowInfo info) =>
-        string.IsNullOrEmpty(info.FirstRunId) ? info.RunId : info.FirstRunId;
 
     /// <summary>
     /// Temporal: kapanmış çalıştırmaya iptal ya da sonlandırma "already completed"; bulunamayan ya da
@@ -389,7 +377,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>
     /// Özellik, kümedeki bütün düğümler onu tanıyana kadar kapalı (<see cref="ClusterFormat"/>): kademeli yükseltme
-    /// sürerken eski bir düğüm yazılanı yanlış okurdu.
+    /// sürerken eski bir düğüm yazılanı yanlış okurdu. Şu an kapılı özellik yok; yeni bir contract adımıyla gelen özellik
+    /// bununla açılır.
     /// </summary>
     private void RequireFormat(int level, string feature)
     {
@@ -520,8 +509,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         var token = ReadToken(request.TaskToken, TurnToken);
-        // Eski sürüm düğüm sticky kaydı normal lane'e yazardı (kimse poll etmez): biçim gelene kadar sticky kapalı.
-        string? stickyQueue = node.Options.StickyExecution && format.Supports(ClusterFormat.Faz3) ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
+        string? stickyQueue = node.Options.StickyExecution ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
         Require(string.IsNullOrEmpty(stickyQueue) || IsValidStickyName(stickyQueue), "Invalid sticky task queue name.");
         var engine = await EngineAsync(FlowOf(token), context);
         var completion = new TurnCompletion([.. request.Commands], request.Identity)
@@ -539,7 +527,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             SearchAttributeSchema = SearchAttributeNames(request.Commands) is { Count: > 0 } names
                 ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken)
                 : null,
-            NewRunSearchAttributes = format.Supports(ClusterFormat.Faz4),
             TargetRealms = await TargetRealmsAsync(request.Commands, context),
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
