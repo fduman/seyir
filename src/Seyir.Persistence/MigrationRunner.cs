@@ -162,7 +162,7 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
             if (!string.Equals(known.Checksum, step.Checksum, StringComparison.Ordinal))
             {
                 throw new SchemaIncompatibleException(
-                    $"Applied schema step {version} ({known.Name}) has changed since it was applied. Refusing to start.");
+                    $"Applied schema step {version} ({known.Name}) has changed since it was applied. Refusing to start. (Alpha versions do not upgrade each other's databases: delete the database and start again.)");
             }
         }
         for (int v = 1; v <= current; v++)

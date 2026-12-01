@@ -36,9 +36,16 @@ public sealed class ClusterFormatTests
     /// <summary>Eski sürümün bildiği şema: deponun bütün adımları.</summary>
     private static readonly int OldSchema = SqliteSchema.Steps[^1].Version;
 
-    /// <summary>Yeni sürümün adımları: deponunkiler ve eski düğümler ayrılınca uygulanacak bir contract adımı.</summary>
+    /// <summary>
+    /// Yeni sürümün adımları: deponunkiler, eski düğümler ayrılınca uygulanacak bir contract adımı ve onu bekleyen bir
+    /// expand adımı.
+    /// </summary>
     private static readonly IReadOnlyList<ISchemaStep> NewSteps =
-        [.. SqliteSchema.Steps, SqlStep.Create(OldSchema + 1, "contract_format_test", "CREATE TABLE IF NOT EXISTS format_test (x INTEGER);")];
+    [
+        .. SqliteSchema.Steps,
+        SqlStep.Create(OldSchema + 1, "contract_format_test", "CREATE TABLE IF NOT EXISTS format_test (x INTEGER);"),
+        SqlStep.Create(OldSchema + 2, "after_contract_test", "CREATE TABLE IF NOT EXISTS after_contract_test (x INTEGER);"),
+    ];
 
     /// <summary>Eski sürüm düğümün bıraktığı veritabanı: <see cref="OldSchema"/>'da ve canlı (uzun ömürlü) üyelik kaydı.</summary>
     private static async Task<string> DatabaseWithOldNodeAsync()
@@ -65,7 +72,7 @@ public sealed class ClusterFormatTests
         await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, NewSteps,
             "--Seyir:Migration:WatchInterval=00:00:00.300");
         var format = server.Services.GetRequiredService<ClusterFormat>();
-        Assert.Equal(OldSchema, format.AppliedVersion); // contract adımı eski düğümü bekliyor
+        Assert.Equal(OldSchema, format.AppliedVersion); // contract adımı eski düğümü bekliyor; sonraki expand adımı da
         Assert.False(format.Supports(OldSchema + 1));
 
         // Eski düğüm ayrıldı: bekleyen adımlar yeniden başlatma olmadan (birkaç temiz turdan sonra) uygulanır.

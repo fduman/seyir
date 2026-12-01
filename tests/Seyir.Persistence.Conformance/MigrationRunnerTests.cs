@@ -137,9 +137,9 @@ public sealed class MigrationRunnerTests
 }
 
 /// <summary>
-/// Faz 0 inceleme koşulları (Fable): INVALID index kontrolü gelene kadar _notx adımı eklenmez. Küme çapında sürüm
-/// kapısı (Faz 2) geldi; contract adımları artık yalnızca şemayı değiştirmeyen küme biçimi işaretleridir (Faz 3,
-/// <c>contract_format_*</c>). Yıkıcı bir contract adımı eklenince bu test bilinçli olarak güncellenir.
+/// Şema kuralları: INVALID index kontrolü gelene kadar _notx adımı eklenmez. Şu an contract adımı yok; contract adımı
+/// <c>contract_format_*</c> adını taşır ve sürümü küme biçim düzeyi olur (eski düğümler ayrılınca uygulanır). Yıkıcı bir
+/// contract adımı eklenince bu test bilinçli olarak güncellenir.
 /// </summary>
 public sealed class SchemaPolicyTests
 {

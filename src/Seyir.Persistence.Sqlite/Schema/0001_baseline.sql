@@ -244,16 +244,15 @@ CREATE INDEX IF NOT EXISTS vis_by_keyword07 ON executions_visibility (realm_id, 
 CREATE INDEX IF NOT EXISTS vis_by_keyword08 ON executions_visibility (realm_id, Keyword08, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_keyword09 ON executions_visibility (realm_id, Keyword09, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_keyword10 ON executions_visibility (realm_id, Keyword10, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
-
--- Text attribute'ları için FTS5 tablosu (Temporal SQLite gibi: harici içerik, tetikleyicilerle eşitlenir; unicode61,
--- aksanlar yok sayılır). Dizinde yalnızca Text değeri olan satırlar durur: tetikleyiciler Text değerleri değişmeyen
--- güncellemede (her durum değişikliği) çalışmaz. FTS satırları executions_visibility'nin rowid'iyle eşleşir; VACUUM
--- rowid'leri yeniden numaralayabileceğinden VACUUM sonrası dizin 'rebuild' edilmelidir.
 CREATE INDEX IF NOT EXISTS vis_by_state_transition_count ON executions_visibility
   (realm_id, state_transition_count, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibility
   (realm_id, TemporalNamespaceDivision, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 
+-- Text attribute'ları için FTS5 tablosu (Temporal SQLite gibi: harici içerik, tetikleyicilerle eşitlenir; unicode61,
+-- aksanlar yok sayılır). Dizinde yalnızca Text değeri olan satırlar durur: tetikleyiciler Text değerleri değişmeyen
+-- güncellemede (her durum değişikliği) çalışmaz. FTS satırları executions_visibility'nin rowid'iyle eşleşir; VACUUM
+-- rowid'leri yeniden numaralayabileceğinden VACUUM sonrası dizin 'rebuild' edilmelidir.
 CREATE VIRTUAL TABLE IF NOT EXISTS executions_visibility_fts_text USING fts5 (
   Text01,
   Text02,

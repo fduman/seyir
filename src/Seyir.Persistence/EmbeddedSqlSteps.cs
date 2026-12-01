@@ -67,7 +67,7 @@ public sealed class SqlStep : ISchemaStep
 
     internal static SqlStep FromResource(Assembly assembly, string resource)
     {
-        // Kaynak adı: <Assembly>.Schema.0001_cells_and_queues.sql
+        // Kaynak adı: <Assembly>.Schema.0001_baseline.sql
         string file = resource[(resource.IndexOf(".Schema.", StringComparison.Ordinal) + ".Schema.".Length)..];
         int version = int.Parse(file.AsSpan(0, 4), System.Globalization.CultureInfo.InvariantCulture);
         string name = file[5..^4];

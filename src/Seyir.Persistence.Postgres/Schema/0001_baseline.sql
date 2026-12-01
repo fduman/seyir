@@ -200,11 +200,11 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   KeywordList01               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList01') STORED,
   KeywordList02               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList02') STORED,
   KeywordList03               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList03') STORED,
-  state_transition_count bigint NULL,
-  TemporalNamespaceDivision text GENERATED ALWAYS AS (search_attributes->>'TemporalNamespaceDivision') STORED,
-  Text01_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text01', ''))) STORED,
-  Text02_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text02', ''))) STORED,
-  Text03_tsv tsvector GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text03', ''))) STORED,
+  state_transition_count      bigint           NULL,  -- Temporal: StateTransitionCount (Seyir henüz saymaz)
+  TemporalNamespaceDivision   text             GENERATED ALWAYS AS (search_attributes->>'TemporalNamespaceDivision') STORED,
+  Text01_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text01', ''))) STORED,
+  Text02_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text02', ''))) STORED,
+  Text03_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text03', ''))) STORED,
   PRIMARY KEY (realm_id, run_id)
 );
 
@@ -250,12 +250,12 @@ CREATE INDEX IF NOT EXISTS vis_by_buildids ON executions_visibility USING gin (B
 CREATE INDEX IF NOT EXISTS vis_by_keywordlist01 ON executions_visibility USING gin (KeywordList01 jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS vis_by_keywordlist02 ON executions_visibility USING gin (KeywordList02 jsonb_path_ops);
 CREATE INDEX IF NOT EXISTS vis_by_keywordlist03 ON executions_visibility USING gin (KeywordList03 jsonb_path_ops);
-
--- WorkflowId/WorkflowType STARTS_WITH (LIKE önek) için text_pattern_ops indeksleri.
 CREATE INDEX IF NOT EXISTS vis_by_state_transition_count ON executions_visibility
   (realm_id, state_transition_count, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibility
   (realm_id, TemporalNamespaceDivision, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
+
+-- WorkflowId/WorkflowType STARTS_WITH (LIKE önek) için text_pattern_ops indeksleri.
 CREATE INDEX IF NOT EXISTS vis_by_workflow_id_prefix ON executions_visibility (realm_id, workflow_id text_pattern_ops);
 CREATE INDEX IF NOT EXISTS vis_by_workflow_type_prefix ON executions_visibility (realm_id, workflow_type_name text_pattern_ops);
 CREATE INDEX IF NOT EXISTS vis_by_text01 ON executions_visibility USING gin (Text01_tsv);

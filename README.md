@@ -219,7 +219,7 @@ kayıttan çözülür.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
-- **Cell sayısı:** küme kurulurken sabitlenir. Faz 1 veritabanları tek cell'de kalır.
+- **Cell sayısı:** küme kurulurken sabitlenir.
 - **Retry politikası:** activity retry politikası ve dört zaman aşımı (ScheduleToStart, StartToClose, ScheduleToClose,
   Heartbeat) Temporal gibi uygulanır. Workflow retry politikası: başarısız ya da run süresi dolmuş run, politika
   izin veriyorsa aynı zincirde yeni denemeyle sürer (kapanış olayı `RetryState=InProgress` ve yeni run ID'si taşır);
