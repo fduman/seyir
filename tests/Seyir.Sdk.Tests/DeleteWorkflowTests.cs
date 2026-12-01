@@ -44,7 +44,7 @@ public sealed class DeleteWorkflowTests
                 await Task.Delay(50, Ct);
             }
             var again = await Assert.ThrowsAsync<RpcException>(() => Operator.CallWorkflowServiceAsync(client, "DeleteWorkflowExecution", request));
-            Assert.Equal((RpcException.StatusCode.NotFound, "Workflow execution not found."), (again.Code, again.Message));
+            Assert.Equal((RpcException.StatusCode.NotFound, "workflow execution not found"), (again.Code, again.Message));
         });
     }
 }

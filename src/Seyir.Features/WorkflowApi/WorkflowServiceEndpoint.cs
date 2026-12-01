@@ -111,7 +111,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
             request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
             request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
-            request.SearchAttributes, request.Header, request.WorkflowStartDelay);
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority };
         var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
@@ -121,6 +121,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 RunId = result.RunId.ToString(),
                 Started = result.Started,
                 Status = result.RunStatus,
+                FirstExecutionRunId = result.FirstRunId ?? "",
             },
             FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result),
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
@@ -154,14 +155,17 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
             request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
             request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
-            request.SearchAttributes, request.Header, request.WorkflowStartDelay);
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority };
         // Signal'ın istek kimliği başlatmanınkiyle aynıdır: yeniden deneme signal'ı ikinci kez yazmaz.
         var signal = new FlowSignal(request.SignalName, request.SignalInput, request.Header, request.Identity, request.RequestId);
         var (engine, start) = await PrepareStartAsync(fields, signal, context);
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
         {
-            FlowCallStatus.Ok => new SignalWithStartWorkflowExecutionResponse { RunId = result.RunId.ToString(), Started = result.Started },
+            FlowCallStatus.Ok => new SignalWithStartWorkflowExecutionResponse
+            {
+                RunId = result.RunId.ToString(), Started = result.Started, FirstExecutionRunId = result.FirstRunId ?? "",
+            },
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument,
                 "Signal rejected: the execution's signal or history limit was reached.")),
@@ -175,7 +179,12 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private sealed record StartFields(string Namespace, string WorkflowId, WorkflowType? WorkflowType, Temporalio.Api.TaskQueue.V1.TaskQueue? TaskQueue,
         Payloads? Input, Duration? ExecutionTimeout, Duration? RunTimeout, Duration? TaskTimeout, string Identity, string RequestId,
         WorkflowIdReusePolicy ReusePolicy, WorkflowIdConflictPolicy ConflictPolicy, RetryPolicy? RetryPolicy, string CronSchedule, Memo? Memo,
-        SearchAttributes? SearchAttributes, Header? Header, Duration? StartDelay);
+        SearchAttributes? SearchAttributes, Header? Header, Duration? StartDelay)
+    {
+        public Temporalio.Api.Sdk.V1.UserMetadata? UserMetadata { get; init; }
+
+        public Priority? Priority { get; init; }
+    }
 
     /// <summary>Doğrulama (Temporal'ın başlatma kuralları) ve motor isteği; flow'un motoru da burada bulunur (yönlendirme).</summary>
     private async ValueTask<(FlowEngine Engine, FlowStartRequest Start)> PrepareStartAsync(StartFields f, FlowSignal? signal, ServerCallContext context)
@@ -198,6 +207,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require((f.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
         Require((f.Header?.CalculateSize() ?? 0) <= maxPayload, "Header exceeds size limit.");
         Require((f.Memo?.CalculateSize() ?? 0) <= maxPayload, "Memo exceeds size limit.");
+        Require((f.UserMetadata?.CalculateSize() ?? 0) <= maxPayload, "UserMetadata exceeds size limit.");
         if (FlowMachine.ValidateRetryPolicy(f.RetryPolicy, node.Options.Engine.MachineLimits) is { } badRetry)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, badRetry));
@@ -256,6 +266,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             InitialSignal = signal,
             FromTerminateIfRunning = fromTerminateIfRunning,
             RealmName = NamespaceOf(f.Namespace),
+            UserMetadata = f.UserMetadata,
+            Priority = f.Priority,
         };
         return (engine, start);
     }
@@ -396,7 +408,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var engine = await EngineAsync(realm, request.Execution!.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, request.Execution, context);
         return await engine.ReadAsync(flow, FlowDescription.Of, context.CancellationToken)
-            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
     }
 
     /// <summary>
@@ -427,7 +439,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
     {
         FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),
-        FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
+        FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")),
         _ => Failure(status),
     };
 
@@ -774,14 +786,36 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             throw new RpcException(new Status(StatusCode.InvalidArgument, "NextPageToken belongs to another run."));
         }
         var flow = tokenRun is { } run ? new FlowRef(realm, execution.WorkflowId, run) : await ResolveRunAsync(engine, realm, execution, context);
+        if (request.WaitNewEvent && !closeOnly)
+        {
+            // Temporal: sayfanın başı history'nin sonundaysa ve run sürüyorsa yeni bir olay (ya da kapanış) beklenir; süre
+            // dolarsa boş sayfa ve aynı jeton döner (istemci yeniden sorar).
+            var deadline = HistoryPollDeadline(context);
+            while (true)
+            {
+                using var watch = engine.WatchChange(flow);
+                var (next, running) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.IsRunning), context.CancellationToken);
+                if (next == 0 || from < next || !running)
+                {
+                    break;
+                }
+                var left = deadline - node.Options.Time.GetUtcNow();
+                if (left <= TimeSpan.Zero)
+                {
+                    return new GetWorkflowExecutionHistoryResponse { History = new History(), NextPageToken = request.NextPageToken };
+                }
+                try
+                {
+                    await watch.Closed.WaitAsync(left < HistoryRecheck ? left : HistoryRecheck, node.Options.Time, context.CancellationToken);
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+        }
         if (request.WaitNewEvent && closeOnly)
         {
-            var wait = HistoryLongPoll;
-            if (context.Deadline != DateTime.MaxValue && context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1) < wait)
-            {
-                wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
-            }
-            var deadline = node.Options.Time.GetUtcNow() + wait;
+            var deadline = HistoryPollDeadline(context);
             while (true)
             {
                 // Önce izleyici, sonra durum: arada commit edilen kapanış kaçmaz. Kapanış bu düğümde commit edilince hemen
@@ -813,10 +847,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             var (next, lastNode) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.Info.LastJournalNodeId), context.CancellationToken);
             if (next == 0)
             {
-                throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+                throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             }
             var last = await engine.ReadHistoryAsync(flow, lastNode is > 0 && lastNode < next ? lastNode : 1, next, context.CancellationToken)
-                ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+                ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             var closed = new History();
             if (last.Count > 0 && IsCloseEvent(last[^1].EventType))
             {
@@ -832,7 +866,27 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             response.NextPageToken = HistoryPageToken(HistoryPagePrefix, flow.RunId, nextFrom, page.NextTxn!.Value);
         }
+        else if (request.WaitNewEvent)
+        {
+            // Sona varıldı: run sürüyorsa (ya da okuma sırasında yeni olay geldiyse) istemci bir sonraki olayı bekleyerek sorar.
+            var (next, running) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.IsRunning), context.CancellationToken);
+            if (running || next > page.Resume)
+            {
+                response.NextPageToken = HistoryPageToken(HistoryPagePrefix, flow.RunId, page.Resume, page.ResumeTxn);
+            }
+        }
         return response;
+    }
+
+    /// <summary>History long poll'unun son anı: en çok <see cref="HistoryLongPoll"/>, çağıranın süresinden bir saniye önce.</summary>
+    private DateTimeOffset HistoryPollDeadline(ServerCallContext context)
+    {
+        var wait = HistoryLongPoll;
+        if (context.Deadline != DateTime.MaxValue && context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1) < wait)
+        {
+            wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
+        }
+        return node.Options.Time.GetUtcNow() + wait;
     }
 
     /// <summary>
@@ -875,7 +929,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         try
         {
-            return await read() ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            return await read() ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
         }
         catch (HistoryPageStartException)
         {
@@ -1018,7 +1072,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             ? $"Workflow execution already finished and its ID cannot be reused by the WorkflowIdReusePolicy. WorkflowId: {workflowId}, RunId: {runId}."
             : $"Workflow execution is already running. WorkflowId: {workflowId}, RunId: {runId}.";
         var details = new Seyir.Protocol.Rpc.Status { Code = (int)StatusCode.AlreadyExists, Message = message };
-        details.Details.Add(Any.Pack(new WorkflowExecutionAlreadyStartedFailure { RunId = runId.ToString(), StartRequestId = existing.StartRequestId ?? "" }));
+        details.Details.Add(Any.Pack(new WorkflowExecutionAlreadyStartedFailure
+        {
+            RunId = runId.ToString(), StartRequestId = existing.StartRequestId ?? "", FirstExecutionRunId = existing.FirstRunId ?? "",
+        }));
         var trailers = new Metadata { { "grpc-status-details-bin", details.ToByteArray() } };
         return new RpcException(new Status(StatusCode.AlreadyExists, message), trailers);
     }
@@ -1105,7 +1162,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             return new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId));
         }
         var current = await engine.GetCurrentAsync(realm, execution.WorkflowId, context.CancellationToken)
-            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
         return new FlowRef(realm, execution.WorkflowId, current.RunId);
     }
 
@@ -1291,7 +1348,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         FlowCallStatus.CellLost => new RpcException(new Status(StatusCode.Unavailable, "Shard ownership lost; retry.")),
         FlowCallStatus.LimitExceeded => new RpcException(new Status(StatusCode.ResourceExhausted, "Limit exceeded.")),
         FlowCallStatus.Conflict => new RpcException(new Status(StatusCode.Aborted, "Concurrent update; retry.")),
-        FlowCallStatus.NotFound => new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found.")),
+        FlowCallStatus.NotFound => new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")),
         _ => new RpcException(new Status(StatusCode.Internal, $"Unexpected result: {status}.")),
     };
 }

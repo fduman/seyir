@@ -852,7 +852,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         else if (initiated.StartChildWorkflowExecutionInitiatedEventAttributes is { } start)
         {
             delivery.RunId = "";
-            delivery.Start = new DeliverStart { Attributes = start };
+            delivery.Start = new DeliverStart { Attributes = start, UserMetadata = initiated.UserMetadata };
         }
         else
         {

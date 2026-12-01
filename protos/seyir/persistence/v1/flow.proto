@@ -12,6 +12,7 @@ import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/sdk/v1/user_metadata.proto";
 
 // Bir flow çalıştırmasının özet durumu (flow_run.info).
 message FlowInfo {
@@ -104,6 +105,10 @@ message FlowInfo {
   // Run silinmek istendi (DeleteWorkflowExecution): kapanış işleri bitince saklama süresi beklenmeden silinir.
   bool deletion_requested = 48;
   reserved 25;
+  // Başlatmadaki özet ve ayrıntı (Temporal: user_metadata; DescribeWorkflowExecution'da görünür).
+  temporal.api.sdk.v1.UserMetadata user_metadata = 49;
+  // Öncelik ve adalet anahtarı (Temporal: priority); continue-as-new, retry ve cron'da devralınır.
+  temporal.api.common.v1.Priority priority = 50;
 }
 
 message JournalAncestor {

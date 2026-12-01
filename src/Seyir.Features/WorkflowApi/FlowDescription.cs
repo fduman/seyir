@@ -23,6 +23,7 @@ internal static class FlowDescription
         var info = m.Info;
         var taskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = info.TaskQueue, Kind = TaskQueueKind.Normal };
         var executionInfo = FlowExecutionInfo.Of(m);
+        executionInfo.Priority = info.Priority;
 
         var response = new DescribeWorkflowExecutionResponse
         {
@@ -32,6 +33,7 @@ internal static class FlowDescription
                 WorkflowRunTimeout = info.RunTimeout,
                 WorkflowExecutionTimeout = info.ExecutionTimeout,
                 DefaultWorkflowTaskTimeout = info.TurnTimeout,
+                UserMetadata = info.UserMetadata,
             },
             WorkflowExecutionInfo = executionInfo,
             WorkflowExtendedInfo = new WorkflowExecutionExtendedInfo

@@ -41,6 +41,11 @@ public sealed partial class WorkflowServiceEndpoint
         }
         bool includeStatus = request.IncludeTaskQueueStatus;
 #pragma warning restore CS0612
+        if (request.TaskQueueType == TaskQueueType.Nexus)
+        {
+            // Nexus yok: poller'ı ve işi olmayan bir kuyruk (Python worker başlarken sorar).
+            return new DescribeTaskQueueResponse { Stats = request.ReportStats ? new TaskQueueStats() : null };
+        }
         var response = await DescribeKindAsync(realm, ns, name, KindOf(request.TaskQueueType, sticky), sticky, context);
         long backlog = response.Stats?.ApproximateBacklogCount ?? 0;
         if (!request.ReportStats)
@@ -66,6 +71,11 @@ public sealed partial class WorkflowServiceEndpoint
         var unversioned = new TaskQueueVersionInfo();
         foreach (var type in types)
         {
+            if (type == TaskQueueType.Nexus)
+            {
+                unversioned.TypesInfo[(int)type] = new TaskQueueTypeInfo { Stats = request.ReportStats ? new TaskQueueStats() : null };
+                continue;
+            }
             var part = await DescribeKindAsync(realm, ns, name, KindOf(type, sticky), sticky, context);
             var info = new TaskQueueTypeInfo { Stats = request.ReportStats ? part.Stats : null };
             if (request.ReportPollers)

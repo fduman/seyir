@@ -134,6 +134,8 @@ public static class RelayTarget
                 delivery.SourceInitiatedEventId,
                 string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootWorkflowId,
                 string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootRunId),
+            UserMetadata = delivery.Start.UserMetadata,
+            Priority = a.Priority,
         };
         var result = await engine.StartAsync(request, ct);
         if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected

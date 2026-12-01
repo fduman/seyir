@@ -1,0 +1,166 @@
+extern alias protocol;
+using Google.Protobuf;
+using Grpc.Net.Client;
+using protocol::Temporalio.Api.Common.V1;
+using protocol::Temporalio.Api.Enums.V1;
+using protocol::Temporalio.Api.ErrorDetails.V1;
+using protocol::Temporalio.Api.Sdk.V1;
+using protocol::Temporalio.Api.WorkflowService.V1;
+using Temporalio.Client;
+using Temporalio.Worker;
+using Temporalio.Workflows;
+using TaskQueue = protocol::Temporalio.Api.TaskQueue.V1.TaskQueue;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
+using WorkflowType = protocol::Temporalio.Api.Common.V1.WorkflowType;
+using WorkflowExecution = protocol::Temporalio.Api.Common.V1.WorkflowExecution;
+using UserMetadata = protocol::Temporalio.Api.Sdk.V1.UserMetadata;
+
+namespace Seyir.Sdk.Tests;
+
+/// <summary>
+/// Python SDK paketinin yakaladığı tel ayrıntıları: başlatma yanıtında ilk run kimliği, UUIDv7 run kimlikleri, başlatmadaki
+/// özet/ayrıntı ve öncelik, child'ın kök çalıştırması, yeni olay bekleyerek history okuma.
+/// </summary>
+public sealed class StartMetadataTests
+{
+    private static Payload Json(string text) => new()
+    {
+        Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") },
+        Data = ByteString.CopyFromUtf8($"\"{text}\""),
+    };
+
+    private static StartWorkflowExecutionRequest Start(string id) => new()
+    {
+        Namespace = "default",
+        WorkflowId = id,
+        WorkflowType = new WorkflowType { Name = "NoWorker" },
+        TaskQueue = new TaskQueue { Name = "start-metadata" },
+        RequestId = Guid.NewGuid().ToString(),
+    };
+
+    [Fact]
+    public async Task Start_reports_the_first_run_and_keeps_summary_details_and_priority()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"metadata-{Guid.NewGuid():N}";
+            var request = Start(id);
+            request.UserMetadata = new UserMetadata { Summary = Json("özet"), Details = Json("ayrıntı") };
+            request.Priority = new Priority { PriorityKey = 3, FairnessKey = "kiracı", FairnessWeight = 1.5f };
+            var started = await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct);
+            Assert.Equal(started.RunId, started.FirstExecutionRunId);
+            Assert.Equal(7, Guid.Parse(started.RunId).Version); // Temporal gibi zamana göre sıralı
+
+            var history = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            var first = history.History.Events[0];
+            Assert.Equal(request.UserMetadata, first.UserMetadata);
+            Assert.Equal(request.Priority, first.WorkflowExecutionStartedEventAttributes.Priority);
+            Assert.Null(first.WorkflowExecutionStartedEventAttributes.RootWorkflowExecution); // kökü kendisi
+
+            var described = await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            Assert.Equal(request.UserMetadata, described.ExecutionConfig.UserMetadata);
+            Assert.Equal(request.Priority, described.WorkflowExecutionInfo.Priority);
+
+            // Çakışma hatası da zincirin ilk run'ını taşır.
+            var again = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.StartWorkflowExecutionAsync(Start(id), cancellationToken: Ct));
+            var status = Seyir.Protocol.Rpc.Status.Parser.ParseFrom(again.Trailers.GetValueBytes("grpc-status-details-bin"));
+            var failure = status.Details[0].Unpack<WorkflowExecutionAlreadyStartedFailure>();
+            Assert.Equal(started.RunId, failure.FirstExecutionRunId);
+            await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+        });
+    }
+
+    [Fact]
+    public async Task Waiting_history_reads_return_new_events_as_they_are_written()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"wait-history-{Guid.NewGuid():N}";
+            await workflows.StartWorkflowExecutionAsync(Start(id), cancellationToken: Ct);
+            GetWorkflowExecutionHistoryRequest Read(ByteString token) => new()
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id }, WaitNewEvent = true, NextPageToken = token,
+            };
+
+            var first = await workflows.GetWorkflowExecutionHistoryAsync(Read(ByteString.Empty), cancellationToken: Ct);
+            Assert.Equal(2, first.History.Events.Count);
+            Assert.False(first.NextPageToken.IsEmpty); // run sürüyor: istemci bekleyerek sorar
+
+            // Bekleyen okuma signal yazılınca döner.
+            var waiting = workflows.GetWorkflowExecutionHistoryAsync(Read(first.NextPageToken), cancellationToken: Ct).ResponseAsync;
+            await Task.Delay(200, Ct);
+            Assert.False(waiting.IsCompleted);
+            await workflows.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = id }, SignalName = "s",
+                RequestId = Guid.NewGuid().ToString(),
+            }, cancellationToken: Ct);
+            var signaled = await waiting;
+            Assert.Equal(EventType.WorkflowExecutionSignaled, signaled.History.Events[0].EventType);
+            Assert.False(signaled.NextPageToken.IsEmpty);
+
+            await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            var last = await workflows.GetWorkflowExecutionHistoryAsync(Read(signaled.NextPageToken), cancellationToken: Ct);
+            Assert.Equal(EventType.WorkflowExecutionTerminated, last.History.Events[^1].EventType);
+            Assert.True(last.NextPageToken.IsEmpty); // kapandı ve hepsi okundu
+        });
+    }
+
+    [Fact]
+    public async Task A_child_knows_its_root_execution()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions("root-execution")
+            .AddWorkflow<RootParentWorkflow>().AddWorkflow<RootChildWorkflow>());
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            string id = $"root-{Guid.NewGuid():N}";
+            var parent = await client.StartWorkflowAsync((RootParentWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, "root-execution"));
+            await parent.GetResultAsync();
+            var child = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = $"{id}-child" },
+            }, cancellationToken: Ct);
+            var root = child.History.Events[0].WorkflowExecutionStartedEventAttributes.RootWorkflowExecution;
+            Assert.Equal(id, root.WorkflowId);
+            Assert.Equal(parent.ResultRunId, root.RunId);
+        }), Ct);
+    }
+}
+
+[Workflow]
+public class RootParentWorkflow
+{
+    [WorkflowRun]
+    public Task RunAsync() => Workflow.ExecuteChildWorkflowAsync((RootChildWorkflow wf) => wf.RunAsync(),
+        new ChildWorkflowOptions { Id = $"{Workflow.Info.WorkflowId}-child" });
+}
+
+[Workflow]
+public class RootChildWorkflow
+{
+    [WorkflowRun]
+    public Task RunAsync() => Task.CompletedTask;
+}

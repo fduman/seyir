@@ -108,7 +108,7 @@ public sealed partial class WorkflowServiceEndpoint
                             continue;
                     }
                 default:
-                    throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+                    throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             }
         }
         throw new RpcException(new Status(StatusCode.Unavailable, "Query could not be dispatched; retry."));
@@ -297,7 +297,7 @@ public sealed partial class WorkflowServiceEndpoint
         }
         if (read is null)
         {
-            lane?.FailQuery(query.Task.QueryId, "Workflow execution not found.");
+            lane?.FailQuery(query.Task.QueryId, "workflow execution not found");
             return new PollWorkflowTaskQueueResponse();
         }
         var history = new History();

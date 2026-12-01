@@ -99,7 +99,7 @@ public sealed partial class WorkflowServiceEndpoint
         switch (admission.Kind)
         {
             case UpdateAdmissionKind.NotFound:
-                throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+                throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             case UpdateAdmissionKind.Closed:
                 throw new RpcException(new Status(StatusCode.NotFound, "workflow execution already completed"));
             case UpdateAdmissionKind.NotReady:

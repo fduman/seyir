@@ -9,6 +9,7 @@ option csharp_namespace = "Seyir.Protocol.Node";
 import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/query/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
@@ -130,6 +131,8 @@ message Delivery {
 // Child workflow başlatma (Temporal: history StartWorkflowExecution, ParentExecutionInfo ile).
 message DeliverStart {
   temporal.api.history.v1.StartChildWorkflowExecutionInitiatedEventAttributes attributes = 1;
+  // Komutun özeti ve ayrıntısı (başlatma olayının user_metadata'sı); child'ın başlangıç olayına yazılır.
+  temporal.api.sdk.v1.UserMetadata user_metadata = 2;
 }
 
 // Child zincirinin kapanışı ebeveyne (Temporal: RecordChildExecutionCompleted). Hedef ebeveynin run'ıdır.

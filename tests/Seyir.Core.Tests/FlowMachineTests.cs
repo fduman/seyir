@@ -10,6 +10,7 @@ using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.Failure.V1;
 using Temporalio.Api.History.V1;
+using Temporalio.Api.Sdk.V1;
 
 namespace Seyir.Core.Tests;
 
@@ -688,6 +689,26 @@ public sealed class FlowMachineTests
         timer.StartTimerCommandAttributes.StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.FromDays(40_000));
         Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(turn, Turn(timer), T0));
         Assert.Equal(WorkflowTaskFailedCause.BadStartTimerAttributes, m.LastRejection!.Value.Cause);
+    }
+
+    [Fact]
+    public void A_zero_timer_is_accepted_and_negative_ones_are_rejected()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        var zero = StartTimer("zero");
+        zero.StartTimerCommandAttributes.StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.Zero); // SDK'ların sleep(0)'ı
+        zero.UserMetadata = new UserMetadata { Summary = new Payload { Data = ByteString.CopyFromUtf8("\"z\"") } };
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(turn, Turn(zero), T0));
+        var started = m.TakeChanges().Events.Single(e => e.EventType == EventType.TimerStarted);
+        Assert.Equal(zero.UserMetadata, started.UserMetadata); // komutun özeti olaya
+
+        var other = Started();
+        long next = StartTurn(other);
+        var negative = StartTimer("neg");
+        negative.StartTimerCommandAttributes.StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(-1));
+        Assert.Equal(FlowOpResult.Rejected, other.CompleteTurn(next, Turn(negative), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadStartTimerAttributes, other.LastRejection!.Value.Cause);
     }
 
     [Fact]

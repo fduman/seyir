@@ -65,6 +65,12 @@ public sealed record FlowStartRequest(
 
     /// <summary>Child workflow ise ebeveyni (Temporal: ParentExecutionInfo); zincir boyunca devralınır.</summary>
     public FlowParent? Parent { get; init; }
+
+    /// <summary>Başlatmadaki özet ve ayrıntı (Temporal: user_metadata); başlangıç olayına yazılır.</summary>
+    public Temporalio.Api.Sdk.V1.UserMetadata? UserMetadata { get; init; }
+
+    /// <summary>Öncelik (Temporal: priority); başlangıç olayına yazılır, zincir boyunca devralınır.</summary>
+    public Priority? Priority { get; init; }
 }
 
 /// <summary>Bir child'ın ebeveyni: realm, çalıştırma ve child'ı başlatan olay.</summary>
@@ -463,6 +469,8 @@ public sealed partial class FlowMachine
             ParentInitiatedEventId = request.Parent?.InitiatedEventId ?? 0,
             RootFlowId = request.Parent?.RootFlowId ?? request.Parent?.FlowId ?? "",
             RootRunId = request.Parent?.RootRunId ?? request.Parent?.RunId ?? "",
+            UserMetadata = request.UserMetadata,
+            Priority = request.Priority,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
@@ -491,10 +499,14 @@ public sealed partial class FlowMachine
             SearchAttributes = info.SearchAttributes,
             RetryPolicy = info.RetryPolicy,
             CronSchedule = cronSchedule,
+            Priority = request.Priority,
         };
+        started.UserMetadata = request.UserMetadata;
         if (request.Parent is { } parent)
         {
             var attrs = started.WorkflowExecutionStartedEventAttributes;
+            // Temporal: kökü kendisi olan workflow'da boş; child'da zincirin kökü.
+            attrs.RootWorkflowExecution = new WorkflowExecution { WorkflowId = info.RootFlowId, RunId = info.RootRunId };
             attrs.ParentWorkflowNamespace = parent.RealmName;
             attrs.ParentWorkflowNamespaceId = parent.RealmId;
             attrs.ParentWorkflowExecution = new WorkflowExecution { WorkflowId = parent.FlowId, RunId = parent.RunId };
@@ -1604,10 +1616,11 @@ public sealed partial class FlowMachine
             CronSchedule = Info.CronSchedule,
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
+            Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
         };
-        return new FlowSuccessor(request, Guid.NewGuid(), CopyStartPayloads: true, copyLastCompletion);
+        return new FlowSuccessor(request, Guid.CreateVersion7(), CopyStartPayloads: true, copyLastCompletion);
     }
 
     /// <summary>Zincirin ilk run'ı.</summary>
@@ -2304,6 +2317,12 @@ public sealed partial class FlowMachine
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
+            if (_commandDecoration is { } command && IsCommandEvent(e.EventType))
+            {
+                e.UserMetadata = command.UserMetadata;
+                e.EventGroupMarkers.AddRange(command.EventGroupMarkers);
+                _commandDecoration = null;
+            }
             if (previous is { AttributesCase: HistoryEvent.AttributesOneofCase.ActivityTaskStartedEventAttributes })
             {
                 LinkToStarted(e, previous.ActivityTaskStartedEventAttributes.ScheduledEventId, previous.EventId);
@@ -2679,9 +2698,11 @@ public sealed partial class FlowMachine
 
             case CommandType.StartTimer:
                 var t = command.StartTimerCommandAttributes;
-                if (t is null || string.IsNullOrEmpty(t.TimerId) || IsOutOfRange(t.StartToFireTimeout) || Positive(t.StartToFireTimeout) is null)
+                // Sıfır süreli timer geçerlidir (Temporal: hemen ateşlenir; SDK'ların sleep(0)'ı).
+                if (t is null || string.IsNullOrEmpty(t.TimerId) || t.StartToFireTimeout is null || IsOutOfRange(t.StartToFireTimeout)
+                    || t.StartToFireTimeout.ToTimeSpan() < TimeSpan.Zero)
                 {
-                    return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a positive StartToFireTimeout within the maximum duration are required.");
+                    return new(WorkflowTaskFailedCause.BadStartTimerAttributes, "TimerId and a non-negative StartToFireTimeout within the maximum duration are required.");
                 }
                 return timers.Add(t.TimerId)
                     ? null
@@ -2952,6 +2973,28 @@ public sealed partial class FlowMachine
 
     private void ApplyCommand(Command command, long completedEventId, DateTimeOffset now)
     {
+        // Komutun özeti/ayrıntısı ve olay grupları (Temporal: user_metadata, event_group_markers) komutun yazdığı ilk olaya.
+        _commandDecoration = command.UserMetadata is not null || command.EventGroupMarkers.Count > 0 ? command : null;
+        try
+        {
+            ApplyCommandCore(command, completedEventId, now);
+        }
+        finally
+        {
+            _commandDecoration = null;
+        }
+    }
+
+    private Command? _commandDecoration;
+
+    private static bool IsCommandEvent(EventType type) => type is EventType.ActivityTaskScheduled or EventType.ActivityTaskCancelRequested
+        or EventType.TimerStarted or EventType.TimerCanceled or EventType.MarkerRecorded or EventType.StartChildWorkflowExecutionInitiated
+        or EventType.SignalExternalWorkflowExecutionInitiated or EventType.RequestCancelExternalWorkflowExecutionInitiated
+        or EventType.UpsertWorkflowSearchAttributes or EventType.WorkflowPropertiesModified or EventType.WorkflowExecutionCompleted
+        or EventType.WorkflowExecutionFailed or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionContinuedAsNew;
+
+    private void ApplyCommandCore(Command command, long completedEventId, DateTimeOffset now)
+    {
         switch (command.CommandType)
         {
             case CommandType.ScheduleActivityTask:
@@ -3104,7 +3147,7 @@ public sealed partial class FlowMachine
     /// </summary>
     private void ContinueAsNew(ContinueAsNewWorkflowExecutionCommandAttributes a, long completedEventId, DateTimeOffset now)
     {
-        var nextRunId = Guid.NewGuid();
+        var nextRunId = Guid.CreateVersion7(); // Temporal gibi zamana göre sıralı run kimliği
         string workflowType = string.IsNullOrEmpty(a.WorkflowType?.Name) ? Info.WorkflowType : a.WorkflowType.Name;
         string taskQueue = string.IsNullOrEmpty(a.TaskQueue?.Name) ? Info.TaskQueue : a.TaskQueue.Name;
         var runTimeout = Positive(a.WorkflowRunTimeout) is { } run ? Duration.FromTimeSpan(run) : Info.RunTimeout;
@@ -3147,6 +3190,7 @@ public sealed partial class FlowMachine
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
+            Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
         }, nextRunId);

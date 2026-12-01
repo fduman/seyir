@@ -124,7 +124,7 @@ public sealed partial class FlowEngine
                 {
                     return FlowOpResult.Stale; // okunan signal'lardan sonra güncel run'a yazı girdi
                 }
-                var run = Guid.NewGuid();
+                var run = Guid.CreateVersion7(); // Temporal gibi zamana göre sıralı run kimliği
                 FlowMachine next;
                 try
                 {

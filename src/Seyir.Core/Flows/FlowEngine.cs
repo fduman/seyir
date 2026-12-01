@@ -124,6 +124,9 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 {
     public bool IsOk => Status == FlowCallStatus.Ok;
 
+    /// <summary>Başlatmada dönen run'ın zincirindeki ilk run (continue-as-new öncesi; Temporal: first_execution_run_id).</summary>
+    public string? FirstRunId { get; init; }
+
     /// <summary>
     /// Spekülatif turn atıldı: worker olay sayacını bu olaya geri almalı (Temporal: reset_history_event_id); yoksa 0.
     /// </summary>
@@ -238,11 +241,11 @@ public sealed partial class FlowEngine
         {
             throw new HistoryPageStartException(fromEventId);
         }
+        long? anchor = fromEventId == 1 ? 0 : anchorTxnId;
         if (fromEventId == end)
         {
-            return new HistoryPage([], null);
+            return new HistoryPage([], null) { Resume = end, ResumeTxn = anchor!.Value };
         }
-        long? anchor = fromEventId == 1 ? 0 : anchorTxnId;
         for (long window = maxEvents; ; window *= 2)
         {
             long to = end - fromEventId <= window ? end : fromEventId + window;
@@ -255,7 +258,11 @@ public sealed partial class FlowEngine
                 }
                 var events = Flatten(nodes);
                 long next = events[^1].EventId + 1;
-                return next < end ? new HistoryPage(events, next, nodes[^1].TxnId) : new HistoryPage(events, null);
+                return new HistoryPage(events, next < end ? next : null, next < end ? nodes[^1].TxnId : null)
+                {
+                    Resume = next,
+                    ResumeTxn = nodes[^1].TxnId,
+                };
             }
             if (to == end)
             {
@@ -327,6 +334,8 @@ public sealed partial class FlowEngine
 
     private readonly Lock _closeLock = new();
     private readonly Dictionary<FlowRef, CloseSignal> _closeSignals = [];
+    private readonly Dictionary<FlowRef, CloseSignal> _changeSignals = []; // her commit'te uyanan izleyiciler
+    private int _changeWatchers; // _changeSignals boşken commit yolunda kilit alınmasın
 
     /// <summary>
     /// Run'ın kapanışını bekleyen bir izleyici (GetResult long poll'u). Run bu motorda kapanan bir yazıyla commit edilince
@@ -334,14 +343,26 @@ public sealed partial class FlowEngine
     /// gelen kapanış kaçmaz. Bildirim yalnızca bu düğümde commit edilen yazılar içindir (cell devri, başka düğüm); çağıran
     /// kısa bir süre sınırıyla bekleyip durumu yeniden okumalıdır.
     /// </summary>
-    public FlowCloseWatch WatchClose(FlowRef flow)
+    public FlowCloseWatch WatchClose(FlowRef flow) => Watch(flow, _closeSignals, changes: false);
+
+    /// <summary>
+    /// Run'ın bir sonraki commit edilmiş yazısını (yeni olay, kapanış ya da silme) bekleyen izleyici (history long poll'u).
+    /// Kurallar <see cref="WatchClose"/> gibi: önce izleyici, sonra durum; bildirim yalnızca bu düğümdeki yazılar içindir.
+    /// </summary>
+    public FlowCloseWatch WatchChange(FlowRef flow) => Watch(flow, _changeSignals, changes: true);
+
+    private FlowCloseWatch Watch(FlowRef flow, Dictionary<FlowRef, CloseSignal> signals, bool changes)
     {
         lock (_closeLock)
         {
-            if (!_closeSignals.TryGetValue(flow, out var signal))
+            if (!signals.TryGetValue(flow, out var signal))
             {
-                signal = new CloseSignal();
-                _closeSignals[flow] = signal;
+                signal = new CloseSignal { Changes = changes };
+                signals[flow] = signal;
+                if (changes)
+                {
+                    _changeWatchers++;
+                }
             }
             signal.Users++;
             return new FlowCloseWatch(this, flow, signal);
@@ -352,11 +373,35 @@ public sealed partial class FlowEngine
     {
         lock (_closeLock)
         {
-            if (--signal.Users == 0 && _closeSignals.TryGetValue(flow, out var current) && current == signal)
+            var signals = signal.Changes ? _changeSignals : _closeSignals;
+            if (--signal.Users == 0 && signals.TryGetValue(flow, out var current) && current == signal)
             {
-                _closeSignals.Remove(flow);
+                signals.Remove(flow);
+                if (signal.Changes)
+                {
+                    _changeWatchers--;
+                }
             }
         }
+    }
+
+    /// <summary>Run'a bir yazı commit edildi: değişiklik izleyicileri uyanır.</summary>
+    private void NotifyChanged(FlowRef flow)
+    {
+        if (Volatile.Read(ref _changeWatchers) == 0)
+        {
+            return;
+        }
+        CloseSignal? signal;
+        lock (_closeLock)
+        {
+            if (!_changeSignals.Remove(flow, out signal))
+            {
+                return;
+            }
+            _changeWatchers--;
+        }
+        signal.Done.TrySetResult();
     }
 
     /// <summary>Run kapandı ya da silindi: bekleyen izleyiciler uyanır (commit edildikten sonra çağrılır).</summary>
@@ -379,6 +424,9 @@ public sealed partial class FlowEngine
 
         /// <summary>Yalnızca <see cref="_closeLock"/> altında.</summary>
         public int Users { get; set; }
+
+        /// <summary>Her commit'te mi (<see cref="WatchChange"/>) yoksa yalnızca kapanışta mı uyanır.</summary>
+        public bool Changes { get; init; }
     }
 
 
@@ -422,6 +470,26 @@ public sealed partial class FlowEngine
     }
 
     private async ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> StartCoreAsync(FlowStartRequest request,
+        Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
+    {
+        var (start, admission) = await DecideStartAsync(request, update, ct);
+        if (start.Status is FlowCallStatus.Ok or FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected && start.RunId != Guid.Empty)
+        {
+            // Temporal: first_execution_run_id (başlatma yanıtı ve "zaten başlamış" hatası); run zincirin başını bilir.
+            var run = new FlowRef(request.Realm, request.FlowId, start.RunId);
+            try
+            {
+                start = start with { FirstRunId = await ReadAsync(run, static m => m.FirstRunId, ct) };
+            }
+            catch (CellLostException)
+            {
+                // Karar verildi ve yazıldı; alan yalnızca bilgi (istemci yanıtta görmezse run kimliğini kullanır).
+            }
+        }
+        return (start, admission);
+    }
+
+    private async ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> DecideStartAsync(FlowStartRequest request,
         Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -487,7 +555,7 @@ public sealed partial class FlowEngine
                         case WorkflowIdConflictPolicy.UseExisting:
                             return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false), null);
                         case WorkflowIdConflictPolicy.TerminateExisting:
-                            resultRun = Guid.NewGuid();
+                            resultRun = Guid.CreateVersion7();
                             var newRun = resultRun;
                             // Yeni run'ın ilk turn'ü yazıyla birlikte doğar: update ondan önce kayıtlı olmalı.
                             preRegistered = update is null ? null : PreRegister(running with { RunId = newRun }, update);
@@ -587,7 +655,7 @@ public sealed partial class FlowEngine
     private async ValueTask<CreateResult> TryCreateAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous,
         Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
-        var machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
+        var machine = FlowMachine.Start(request, Guid.CreateVersion7(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
         var changes = machine.TakeChanges();
         if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes)
         {
@@ -793,6 +861,7 @@ public sealed partial class FlowEngine
                                 {
                                     NotifyClosed(flow);
                                 }
+                                NotifyChanged(flow);
                                 // Gözlemler en sonda: yazı commit edildi, bildirim hiçbir commit sonrası işi engellemez.
                                 Observe(machine, observations);
                                 if (next is not null)
@@ -1612,6 +1681,7 @@ public sealed partial class FlowEngine
                             _queries.Clear(flow);
                             _updates.Clear(flow);
                             NotifyClosed(flow);
+                            NotifyChanged(flow);
                             return new FlowDeleteResult(FlowDeleteStatus.Deleted);
                         case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                             entry.Forget();
@@ -1884,7 +1954,7 @@ public sealed class FlowCloseWatch : IDisposable
         _signal = signal;
     }
 
-    /// <summary>Run kapanınca ya da silinince tamamlanır.</summary>
+    /// <summary>Run kapanınca ya da silinince (<see cref="FlowEngine.WatchChange"/>: bir sonraki commit'te) tamamlanır.</summary>
     public Task Closed => _signal.Done.Task;
 
     public void Dispose()
@@ -1906,7 +1976,14 @@ public sealed class CellLostException(CellId cell) : Exception($"Cell {cell.Valu
 /// Bir history sayfası: olaylar, sonraki sayfanın başlangıcı (son sayfada null) ve sonraki okumanın bağlanacağı txn
 /// (ileri: bu sayfanın son düğümü; tersten: bu sayfanın ilk düğümünün öncesi).
 /// </summary>
-public sealed record HistoryPage(IReadOnlyList<HistoryEvent> Events, long? Next, long? NextTxn = null);
+public sealed record HistoryPage(IReadOnlyList<HistoryEvent> Events, long? Next, long? NextTxn = null)
+{
+    /// <summary>İleri okumada sayfadan sonraki ilk olay (son sayfada da; yeni olayları beklemek için).</summary>
+    public long Resume { get; init; }
+
+    /// <summary><see cref="Resume"/>'dan okumanın bağlanacağı txn.</summary>
+    public long ResumeTxn { get; init; }
+}
 
 /// <summary>History sayfasının başlangıcı geçersiz: bir journal düğümünün başı değil ya da history'nin dışında.</summary>
 public sealed class HistoryPageStartException(long eventId) : Exception($"History page cannot start at event {eventId}.")
