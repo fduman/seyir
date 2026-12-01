@@ -45,7 +45,8 @@ public interface IFlowStore
     /// <summary>
     /// Journal ağacının en fazla <paramref name="limit"/> düğümünü siler ve silinen sayıyı döner; cell'de ağacı kullanan bir run
     /// varsa (reset run'ları tabanın ağacını paylaşır) hiçbir şey silmez ve 0 döner. Epoch koşulu yoktur: kullanılmayan ağaca
-    /// yeni run bağlanamaz (reset tabanın run'ını gerektirir), silme tekrarlanabilir.
+    /// yeni run bağlanamaz (reset'in yazısı tabanın hâlâ var olmasını koşul koyar, bkz. <see cref="UpdateFlowRequest.NewRunBase"/>),
+    /// silme tekrarlanabilir.
     /// </summary>
     ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct);
 }
@@ -122,6 +123,12 @@ public enum FlowUpdateMode : byte
 /// </summary>
 public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode Mode, FlowMutation Mutation, FlowSnapshot? NewRun = null)
 {
+    /// <summary>
+    /// Reset'in yeni run'ı: journal ağacını paylaştığı taban run. Koşul: taban hâlâ var (yoksa ConditionFailed); silinmiş
+    /// tabanın ağacı temizlenmiş olabilir, yeni run'ın geçmişinin başı kaybolurdu.
+    /// </summary>
+    public FlowRef? NewRunBase { get; init; }
+
     /// <summary>Adapter'lar yazmadan önce çağırır.</summary>
     public void Validate()
     {

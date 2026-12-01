@@ -553,7 +553,7 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
         switch (record.WorkCase)
         {
             case AlarmRecord.WorkOneofCase.Retention:
-                return await DeleteAsync(flow, ct);
+                return await DeleteAsync(flow, record.Retention.Requested, ct);
             case AlarmRecord.WorkOneofCase.JournalCleanup:
                 if (record.JournalCleanup.TreeId.Length == 16)
                 {
@@ -574,16 +574,19 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
 
     /// <summary>
     /// Saklama süresi doldu ya da silme istendi. Çalışan run'da bayattır (silme isteği önce sonlandırır). Kapanış işleri
-    /// bitmediyse silme yeni bir alarmla ertelenir (alarm aralığı bekletilmez).
+    /// bitmediyse ya da saklama süresi (yeniden hesaplanınca) dolmadıysa silme yeni bir alarmla ertelenir (alarm aralığı
+    /// bekletilmez).
     /// </summary>
-    private async ValueTask<bool> DeleteAsync(FlowRef flow, CancellationToken ct)
+    private async ValueTask<bool> DeleteAsync(FlowRef flow, bool requested, CancellationToken ct)
     {
-        switch (await engine.DeleteRunAsync(flow, ct))
+        var result = await engine.DeleteRunAsync(flow, requested, ct);
+        switch (result.Status)
         {
             case FlowDeleteStatus.CellLost:
                 return false;
-            case FlowDeleteStatus.Busy:
-                var postponed = await engine.UpdateAsync(flow, (machine, now) => machine.PostponeDeletion(now + DeletionRetryDelay), ct);
+            case FlowDeleteStatus.Busy or FlowDeleteStatus.NotDue:
+                var postponed = await engine.UpdateAsync(flow,
+                    (machine, now) => machine.PostponeDeletion(result.Due ?? now + DeletionRetryDelay, requested), ct);
                 return postponed.Status switch
                 {
                     FlowCallStatus.Ok or FlowCallStatus.NotFound => true,

@@ -57,7 +57,13 @@ public enum FlowDeleteStatus : byte
 
     /// <summary>Cell kaybedildi.</summary>
     CellLost = 5,
+
+    /// <summary>Saklama süresi henüz dolmadı (ya da bilinmiyor): <see cref="FlowDeleteResult.Due"/>'da yeniden.</summary>
+    NotDue = 6,
 }
+
+/// <summary><see cref="FlowEngine.DeleteRunAsync"/> sonucu; <see cref="Due"/> yalnızca <see cref="FlowDeleteStatus.NotDue"/>'da.</summary>
+public readonly record struct FlowDeleteResult(FlowDeleteStatus Status, DateTimeOffset? Due = null);
 
 public enum FlowCallStatus : byte
 {
@@ -1125,7 +1131,11 @@ public sealed partial class FlowEngine
                 : FlowCodec.ToSnapshot(next, FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count));
             try
             {
-                outcome = await _flows.UpdateAsync(new UpdateFlowRequest(_cell.Cell, t.Epoch, mode, mutation, nextSnapshot), write.Token);
+                var update = new UpdateFlowRequest(_cell.Cell, t.Epoch, mode, mutation, nextSnapshot)
+                {
+                    NewRunBase = next?.ResetBaseRunId is { } resetBase ? entry.Flow with { RunId = resetBase } : null,
+                };
+                outcome = await _flows.UpdateAsync(update, write.Token);
             }
             catch (Exception ex) when (ex is not StateTooLargeException)
             {
@@ -1194,9 +1204,10 @@ public sealed partial class FlowEngine
     /// Kapanmış run'ı kalıcı olarak siler (saklama süresi ya da DeleteWorkflowExecution; Temporal: DeleteExecutionTask).
     /// Aynı yazıda görünürlük kaydının silinmesi (catalog) ve journal ağacının temizliği (hemen ateşlenen alarm) kuyruğa
     /// girer: ağaç büyük olabilir, parça parça ve kullanılmıyorsa silinir. Çalışan run silinmez; kapanış işleri (ebeveyne
-    /// bildirim, child'lara kapanış politikası) bitmediyse <see cref="FlowDeleteStatus.Busy"/>.
+    /// bildirim, child'lara kapanış politikası) bitmediyse <see cref="FlowDeleteStatus.Busy"/>. <paramref name="requested"/>
+    /// değilse (saklama süresi) süre yeniden hesaplanır; dolmadıysa <see cref="FlowDeleteStatus.NotDue"/> ve zamanı.
     /// </summary>
-    public async ValueTask<FlowDeleteStatus> DeleteRunAsync(FlowRef flow, CancellationToken ct)
+    public async ValueTask<FlowDeleteResult> DeleteRunAsync(FlowRef flow, bool requested, CancellationToken ct)
     {
         var entry = Acquire(flow);
         try
@@ -1209,22 +1220,33 @@ public sealed partial class FlowEngine
                     if (_cell.IsRealmClosed(flow.Realm))
                     {
                         entry.Forget();
-                        return FlowDeleteStatus.NotFound;
+                        return new FlowDeleteResult(FlowDeleteStatus.NotFound);
                     }
                     if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
                     {
-                        return FlowDeleteStatus.NotFound;
+                        return new FlowDeleteResult(FlowDeleteStatus.NotFound);
                     }
                     var machine = entry.Machine!;
                     if (machine.IsRunning)
                     {
-                        return FlowDeleteStatus.Running;
+                        return new FlowDeleteResult(FlowDeleteStatus.Running);
                     }
                     if (machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close))
                     {
-                        return FlowDeleteStatus.Busy;
+                        return new FlowDeleteResult(FlowDeleteStatus.Busy);
                     }
                     var now = _options.Time.GetUtcNow();
+                    if (!requested && !machine.Info.DeletionRequested && _options.MachineLimits.Retention is { } retentionOf)
+                    {
+                        // Kapanışta süre bilinmiyor olabilirdi (liste yüklenmemişti): şimdi bilinenle denetle.
+                        var due = retentionOf(flow.Realm) is { } retention
+                            ? (machine.Info.CloseTime?.ToDateTimeOffset() ?? now) + retention
+                            : now + FlowMachine.UnknownRetentionRecheck;
+                        if (due > now)
+                        {
+                            return new FlowDeleteResult(FlowDeleteStatus.NotDue, due);
+                        }
+                    }
                     PendingTask[] tasks =
                     [
                         new(Queues.CellQueueKind.Catalog, default, new Protocol.Persistence.CatalogRecord
@@ -1246,13 +1268,13 @@ public sealed partial class FlowEngine
                     if (ticket is not { } t)
                     {
                         entry.Forget();
-                        return FlowDeleteStatus.CellLost;
+                        return new FlowDeleteResult(FlowDeleteStatus.CellLost);
                     }
                     if (_cell.IsRealmClosed(flow.Realm))
                     {
                         await _cell.CompleteWriteAsync(t, outcomeKnown: true);
                         entry.Forget();
-                        return FlowDeleteStatus.NotFound;
+                        return new FlowDeleteResult(FlowDeleteStatus.NotFound);
                     }
                     FlowWriteOutcome outcome;
                     bool outcomeKnown = false;
@@ -1279,12 +1301,12 @@ public sealed partial class FlowEngine
                             _queries.Clear(flow);
                             _updates.Clear(flow);
                             AfterCommit?.Invoke();
-                            return FlowDeleteStatus.Deleted;
+                            return new FlowDeleteResult(FlowDeleteStatus.Deleted);
                         case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                             entry.Forget();
                             if (await _cell.MarkLostAsync(t))
                             {
-                                return FlowDeleteStatus.CellLost;
+                                return new FlowDeleteResult(FlowDeleteStatus.CellLost);
                             }
                             continue;
                         default:
@@ -1292,7 +1314,7 @@ public sealed partial class FlowEngine
                             continue;
                     }
                 }
-                return FlowDeleteStatus.Busy;
+                return new FlowDeleteResult(FlowDeleteStatus.Busy);
             }
             finally
             {

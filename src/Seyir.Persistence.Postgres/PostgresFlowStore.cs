@@ -99,12 +99,20 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         // 1. gidiş-dönüş: epoch (FOR SHARE), run sürümü ve current (FOR UPDATE).
         long? epoch, version;
         CurrentRun? current;
+        bool baseMissing = false;
         await using (var check = new NpgsqlBatch(conn, tx))
         {
             AddEpochCheck(check, request.Cell);
             var run = Add(check, "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE");
             AddRunKey(run.Parameters, request.Cell, f);
             AddSelectCurrent(check, request.Cell, f.Realm, f.FlowId, forUpdate: true);
+            var resetBase = request.NewRunBase is { } b && b != f ? b : (FlowRef?)null;
+            if (resetBase is { } rb)
+            {
+                // Reset'in tabanı: satır kilitlenir, silme bu transaction bitene kadar bekler.
+                var baseRow = Add(check, "SELECT 1 FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR SHARE");
+                AddRunKey(baseRow.Parameters, request.Cell, rb);
+            }
 
             await using var r = await check.ExecuteReaderAsync(ct);
             epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
@@ -112,6 +120,11 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             version = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
             await r.NextResultAsync(ct);
             current = await ReadCurrentRowAsync(r, ct);
+            if (resetBase is not null)
+            {
+                await r.NextResultAsync(ct);
+                baseMissing = !await r.ReadAsync(ct);
+            }
         }
 
         if (epoch != request.Epoch.Value)
@@ -120,7 +133,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             return FlowWriteOutcome.LeaseLost;
         }
         bool isCurrent = current is not null && current.RunId == f.RunId;
-        if (version != m.ExpectedStateVersion || isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent))
+        if (version != m.ExpectedStateVersion || isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent) || baseMissing)
         {
             await RollbackAsync(tx);
             return FlowWriteOutcome.ConditionFailed;

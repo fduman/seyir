@@ -252,7 +252,9 @@ public sealed record FlowMachineLimits
 
     /// <summary>
     /// Realm'in saklama süresi (Temporal: namespace retention): run kapanırken kapanış zamanı + bu süreye silme alarmı kurulur.
-    /// Null ya da null dönerse kurulmaz (testler, gömülü kullanım).
+    /// Null dönerse (süre henüz bilinmiyor) alarm <see cref="FlowMachine.UnknownRetentionRecheck"/> sonraya kurulur ve
+    /// ateşlenince süre yeniden hesaplanır: hiçbir run erken silinmez ya da unutulmaz. Kendisi null ise alarm kurulmaz
+    /// (testler, gömülü kullanım).
     /// </summary>
     public Func<RealmId, TimeSpan?>? Retention { get; init; }
 
@@ -1681,6 +1683,11 @@ public sealed partial class FlowMachine
         if (_links.TryGetValue(initiatedEventId, out var closing) && closing.Kind == LinkKind.Close)
         {
             RemoveLink(initiatedEventId); // kapanış işleri bitti (run kapalıdır)
+            if (Info.DeletionRequested && !_links.Values.Any(l => l.Kind == LinkKind.Close))
+            {
+                // Silme bunu bekliyordu: ertelemenin dolmasını beklemeden.
+                AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry { Requested = true }));
+            }
             return FlowOpResult.Ok;
         }
         if (!IsRunning)
@@ -3581,13 +3588,19 @@ public sealed partial class FlowMachine
         return record;
     }
 
+    /// <summary>Saklama süresi bilinmezken (namespace listesi yüklenmedi) silme alarmının yeniden denetleneceği süre.</summary>
+    public static readonly TimeSpan UnknownRetentionRecheck = TimeSpan.FromHours(1);
+
     /// <summary>Kapanan run'ın saklama süresi dolunca silinmesi (Temporal: kapanışta DeleteHistoryEventTask).</summary>
     private void AddRetentionAlarm()
     {
-        if (_limits.Retention?.Invoke(FlowCodec.RefOf(Info).Realm) is { } retention && Info.CloseTime is { } closed)
+        // Silme istendiyse alarmı zaten kuruldu.
+        if (_limits.Retention is not { } retentionOf || Info.CloseTime is not { } closed || Info.DeletionRequested)
         {
-            AddAlarmTask(closed.ToDateTimeOffset() + retention, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+            return;
         }
+        var at = closed.ToDateTimeOffset() + (retentionOf(FlowCodec.RefOf(Info).Realm) ?? UnknownRetentionRecheck);
+        AddAlarmTask(at, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
     }
 
     /// <summary>
@@ -3596,18 +3609,19 @@ public sealed partial class FlowMachine
     /// </summary>
     public FlowOpResult RequestDeletion(DateTimeOffset now)
     {
+        Info.DeletionRequested = true;
         if (IsRunning)
         {
             TerminateRun("Delete workflow execution", null, ServerIdentity, now, StartedTurnToForceClose(ServerIdentity, failure: null));
         }
-        AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+        AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry { Requested = true }));
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Silme ertelendi (kapanış işleri sürüyor): <paramref name="at"/>'te yeniden denenir.</summary>
-    public FlowOpResult PostponeDeletion(DateTimeOffset at)
+    /// <summary>Silme ertelendi (kapanış işleri sürüyor ya da saklama süresi dolmadı): <paramref name="at"/>'te yeniden denenir.</summary>
+    public FlowOpResult PostponeDeletion(DateTimeOffset at, bool requested)
     {
-        AddAlarmTask(at, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+        AddAlarmTask(at, NewAlarmRecord(r => r.Retention = new RetentionExpiry { Requested = requested }));
         return FlowOpResult.Ok;
     }
 

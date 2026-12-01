@@ -76,6 +76,12 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
             {
                 return FlowWriteOutcome.ConditionFailed;
             }
+            if (request.NewRunBase is { } b && b != f && await ScalarAsync<long>(conn, tx,
+                    "SELECT 1 FROM flow_run WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+                    c => AddRunKey(c, request.Cell, b), token) is null)
+            {
+                return FlowWriteOutcome.ConditionFailed; // reset'in tabanı silindi
+            }
 
             // Bütün koşullar tuttu: yaz.
             await ExecAsync(conn, tx,

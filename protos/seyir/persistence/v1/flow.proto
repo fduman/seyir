@@ -101,6 +101,8 @@ message FlowInfo {
   // Zincirin kök workflow'u (Temporal: root_workflow_id, root_run_id): child'da en üst ata; boşsa run kendi köküdür.
   string root_flow_id = 46;
   string root_run_id = 47;
+  // Run silinmek istendi (DeleteWorkflowExecution): kapanış işleri bitince saklama süresi beklenmeden silinir.
+  bool deletion_requested = 48;
   reserved 25;
 }
 
@@ -285,6 +287,9 @@ message AlarmRecord {
 // Kapanmış run'ın saklama süresi doldu (Temporal: DeleteHistoryEventTask) ya da run silinmek istendi
 // (DeleteWorkflowExecution): run kalıcı olarak silinir. Çalışan run'da bayattır.
 message RetentionExpiry {
+  // DeleteWorkflowExecution'dan: saklama süresi denetlenmez. Değilse ateşlenince süre yeniden hesaplanır (kapanışta
+  // namespace listesi henüz yüklenmemiş olabilir), dolmadıysa ertelenir.
+  bool requested = 1;
 }
 
 // Silinen run'ın journal ağacı: ağacı başka run (reset) kullanmıyorsa parça parça silinir (Temporal: history branch silme).

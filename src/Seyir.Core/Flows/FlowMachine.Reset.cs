@@ -16,6 +16,9 @@ public sealed partial class FlowMachine
     /// <summary>Turn sürerken gelen kutusunda bekleyen olaylar (reset'te yeniden uygulanacak signal'lar için).</summary>
     public IEnumerable<HistoryEvent> BufferedEvents => _inbox.Concat(_newInbox);
 
+    /// <summary>Reset'le doğan run'ın journal ağacını paylaştığı taban run (yazı, tabanın hâlâ var olmasını koşul koyar).</summary>
+    public Guid? ResetBaseRunId { get; private set; }
+
     /// <summary>
     /// Yeniden kurulmuş run'ın ilk yazısı (Temporal: failWorkflowTask, reapplyEvents, ScheduleWorkflowTask): R'deki turn
     /// (başlamamışsa önce sunucu adına başlatılır) ResetWorkflow nedeniyle başarısız yazılır, base'in R'den sonraki signal'ları yeniden uygulanır ve yeni turn ilk
@@ -24,6 +27,7 @@ public sealed partial class FlowMachine
     public void CompleteReset(Guid baseRunId, string reason, IEnumerable<HistoryEvent> reapply, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(reapply);
+        ResetBaseRunId = baseRunId;
         var turn = Info.Turn ?? throw new InvalidOperationException("A rebuilt run must have a workflow task.");
         var signals = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null).ToList();
         // Sınırı aşan reset reddedilir: yoksa yeni run doğduğu yazıda sonlandırılırdı (Temporal bunu denetlemez).

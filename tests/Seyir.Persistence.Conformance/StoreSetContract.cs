@@ -248,6 +248,25 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_reset_run_is_written_only_while_its_base_run_exists()
+    {
+        var tree = Guid.NewGuid();
+        var baseRun = Snapshot("reset-base") with { JournalTreeId = tree };
+        var current = Snapshot("reset");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, current), Ct);
+        UpdateFlowRequest Reset() => new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(current.Flow, 1, FlowRunStatus.Closed),
+            Snapshot("reset") with { JournalTreeId = tree }) { NewRunBase = baseRun.Flow };
+
+        // Taban silinmişse (ağacı temizlenmiş olabilir) yeni run yazılmaz.
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, await Stores.Flows.UpdateAsync(Reset(), Ct));
+        Assert.Equal(current.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "reset", Ct))!.RunId);
+
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, baseRun), Ct);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(Reset(), Ct));
+        Assert.NotEqual(current.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "reset", Ct))!.RunId);
+    }
+
+    [Fact]
     public async Task Run_listing_pages_in_key_order_and_can_start_at_a_realm()
     {
         var other = new RealmId(Guid.Parse("99999999-2222-3333-4444-555555555555"));

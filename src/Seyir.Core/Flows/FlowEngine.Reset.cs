@@ -39,6 +39,7 @@ public sealed partial class FlowEngine
             return new FlowResetResult(FlowCallStatus.Invalid, Error: "Reason exceeds size limit.");
         }
         Guid? fixedBase = request.BaseRunId; // verilmediyse ilk turda güncel run'a sabitlenir (yeniden denemede kaymasın)
+        Guid? attemptedTree = null; // yazılamamış denemelerin düğümleri tabanın ağacındadır
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
         {
             var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
@@ -56,6 +57,11 @@ public sealed partial class FlowEngine
                 m => new ResetBase(m.Info.Clone(), m.NextEventId, m.Info.LastJournalTxnId), ct);
             if (snapshot is null)
             {
+                if (attemptedTree is { } tree)
+                {
+                    // Taban deneme sırasında silindi: yazılamamış dalların düğümleri, ağacı kullanan run kalmadıysa silinir.
+                    await PurgeJournalTreeAsync(tree, ct);
+                }
                 return new FlowResetResult(FlowCallStatus.NotFound);
             }
             if (finish <= 1 || finish >= snapshot.NextEventId)
@@ -137,6 +143,7 @@ public sealed partial class FlowEngine
                 return m.TerminateForReset(next, request.Reason, now);
             }
 
+            attemptedTree = new Guid(snapshot.Info.JournalTreeId.Span);
             var result = await UpdateAsync(new FlowRef(request.Realm, request.FlowId, current.RunId), Op, ct);
             switch (result.Status)
             {

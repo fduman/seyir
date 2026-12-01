@@ -134,6 +134,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var alarm = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
         Assert.Equal((_time.GetUtcNow() + TimeSpan.FromHours(1)).UtcTicks, alarm.Key.FireAtTicks);
 
+        _time.Advance(TimeSpan.FromHours(1));
         Assert.True(await handler.HandleAsync(alarm.Record, Ct));
         Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
         Assert.Null(await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct));
@@ -163,6 +164,32 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var alarm = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
         Assert.True(alarm.Key.FireAtTicks <= _time.GetUtcNow().UtcTicks);
         Assert.True(await new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct));
+        Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
+    }
+
+    [Fact]
+    public async Task Unknown_retention_is_checked_again_and_a_run_is_not_deleted_before_its_namespace_retention()
+    {
+        TimeSpan? retention = null; // kapanışta namespace listesi henüz yüklenmemiş
+        var engine = NewEngine(new FlowEngineOptions { MachineLimits = FlowMachineLimits.Default with { Retention = _ => retention } });
+        var handler = new FlowAlarmHandler(engine);
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var closed = _time.GetUtcNow();
+        await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+        var check = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
+        Assert.Equal((closed + FlowMachine.UnknownRetentionRecheck).UtcTicks, check.Key.FireAtTicks);
+
+        // Ateşlenince süre bilinir (30 gün): silinmez, zamanına ertelenir.
+        retention = TimeSpan.FromDays(30);
+        _time.Advance(FlowMachine.UnknownRetentionRecheck);
+        Assert.True(await handler.HandleAsync(check.Record, Ct));
+        Assert.NotNull(await _flows.GetAsync(Cell, flow, Ct));
+        Assert.Contains(await AlarmsAsync(), a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention
+            && a.Key.FireAtTicks == (closed + TimeSpan.FromDays(30)).UtcTicks);
+
+        _time.Advance(TimeSpan.FromDays(30));
+        Assert.True(await handler.HandleAsync(check.Record, Ct));
         Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
     }
 

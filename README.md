@@ -343,12 +343,14 @@ kayıttan çözülür.
   sürüm değiştirirken veritabanı sıfırdan kurulmalı.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
 - **Saklama süresi ve silme (Temporal gibi):** run kapanırken aynı yazıda `kapanış + namespace'in o anki saklama süresi`
-  zamanlı bir silme alarmı kurulur (sonradan değişen süre kapanmış run'ları etkilemez). `DeleteWorkflowExecution`
+  zamanlı bir silme alarmı kurulur (sonradan değişen süre kapanmış run'ları etkilemez; düğümün namespace listesi henüz
+  yüklenmemişse süre alarm ateşlenince yeniden sorulur, run erken silinmez). `DeleteWorkflowExecution`
   (run ID yoksa güncel run) çalışan run'ı önce sonlandırır (`Delete workflow execution`, `history-service`), sonra
   hemen silme alarmı kurar; RPC beklemeden döner. Silme kapanış işleri (ebeveyne bildirim, child'lara kapanış
-  politikası) bitene kadar dakikada bir ertelenir; sonra durum, current işaretçisi ve görünürlük kaydı silinir. Journal
+  politikası) bitene kadar bekler; sonra durum, current işaretçisi ve görünürlük kaydı silinir. Journal
   ağacı ayrıca, işi sınırlı transaction'larla silinir; reset run'ları tabanın ağacını paylaştığından ağaç onu kullanan son
-  run silinince gider. Sınırlar: arşiv yok; silinen run'ın bekleyen alarmları (ör. uzun timer) kuyrukta zamanları gelince atılır.
+  run silinince gider; reset'in yazısı tabanın hâlâ var olmasını koşul koyar (silinmekte olan tabandan reset
+  NotFound alır). Sınırlar: arşiv yok; silinen run'ın bekleyen alarmları (ör. uzun timer) kuyrukta zamanları gelince atılır.
 
 ## Testler
 
