@@ -15,8 +15,11 @@
 #   activity  -> workflow_with_single_noop_activity   geçiyor
 #   timer     -> workflow_with_many_timers            geçiyor
 #   signal    -> out_of_order_signals                 geçiyor
-#   history   -> workflow_with_many_actions           GEÇMİYOR: child başlatma ChildWorkflowExecutionAlreadyStarted
-#   karışık (child, signal, query, update, continue-as-new) -> throughput_stress   GEÇMİYOR: iterasyonlar bitmiyor
+#   history   -> workflow_with_many_actions           yalnızca --max-concurrent 1 ile: child ID'leri iterasyona değil koşuya
+#                                                     bağlı (omes-<koşu>-child-wf-N); eşzamanlı iterasyonlar aynı ID'yi
+#                                                     başlatır, çalışan child'a ChildWorkflowExecutionAlreadyStarted doğru yanıt
+#   karışık (child, signal, query, update, continue-as-new) -> throughput_stress   GEÇMİYOR: ExecuteMultiOperation
+#                                                     (update-with-start) Seyir'de yok (Unimplemented), iterasyonlar bitmez
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 scenario=${1:?omes senaryosu gerekli (docker run --rm temporaliotest/omes:cli-latest list-scenarios)}; shift
