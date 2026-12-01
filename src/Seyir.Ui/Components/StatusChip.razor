@@ -1,0 +1,16 @@
+<MudChip T="string" Size="Size.Small" Color="ColorOf(Status)" Variant="Variant.Filled">@WorkflowQueries.NameOf(Status)</MudChip>
+
+@code {
+    [Parameter, EditorRequired]
+    public WorkflowExecutionStatus Status { get; set; }
+
+    /// <summary>Durumun rengi (Temporal arayüzündeki anlamlarıyla).</summary>
+    public static Color ColorOf(WorkflowExecutionStatus status) => status switch
+    {
+        WorkflowExecutionStatus.Running => Color.Info,
+        WorkflowExecutionStatus.Completed => Color.Success,
+        WorkflowExecutionStatus.Failed or WorkflowExecutionStatus.TimedOut => Color.Error,
+        WorkflowExecutionStatus.Terminated or WorkflowExecutionStatus.Canceled => Color.Warning,
+        _ => Color.Default,
+    };
+}

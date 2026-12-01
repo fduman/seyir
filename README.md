@@ -229,6 +229,19 @@ kayıttan çözülür.
   uygulanmaz, başka namespace'teki ebeveyn silinen child'ın kapanışını duymaz (kendi zaman aşımına kadar bekler);
   kapalı realm listesi cell kira durumunda kalır (namespace başına 16 bayt).
 
+## Arayüz
+
+`src/Seyir.Ui` ayrı bir Blazor uygulamasıdır (interactive server, MudBlazor bileşenleri): Seyir'e motorun içinden değil,
+Temporal gRPC API'siyle bağlanır (Temporal Web UI gibi), bu yüzden sunucudan ayrı çalışır ve ölçeklenir.
+
+```
+dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
+```
+
+Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı).
+Zamanlar UTC gösterilir. Sırada: workflow ayrıntısı ve geçmişi, işlemler (terminate, cancel, signal, reset, delete),
+namespace ve küme sayfaları.
+
 ## Bilinen eksikler
 
 - **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis

@@ -1,4 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
-  <!-- Blazor UI (Faz 5). Yalnızca sunucunun API'lerini kullanır; domain'e doğrudan bağlı değildir. -->
+  <!-- Blazor arayüz: ayrı uygulama, Seyir'in Temporal gRPC API'sini kullanır (Temporal Web UI gibi). Yalnızca API sözleşmelerine
+       (Seyir.Protocol) bağlıdır; motorun ya da depoların koduna bağlı değildir. -->
   <PropertyGroup><IsAotCompatible>false</IsAotCompatible></PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Seyir.Protocol/Seyir.Protocol.csproj" />
+    <PackageReference Include="MudBlazor" />
+    <PackageReference Include="Grpc.Net.Client" />
+  </ItemGroup>
 </Project>

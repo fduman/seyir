@@ -1,0 +1,5 @@
+.seyir-mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.85rem; }
+.seyir-query input { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+#blazor-error-ui { display: none; position: fixed; bottom: 0; left: 0; width: 100%; padding: 0.6rem 1.25rem; background: #ffe7a3; z-index: 2000; }
+#blazor-error-ui .reload { margin-left: 0.5rem; }
+.cursor-pointer { cursor: pointer; }

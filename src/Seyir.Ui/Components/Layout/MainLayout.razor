@@ -1,0 +1,31 @@
+@inherits LayoutComponentBase
+
+<MudThemeProvider Theme="_theme" />
+<MudPopoverProvider />
+<MudDialogProvider />
+<MudSnackbarProvider />
+
+<MudLayout>
+    <MudAppBar Elevation="1" Dense="true">
+        <MudText Typo="Typo.h6" Class="mr-6">Seyir</MudText>
+        <MudButton Href="/" Color="Color.Inherit" Variant="Variant.Text">Workflow'lar</MudButton>
+        <MudSpacer />
+    </MudAppBar>
+    <MudMainContent Class="pt-16 px-4 pb-8">
+        @Body
+    </MudMainContent>
+</MudLayout>
+
+<div id="blazor-error-ui">
+    Beklenmeyen bir hata oluştu. <a href="" class="reload">Yenile</a>
+</div>
+
+@code {
+    private readonly MudTheme _theme = new()
+    {
+        Typography = new Typography
+        {
+            Default = new DefaultTypography { FontFamily = ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"] },
+        },
+    };
+}

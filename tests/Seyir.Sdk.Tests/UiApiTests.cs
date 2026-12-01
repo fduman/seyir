@@ -1,0 +1,59 @@
+extern alias protocol;
+using Grpc.Net.Client;
+using protocol::Temporalio.Api.Enums.V1;
+using OperatorServiceClient = protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
+using Seyir.Ui.Services;
+using Temporalio.Client;
+
+namespace Seyir.Sdk.Tests;
+
+/// <summary>Arayüzün gRPC katmanı gerçek bir Seyir sunucusuna karşı: namespace listesi, sorgu, durum filtresi ve sayfalama.</summary>
+public sealed class UiApiTests
+{
+    [Fact]
+    public async Task The_ui_lists_namespaces_and_pages_through_queried_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
+        await Within(async () =>
+        {
+            Assert.Contains(await api.ListNamespacesAsync(Ct), n => n.Name == "default" && n.State == NamespaceState.Registered);
+
+            string type = $"UiFlow{Guid.NewGuid():N}";
+            var handles = new List<WorkflowHandle>();
+            for (int i = 0; i < 3; i++)
+            {
+                handles.Add(await client.StartWorkflowAsync(type, [], new WorkflowOptions($"{type}-{i}", "ui-queue")));
+            }
+            await handles[0].TerminateAsync("bitti");
+            string query = $"WorkflowType = '{type}'";
+            string terminated = WorkflowQueries.Combine(query, WorkflowExecutionStatus.Terminated);
+            while (await api.CountWorkflowsAsync("default", query, Ct) < 3 || await api.CountWorkflowsAsync("default", terminated, Ct) < 1)
+            {
+                await Task.Delay(50, Ct);
+            }
+
+            var first = await api.ListWorkflowsAsync("default", query, 2, null, Ct);
+            Assert.Equal(2, first.Rows.Count);
+            Assert.True(first.HasMore);
+            var second = await api.ListWorkflowsAsync("default", query, 2, first.NextPageToken, Ct);
+            Assert.False(second.HasMore);
+            Assert.Equal(handles.Select(h => h.Id).Order(), first.Rows.Concat(second.Rows).Select(r => r.WorkflowId).Order());
+
+            var row = Assert.Single((await api.ListWorkflowsAsync("default", terminated, 10, null, Ct)).Rows);
+            Assert.Equal((handles[0].Id, WorkflowExecutionStatus.Terminated, type), (row.WorkflowId, row.Status, row.Type));
+        });
+    }
+
+    [Theory]
+    [InlineData(null, null, "")]
+    [InlineData("WorkflowType = 'A'", null, "WorkflowType = 'A'")]
+    [InlineData("", WorkflowExecutionStatus.Running, "ExecutionStatus = 'Running'")]
+    [InlineData(" WorkflowType = 'A' ", WorkflowExecutionStatus.ContinuedAsNew, "(WorkflowType = 'A') AND ExecutionStatus = 'ContinuedAsNew'")]
+    [InlineData("WorkflowType = 'A' ORDER BY StartTime", WorkflowExecutionStatus.Failed, "WorkflowType = 'A' ORDER BY StartTime")]
+    public void Status_filters_are_combined_with_the_query(string? query, WorkflowExecutionStatus? status, string expected) =>
+        Assert.Equal(expected, WorkflowQueries.Combine(query, status));
+}

@@ -9,5 +9,8 @@
     <PackageReference Include="Temporalio" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />
+    <ProjectReference Include="../../src/Seyir.Ui/Seyir.Ui.csproj" />
+    <!-- Seyir'in derlediği Temporal API tipleri SDK'nınkilerle aynı adları taşır: çakışan adlar "protocol::" ile seçilir. -->
+    <ProjectReference Include="../../src/Seyir.Protocol/Seyir.Protocol.csproj" Aliases="global,protocol" />
   </ItemGroup>
 </Project>
