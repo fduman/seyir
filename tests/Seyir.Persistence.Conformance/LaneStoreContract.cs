@@ -86,6 +86,23 @@ public abstract class LaneStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Count_is_capped_and_counts_only_the_lane()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.Equal(0, await Store.CountAsync(Lane, 100, Ct));
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(1), T(2), T(3)], Ct));
+        var other = Lane with { Kind = LaneKind.Step };
+        var otherEpoch = await Store.AcquireAsync(other, Ct);
+        Assert.True(await Store.AppendAsync(other, otherEpoch, [T(1)], Ct));
+
+        Assert.Equal(3, await Store.CountAsync(Lane, 100, Ct));
+        Assert.Equal(2, await Store.CountAsync(Lane, 2, Ct));
+        Assert.Equal(1, await Store.CountAsync(other, 100, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, 2, Ct));
+        Assert.Equal(2, await Store.CountAsync(Lane, 100, Ct));
+    }
+
+    [Fact]
     public async Task Lanes_are_isolated_by_realm_name_and_kind()
     {
         var a = await Store.AcquireAsync(Lane, Ct);

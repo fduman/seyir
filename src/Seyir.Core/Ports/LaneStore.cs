@@ -35,6 +35,28 @@ public interface ILaneStore
     /// <summary><paramref name="afterTaskNo"/>'dan büyük en fazla <paramref name="limit"/> iş, task_no sırasıyla.</summary>
     ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct);
 
+    /// <summary>
+    /// Lane'deki iş sayısı, en çok <paramref name="limit"/> (Temporal: approximate backlog count; gözlem içindir, teslim
+    /// edilmiş ama henüz silinmemiş işleri de sayabilir). Varsayılan uygulama sayfa sayfa okur; store'lar sayarak yapmalı.
+    /// </summary>
+    async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        long count = 0;
+        long after = long.MinValue;
+        while (count < limit)
+        {
+            var page = await ReadAsync(lane, after, (int)Math.Min(1_000, limit - count), ct);
+            if (page.Count == 0)
+            {
+                break;
+            }
+            count += page.Count;
+            after = page[^1].TaskNo;
+        }
+        return count;
+    }
+
     /// <summary>Teslim edilen (ya da bayat) işi siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
     ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct);
 

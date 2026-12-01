@@ -224,6 +224,11 @@ public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : I
     public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, taskNo, ct));
 
+    private static readonly StoreOp CountTasks = new("TaskStore", "SeyirCountTasks");
+
+    public ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CountTasks.Begin(), inner.CountAsync(lane, limit, ct));
+
     private static readonly StoreOp DeleteTaskQueues = new("TaskStore", "SeyirDeleteRealmTaskQueues");
 
     public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct) =>

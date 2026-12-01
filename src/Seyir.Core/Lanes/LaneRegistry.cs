@@ -63,6 +63,20 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         }
     }
 
+    /// <summary>Gözlemde sayılan en çok backlog işi (büyük bir backlog'u her seferinde baştan sona saymamak için).</summary>
+    public const long MaxDescribedBacklog = 100_000;
+
+    /// <summary>
+    /// Lane'in gözlemi (Temporal: DescribeTaskQueue). Lane bu düğümde açık değilse yalnızca store'daki iş sayısı; yeni
+    /// lane açılmaz.
+    /// </summary>
+    public async ValueTask<LaneDescription> DescribeAsync(LaneKey key, CancellationToken ct)
+    {
+        var lane = TryGet(key);
+        long backlog = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountAsync(key, MaxDescribedBacklog, ct);
+        return lane?.Describe(backlog) ?? LaneDescription.Empty(backlog);
+    }
+
     /// <summary>Silinen namespace: realm'in bu düğümdeki bütün lane'leri kapatılır (bekleyen poller'lar boş döner).</summary>
     public void RemoveRealm(RealmId realm)
     {

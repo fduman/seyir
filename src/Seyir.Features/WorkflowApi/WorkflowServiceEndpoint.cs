@@ -647,7 +647,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
         var (response, started) = await PollLaneAsync(ns, request.TaskQueue!.Name, LaneKind.Step, request.Identity, context,
-            (client, options) => client.PollActivityTaskQueueAsync(request, options));
+            (client, options) => client.PollActivityTaskQueueAsync(request, options), request.TaskQueueMetadata?.MaxTasksPerSecond ?? 0);
         if (response is not null)
         {
             return response;
@@ -1027,7 +1027,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// ya da düğüm kapanıyorsa kısa bekleyip boş yanıt döner (SDK sıcak döngüye girmeden yeniden poll eder).
     /// </summary>
     private async Task<(TResponse? Response, StartedTask? Started)> PollLaneAsync<TResponse>(string ns, string taskQueue, LaneKind kind,
-        string identity, ServerCallContext context, Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> forward)
+        string identity, ServerCallContext context, Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> forward,
+        double ratePerSecond = 0)
         where TResponse : class, new()
     {
         Require(LanePartitions.IsValidName(taskQueue), "TaskQueue name is reserved.");
@@ -1040,7 +1041,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var route = await RouteLaneAsync(key, context);
         if (route.IsLocal)
         {
-            return (null, await PollAsync((await LanesAsync(context)).Get(key), identity, context));
+            return (null, await PollAsync((await LanesAsync(context)).Get(key), identity, ratePerSecond, context));
         }
         if (route.OwnerAddress is { } owner && !peers.IsForwarded(context))
         {
@@ -1058,7 +1059,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return (new TResponse(), null);
     }
 
-    private async ValueTask<StartedTask?> PollAsync(Lane lane, string identity, ServerCallContext context)
+    private async ValueTask<StartedTask?> PollAsync(Lane lane, string identity, double ratePerSecond, ServerCallContext context)
     {
         // Poll isteği başına yeni istek ID'si: aynı turn'ü başka bir poll'a ikinci kez vermez.
         var timeout = node.Options.LongPollTimeout;
@@ -1067,7 +1068,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
-        var poll = new PollRequest(identity, Guid.NewGuid().ToString(), DateTime.UtcNow + timeout);
+        var poll = new PollRequest(identity, Guid.NewGuid().ToString(), DateTime.UtcNow + timeout) { RatePerSecond = ratePerSecond };
         try
         {
             return await lane.PollAsync(poll, timeout, context.CancellationToken);

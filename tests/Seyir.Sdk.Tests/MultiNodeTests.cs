@@ -1,3 +1,4 @@
+extern alias protocol;
 using Microsoft.Extensions.DependencyInjection;
 using Seyir.Core;
 using Seyir.Core.Cells;
@@ -129,6 +130,47 @@ public abstract class MultiNodeTests : IAsyncLifetime
         }), Ct);
 
         Assert.Equal(ids.Select(id => $"Merhaba {id}!"), results);
+    }
+
+    [Fact]
+    public async Task Describing_a_task_queue_on_another_node_is_forwarded_to_its_owner()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, _) = await SplitAsync(a, b);
+
+        // Workflow lane'i node-b'de olan bir task queue; worker ve istemci yalnızca node-a'ya bağlı.
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        string? queue = null;
+        string? owner = null;
+        for (int i = 0; queue is null && i < 200; i++)
+        {
+            string candidate = $"describe-{i}";
+            if ((await nodeA.RouteLaneAsync(LanePartitions.KeyOf(realm, candidate, LaneKind.Turn, 0), Ct)).OwnerAddress is { } address)
+            {
+                (queue, owner) = (candidate, address);
+            }
+        }
+        Assert.NotNull(queue);
+
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{a.Port}") { Identity = "remote-worker" });
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var workflows = new protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue!).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var described = await TaskQueueTests.WaitAsync(
+                () => TaskQueueTests.DescribeAsync(workflows, queue!, protocol::Temporalio.Api.Enums.V1.TaskQueueType.Workflow, stats: true),
+                r => r.Pollers.Count > 0);
+            Assert.Equal("remote-worker", Assert.Single(described.Pollers).Identity);
+            Assert.NotNull(described.Stats);
+
+            var partitions = await workflows.ListTaskQueuePartitionsAsync(new protocol::Temporalio.Api.WorkflowService.V1.ListTaskQueuePartitionsRequest
+            {
+                Namespace = "default", TaskQueue = new protocol::Temporalio.Api.TaskQueue.V1.TaskQueue { Name = queue! },
+            }, cancellationToken: Ct);
+            Assert.Equal(owner, Assert.Single(partitions.WorkflowTaskQueuePartitions).OwnerHostName);
+        }), Ct);
     }
 
     [Fact]

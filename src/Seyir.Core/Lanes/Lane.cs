@@ -14,6 +14,9 @@ namespace Seyir.Core.Lanes;
 /// </param>
 public sealed record PollRequest(string Identity, string RequestId, DateTime Deadline = default)
 {
+    /// <summary>Worker'ın bildirdiği en yüksek iş hızı (Temporal: TaskQueueMetadata.MaxTasksPerSecond; 0: bildirilmedi).</summary>
+    public double RatePerSecond { get; init; }
+
     /// <summary>Kalan süre; sınır yoksa null.</summary>
     public TimeSpan? Remaining => Deadline == default ? null : Deadline - DateTime.UtcNow;
 }
@@ -82,7 +85,59 @@ public sealed record LaneOptions
     /// </summary>
     public TimeSpan QueryPollerUnavailableWindow { get; init; } = TimeSpan.FromSeconds(20);
 
+    /// <summary>Poll eden worker'ın gözlemde görünme süresi (Temporal: matching.pollerHistoryTTL).</summary>
+    public TimeSpan PollerHistoryTtl { get; init; } = TimeSpan.FromMinutes(5);
+
+    /// <summary>Lane başına hatırlanan en çok worker kimliği; dolunca en eskisi unutulur.</summary>
+    public int MaxPollerHistory { get; init; } = 1_000;
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
+}
+
+/// <summary>Lane'e yakın zamanda poll eden bir worker (Temporal: PollerInfo).</summary>
+public sealed record LanePoller(string Identity, DateTimeOffset LastAccess, double RatePerSecond);
+
+/// <summary>
+/// Bir lane'in gözlemi (Temporal: DescribeTaskQueue): yakın zamanda poll eden worker'lar, store'daki iş sayısı (en çok
+/// bir üst sınıra kadar sayılır) ve son 30 saniyenin eklenen ve verilen iş hızları.
+/// </summary>
+public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long BacklogCount, double AddRate, double DispatchRate)
+{
+    public static LaneDescription Empty(long backlog) => new([], backlog, 0, 0);
+}
+
+/// <summary>Son 30 saniyede saniye başına olay (Temporal: task queue stats'ın 30 sn ortalaması). Kilidi çağıran tutar.</summary>
+internal sealed class RateWindow(TimeProvider time)
+{
+    private const int Seconds = 30;
+    private readonly long[] _counts = new long[Seconds];
+    private readonly long[] _second = new long[Seconds]; // her kovanın ait olduğu saniye
+
+    public void Add(long timestamp)
+    {
+        long second = timestamp / time.TimestampFrequency;
+        int i = (int)(second % Seconds);
+        if (_second[i] != second)
+        {
+            _second[i] = second;
+            _counts[i] = 0;
+        }
+        _counts[i]++;
+    }
+
+    public double Rate(long timestamp)
+    {
+        long second = timestamp / time.TimestampFrequency;
+        long sum = 0;
+        for (int i = 0; i < Seconds; i++)
+        {
+            if (_second[i] <= second && second - _second[i] < Seconds)
+            {
+                sum += _counts[i];
+            }
+        }
+        return sum / (double)Seconds;
+    }
 }
 
 /// <summary>
@@ -116,6 +171,9 @@ public sealed class Lane : IDisposable
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     private readonly List<long> _pendingDeletes = [];
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
+    private readonly Dictionary<string, (long Stamp, DateTimeOffset At, double Rate)> _pollers = []; // kimlik başına son poll
+    private readonly RateWindow _added;
+    private readonly RateWindow _dispatched;
     private readonly long _created;
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
@@ -138,6 +196,59 @@ public sealed class Lane : IDisposable
         _starter = starter;
         _options = options ?? new LaneOptions();
         _created = _options.Time.GetTimestamp();
+        _added = new RateWindow(_options.Time);
+        _dispatched = new RateWindow(_options.Time);
+    }
+
+    /// <summary>
+    /// Gözlem (Temporal: DescribeTaskQueue): son <see cref="LaneOptions.PollerHistoryTtl"/> içinde poll eden worker'lar
+    /// (en yeni başta) ve iş hızları. Backlog sayısını çağıran store'dan okur.
+    /// </summary>
+    public LaneDescription Describe(long backlogCount)
+    {
+        var time = _options.Time;
+        lock (_lock)
+        {
+            long now = time.GetTimestamp();
+            List<LanePoller> pollers = [];
+            List<string>? expired = null;
+            foreach (var (identity, seen) in _pollers)
+            {
+                if (time.GetElapsedTime(seen.Stamp, now) > _options.PollerHistoryTtl)
+                {
+                    (expired ??= []).Add(identity);
+                }
+                else
+                {
+                    pollers.Add(new LanePoller(identity, seen.At, seen.Rate));
+                }
+            }
+            foreach (string identity in expired ?? [])
+            {
+                _pollers.Remove(identity);
+            }
+            pollers.Sort((a, b) => b.LastAccess.CompareTo(a.LastAccess));
+            return new LaneDescription(pollers, backlogCount, _added.Rate(now), _dispatched.Rate(now));
+        }
+    }
+
+    /// <summary>Worker'ın poll'unu gözlem için kaydeder (Temporal: pollerHistory). Kilit altında çağrılır.</summary>
+    private void NotePollLocked(PollRequest poll, long now)
+    {
+        if (!_pollers.ContainsKey(poll.Identity) && _pollers.Count >= _options.MaxPollerHistory)
+        {
+            string? oldest = null;
+            long oldestStamp = long.MaxValue;
+            foreach (var (identity, seen) in _pollers)
+            {
+                if (seen.Stamp < oldestStamp)
+                {
+                    (oldest, oldestStamp) = (identity, seen.Stamp);
+                }
+            }
+            _pollers.Remove(oldest!);
+        }
+        _pollers[poll.Identity] = (now, _options.Time.GetUtcNow(), poll.RatePerSecond);
     }
 
     public LaneKey Key => _key;
@@ -240,6 +351,10 @@ public sealed class Lane : IDisposable
     {
         ArgumentNullException.ThrowIfNull(record);
         ThrowIfClosed();
+        lock (_lock)
+        {
+            _added.Add(_options.Time.GetTimestamp());
+        }
         if (TakeWaiter() is { } waiter)
         {
             StartedTask? started;
@@ -437,6 +552,19 @@ public sealed class Lane : IDisposable
     /// </summary>
     public async ValueTask<StartedTask?> PollAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
+        var started = await PollCoreAsync(poll, timeout, ct);
+        if (started is not null and not StartedQuery)
+        {
+            lock (_lock)
+            {
+                _dispatched.Add(_options.Time.GetTimestamp());
+            }
+        }
+        return started;
+    }
+
+    private async ValueTask<StartedTask?> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
+    {
         ArgumentNullException.ThrowIfNull(poll);
         var time = _options.Time;
         if (timeout < TimeSpan.Zero || timeout > _options.MaxPollTimeout)
@@ -519,6 +647,7 @@ public sealed class Lane : IDisposable
                 lock (_lock)
                 {
                     _lastPoll = _options.Time.GetTimestamp();
+                    NotePollLocked(poll, _lastPoll);
                 }
             }
         }
@@ -745,6 +874,7 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             _lastPoll = _options.Time.GetTimestamp();
+            NotePollLocked(poll, _lastPoll);
             if (_queries.First is not { } first || poll.Remaining is { } left && left <= TimeSpan.Zero)
             {
                 return null;

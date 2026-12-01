@@ -27,6 +27,14 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
+    public ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            return ValueTask.FromResult(_lanes.TryGetValue(lane, out var e) ? Math.Min(e.Tasks.Count, limit) : 0L);
+        }
+    }
+
     public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(tasks);
