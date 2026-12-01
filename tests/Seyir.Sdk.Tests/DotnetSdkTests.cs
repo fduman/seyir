@@ -716,10 +716,14 @@ public sealed class TestServer : IAsyncDisposable
 
     public static Task<TestServer> StartAsync() => StartAsync(NewDatabasePath(), FreePort(), deleteOnDispose: true);
 
-    public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose, params string[] extra)
+    public static Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose, params string[] extra) =>
+        StartAsync(db, port, deleteOnDispose, schemaSteps: null, extra);
+
+    public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose,
+        IReadOnlyList<Seyir.Persistence.ISchemaStep>? schemaSteps, params string[] extra)
     {
         var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", $"--Seyir:InternalPort={FreePort()}", "--Seyir:Bind=loopback",
-            $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra]);
+            $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra], schemaSteps);
         await app.StartAsync(Ct);
         return new TestServer(app, db, port, deleteOnDispose);
     }

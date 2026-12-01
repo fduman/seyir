@@ -33,8 +33,12 @@ public sealed class ClusterFormatTests
         Assert.Equal(6, withContracts.AppliedVersion);
     }
 
-    /// <summary>İlk contract adımından önceki şema: eski sürüm bir düğümün bıraktığı veritabanı.</summary>
-    private static readonly int OldSchema = SqliteSchema.Steps.First(s => s.Phase == MigrationPhase.Contract).Version - 1;
+    /// <summary>Eski sürümün bildiği şema: deponun bütün adımları.</summary>
+    private static readonly int OldSchema = SqliteSchema.Steps[^1].Version;
+
+    /// <summary>Yeni sürümün adımları: deponunkiler ve eski düğümler ayrılınca uygulanacak bir contract adımı.</summary>
+    private static readonly IReadOnlyList<ISchemaStep> NewSteps =
+        [.. SqliteSchema.Steps, SqlStep.Create(OldSchema + 1, "contract_format_test", "CREATE TABLE IF NOT EXISTS format_test (x INTEGER);")];
 
     /// <summary>Eski sürüm düğümün bıraktığı veritabanı: <see cref="OldSchema"/>'da ve canlı (uzun ömürlü) üyelik kaydı.</summary>
     private static async Task<string> DatabaseWithOldNodeAsync()
@@ -58,15 +62,16 @@ public sealed class ClusterFormatTests
     public async Task Contract_steps_wait_until_the_old_node_leaves()
     {
         string db = await DatabaseWithOldNodeAsync();
-        await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
+        await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true, NewSteps,
             "--Seyir:Migration:WatchInterval=00:00:00.300");
         var format = server.Services.GetRequiredService<ClusterFormat>();
         Assert.Equal(OldSchema, format.AppliedVersion); // contract adımı eski düğümü bekliyor
+        Assert.False(format.Supports(OldSchema + 1));
 
         // Eski düğüm ayrıldı: bekleyen adımlar yeniden başlatma olmadan (birkaç temiz turdan sonra) uygulanır.
         var members = server.Services.GetRequiredService<IMembershipStore>();
         await members.LeaveAsync("old-node", OldSession, Ct);
-        int latest = SqliteSchema.Steps.Max(s => s.Version);
+        int latest = NewSteps[^1].Version;
         var deadline = DateTime.UtcNow.AddSeconds(30);
         while (format.AppliedVersion < latest)
         {
@@ -74,7 +79,8 @@ public sealed class ClusterFormatTests
             await Task.Delay(200, Ct);
         }
 
-        // Şema tamamlandı: düğüm normal çalışır ("default" ilk kullanımda kaydedilir).
+        Assert.True(format.Supports(OldSchema + 1)); // contract adımıyla gelen özellik artık açık
+        // Düğüm normal çalışır.
         var client = await server.ConnectAsync();
         while (true)
         {

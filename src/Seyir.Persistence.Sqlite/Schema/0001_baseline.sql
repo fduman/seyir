@@ -1,8 +1,151 @@
--- Seyir SQLite şeması, sürüm 6 (expand): görünürlük kayıtları (Temporal: executions_visibility). Satırı catalog
--- kuyruğunun işleyicisi run'ın durumundan yazar; version daha eski bir yazının yeniyi ezmesini önler. Zamanlar Unix
--- mikrosaniye, execution_duration nanosaniye (Temporal gibi). Search attribute'lar search_attributes JSON'unda sütun
--- adıyla durur (özel attribute'ların ada eşlemesi kayıttan gelir); tipli sütunlar oradan türetilir ve indekslenir
--- (Temporal SQL'in önceden ayrılmış sütunları). Tablo STRICT değil: türetilmiş sütunlar JSON'dan gelir. İdempotent.
+-- Seyir SQLite başlangıç şeması, sürüm 1 (expand). Sonraki değişiklikler yeni adımlarla gelir (expand; eski
+-- düğümlerin kullandığı yapıyı değiştiren ya da kaldıran adım contract). İdempotent.
+
+-- ---------------------------------------------------------------- cell'ler, kuyruklar ve journal
+CREATE TABLE IF NOT EXISTS cell_lease (
+  cell_no      INTEGER PRIMARY KEY,
+  epoch        INTEGER NOT NULL,
+  owner_token  BLOB    NOT NULL,  -- son sahibin jetonu (16 bayt); belirsiz commit çözümü için
+  state_blob   BLOB    NOT NULL,
+  state_codec  INTEGER NOT NULL,
+  state_ver    INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE IF NOT EXISTS cell_queue (
+  cell_no      INTEGER NOT NULL,
+  queue_kind   INTEGER NOT NULL,
+  fire_at      INTEGER NOT NULL,
+  task_no      INTEGER NOT NULL,
+  payload      BLOB    NOT NULL,
+  payload_codec INTEGER NOT NULL,
+  payload_ver  INTEGER NOT NULL,
+  PRIMARY KEY (cell_no, queue_kind, fire_at, task_no)
+) STRICT, WITHOUT ROWID;
+
+-- Journal düğümleri (Temporal: history_node). Flow transaction'ından önce yazılır; sahipsiz düğümler
+-- txn_id ile elenir. event_version: çok kümeli replikasyon için ilk günden.
+CREATE TABLE IF NOT EXISTS journal_node (
+  cell_no       INTEGER NOT NULL,
+  tree_id       BLOB    NOT NULL,
+  branch_id     BLOB    NOT NULL,
+  node_no       INTEGER NOT NULL,
+  txn_no        INTEGER NOT NULL,
+  prev_txn_no   INTEGER NOT NULL,
+  event_version INTEGER NOT NULL,
+  events        BLOB    NOT NULL,  -- Temporal HistoryEvent protobuf baytları
+  events_codec  INTEGER NOT NULL,
+  events_ver    INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (cell_no, tree_id, branch_id, node_no, txn_no)
+) STRICT, WITHOUT ROWID;
+
+-- ---------------------------------------------------------------- flow çalıştırmaları
+-- Bir flow ID'sinin güncel çalıştırması (Temporal: current_executions).
+CREATE TABLE IF NOT EXISTS flow_current (
+  cell_no            INTEGER NOT NULL,
+  realm_id           BLOB    NOT NULL,
+  flow_id            TEXT    NOT NULL,
+  run_id             BLOB    NOT NULL,
+  create_request_id  TEXT    NOT NULL,
+  status             INTEGER NOT NULL,
+  exec_status        INTEGER NOT NULL,  -- temporal.api.enums.v1.WorkflowExecutionStatus
+  start_time         INTEGER NOT NULL,  -- Unix ms
+  last_write_version INTEGER NOT NULL,
+  PRIMARY KEY (cell_no, realm_id, flow_id)
+) STRICT, WITHOUT ROWID;
+
+-- Çalıştırmanın özet durumu (Temporal: executions). state_version her yazıda bir artar (koşullu yazı).
+CREATE TABLE IF NOT EXISTS flow_run (
+  cell_no            INTEGER NOT NULL,
+  realm_id           BLOB    NOT NULL,
+  flow_id            TEXT    NOT NULL,
+  run_id             BLOB    NOT NULL,
+  create_request_id  TEXT    NOT NULL,
+  status             INTEGER NOT NULL,
+  exec_status        INTEGER NOT NULL,
+  start_time         INTEGER NOT NULL,
+  state_version      INTEGER NOT NULL,
+  next_entry_id      INTEGER NOT NULL,
+  last_write_version INTEGER NOT NULL,
+  info               BLOB    NOT NULL,
+  info_codec         INTEGER NOT NULL,
+  info_ver           INTEGER NOT NULL,
+  PRIMARY KEY (cell_no, realm_id, flow_id, run_id)
+) STRICT, WITHOUT ROWID;
+
+-- Çalıştırmanın haritaları tek tabloda (Temporal: activity/timer/child info map tabloları).
+-- part_kind: 1 = step (activity), 2 = alarm (timer), 3 = subflow (child).
+CREATE TABLE IF NOT EXISTS flow_part (
+  cell_no    INTEGER NOT NULL,
+  realm_id   BLOB    NOT NULL,
+  flow_id    TEXT    NOT NULL,
+  run_id     BLOB    NOT NULL,
+  part_kind  INTEGER NOT NULL,
+  part_key   TEXT    NOT NULL,
+  data       BLOB    NOT NULL,
+  data_codec INTEGER NOT NULL,
+  data_ver   INTEGER NOT NULL,
+  PRIMARY KEY (cell_no, realm_id, flow_id, run_id, part_kind, part_key)
+) STRICT, WITHOUT ROWID;
+
+-- Henüz journal'a girmemiş gelen kayıtlar (Temporal: buffered_events). Yalnızca eklenir ya da toptan silinir.
+CREATE TABLE IF NOT EXISTS flow_inbox (
+  cell_no    INTEGER NOT NULL,
+  realm_id   BLOB    NOT NULL,
+  flow_id    TEXT    NOT NULL,
+  run_id     BLOB    NOT NULL,
+  seq        INTEGER NOT NULL,
+  data       BLOB    NOT NULL,
+  data_codec INTEGER NOT NULL,
+  data_ver   INTEGER NOT NULL,
+  PRIMARY KEY (cell_no, realm_id, flow_id, run_id, seq)
+) STRICT, WITHOUT ROWID;
+
+-- ---------------------------------------------------------------- lane'ler (Temporal: task_queues + tasks)
+-- Lane sahipliği: epoch her devralmada artar; yazılar ve silmeler bu değeri koşul olarak taşır.
+CREATE TABLE IF NOT EXISTS lane_state (
+  realm_id   BLOB    NOT NULL,
+  lane_name  TEXT    NOT NULL,
+  lane_kind  INTEGER NOT NULL,  -- 1 = turn (workflow task), 2 = step (activity task)
+  epoch      INTEGER NOT NULL,
+  PRIMARY KEY (realm_id, lane_name, lane_kind)
+) STRICT, WITHOUT ROWID;
+
+-- Senkron eşleşmeyen işlerin kalıcı backlog'u.
+CREATE TABLE IF NOT EXISTS lane_task (
+  realm_id      BLOB    NOT NULL,
+  lane_name     TEXT    NOT NULL,
+  lane_kind     INTEGER NOT NULL,
+  task_no       INTEGER NOT NULL,
+  payload       BLOB    NOT NULL,
+  payload_codec INTEGER NOT NULL,
+  payload_ver   INTEGER NOT NULL,
+  PRIMARY KEY (realm_id, lane_name, lane_kind, task_no)
+) STRICT, WITHOUT ROWID;
+
+-- ---------------------------------------------------------------- küme üyeliği ve ayarlar
+-- Üyelik (Temporal: cluster_membership). Zamanlar store'un saatinden (UTC tick); düğüm saatleri karışmaz.
+CREATE TABLE IF NOT EXISTS cluster_member (
+  node_id         TEXT    NOT NULL PRIMARY KEY,
+  address         TEXT    NOT NULL,
+  session_id      BLOB    NOT NULL,
+  session_start   INTEGER NOT NULL,  -- düğüm saatiyle UTC tick: aynı adlı iki süreçten yenisini seçer
+  schema_version  INTEGER NOT NULL,  -- düğümün bildiği en yüksek şema sürümü (küme çapında migration kapısı)
+  heartbeat_at    INTEGER NOT NULL,
+  expires_at      INTEGER NOT NULL   -- bundan sonra kayıt ölü sayılır
+) STRICT, WITHOUT ROWID;
+
+-- Küme kurulurken bir kez yazılan ve sonra değişmeyen ayarlar (Temporal: cluster_metadata; ör. cell sayısı).
+CREATE TABLE IF NOT EXISTS cluster_setting (
+  name   TEXT NOT NULL PRIMARY KEY,
+  value  TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
+
+-- ---------------------------------------------------------------- görünürlük (Temporal: executions_visibility)
+-- Satırı catalog kuyruğunun işleyicisi run'ın durumundan yazar; version daha eski bir yazının yeniyi ezmesini
+-- önler. Zamanlar Unix mikrosaniye, execution_duration nanosaniye (Temporal gibi). Search attribute'lar
+-- search_attributes JSON'unda sütun adıyla durur (özel attribute'ların ada eşlemesi kayıttan gelir); tipli sütunlar
+-- oradan türetilir ve indekslenir (Temporal SQL'in önceden ayrılmış sütunları). Tablo STRICT değil: türetilmiş
+-- sütunlar JSON'dan gelir.
 CREATE TABLE IF NOT EXISTS executions_visibility (
   realm_id            BLOB    NOT NULL,
   run_id              BLOB    NOT NULL,
@@ -60,6 +203,8 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   KeywordList01               TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.KeywordList01')) VIRTUAL,
   KeywordList02               TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.KeywordList02')) VIRTUAL,
   KeywordList03               TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.KeywordList03')) VIRTUAL,
+  state_transition_count      INTEGER NULL,  -- Temporal: StateTransitionCount (Seyir henüz saymaz)
+  TemporalNamespaceDivision   TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.TemporalNamespaceDivision')) VIRTUAL,
   PRIMARY KEY (realm_id, run_id)
 );
 
@@ -99,3 +244,75 @@ CREATE INDEX IF NOT EXISTS vis_by_keyword07 ON executions_visibility (realm_id, 
 CREATE INDEX IF NOT EXISTS vis_by_keyword08 ON executions_visibility (realm_id, Keyword08, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_keyword09 ON executions_visibility (realm_id, Keyword09, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_keyword10 ON executions_visibility (realm_id, Keyword10, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
+
+-- Text attribute'ları için FTS5 tablosu (Temporal SQLite gibi: harici içerik, tetikleyicilerle eşitlenir; unicode61,
+-- aksanlar yok sayılır). Dizinde yalnızca Text değeri olan satırlar durur: tetikleyiciler Text değerleri değişmeyen
+-- güncellemede (her durum değişikliği) çalışmaz. FTS satırları executions_visibility'nin rowid'iyle eşleşir; VACUUM
+-- rowid'leri yeniden numaralayabileceğinden VACUUM sonrası dizin 'rebuild' edilmelidir.
+CREATE INDEX IF NOT EXISTS vis_by_state_transition_count ON executions_visibility
+  (realm_id, state_transition_count, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
+CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibility
+  (realm_id, TemporalNamespaceDivision, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS executions_visibility_fts_text USING fts5 (
+  Text01,
+  Text02,
+  Text03,
+  content='executions_visibility',
+  tokenize="unicode61 remove_diacritics 2"
+);
+
+CREATE TRIGGER IF NOT EXISTS executions_visibility_fts_ai AFTER INSERT ON executions_visibility
+WHEN NEW.Text01 IS NOT NULL OR NEW.Text02 IS NOT NULL OR NEW.Text03 IS NOT NULL
+BEGIN
+  INSERT INTO executions_visibility_fts_text (rowid, Text01, Text02, Text03) VALUES (NEW.rowid, NEW.Text01, NEW.Text02, NEW.Text03);
+END;
+
+CREATE TRIGGER IF NOT EXISTS executions_visibility_fts_ad AFTER DELETE ON executions_visibility
+WHEN OLD.Text01 IS NOT NULL OR OLD.Text02 IS NOT NULL OR OLD.Text03 IS NOT NULL
+BEGIN
+  INSERT INTO executions_visibility_fts_text (executions_visibility_fts_text, rowid, Text01, Text02, Text03)
+    VALUES ('delete', OLD.rowid, OLD.Text01, OLD.Text02, OLD.Text03);
+END;
+
+CREATE TRIGGER IF NOT EXISTS executions_visibility_fts_au AFTER UPDATE ON executions_visibility
+WHEN OLD.Text01 IS NOT NEW.Text01 OR OLD.Text02 IS NOT NEW.Text02 OR OLD.Text03 IS NOT NEW.Text03
+BEGIN
+  INSERT INTO executions_visibility_fts_text (executions_visibility_fts_text, rowid, Text01, Text02, Text03)
+    SELECT 'delete', OLD.rowid, OLD.Text01, OLD.Text02, OLD.Text03
+    WHERE OLD.Text01 IS NOT NULL OR OLD.Text02 IS NOT NULL OR OLD.Text03 IS NOT NULL;
+  INSERT INTO executions_visibility_fts_text (rowid, Text01, Text02, Text03)
+    SELECT NEW.rowid, NEW.Text01, NEW.Text02, NEW.Text03
+    WHERE NEW.Text01 IS NOT NULL OR NEW.Text02 IS NOT NULL OR NEW.Text03 IS NOT NULL;
+END;
+
+-- ---------------------------------------------------------------- özel search attribute'lar
+-- Realm'lere kayıtlı takma adlar (Temporal SQL: namespace'in takma ad eşlemesi). Her takma ad tipinin önceden ayrılmış
+-- bir sütununa (Keyword01 ...) eşlenir; bir sütun realm'de tek bir takma ada verilir. value_type:
+-- Seyir.Core.Ports.CatalogValueType.
+CREATE TABLE IF NOT EXISTS search_attributes (
+  realm_id     BLOB    NOT NULL,
+  name         TEXT    NOT NULL,
+  column_name  TEXT    NOT NULL,
+  value_type   INTEGER NOT NULL,
+  PRIMARY KEY (realm_id, name),
+  UNIQUE (realm_id, column_name)
+) STRICT, WITHOUT ROWID;
+
+-- ---------------------------------------------------------------- namespace'ler (Temporal: namespaces)
+-- Kimlik ilk kayıtta addan türetilir, daha önce kullanılmışsa rastgeledir; silinen namespace'in satırı kalıcı durur
+-- (kimliği bir daha verilmez). state: Temporal NamespaceState. Zamanlar Unix mikrosaniye.
+CREATE TABLE IF NOT EXISTS namespaces (
+  id           BLOB    NOT NULL PRIMARY KEY,
+  name         TEXT    NOT NULL UNIQUE,
+  state        INTEGER NOT NULL,
+  description  TEXT    NOT NULL,
+  owner_email  TEXT    NOT NULL,
+  retention_ms INTEGER NOT NULL,
+  data         TEXT    NOT NULL,
+  version      INTEGER NOT NULL,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  former_name  TEXT    NULL,
+  deleted_at   INTEGER NULL
+) STRICT, WITHOUT ROWID;

@@ -72,11 +72,17 @@ public static class SeyirHost
             .WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
     }
 
-    public static async Task<WebApplication> BuildAsync(string[] args)
+    public static Task<WebApplication> BuildAsync(string[] args) => BuildAsync(args, schemaSteps: null);
+
+    /// <param name="args">Komut satırı (yapılandırma).</param>
+    /// <param name="schemaSteps">Şema adımları; verilmezse deponun adımları. Testler kademeli yükseltmeyi sahte bir
+    /// contract adımıyla dener.</param>
+    public static async Task<WebApplication> BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps)
     {
         var builder = WebApplication.CreateBuilder(args);
         var config = builder.Configuration;
         string store = config["Seyir:Store"] ?? "sqlite";
+        IReadOnlyList<ISchemaStep> steps = schemaSteps ?? (store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps);
 
         switch (store)
         {
@@ -126,7 +132,7 @@ public static class SeyirHost
             }
         });
 
-        int schemaVersion = new MigrationRunner(store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps, TimeProvider.System).LatestVersion;
+        int schemaVersion = new MigrationRunner(steps, TimeProvider.System).LatestVersion;
         var nodeOptions = new SeyirNodeOptions { SchemaVersion = schemaVersion };
         nodeOptions = nodeOptions with
         {
@@ -146,7 +152,7 @@ public static class SeyirHost
         {
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>() },
         });
-        var format = new ClusterFormat((store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps)
+        var format = new ClusterFormat(steps
             .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
         builder.Services.AddSingleton(format);
         // Temporal: metrics.breakdownByTaskQueue (varsayılan açık); yüksek kardinalitede kapatılabilir.
@@ -180,7 +186,7 @@ public static class SeyirHost
         if (store == "sqlite")
         {
             var db = app.Services.GetRequiredService<SqliteDatabase>();
-            runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            runner = new MigrationRunner(steps, TimeProvider.System);
             open = async ct =>
             {
                 var conn = await db.OpenAsync(ct);
@@ -190,7 +196,7 @@ public static class SeyirHost
         else
         {
             var db = app.Services.GetRequiredService<NpgsqlDataSource>();
-            runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
+            runner = new MigrationRunner(steps, TimeProvider.System);
             open = async ct =>
             {
                 var conn = await db.OpenConnectionAsync(ct);
