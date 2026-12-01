@@ -135,10 +135,17 @@ public sealed partial class FlowMachine
             {
                 step.HeartbeatDetails = null;
             }
+            bool delayed = InStartDelay(step);
             step.Attempt = 1;
             if (!step.Paused)
             {
-                RedispatchStep(step, now, Jitter(jitter));
+                // Başlangıç gecikmesindeki standalone activity gecikmenin sonunu bekler.
+                var delay = Jitter(jitter);
+                if (delayed && Positive(step.StartDelay) is { } start && step.ScheduledTime.ToDateTimeOffset() + start - now is var left && left > delay)
+                {
+                    delay = left;
+                }
+                RedispatchStep(step, now, delay);
             }
             else if (step.RetryAt is not null)
             {
@@ -237,13 +244,15 @@ public sealed partial class FlowMachine
     /// </summary>
     private void ApplyStartDelay(StepInfo step, Duration? delay, DateTimeOffset now)
     {
+        bool waiting = InStartDelay(step);
         step.StartDelay = Positive(delay) is null ? null : delay;
-        if (step.StartedTime is not null || step.Attempt != 1 || step.LastFailure is not null || step.RetryAt is null)
-        {
-            return;
-        }
         var at = step.ScheduledTime.ToDateTimeOffset() + (Positive(delay) ?? TimeSpan.Zero);
-        AddStepRetryAlarm(step, at < now ? now : at);
+        Info.ExecutionTime = Timestamp.FromDateTimeOffset(at);
+        _catalogChanged = true;
+        if (waiting)
+        {
+            AddStepRetryAlarm(step, at < now ? now : at);
+        }
     }
 
     /// <summary>Step'in güncel seçenekleri (Temporal: PendingActivityInfo.activity_options).</summary>
@@ -296,6 +305,10 @@ public sealed partial class FlowMachine
         }
         if (step.RetryAt is { } retryAt)
         {
+            if (InStartDelay(step))
+            {
+                return; // başlangıç gecikmesi geri çekilme değil: retry politikası onu kısaltmaz
+            }
             if (!Equals(previous.RetryPolicy, step.Scheduled.RetryPolicy) && step.Scheduled.RetryPolicy is { } policy)
             {
                 var at = now + RetryBackoff(policy, Math.Max(1, step.Attempt - 1));
@@ -350,6 +363,10 @@ public sealed partial class FlowMachine
         step.ResetAttemptRequested = false;
         step.ResetHeartbeatRequested = false;
     }
+
+    /// <summary>İlk deneme başlangıç gecikmesinde mi (henüz hiç dağıtılmamış standalone activity).</summary>
+    private static bool InStartDelay(StepInfo step) =>
+        Positive(step.StartDelay) is not null && step.StartedTime is null && step.Attempt == 1 && step.LastFailure is null && step.RetryAt is not null;
 
     /// <summary>Başlamamış step'i yeniden dağıtır: gecikme varsa geri çekilme alarmıyla, yoksa hemen.</summary>
     private void RedispatchStep(StepInfo step, DateTimeOffset now, TimeSpan delay)

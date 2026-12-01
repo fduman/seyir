@@ -359,12 +359,13 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.ActivityId), "ActivityId is required.");
-        await DeleteWorkflowExecutionLocalAsync(new DeleteWorkflowExecutionRequest
+        var status = await DeleteFlowAsync(request.Namespace, FlowMachine.ActivityFlowId(request.ActivityId), request.RunId, context);
+        return status switch
         {
-            Namespace = request.Namespace,
-            WorkflowExecution = new WorkflowExecution { WorkflowId = FlowMachine.ActivityFlowId(request.ActivityId), RunId = request.RunId },
-        }, context);
-        return new DeleteActivityExecutionResponse();
+            FlowCallStatus.Ok => new DeleteActivityExecutionResponse(),
+            FlowCallStatus.NotFound or FlowCallStatus.Stale => throw ActivityNotFound(),
+            _ => throw Failure(status),
+        };
     }
 
     public override Task<PauseActivityExecutionResponse> PauseActivityExecution(PauseActivityExecutionRequest request, ServerCallContext context) =>

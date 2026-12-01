@@ -244,6 +244,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
+        if (f.SearchAttributes?.IndexedFields.TryGetValue(VisibilityQueries.NamespaceDivisionName, out var division) == true
+            && division.Data.ToStringUtf8().Contains(VisibilityQueries.ActivityDivision, StringComparison.Ordinal))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "TemporalNamespaceDivision value is reserved for standalone activities."));
+        }
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
             var schema = await node.SearchAttributes.GetAsync(realm, f.SearchAttributes.IndexedFields.Keys, context.CancellationToken,
@@ -401,13 +406,23 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         var execution = request.WorkflowExecution;
         Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        var realm = await RealmAsync(request.Namespace, context);
-        var engine = await EngineAsync(realm, execution!.WorkflowId, context);
-        var result = string.IsNullOrEmpty(execution.RunId)
-            ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, (m, now) => m.RequestDeletion(now), context.CancellationToken)
-            : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), (m, now) => m.RequestDeletion(now),
-                context.CancellationToken);
-        return result.Status == FlowCallStatus.Ok ? new DeleteWorkflowExecutionResponse() : throw ExecutionFailure(result.Status);
+        if (FlowMachine.IsActivityFlowId(execution!.WorkflowId))
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
+        }
+        var status = await DeleteFlowAsync(request.Namespace, execution.WorkflowId, execution.RunId, context);
+        return status == FlowCallStatus.Ok ? new DeleteWorkflowExecutionResponse() : throw ExecutionFailure(status);
+    }
+
+    /// <summary>Run'ı (run ID yoksa güncel run'ı) silmeye işaretler; çalışıyorsa önce sonlandırılır.</summary>
+    private async ValueTask<FlowCallStatus> DeleteFlowAsync(string ns, string flowId, string runId, ServerCallContext context)
+    {
+        var realm = await RealmAsync(ns, context);
+        var engine = await EngineAsync(realm, flowId, context);
+        var result = string.IsNullOrEmpty(runId)
+            ? await engine.UpdateCurrentAsync(realm, flowId, (m, now) => m.RequestDeletion(now), context.CancellationToken)
+            : await engine.UpdateAsync(new FlowRef(realm, flowId, ParseRunId(runId)), (m, now) => m.RequestDeletion(now), context.CancellationToken);
+        return result.Status;
     }
 
     /// <summary>
@@ -469,6 +484,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
         Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        if (FlowMachine.IsActivityFlowId(execution!.WorkflowId))
+        {
+            return new FlowCallResult(FlowCallStatus.NotFound); // standalone activity'nin alanı: workflow işlemleri dokunmaz
+        }
         var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, execution!.WorkflowId, context);
         Guid? first = string.IsNullOrEmpty(firstExecutionRunId) ? null : ParseRunId(firstExecutionRunId);
@@ -1220,8 +1239,14 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     }
 
     /// <summary>Run ID'si verilmişse o çalıştırma, verilmemişse güncel çalıştırma (yoksa NotFound).</summary>
-    private static async ValueTask<FlowRef> ResolveRunAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution, ServerCallContext context)
+    /// <param name="standalone">Hedef standalone activity olabilir (activity'ye özgü yollar); değilse o alan bulunamaz.</param>
+    private static async ValueTask<FlowRef> ResolveRunAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution, ServerCallContext context,
+        bool standalone = false)
     {
+        if (FlowMachine.IsActivityFlowId(execution.WorkflowId) && !standalone)
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")); // standalone activity'nin alanı
+        }
         if (!string.IsNullOrEmpty(execution.RunId))
         {
             return new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId));

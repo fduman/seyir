@@ -90,7 +90,8 @@ public sealed partial class WorkflowServiceEndpoint
         string flowId = string.IsNullOrEmpty(workflowId) ? FlowMachine.ActivityFlowId(activityId) : workflowId;
         var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, flowId, context);
-        var flow = await ResolveRunAsync(engine, realm, new WorkflowExecution { WorkflowId = flowId, RunId = runId ?? "" }, context);
+        var flow = await ResolveRunAsync(engine, realm, new WorkflowExecution { WorkflowId = flowId, RunId = runId ?? "" }, context,
+            standalone: string.IsNullOrEmpty(workflowId));
         var result = await engine.UpdateAsync(flow, (m, now) =>
             m.Steps.Values.FirstOrDefault(s => s.ActivityId == activityId) is { } step ? op(m, step, now) : FlowOpResult.Stale,
             context.CancellationToken);

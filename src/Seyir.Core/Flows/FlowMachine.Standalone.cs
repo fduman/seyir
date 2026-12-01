@@ -78,6 +78,7 @@ public sealed partial class FlowMachine
     private void StartStandaloneActivity(StandaloneActivity activity, DateTimeOffset now)
     {
         Info.Kind = StandaloneActivityKind;
+        Info.ExecutionTime = Timestamp.FromDateTimeOffset(now + activity.StartDelay);
         ScheduleStep(activity.Attributes, completedEventId: 0, now, activity.StartDelay);
     }
 
@@ -111,7 +112,8 @@ public sealed partial class FlowMachine
             case EventType.ActivityTaskCompleted:
                 var result = outcome.ActivityTaskCompletedEventAttributes.Result;
                 Info.ActivityOutcome = new ActivityExecutionOutcome { Result = result ?? new Temporalio.Api.Common.V1.Payloads() };
-                close.WorkflowExecutionCompletedEventAttributes = new WorkflowExecutionCompletedEventAttributes { Result = result };
+                // Kapanış olayı payload'ı tekrarlamaz: sonuç activity olayında ve ActivityOutcome'da.
+                close.WorkflowExecutionCompletedEventAttributes = new WorkflowExecutionCompletedEventAttributes();
                 status = WorkflowExecutionStatus.Completed;
                 break;
             case EventType.ActivityTaskCanceled:
@@ -125,7 +127,7 @@ public sealed partial class FlowMachine
                     },
                     RetryState = RetryState.CancelRequested,
                 };
-                close.WorkflowExecutionCanceledEventAttributes = new WorkflowExecutionCanceledEventAttributes { Details = details };
+                close.WorkflowExecutionCanceledEventAttributes = new WorkflowExecutionCanceledEventAttributes();
                 status = WorkflowExecutionStatus.Canceled;
                 break;
             case EventType.ActivityTaskTimedOut:
@@ -139,11 +141,7 @@ public sealed partial class FlowMachine
                 var failed = outcome.ActivityTaskFailedEventAttributes;
                 Info.ActivityOutcome = new ActivityExecutionOutcome { Failure = failed.Failure, RetryState = failed.RetryState };
                 SetLastFailure(failed.Failure);
-                close.WorkflowExecutionFailedEventAttributes = new WorkflowExecutionFailedEventAttributes
-                {
-                    Failure = failed.Failure,
-                    RetryState = failed.RetryState,
-                };
+                close.WorkflowExecutionFailedEventAttributes = new WorkflowExecutionFailedEventAttributes { RetryState = failed.RetryState };
                 status = WorkflowExecutionStatus.Failed;
                 break;
         }

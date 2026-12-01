@@ -977,6 +977,10 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Ok;
         }
+        if (IsStandaloneActivity)
+        {
+            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
@@ -1088,6 +1092,10 @@ public sealed partial class FlowMachine
     public FlowOpResult RequestCancel(string reason, string identity, DateTimeOffset now, long externalInitiatedEventId = 0,
         WorkflowExecution? external = null)
     {
+        if (IsStandaloneActivity)
+        {
+            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
@@ -1861,6 +1869,10 @@ public sealed partial class FlowMachine
         {
             return new(bad, "StartChildWorkflowExecutionCommandAttributes is not set on StartChildWorkflowExecutionCommand.");
         }
+        if (IsActivityFlowId(a.WorkflowId))
+        {
+            return new(bad, "WorkflowId on StartChildWorkflowExecutionCommand is reserved.");
+        }
         string ns = a.Namespace;
         if (!_limits.AllowCrossRealmCommands && ns.Length > 0 && TargetRealm(ns).Id != Info.RealmId)
         {
@@ -2279,8 +2291,8 @@ public sealed partial class FlowMachine
         else
         {
             Append(events);
-            // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır.
-            if (!TurnPending && Info.FirstTurnTime is null)
+            // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır. Standalone activity'de turn yok.
+            if (!TurnPending && Info.FirstTurnTime is null && !IsStandaloneActivity)
             {
                 ScheduleTurn(now, attempt: 1);
             }
@@ -2970,6 +2982,10 @@ public sealed partial class FlowMachine
         {
             return $"WorkflowId is not set on {command}.";
         }
+        if (IsActivityFlowId(workflowId))
+        {
+            return $"WorkflowId on {command} is reserved.";
+        }
         if (System.Text.Encoding.UTF8.GetByteCount(ns) > _limits.MaxIdBytes)
         {
             return $"Namespace on {command} exceeds length limit.";
@@ -3612,8 +3628,11 @@ public sealed partial class FlowMachine
     {
         _closedNow = true;
         _catalogChanged = true;
-        _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
-            Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));
+        if (!IsStandaloneActivity) // activity'nin gözlemi step'inki (ActivityClosed)
+        {
+            _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
+                Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));
+        }
         Info.Status = (int)status;
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;

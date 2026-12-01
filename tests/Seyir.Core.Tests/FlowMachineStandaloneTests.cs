@@ -119,4 +119,28 @@ public sealed class FlowMachineStandaloneTests
         Assert.Equal("order-1", FlowMachine.ActivityIdOf(flowId));
         Assert.False(FlowMachine.IsActivityFlowId("order-1"));
     }
+
+    [Fact]
+    public void Workflow_operations_do_not_open_a_turn_on_an_activity()
+    {
+        var m = Start();
+        m.TakeChanges();
+        Assert.Equal(FlowOpResult.Stale, m.Signal("s", null, null, "op", "r1", T0));
+        Assert.Equal(FlowOpResult.Stale, m.RequestCancel("x", "op", T0));
+        Assert.Equal(FlowOpResult.Stale, m.RequestTurnForUpdate(T0));
+        Assert.Null(m.Info.Turn);
+    }
+
+    [Fact]
+    public void Retry_policy_change_and_reset_keep_the_start_delay()
+    {
+        var m = Start(delay: TimeSpan.FromSeconds(30));
+        long id = StepId(m);
+        m.UpdateStepOptions(new StepSelector(All: true), new Temporalio.Api.Activity.V1.ActivityOptions { RetryPolicy = new RetryPolicy { MaximumAttempts = 3 } },
+            ["retry_policy.maximum_attempts"], false, T0.AddSeconds(1), out _);
+        Assert.Equal(T0.AddSeconds(30), m.Steps[id].RetryAt.ToDateTimeOffset());
+        m.ResetSteps(new StepSelector(All: true), false, false, TimeSpan.Zero, false, T0.AddSeconds(2));
+        Assert.Equal(T0.AddSeconds(30), m.Steps[id].RetryAt.ToDateTimeOffset());
+        Assert.Equal(T0.AddSeconds(30), m.Info.ExecutionTime.ToDateTimeOffset());
+    }
 }

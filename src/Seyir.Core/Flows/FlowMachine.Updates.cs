@@ -60,6 +60,10 @@ public sealed partial class FlowMachine
     /// </summary>
     public FlowOpResult RequestTurnForUpdate(DateTimeOffset now)
     {
+        if (IsStandaloneActivity)
+        {
+            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+        }
         if (!IsRunning)
         {
             return FlowOpResult.Closed;

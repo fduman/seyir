@@ -420,7 +420,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   activity'siyle aynı kod. Step bitince yürütme o sonuçla kapanır; sonuç ve son step kaydı Describe ve Poll için saklanır.
   Kimlik alanı workflow'lardan ayrı (aynı kimlik ikisinde de kullanılabilir); ID reuse/conflict politikaları Temporal'ınki.
   Görünürlükte ayrı bölümdedir (`TemporalNamespaceDivision`): workflow listesinde çıkmaz; activity sorgusu workflow
-  sorgu dilinde, ek olarak `ActivityId` ve `ActivityType`. Tamamlanma callback'leri (`completion_callbacks`) yok.
+  sorgu dilinde, ek olarak `ActivityId` ve `ActivityType`. Workflow RPC'leri ve komutları activity alanına erişemez.
+  Eksikler: tamamlanma callback'leri (`completion_callbacks`); listede ve sayımda `PAUSED` durumu (Describe verir,
+  liste `RUNNING` gösterir); Describe uzun beklemesi yalnızca seçenek değişikliğinde uyanmaz.
 - **Eksik özellikler:** Nexus; schedule'lar; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
   workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
   denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
