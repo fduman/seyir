@@ -645,6 +645,45 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Alarm_processor_rereads_only_when_an_alarm_is_noted_even_with_a_lower_task_id()
+    {
+        // Eşzamanlı yazılar ID sırasıyla tamamlanmayabilir: düşük ID'li (erken) alarm, yüksek ID'li bir yazıdan sonra
+        // bildirilebilir. İşleyici en yüksek ID'ye değil, bildirim sayacına bakmalı.
+        var engine = NewEngine();
+        await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromHours(1) }, Ct); // uzak bir alarm
+        var queue = new CountingQueueStore(_queue);
+        var alarms = new AlarmProcessor(_cell, queue, new AlwaysHandled(),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => queue.Reads >= 2); // ilk tur: sayfa + sonraki alarm
+        await Task.Delay(50, Ct);
+        int settled = queue.Reads;
+
+        alarms.Notify(); // alarm yazmayan bir commit'in bildirimi
+        await Task.Delay(100, Ct);
+        Assert.Equal(settled, queue.Reads);
+
+        var lowId = new QueuedTask(CellQueueKind.Alarm, new QueueKey(_time.GetUtcNow().UtcTicks, 1), FlowCodec.Encode(new AlarmRecord()));
+        _cell.NoteQueued([lowId]); // en yüksek ID değişmez, sayaç değişir
+        alarms.Notify();
+        await WaitUntilAsync(() => queue.Reads > settled);
+
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            Assert.True(DateTime.UtcNow < deadline, "condition was not met in time");
+            await Task.Delay(10, Ct);
+        }
+    }
+
+    [Fact]
     public async Task Alarm_processor_fires_due_timers_through_the_engine()
     {
         var engine = NewEngine();

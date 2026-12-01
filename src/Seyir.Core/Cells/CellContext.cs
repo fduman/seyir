@@ -95,6 +95,7 @@ public sealed class CellContext : IAsyncDisposable
     public QueueKey DispatchReadLimit => new(0, Volatile.Read(ref _dispatchLimit));
 
     private readonly long[] _queuedHigh = new long[8]; // kuyruk türüne göre (CellQueueKind byte değeri)
+    private readonly long[] _queuedVersion = new long[8];
 
     /// <summary>
     /// Bu sahiplikte yazılan task'ların türlerine göre en yüksek task ID'si. Yazı tamamlandıktan sonra (commit, belirsiz ya
@@ -108,6 +109,7 @@ public sealed class CellContext : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(tasks);
         foreach (var t in tasks)
         {
+            Interlocked.Increment(ref _queuedVersion[(byte)t.Kind & 7]);
             ref long high = ref _queuedHigh[(byte)t.Kind & 7];
             long seen = Volatile.Read(ref high);
             while (t.Key.TaskId > seen)
@@ -124,6 +126,13 @@ public sealed class CellContext : IAsyncDisposable
 
     /// <summary><see cref="NoteQueued"/> ile bildirilen, türün en yüksek task ID'si (hiç yoksa 0).</summary>
     public long QueuedHigh(CellQueueKind kind) => Volatile.Read(ref _queuedHigh[(byte)kind & 7]);
+
+    /// <summary>
+    /// Türde <see cref="NoteQueued"/> ile bildirilen task sayacı: her yeni task'ta artar. Alarm işleyicisi bununla karar
+    /// verir; en yüksek ID yetmez, çünkü eşzamanlı yazılar ID sırasıyla tamamlanmayabilir (düşük ID'li ve erken bir alarm,
+    /// yüksek ID'li bir yazıdan sonra commit edilebilir).
+    /// </summary>
+    public long QueuedVersion(CellQueueKind kind) => Volatile.Read(ref _queuedVersion[(byte)kind & 7]);
 
     /// <summary>
     /// Realm bu cell'de kapatıldı mı (silinen namespace). Kapalı realm'e yazılmaz ve okunmaz. Bir yazı biletini aldıktan

@@ -231,7 +231,7 @@ internal sealed class ImmediateQueueLoop
                 if (limit > from && (force || _cell.QueuedHigh(_kind) >= from.TaskId))
                 {
                     var page = await _queue.ReadAsync(_cell.Cell, _kind, from, limit, _options.BatchSize, ct);
-                    force = page.NextKey is not null;
+                    force = page.NextKey is not null; // dolu sayfa: devamı bildirimsiz de okunur
                     if (page.Tasks.Count > 0)
                     {
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from, task => _handle(task, ct), ct);
@@ -239,7 +239,10 @@ internal sealed class ImmediateQueueLoop
                         {
                             return; // cell kaybedildi
                         }
-                        continue; // sayfa dolu olabilir: beklemeden devam
+                        // Sayfanın sonuna gelinmediyse (bir task park edildi, arkasındakiler kaldı; önceki sahibinkiler
+                        // bildirilmemiş olabilir) bir sonraki tur da okur.
+                        force |= from.CompareTo(page.Tasks[^1].Key) <= 0;
+                        continue;
                     }
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
                 }
@@ -293,8 +296,8 @@ public sealed class AlarmProcessor
     public async Task RunAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
-        // Planlanan uyanma ve o kararı verirken görülen en yüksek alarm ID'si. Alarm yazmayan bir commit'in bildirimi
-        // (çoğu commit) kararı değiştirmez: okumadan, kalan süre kadar uyunmaya devam edilir.
+        // Planlanan uyanma ve o kararı verirken görülen alarm sayacı (CellContext.QueuedVersion). Alarm yazmayan bir
+        // yazının bildirimi (çoğu commit) kararı değiştirmez: okumadan, kalan süre kadar uyunmaya devam edilir.
         var wakeAt = DateTimeOffset.MinValue;
         long seen = long.MinValue;
         while (!ct.IsCancellationRequested && _cell.IsOwned)
@@ -302,7 +305,7 @@ public sealed class AlarmProcessor
             try
             {
                 var now = _options.Time.GetUtcNow();
-                long high = _cell.QueuedHigh(CellQueueKind.Alarm);
+                long high = _cell.QueuedVersion(CellQueueKind.Alarm);
                 if (now < wakeAt && high == seen)
                 {
                     await _wake.WaitAsync(wakeAt - now, _options.Time, ct);

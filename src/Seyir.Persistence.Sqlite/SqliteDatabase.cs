@@ -15,6 +15,7 @@ public sealed class SqliteDatabase : IAsyncDisposable
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SqliteConnection? _keepAlive;
     private SqliteConnection? _writer; // yalnızca _writeGate altında
+    private bool _disposed; // yalnızca _writeGate altında
 
     public SqliteDatabase(string connectionString)
     {
@@ -34,7 +35,12 @@ public sealed class SqliteDatabase : IAsyncDisposable
         connection.Open();
         using var wal = connection.CreateCommand();
         wal.CommandText = "PRAGMA journal_mode=WAL;";
-        wal.ExecuteNonQuery();
+        // Kip kurulamazsa (salt okunur dosya sistemi, başka bir sürecin kilidi) SQLite sessizce eski kipte kalır; okumalar
+        // yazıları beklemeye başlar. Açılışta söyle.
+        if (wal.ExecuteScalar() is not string mode || !mode.Equals("wal", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException("SQLite database could not be switched to WAL journal mode.");
+        }
     }
 
     /// <summary>Bağlantı (havuzdan); her açılışta PRAGMA çalıştırılmaz (WAL dosyada kalıcı, yabancı anahtarlar bağlantı dizesinde).</summary>
@@ -55,6 +61,7 @@ public sealed class SqliteDatabase : IAsyncDisposable
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var connection = _writer ??= await OpenWriterAsync(ct).ConfigureAwait(false);
             try
             {
@@ -84,25 +91,48 @@ public sealed class SqliteDatabase : IAsyncDisposable
     private async ValueTask<SqliteConnection> OpenWriterAsync(CancellationToken ct)
     {
         var connection = new SqliteConnection(_connectionString);
-        await connection.OpenAsync(ct).ConfigureAwait(false);
-        await using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA synchronous=NORMAL;";
-        await pragma.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-        return connection;
+        try
+        {
+            await connection.OpenAsync(ct).ConfigureAwait(false);
+            await using var pragma = connection.CreateCommand();
+            pragma.CommandText = "PRAGMA synchronous=NORMAL;";
+            await pragma.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
+    /// <summary>
+    /// Yazı bağlantısını kapatır; sonraki yazılar <see cref="ObjectDisposedException"/> alır. Tekrar çağrılabilir. Kapı
+    /// atılmaz: kapıda bekleyen bir yazar sonsuza dek asılı kalmasın.
+    /// </summary>
     public async ValueTask DisposeAsync()
     {
         await _writeGate.WaitAsync().ConfigureAwait(false);
-        if (_writer is not null)
+        try
         {
-            await _writer.DisposeAsync().ConfigureAwait(false);
-            _writer = null;
+            if (_disposed)
+            {
+                return;
+            }
+            _disposed = true;
+            if (_writer is not null)
+            {
+                await _writer.DisposeAsync().ConfigureAwait(false);
+                _writer = null;
+            }
+            if (_keepAlive is not null)
+            {
+                await _keepAlive.DisposeAsync().ConfigureAwait(false);
+            }
         }
-        if (_keepAlive is not null)
+        finally
         {
-            await _keepAlive.DisposeAsync().ConfigureAwait(false);
+            _writeGate.Release();
         }
-        _writeGate.Dispose();
     }
 }

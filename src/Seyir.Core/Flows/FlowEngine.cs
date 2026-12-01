@@ -217,7 +217,11 @@ public sealed partial class FlowEngine
         return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Location!, fromEventId, end, ct);
     }
 
-    /// <summary>Bir yazı commit edildikten sonra çağrılır (kuyruk işleyicilerini uyandırmak için). Hızlı ve atmayan olmalı.</summary>
+    /// <summary>
+    /// Bir yazı tamamlandıktan sonra, sonucu ne olursa olsun (commit, belirsiz, reddedilmiş) çağrılır: kuyruk işleyicilerini
+    /// uyandırmak için. Commit olmayan bir yazı da okuma sınırını tutuyor olabilir; bitince arkasındaki task'lar okunabilir.
+    /// Hızlı ve atmayan olmalı.
+    /// </summary>
     public Action? AfterCommit { get; set; }
 
     private readonly Lock _closeLock = new();
@@ -442,13 +446,13 @@ public sealed partial class FlowEngine
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown);
             _cell.NoteQueued(queued);
+            AfterCommit?.Invoke();
         }
 
         switch (created.Outcome)
         {
             case FlowWriteOutcome.Committed:
                 var flow = FlowCodec.RefOf(machine.Info);
-                AfterCommit?.Invoke();
                 Observe(machine, machine.TakeObservations());
                 await RememberAsync(flow, machine, stateVersion: 1);
                 return new CreateResult(CreateStatus.Committed, flow.RunId);
@@ -578,7 +582,6 @@ public sealed partial class FlowEngine
                                 UnblockQueriesIfIdle(flow, machine);
                                 _updates.AfterCommit(flow, machine, continuing);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
-                                AfterCommit?.Invoke();
                                 if (!wasClosed && !machine.IsRunning)
                                 {
                                     NotifyClosed(flow);
@@ -1246,6 +1249,7 @@ public sealed partial class FlowEngine
             await _cell.CompleteWriteAsync(t, outcomeKnown);
             _cell.NoteQueued(queued);
             _cell.NoteQueued(nextQueued);
+            AfterCommit?.Invoke();
         }
 
         switch (outcome)
@@ -1373,10 +1377,11 @@ public sealed partial class FlowEngine
                     }
                     FlowWriteOutcome outcome;
                     bool outcomeKnown = false;
-                    var queued = FlowCodec.AssignKeys(tasks, t, t.Start);
+                    IReadOnlyList<QueuedTask> queued = [];
                     try
                     {
                         using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
+                        queued = FlowCodec.AssignKeys(tasks, t, t.Start);
                         outcome = await _flows.DeleteRunAsync(new DeleteRunRequest(_cell.Cell, t.Epoch, flow, entry.StateVersion, queued), write.Token);
                         outcomeKnown = true;
                     }
@@ -1389,6 +1394,7 @@ public sealed partial class FlowEngine
                     {
                         await _cell.CompleteWriteAsync(t, outcomeKnown);
                         _cell.NoteQueued(queued);
+                        AfterCommit?.Invoke();
                     }
                     switch (outcome)
                     {
@@ -1396,7 +1402,6 @@ public sealed partial class FlowEngine
                             entry.Forget();
                             _queries.Clear(flow);
                             _updates.Clear(flow);
-                            AfterCommit?.Invoke();
                             NotifyClosed(flow);
                             return new FlowDeleteResult(FlowDeleteStatus.Deleted);
                         case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
