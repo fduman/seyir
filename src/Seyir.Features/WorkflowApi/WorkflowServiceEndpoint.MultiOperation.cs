@@ -85,55 +85,67 @@ public sealed partial class WorkflowServiceEndpoint
         }
 
         string updateId = update.Request!.Meta!.UpdateId;
-        var (started, admission) = await engine.StartWithUpdateAsync(startRequest, update.Request, context.CancellationToken);
-        if (started.Status != FlowCallStatus.Ok || admission is null)
+        for (int attempt = 0; ; attempt++)
         {
-            throw MultiOperationFailed(started.Status switch
+            var (started, admission) = await engine.StartWithUpdateAsync(startRequest, update.Request, context.CancellationToken);
+            if (started.Status != FlowCallStatus.Ok || admission is null)
             {
-                FlowCallStatus.AlreadyRunning => AlreadyStarted(start.WorkflowId, started),
-                FlowCallStatus.ReuseRejected => AlreadyStarted(start.WorkflowId, started, reuse: true),
-                FlowCallStatus.Ok => new RpcException(new Status(StatusCode.Internal, "Update was not attempted.")),
-                _ => Failure(started.Status),
-            }, null);
-        }
+                throw MultiOperationFailed(started.Status switch
+                {
+                    FlowCallStatus.AlreadyRunning => AlreadyStarted(start.WorkflowId, started),
+                    FlowCallStatus.ReuseRejected => AlreadyStarted(start.WorkflowId, started, reuse: true),
+                    FlowCallStatus.Ok => new RpcException(new Status(StatusCode.Internal, "Update was not attempted.")),
+                    _ => Failure(started.Status),
+                }, null);
+            }
 
-        var flow = new FlowRef(startRequest.Realm, start.WorkflowId, started.RunId);
-        var startResponse = new StartWorkflowExecutionResponse
-        {
-            RunId = started.RunId.ToString(),
-            Started = started.Started,
-            Status = started.RunStatus == WorkflowExecutionStatus.Unspecified ? WorkflowExecutionStatus.Running : started.RunStatus,
-        };
-        UpdateWorkflowExecutionResponse updateResponse;
-        try
-        {
+            var flow = new FlowRef(startRequest.Realm, start.WorkflowId, started.RunId);
+            var startResponse = new StartWorkflowExecutionResponse
+            {
+                RunId = started.RunId.ToString(),
+                Started = started.Started,
+                Status = started.RunStatus == WorkflowExecutionStatus.Unspecified ? WorkflowExecutionStatus.Running : started.RunStatus,
+            };
+            UpdateWorkflowExecutionResponse updateResponse;
             try
             {
-                updateResponse = await UpdateFromAdmissionAsync(engine, flow, updateId, admission, stage, context);
+                try
+                {
+                    updateResponse = await UpdateFromAdmissionAsync(engine, flow, updateId, admission, stage, context);
+                }
+                catch (FlowUpdateAbortedException ex) when (!started.Started && ex.Reason is FlowUpdateAbort.Closed or FlowUpdateAbort.Continuing)
+                {
+                    // Var olan run update'i görmeden kapandı: bir kez daha (yeni run doğabilir; Temporal: Invoke'un tekrarı).
+                    if (attempt == 0)
+                    {
+                        continue;
+                    }
+                    throw new RpcException(new Status(StatusCode.Aborted, "Workflow update was aborted by closing workflow; retry."));
+                }
+                catch (FlowUpdateAbortedException ex)
+                {
+                    throw UpdateAborted(ex.Reason);
+                }
+                catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+                {
+                    throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Update did not reach the requested stage in time."));
+                }
             }
-            catch (FlowUpdateAbortedException ex)
+            catch (RpcException ex)
             {
-                throw UpdateAborted(ex.Reason);
+                // Yeni run doğduysa başlatma başarılıdır (Temporal: başlatmanın durumu OK); yoksa başlatma da yarıda kaldı.
+                throw started.Started ? MultiOperationFailed(null, ex, startSucceeded: true) : MultiOperationFailed(null, ex);
             }
-            catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
-            {
-                throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Update did not reach the requested stage in time."));
-            }
-        }
-        catch (RpcException ex)
-        {
-            // Yeni run doğduysa başlatma başarılıdır (Temporal: başlatmanın durumu OK); yoksa başlatma da yarıda kaldı.
-            throw started.Started ? MultiOperationFailed(null, ex, startSucceeded: true) : MultiOperationFailed(null, ex);
-        }
 
-        return new ExecuteMultiOperationResponse
-        {
-            Responses =
+            return new ExecuteMultiOperationResponse
             {
-                new ExecuteMultiOperationResponse.Types.Response { StartWorkflow = startResponse },
-                new ExecuteMultiOperationResponse.Types.Response { UpdateWorkflow = updateResponse },
-            },
-        };
+                Responses =
+                {
+                    new ExecuteMultiOperationResponse.Types.Response { StartWorkflow = startResponse },
+                    new ExecuteMultiOperationResponse.Types.Response { UpdateWorkflow = updateResponse },
+                },
+            };
+        }
     }
 
     /// <summary>Update-with-start'ta başlatmanın ek kuralları (Temporal: errMultiOp*).</summary>
@@ -141,7 +153,11 @@ public sealed partial class WorkflowServiceEndpoint
     {
         if (!string.IsNullOrEmpty(start.Namespace) && start.Namespace != ns)
         {
-            return InvalidArgument("Namespace has to be empty or match the top-level namespace.");
+            return InvalidArgument("Operation namespace did not match request's namespace.");
+        }
+        if (start.ContinuedFailure is not null || start.LastCompletionResult is not null || start.CompletionCallbacks.Count > 0)
+        {
+            return new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult/CompletionCallbacks are not supported by this Seyir server yet."));
         }
         if (!string.IsNullOrEmpty(start.CronSchedule))
         {
@@ -163,7 +179,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         if (!string.IsNullOrEmpty(update.Namespace) && update.Namespace != ns)
         {
-            return InvalidArgument("Namespace has to be empty or match the top-level namespace.");
+            return InvalidArgument("Operation namespace did not match request's namespace.");
         }
         if (!string.IsNullOrEmpty(update.FirstExecutionRunId))
         {

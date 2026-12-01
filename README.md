@@ -333,6 +333,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   reddedilir. Hatalar `MultiOperationExecutionFailure` ile işlem başına durum taşır (diğer işlem `Aborted`). Update
   bellekte kabul edilir (Temporal gibi): run yazıldıktan sonra ilk turn'den önce cell kaybedilirse update kaybolur,
   istemcinin yeniden denemesi aynı istek kimliğiyle run'ı ikinci kez başlatmaz ve update'i yeniden verir.
+  Var olan run update'i görmeden kapanırsa istek bir kez yeniden denenir (yeni run doğabilir); ikincisinde update
+  `Aborted` döner. Temporal'dan bilinçli fark: aynı istek kimliğinin tekrarı kapanmış run'a denk gelirse Seyir update'i
+  o run'a verir ("workflow execution already completed"), Temporal ise yeniden denenebilir `Unavailable` döner.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
   `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok
   sayılır; `reason` 32 KB, `identity` 1000 baytla sınırlıdır (`InvalidArgument`).

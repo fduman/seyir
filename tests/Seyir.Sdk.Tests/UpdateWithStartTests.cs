@@ -89,6 +89,59 @@ public sealed class UpdateWithStartTests
         }), Ct);
     }
 
+    [Fact]
+    public async Task Terminate_existing_starts_a_new_run_that_gets_the_update_first()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            string id = $"uws-terminate-{Guid.NewGuid():N}";
+            var old = await client.StartWorkflowAsync((CounterWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, TaskQueue));
+            Assert.Equal(1, await old.ExecuteUpdateAsync(wf => wf.IncrementAsync()));
+
+            var start = WithStartWorkflowOperation.Create((ImmediateWorkflow wf) => wf.RunAsync(),
+                Conflict(new WorkflowOptions(id, TaskQueue), "TerminateExisting"));
+            Assert.Equal("ok:b", await client.ExecuteUpdateWithStartWorkflowAsync((ImmediateWorkflow wf) => wf.SetAsync("b"),
+                new WorkflowUpdateWithStartOptions(start)));
+            var handle = await start.GetHandleAsync();
+            Assert.NotEqual(old.ResultRunId, handle.ResultRunId);
+            Assert.Equal("bitti", await handle.GetResultAsync());
+            var described = await client.GetWorkflowHandle(id, runId: old.ResultRunId).DescribeAsync();
+            Assert.Equal("Terminated", described.Status.ToString());
+        }), Ct);
+    }
+
+    [Fact]
+    public async Task Completed_update_on_a_closed_run_returns_its_result_without_a_new_run()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var worker = NewWorker(client);
+
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            string id = $"uws-recorded-{Guid.NewGuid():N}";
+            var first = WithStartWorkflowOperation.Create((CounterWorkflow wf) => wf.RunAsync(),
+                Conflict(new WorkflowOptions(id, TaskQueue), "Fail"));
+            Assert.Equal(1, await client.ExecuteUpdateWithStartWorkflowAsync((CounterWorkflow wf) => wf.IncrementAsync(),
+                new WorkflowUpdateWithStartOptions("u1", first)));
+            var handle = await first.GetHandleAsync();
+            await handle.SignalAsync(wf => wf.FinishAsync());
+            Assert.Equal(1, await handle.GetResultAsync());
+
+            // Aynı update kimliği kapanmış run'da kayıtlı: başlatma denenmez, kayıtlı sonuç döner.
+            var again = WithStartWorkflowOperation.Create((CounterWorkflow wf) => wf.RunAsync(),
+                Conflict(new WorkflowOptions(id, TaskQueue), "UseExisting"));
+            Assert.Equal(1, await client.ExecuteUpdateWithStartWorkflowAsync((CounterWorkflow wf) => wf.IncrementAsync(),
+                new WorkflowUpdateWithStartOptions("u1", again)));
+            Assert.Equal(handle.ResultRunId, (await again.GetHandleAsync()).ResultRunId);
+            Assert.Equal(handle.ResultRunId, (await client.GetWorkflowHandle(id).DescribeAsync()).RunId);
+        }), Ct);
+    }
+
     private static TemporalWorker NewWorker(TemporalClient client) => new(client, new TemporalWorkerOptions(TaskQueue)
         .AddWorkflow<ImmediateWorkflow>()
         .AddWorkflow<CounterWorkflow>());

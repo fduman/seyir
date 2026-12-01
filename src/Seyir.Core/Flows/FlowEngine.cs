@@ -339,11 +339,13 @@ public sealed partial class FlowEngine
             {
                 var currentRef = new FlowRef(request.Realm, request.FlowId, current.RunId);
                 var currentStatus = (WorkflowExecutionStatus)current.ExecutionStatus;
+                bool knownUpdate = false;
                 if (update is not null)
                 {
                     // Temporal: önce tamamlanmış update'e bakılır (run kapanmış olsa da sonucu döner, başlatma yok).
-                    var completed = await ReadAsync(currentRef, m => m.Updates.TryGetValue(updateId!, out var r) && r.CompletedEventId > 0 ? r.Clone() : null, ct);
-                    if (completed is not null)
+                    var recorded = await ReadAsync(currentRef, m => m.Updates.TryGetValue(updateId!, out var r) ? r.Clone() : null, ct);
+                    knownUpdate = recorded is not null; // kabul edilmiş ama kaydı bellekte olmayan update de bu run'a gider
+                    if (recorded is { CompletedEventId: > 0 } completed)
                     {
                         return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus),
                             new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: completed, RunClosed: current.Status != FlowRunStatus.Running));
@@ -363,7 +365,7 @@ public sealed partial class FlowEngine
                 if (current.Status == FlowRunStatus.Running)
                 {
                     var running = currentRef;
-                    if (update is not null && (request.ConflictPolicy == WorkflowIdConflictPolicy.UseExisting || _updates.Find(running, updateId!) is not null))
+                    if (update is not null && (request.ConflictPolicy == WorkflowIdConflictPolicy.UseExisting || knownUpdate || _updates.Find(running, updateId!) is not null))
                     {
                         var admission = await AdmitUpdateAsync(running, update, null, ct);
                         if (admission.Kind == UpdateAdmissionKind.Closed)
