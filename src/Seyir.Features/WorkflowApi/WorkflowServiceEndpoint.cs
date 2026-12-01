@@ -31,6 +31,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private const int StepToken = 2;
     private static readonly TimeSpan HistoryLongPoll = TimeSpan.FromSeconds(20);
 
+    /// <summary>GetResult long poll'unda kapanış bildirimi gelmese de durumun yeniden okunma aralığı (güvence).</summary>
+    private static readonly TimeSpan HistoryRecheck = TimeSpan.FromSeconds(1);
+
     /// <summary>
     /// Lane'in sahibi bilinmiyorsa (üyelik yakınsıyor) ya da iletilmiş poll'u bu düğüm sahiplenmiyorsa poll bu kadar
     /// bekleyip boş döner: SDK sıcak döngüye girmeden yeniden poll eder ve o arada halka yakınsar.
@@ -750,13 +753,27 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 wait = context.Deadline - DateTime.UtcNow - TimeSpan.FromSeconds(1);
             }
             var deadline = node.Options.Time.GetUtcNow() + wait;
-            while (await engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
+            while (true)
             {
-                if (node.Options.Time.GetUtcNow() >= deadline)
+                // Önce izleyici, sonra durum: arada commit edilen kapanış kaçmaz. Kapanış bu düğümde commit edilince hemen
+                // uyanılır; bildirim gelmeyen durumlar (cell devri) için durum en geç HistoryRecheck'te yeniden okunur.
+                using var watch = engine.WatchClose(flow);
+                if (!await engine.ReadAsync(flow, m => m.IsRunning, context.CancellationToken))
+                {
+                    break;
+                }
+                var left = deadline - node.Options.Time.GetUtcNow();
+                if (left <= TimeSpan.Zero)
                 {
                     return new GetWorkflowExecutionHistoryResponse { History = new History(), NextPageToken = ByteString.CopyFromUtf8("wait") };
                 }
-                await Task.Delay(TimeSpan.FromMilliseconds(100), node.Options.Time, context.CancellationToken);
+                try
+                {
+                    await watch.Closed.WaitAsync(left < HistoryRecheck ? left : HistoryRecheck, node.Options.Time, context.CancellationToken);
+                }
+                catch (TimeoutException)
+                {
+                }
             }
         }
 

@@ -14,45 +14,66 @@ public sealed class SqliteDatabase : IAsyncDisposable
     private readonly string _connectionString;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly SqliteConnection? _keepAlive;
+    private SqliteConnection? _writer; // yalnızca _writeGate altında
 
     public SqliteDatabase(string connectionString)
     {
-        _connectionString = connectionString;
+        // Yabancı anahtarlar her bağlantıda: sürücü açılışta uygular (her açılışta ayrı bir PRAGMA komutu gerekmez).
+        _connectionString = new SqliteConnectionStringBuilder(connectionString) { ForeignKeys = true }.ToString();
 
         // ":memory:" paylaşımlı önbellek veritabanı, son bağlantı kapanınca silinir; testler boyunca açık tut.
         if (connectionString.Contains("Mode=Memory", StringComparison.OrdinalIgnoreCase))
         {
-            _keepAlive = new SqliteConnection(connectionString);
+            _keepAlive = new SqliteConnection(_connectionString);
             _keepAlive.Open();
+            return;
         }
+
+        // WAL kipi dosyada kalıcıdır: bir kez, ilk bağlantı (şema göçü dahil) açılmadan önce kurulur.
+        using var connection = new SqliteConnection(_connectionString);
+        connection.Open();
+        using var wal = connection.CreateCommand();
+        wal.CommandText = "PRAGMA journal_mode=WAL;";
+        wal.ExecuteNonQuery();
     }
 
+    /// <summary>Bağlantı (havuzdan); her açılışta PRAGMA çalıştırılmaz (WAL dosyada kalıcı, yabancı anahtarlar bağlantı dizesinde).</summary>
     public async ValueTask<SqliteConnection> OpenAsync(CancellationToken ct)
     {
         var connection = new SqliteConnection(_connectionString);
         await connection.OpenAsync(ct).ConfigureAwait(false);
-        await using var pragma = connection.CreateCommand();
-        pragma.CommandText = "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;";
-        await pragma.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         return connection;
     }
 
-    /// <summary>Yazı işini tek yazar kapısından ve BEGIN IMMEDIATE transaction'ı içinde çalıştırır.</summary>
+    /// <summary>
+    /// Yazı işini tek yazar kapısından ve BEGIN IMMEDIATE transaction'ı içinde çalıştırır. Yazılar tek, açık tutulan bir
+    /// bağlantıyı kullanır (her yazıda bağlantı açma ve PRAGMA yok); bağlantı bir hatadan sonra atılır ve sonraki yazıda
+    /// yeniden açılır.
+    /// </summary>
     public async ValueTask<T> WriteAsync<T>(Func<SqliteConnection, SqliteTransaction, CancellationToken, ValueTask<T>> work, CancellationToken ct)
     {
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await using var connection = await OpenAsync(ct).ConfigureAwait(false);
+            var connection = _writer ??= await OpenWriterAsync(ct).ConfigureAwait(false);
+            try
+            {
+                // deferred: false => BEGIN IMMEDIATE; yazı kilidi transaction başında alınır.
+                await using var tx = connection.BeginTransaction(deferred: false);
+                T result = await work(connection, tx, ct).ConfigureAwait(false);
 
-            // deferred: false => BEGIN IMMEDIATE; yazı kilidi transaction başında alınır.
-            await using var tx = connection.BeginTransaction(deferred: false);
-            T result = await work(connection, tx, ct).ConfigureAwait(false);
-
-            // Commit iptal edilemez: süreç içi ve kısa. Böylece commit'in sonucu her zaman bilinir;
-            // iptal ancak commit'ten önce etkili olur ve o durumda transaction kesin olarak geri alınır.
-            await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
-            return result;
+                // Commit iptal edilemez: süreç içi ve kısa. Böylece commit'in sonucu her zaman bilinir;
+                // iptal ancak commit'ten önce etkili olur ve o durumda transaction kesin olarak geri alınır.
+                await tx.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+                return result;
+            }
+            catch
+            {
+                // Bağlantının durumu belirsiz olabilir (yarım kalmış transaction, kapanmış dosya): bir sonraki yazı temiz başlar.
+                _writer = null;
+                await connection.DisposeAsync().ConfigureAwait(false);
+                throw;
+            }
         }
         finally
         {
@@ -60,8 +81,24 @@ public sealed class SqliteDatabase : IAsyncDisposable
         }
     }
 
+    private async ValueTask<SqliteConnection> OpenWriterAsync(CancellationToken ct)
+    {
+        var connection = new SqliteConnection(_connectionString);
+        await connection.OpenAsync(ct).ConfigureAwait(false);
+        await using var pragma = connection.CreateCommand();
+        pragma.CommandText = "PRAGMA synchronous=NORMAL;";
+        await pragma.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        return connection;
+    }
+
     public async ValueTask DisposeAsync()
     {
+        await _writeGate.WaitAsync().ConfigureAwait(false);
+        if (_writer is not null)
+        {
+            await _writer.DisposeAsync().ConfigureAwait(false);
+            _writer = null;
+        }
         if (_keepAlive is not null)
         {
             await _keepAlive.DisposeAsync().ConfigureAwait(false);

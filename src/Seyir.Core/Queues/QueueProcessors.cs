@@ -72,7 +72,8 @@ public sealed class WakeSignal
     public void Set() => Volatile.Read(ref _tcs).TrySetResult();
 
     /// <summary>Bildirim ya da süre dolumu; iptal edilirse <see cref="OperationCanceledException"/>.</summary>
-    public async ValueTask WaitAsync(TimeSpan timeout, TimeProvider time, CancellationToken ct)
+    /// <returns>true: bildirimle uyanıldı; false: süre doldu.</returns>
+    public async ValueTask<bool> WaitAsync(TimeSpan timeout, TimeProvider time, CancellationToken ct)
     {
         var current = Volatile.Read(ref _tcs);
         if (!current.Task.IsCompleted)
@@ -89,7 +90,9 @@ public sealed class WakeSignal
         if (current.Task.IsCompleted)
         {
             Interlocked.CompareExchange(ref _tcs, New(), current);
+            return true;
         }
+        return false;
     }
 
     private static TaskCompletionSource New() => new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -217,14 +220,18 @@ internal sealed class ImmediateQueueLoop
     public async Task RunAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
+        // Zorunlu okuma: ilk tur (önceki sahibin task'ları), süre dolumu, dolu sayfanın devamı ve hata sonrası. Bildirimle
+        // uyanınca yalnızca bu türde konumun üstünde task yazıldıysa okunur (CellContext.NoteQueued).
+        bool force = true;
         while (!ct.IsCancellationRequested && _cell.IsOwned)
         {
             try
             {
                 var limit = _cell.DispatchReadLimit;
-                if (limit > from)
+                if (limit > from && (force || _cell.QueuedHigh(_kind) >= from.TaskId))
                 {
                     var page = await _queue.ReadAsync(_cell.Cell, _kind, from, limit, _options.BatchSize, ct);
+                    force = page.NextKey is not null;
                     if (page.Tasks.Count > 0)
                     {
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from, task => _handle(task, ct), ct);
@@ -236,7 +243,7 @@ internal sealed class ImmediateQueueLoop
                     }
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
                 }
-                await _wake.WaitAsync(_options.IdleDelay, _options.Time, ct);
+                force = !await _wake.WaitAsync(_options.IdleDelay, _options.Time, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -244,6 +251,7 @@ internal sealed class ImmediateQueueLoop
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                force = true;
                 // Aynı aralık yeniden işlenir (en az bir kez).
                 _options.Events.QueueProcessorFailed(_cell.Cell, _kind, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
@@ -285,11 +293,23 @@ public sealed class AlarmProcessor
     public async Task RunAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
+        // Planlanan uyanma ve o kararı verirken görülen en yüksek alarm ID'si. Alarm yazmayan bir commit'in bildirimi
+        // (çoğu commit) kararı değiştirmez: okumadan, kalan süre kadar uyunmaya devam edilir.
+        var wakeAt = DateTimeOffset.MinValue;
+        long seen = long.MinValue;
         while (!ct.IsCancellationRequested && _cell.IsOwned)
         {
             try
             {
                 var now = _options.Time.GetUtcNow();
+                long high = _cell.QueuedHigh(CellQueueKind.Alarm);
+                if (now < wakeAt && high == seen)
+                {
+                    await _wake.WaitAsync(wakeAt - now, _options.Time, ct);
+                    continue;
+                }
+                seen = high;
+                wakeAt = DateTimeOffset.MinValue;
                 if (await _cell.AdvanceAlarmReadLimitAsync(now, ct) is not { } limit)
                 {
                     break; // cell bırakıldı
@@ -309,7 +329,9 @@ public sealed class AlarmProcessor
                     }
                     from = limit;
                 }
-                await _wake.WaitAsync(await UntilNextAlarmAsync(from, now, ct), _options.Time, ct);
+                var wait = await UntilNextAlarmAsync(from, now, ct);
+                wakeAt = now + wait;
+                await _wake.WaitAsync(wait, _options.Time, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -317,6 +339,7 @@ public sealed class AlarmProcessor
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
+                wakeAt = DateTimeOffset.MinValue;
                 _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Alarm, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {

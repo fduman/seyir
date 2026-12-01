@@ -94,6 +94,37 @@ public sealed class CellContext : IAsyncDisposable
     /// </summary>
     public QueueKey DispatchReadLimit => new(0, Volatile.Read(ref _dispatchLimit));
 
+    private readonly long[] _queuedHigh = new long[8]; // kuyruk türüne göre (CellQueueKind byte değeri)
+
+    /// <summary>
+    /// Bu sahiplikte yazılan task'ların türlerine göre en yüksek task ID'si. Yazı tamamlandıktan sonra (commit, belirsiz ya
+    /// da reddedilmiş; fazladan bir okuma zararsızdır) ve işleyiciler uyandırılmadan önce çağrılır. İşleyiciler kendi
+    /// türlerinde okuma konumlarının üstünde task yoksa okumayı atlar: her commit bütün kuyrukları okutmasın. Konumu
+    /// ilerletmezler; buraya bildirilmemiş bir task (önceki sahip, unutulmuş bir yazma yolu) boşta bekleme süresi dolunca
+    /// okunur, kaybolmaz.
+    /// </summary>
+    public void NoteQueued(IReadOnlyList<QueuedTask> tasks)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        foreach (var t in tasks)
+        {
+            ref long high = ref _queuedHigh[(byte)t.Kind & 7];
+            long seen = Volatile.Read(ref high);
+            while (t.Key.TaskId > seen)
+            {
+                long previous = Interlocked.CompareExchange(ref high, t.Key.TaskId, seen);
+                if (previous == seen)
+                {
+                    break;
+                }
+                seen = previous;
+            }
+        }
+    }
+
+    /// <summary><see cref="NoteQueued"/> ile bildirilen, türün en yüksek task ID'si (hiç yoksa 0).</summary>
+    public long QueuedHigh(CellQueueKind kind) => Volatile.Read(ref _queuedHigh[(byte)kind & 7]);
+
     /// <summary>
     /// Realm bu cell'de kapatıldı mı (silinen namespace). Kapalı realm'e yazılmaz ve okunmaz. Bir yazı biletini aldıktan
     /// sonra bakan, kapanıştan önce başlamış yazıların bittiğinden ve sonrakilerin kapanışı gördüğünden emin olur:

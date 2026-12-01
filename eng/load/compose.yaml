@@ -5,6 +5,7 @@
 #   docker compose -f eng/load/compose.yaml up -d --build --wait            # PostgreSQL'li Seyir, 7233
 #   docker compose -f eng/load/compose.yaml --profile sqlite up -d --wait   # SQLite'lı Seyir de, 7243
 # Kaynak sınırları ortam değişkenleriyle: SEYIR_CPUS (varsayılan 4), SEYIR_MEMORY (4g), PG_CPUS (4), PG_MEMORY (4g).
+# Trace örnekleme oranı: SEYIR_TRACE_RATIO (varsayılan 0.01).
 # Temporal'ın yük aracı omes: eng/load/omes.sh (omes ve omes-worker servisleri).
 name: seyir-load
 
@@ -14,7 +15,11 @@ services:
     environment:
       POSTGRES_PASSWORD: seyir
       POSTGRES_DB: seyir
-    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB"]
+    # pg_stat_statements: sorgu başına süre ve sayı (eng/load/pgstat.sh).
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB",
+              "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all",
+              # Yalnızca teşhis için (commit'in fsync'i darboğaz mı?): PG_SYNC_COMMIT=off. Varsayılan on (dayanıklı).
+              "-c", "synchronous_commit=${PG_SYNC_COMMIT:-on}"]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d seyir"]
       interval: 2s
@@ -35,6 +40,9 @@ services:
       Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir
+      # Her persistence çağrısı bir span: bütün trace'ler Aspire'ı (ve aynı VM'deki CPU'yu) doyurur. Varsayılan %1.
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
     depends_on:
       postgres:
         condition: service_healthy
@@ -57,6 +65,8 @@ services:
       Seyir__Sqlite__ConnectionString: "Data Source=/data/seyir.db"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-sqlite
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
     volumes:
       - seyir-sqlite:/data
     healthcheck:

@@ -161,6 +161,7 @@ public sealed partial class FlowEngine
     private readonly FlowEngineOptions _options;
     private readonly Dictionary<FlowRef, Entry> _entries = [];
     private readonly Lock _entriesLock = new();
+    private long _useClock; // yalnızca _entriesLock altında
     private readonly FlowQueryBuffer _queries = new();
     private readonly FlowUpdates _updates = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ITimer, byte> _speculativeTimers = new();
@@ -218,6 +219,63 @@ public sealed partial class FlowEngine
 
     /// <summary>Bir yazı commit edildikten sonra çağrılır (kuyruk işleyicilerini uyandırmak için). Hızlı ve atmayan olmalı.</summary>
     public Action? AfterCommit { get; set; }
+
+    private readonly Lock _closeLock = new();
+    private readonly Dictionary<FlowRef, CloseSignal> _closeSignals = [];
+
+    /// <summary>
+    /// Run'ın kapanışını bekleyen bir izleyici (GetResult long poll'u). Run bu motorda kapanan bir yazıyla commit edilince
+    /// ya da silinince <see cref="FlowCloseWatch.Closed"/> tamamlanır. Önce izleyici alınmalı, sonra durum okunmalı: arada
+    /// gelen kapanış kaçmaz. Bildirim yalnızca bu düğümde commit edilen yazılar içindir (cell devri, başka düğüm); çağıran
+    /// kısa bir süre sınırıyla bekleyip durumu yeniden okumalıdır.
+    /// </summary>
+    public FlowCloseWatch WatchClose(FlowRef flow)
+    {
+        lock (_closeLock)
+        {
+            if (!_closeSignals.TryGetValue(flow, out var signal))
+            {
+                signal = new CloseSignal();
+                _closeSignals[flow] = signal;
+            }
+            signal.Users++;
+            return new FlowCloseWatch(this, flow, signal);
+        }
+    }
+
+    internal void ReleaseCloseWatch(FlowRef flow, CloseSignal signal)
+    {
+        lock (_closeLock)
+        {
+            if (--signal.Users == 0 && _closeSignals.TryGetValue(flow, out var current) && current == signal)
+            {
+                _closeSignals.Remove(flow);
+            }
+        }
+    }
+
+    /// <summary>Run kapandı ya da silindi: bekleyen izleyiciler uyanır (commit edildikten sonra çağrılır).</summary>
+    private void NotifyClosed(FlowRef flow)
+    {
+        CloseSignal? signal;
+        lock (_closeLock)
+        {
+            if (!_closeSignals.Remove(flow, out signal))
+            {
+                return;
+            }
+        }
+        signal.Done.TrySetResult();
+    }
+
+    internal sealed class CloseSignal
+    {
+        public TaskCompletionSource Done { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Yalnızca <see cref="_closeLock"/> altında.</summary>
+        public int Users { get; set; }
+    }
+
 
     public int CachedFlows
     {
@@ -359,11 +417,13 @@ public sealed partial class FlowEngine
 
         CreateFlowResult created;
         bool outcomeKnown = true;
+        IReadOnlyList<QueuedTask> queued = [];
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
             await AppendJournalAsync(machine, nodes, t, write.Token);
-            var snapshot = FlowCodec.ToSnapshot(machine, FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count));
+            queued = FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count);
+            var snapshot = FlowCodec.ToSnapshot(machine, queued);
             try
             {
                 created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), write.Token);
@@ -381,6 +441,7 @@ public sealed partial class FlowEngine
         finally
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown);
+            _cell.NoteQueued(queued);
         }
 
         switch (created.Outcome)
@@ -518,6 +579,10 @@ public sealed partial class FlowEngine
                                 _updates.AfterCommit(flow, machine, continuing);
                                 (speculativeDispatch, speculativeTimeouts) = TakeSpeculative(machine, now);
                                 AfterCommit?.Invoke();
+                                if (!wasClosed && !machine.IsRunning)
+                                {
+                                    NotifyClosed(flow);
+                                }
                                 // Gözlemler en sonda: yazı commit edildi, bildirim hiçbir commit sonrası işi engellemez.
                                 Observe(machine, observations);
                                 if (next is not null)
@@ -1140,6 +1205,7 @@ public sealed partial class FlowEngine
 
         FlowWriteOutcome outcome;
         bool outcomeKnown = true;
+        IReadOnlyList<QueuedTask> queued = [], nextQueued = [];
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
@@ -1149,9 +1215,13 @@ public sealed partial class FlowEngine
                 await AppendJournalAsync(next, nextNodes, t, write.Token, firstNode: nodes.Count);
             }
             long firstTask = t.Start + nodes.Count + nextNodes.Count;
-            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, FlowCodec.AssignKeys(changes.Tasks, t, firstTask));
-            var nextSnapshot = next is null ? null
-                : FlowCodec.ToSnapshot(next, FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count));
+            queued = FlowCodec.AssignKeys(changes.Tasks, t, firstTask);
+            var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, queued);
+            if (next is not null)
+            {
+                nextQueued = FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count);
+            }
+            var nextSnapshot = next is null ? null : FlowCodec.ToSnapshot(next, nextQueued);
             try
             {
                 var update = new UpdateFlowRequest(_cell.Cell, t.Epoch, mode, mutation, nextSnapshot)
@@ -1174,6 +1244,8 @@ public sealed partial class FlowEngine
         finally
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown);
+            _cell.NoteQueued(queued);
+            _cell.NoteQueued(nextQueued);
         }
 
         switch (outcome)
@@ -1301,11 +1373,11 @@ public sealed partial class FlowEngine
                     }
                     FlowWriteOutcome outcome;
                     bool outcomeKnown = false;
+                    var queued = FlowCodec.AssignKeys(tasks, t, t.Start);
                     try
                     {
                         using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
-                        outcome = await _flows.DeleteRunAsync(
-                            new DeleteRunRequest(_cell.Cell, t.Epoch, flow, entry.StateVersion, FlowCodec.AssignKeys(tasks, t, t.Start)), write.Token);
+                        outcome = await _flows.DeleteRunAsync(new DeleteRunRequest(_cell.Cell, t.Epoch, flow, entry.StateVersion, queued), write.Token);
                         outcomeKnown = true;
                     }
                     catch
@@ -1316,6 +1388,7 @@ public sealed partial class FlowEngine
                     finally
                     {
                         await _cell.CompleteWriteAsync(t, outcomeKnown);
+                        _cell.NoteQueued(queued);
                     }
                     switch (outcome)
                     {
@@ -1324,6 +1397,7 @@ public sealed partial class FlowEngine
                             _queries.Clear(flow);
                             _updates.Clear(flow);
                             AfterCommit?.Invoke();
+                            NotifyClosed(flow);
                             return new FlowDeleteResult(FlowDeleteStatus.Deleted);
                         case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                             entry.Forget();
@@ -1505,6 +1579,7 @@ public sealed partial class FlowEngine
         lock (_entriesLock)
         {
             entry.Users--;
+            entry.LastUsed = ++_useClock;
             if (entry.Users == 0 && entry.Machine is null)
             {
                 _entries.Remove(flow); // boş kayıt tutma
@@ -1517,30 +1592,33 @@ public sealed partial class FlowEngine
         }
     }
 
-    /// <summary>Kullanılmayan kayıtların bir kısmını atar (en fazla sınırın onda biri kadar yer açar).</summary>
+    /// <summary>
+    /// Kullanılmayan kayıtların bir kısmını atar (sınırın onda biri kadar yer açar): önce kapanmış run'lar, sonra en uzun
+    /// süredir kullanılmayanlar. Sözlük sırasıyla atmak, boşalan yuvaları yeni girişler doldurduğu için en sıcak flow'ları
+    /// atıp store'dan yeniden yükletiyordu. Sıralama sınırın onda biri kadar bırakmada bir kez yapılır.
+    /// </summary>
     private void EvictIdleLocked()
     {
         int target = _options.MaxCachedFlows - Math.Max(1, _options.MaxCachedFlows / 10);
-        List<FlowRef>? idle = null;
+        int excess = _entries.Count - target;
+        if (excess <= 0)
+        {
+            return;
+        }
+        var idle = new List<(FlowRef Key, bool Running, long LastUsed)>();
         foreach (var (key, value) in _entries)
         {
-            if (_entries.Count - (idle?.Count ?? 0) <= target)
-            {
-                break;
-            }
             if (value.Users == 0 && value.Machine?.HasSpeculativeTurn != true) // spekülatif turn yalnızca bellekte
             {
-                (idle ??= []).Add(key);
+                idle.Add((key, value.Machine?.IsRunning == true, value.LastUsed));
             }
         }
-        if (idle is not null)
+        idle.Sort(static (a, b) => a.Running != b.Running ? a.Running.CompareTo(b.Running) : a.LastUsed.CompareTo(b.LastUsed));
+        for (int i = 0; i < idle.Count && i < excess; i++)
         {
-            foreach (var key in idle)
+            if (_entries.Remove(idle[i].Key, out var removed))
             {
-                if (_entries.Remove(key, out var removed))
-                {
-                    removed.Dispose();
-                }
+                removed.Dispose();
             }
         }
     }
@@ -1555,6 +1633,9 @@ public sealed partial class FlowEngine
 
         /// <summary>Yalnızca sözlük kilidi altında değişir.</summary>
         public int Users { get; set; }
+
+        /// <summary>Son bırakılışın sırası (önbellekten atma sırası); yalnızca sözlük kilidi altında değişir.</summary>
+        public long LastUsed { get; set; }
 
         /// <summary>İşlem başlarken makinede spekülatif turn vardı; işlem yazılamadan biterse turn kaybolur.</summary>
         public bool SpeculativeAtRisk { get; set; }
@@ -1571,6 +1652,33 @@ public sealed partial class FlowEngine
         }
 
         public void Dispose() => Lock.Dispose();
+    }
+}
+
+/// <summary><see cref="FlowEngine.WatchClose"/>'un döndürdüğü izleyici; bırakılınca paylaşılan sinyalin kullanıcısı azalır.</summary>
+public sealed class FlowCloseWatch : IDisposable
+{
+    private readonly FlowEngine _engine;
+    private readonly FlowRef _flow;
+    private readonly FlowEngine.CloseSignal _signal;
+    private int _disposed;
+
+    internal FlowCloseWatch(FlowEngine engine, FlowRef flow, FlowEngine.CloseSignal signal)
+    {
+        _engine = engine;
+        _flow = flow;
+        _signal = signal;
+    }
+
+    /// <summary>Run kapanınca ya da silinince tamamlanır.</summary>
+    public Task Closed => _signal.Done.Task;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _engine.ReleaseCloseWatch(_flow, _signal);
+        }
     }
 }
 

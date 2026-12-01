@@ -91,6 +91,95 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Cache_eviction_keeps_recently_used_flows_and_drops_closed_ones_first()
+    {
+        var counting = new CountingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, counting, _journal, new FlowEngineOptions { MaxCachedFlows = 10, Time = _time });
+        var hot = new FlowRef(Realm, "hot", (await engine.StartAsync(Request("hot", "req-hot"), Ct)).RunId);
+        var closed = new FlowRef(Realm, "closed", (await engine.StartAsync(Request("closed", "req-closed"), Ct)).RunId);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(closed, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+
+        for (int i = 0; i < 40; i++)
+        {
+            Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(Request($"f{i}", $"req-f{i}"), Ct)).Status);
+            Assert.True(await engine.ReadAsync(hot, m => m.IsRunning, Ct)); // her başlatmadan sonra kullanılır
+        }
+
+        Assert.Equal(0, counting.Loads(hot)); // sıcak flow hiç atılmadı
+        Assert.True(engine.CachedFlows <= 10);
+        Assert.False(await engine.ReadAsync(closed, m => m.IsRunning, Ct));
+        Assert.Equal(1, counting.Loads(closed)); // kapanmış olan ilk atılanlardandı
+    }
+
+    /// <summary>Store'dan flow yüklemelerini sayar (önbellekten atılan flow yeniden okunur).</summary>
+    private sealed class CountingFlowStore(IFlowStore inner) : IFlowStore
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<FlowRef, int> _loads = new();
+
+        public int Loads(FlowRef flow) => _loads.GetValueOrDefault(flow);
+
+        public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) => inner.CreateAsync(request, ct);
+
+        public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct) => inner.UpdateAsync(request, ct);
+
+        public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct)
+        {
+            _loads.AddOrUpdate(flow, 1, (_, n) => n + 1);
+            return inner.GetAsync(cell, flow, ct);
+        }
+
+        public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
+            inner.GetCurrentAsync(cell, realm, flowId, ct);
+
+        public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) =>
+            inner.ListRunsAsync(cell, after, limit, ct);
+
+        public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) =>
+            inner.DeleteRealmRunsAsync(request, ct);
+
+        public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct) => inner.DeleteRunAsync(request, ct);
+
+        public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
+            inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
+    }
+
+    [Fact]
+    public async Task Close_watch_completes_when_the_run_closes_and_not_before()
+    {
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        using var watch = engine.WatchClose(flow);
+        using var second = engine.WatchClose(flow); // aynı run'ı bekleyen ikinci istek aynı sinyali paylaşır
+
+        long turn = await StartTurnAsync(engine, flow); // kapanmayan bir yazı
+        Assert.False(watch.Closed.IsCompleted);
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.CompleteTurnAsync(flow, turn, Complete(), null, Ct)).Status);
+        await watch.Closed.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        await second.Closed.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+
+        // Kapanıştan sonra alınan izleyici yeni bir sinyaldir; çağıran durumu okuyup beklemez.
+        using var late = engine.WatchClose(flow);
+        Assert.False(late.Closed.IsCompleted);
+        Assert.False(await engine.ReadAsync(flow, m => m.IsRunning, Ct));
+    }
+
+    [Fact]
+    public async Task Close_watch_completes_when_the_run_is_deleted()
+    {
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        using var watch = engine.WatchClose(flow);
+        Assert.False(watch.Closed.IsCompleted);
+
+        Assert.Equal(FlowDeleteStatus.Deleted, (await engine.DeleteRunAsync(flow, requested: true, Ct)).Status);
+        await watch.Closed.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+    }
+
+    [Fact]
     public async Task Closed_realms_refuse_starts_writes_and_reads_and_are_purged_with_their_journals()
     {
         var engine = NewEngine();
@@ -607,6 +696,69 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(new[] { "a", "b" }, sink.Records.Select(r => r.FlowId).Order());
         var remaining = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
         Assert.Empty(remaining.Tasks);
+    }
+
+    [Fact]
+    public async Task Queue_processors_do_not_read_on_commits_without_tasks_of_their_kind()
+    {
+        // Her commit bütün işleyicileri uyandırır; yalnızca kendi türünde yeni task varsa okumalılar.
+        var engine = NewEngine();
+        var sink = new RecordingSink();
+        var queue = new CountingQueueStore(_queue);
+        var options = new QueueProcessorOptions { IdleDelay = TimeSpan.FromMinutes(1) }; // süre dolumu okuması olmasın
+        var dispatch = new DispatchProcessor(_cell, queue, sink, options);
+        engine.AfterCommit = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+
+        var started = await engine.StartAsync(Request(), Ct); // ilk turn'ün dispatch task'ı
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (sink.Count < 1 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10, Ct);
+        }
+        await Task.Delay(100, Ct);
+        int readsBefore = queue.Reads;
+
+        for (int i = 0; i < 20; i++) // turn beklerken gelen signal'lar dispatch task'ı yazmaz
+        {
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("s", null, null, "c", $"s{i}", now), Ct)).Status);
+        }
+        await Task.Delay(200, Ct);
+        int idleReads = queue.Reads - readsBefore;
+
+        await engine.StartAsync(Request("order-2", "req-2"), Ct); // yeni bir dispatch task'ı hemen okunur
+        deadline = DateTime.UtcNow.AddSeconds(10);
+        while (sink.Count < 2 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(10, Ct);
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Equal(0, idleReads);
+        Assert.Equal(2, sink.Count);
+    }
+
+    /// <summary>Kuyruk okumalarını sayar.</summary>
+    private sealed class CountingQueueStore(ICellQueueStore inner) : ICellQueueStore
+    {
+        private int _reads;
+
+        public int Reads => Volatile.Read(ref _reads);
+
+        public ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _reads);
+            return inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct);
+        }
+
+        public ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct) =>
+            inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct);
+
+        public ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct) =>
+            inner.ParkAsync(cell, epoch, kind, key, ct);
     }
 
     [Fact]
