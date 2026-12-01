@@ -9,3 +9,4 @@ obj/
 BenchmarkDotNet.Artifacts/
 TestResults/
 .tools/
+eng/load/results/

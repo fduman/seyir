@@ -17,6 +17,10 @@
     <!-- Resmî Temporal .NET SDK'sı (yalnızca SDK uyum testleri). Sürüm sabahki derlemede en güncel kararlıya çekilecek. -->
     <PackageVersion Include="Temporalio" Version="1.22.0" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+    <!-- Yük üreticisinin ayarları (kullanıcı kararı, 1 Aralık 2026): sunucuyla aynı Anahtar=değer stili. -->
+    <PackageVersion Include="Microsoft.Extensions.Configuration.CommandLine" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.0" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />

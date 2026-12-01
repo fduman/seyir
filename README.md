@@ -444,6 +444,29 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (Core) zorlar ve sonuçları önceki geceyle karşılaştırır (`eng/compare-benchmarks.sh`): Core'da allocation artışı
   build'i kırar, süre artışı ve Store'daki değişimler uyarıdır.
 
+## Yük testi
+
+`bench/Seyir.LoadGen` resmî Temporal .NET SDK'sıyla açık döngü yük verir: i'inci workflow planlanan anında başlatılır,
+öncekilerin bitmesi beklenmez; uçtan uca gecikme planlanan andan ölçülür (sunucu yetişemezse gecikme büyür, gizlenmez).
+Uçuştaki iş `MaxInFlight`'a ulaşırsa başlatma atlanır ve sayılır. Isınma süresi rapora girmez.
+
+Senaryolar (`--Scenario`): `activity` (tek activity), `timer` (`--Timer`), `signal` (`--Signals`), `child`
+(`--Children` paralel child), `history` (`--Activities` sıralı activity, `--ContinueAsNewEvery`), `heartbeat`
+(`--Heartbeats`, `--HeartbeatInterval`), `update` (`--Updates` kez query + update). Rapor: başlatılan, biten, hata,
+atlanan, bitmeyen; pencere içindeki tamamlanma hızı; işlem başına (`start`, `signal`, `query`, `update`, uçtan uca
+`workflow`) p50/p90/p95/p99/p99.9/max. Worker aynı süreçte (`--Mode=both`) ya da ayrı (`worker`, `load`) koşar.
+
+`eng/load/compose.yaml`: PostgreSQL + Seyir (tek düğüm, 7233; `--profile sqlite` ile SQLite'lı ikinci sunucu, 7243) +
+Aspire Dashboard (http://localhost:18888; sunucu ve yük üreticisinin metrikleri OTLP ile). Kaynak sınırları
+`SEYIR_CPUS`, `SEYIR_MEMORY`, `PG_CPUS`, `PG_MEMORY`.
+
+```bash
+eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00   # rapor: eng/load/results/
+eng/load/run.sh sqlite --Scenario=timer --Rate=100
+SEYIR_ADDR=localhost:7233 eng/load/run.sh postgres --Scenario=signal          # ortamı kaldırmadan, verilen adrese
+docker compose -f eng/load/compose.yaml --profile sqlite down -v              # ortamı ve verisini kaldır
+```
+
 ## Çalıştırma
 
 ```bash

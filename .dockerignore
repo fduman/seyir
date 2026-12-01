@@ -1,0 +1,12 @@
+**/bin/
+**/obj/
+.git/
+.idea/
+.vs/
+.tools/
+TestResults/
+BenchmarkDotNet.Artifacts/
+eng/load/results/
+**/*.db
+**/*.db-shm
+**/*.db-wal

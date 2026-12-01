@@ -21,5 +21,6 @@
   </Folder>
   <Folder Name="/bench/">
     <Project Path="bench/Seyir.Benchmarks/Seyir.Benchmarks.csproj" />
+    <Project Path="bench/Seyir.LoadGen/Seyir.LoadGen.csproj" />
   </Folder>
 </Solution>

@@ -1,0 +1,96 @@
+namespace Seyir.LoadGen;
+
+/// <summary>
+/// Komut satırından (<c>--Rate=200</c>) ya da ortamdan (<c>LOADGEN_Rate=200</c>) okunan ayarlar.
+/// </summary>
+public sealed class LoadOptions
+{
+    /// <summary>Senaryo: activity, timer, signal, child, history, heartbeat, update (bkz. <see cref="Scenarios"/>).</summary>
+    public string Scenario { get; set; } = "activity";
+
+    /// <summary><c>both</c>: worker ve yük aynı süreçte; <c>worker</c>: yalnızca worker; <c>load</c>: yalnızca yük.</summary>
+    public string Mode { get; set; } = "both";
+
+    public string Address { get; set; } = "localhost:7233";
+    public string Namespace { get; set; } = "default";
+
+    /// <summary>Task queue; boşsa <c>loadgen-&lt;senaryo&gt;</c>.</summary>
+    public string? TaskQueue { get; set; }
+
+    /// <summary>Saniyede başlatılan workflow (açık döngü: worker'ın yetişmesi beklenmez).</summary>
+    public double Rate { get; set; } = 50;
+
+    /// <summary>Yük süresi (ısınma dahil).</summary>
+    public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Başlangıçtaki bu süredeki workflow'lar istatistiğe girmez.</summary>
+    public TimeSpan Warmup { get; set; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Yük bittikten sonra uçuştaki workflow'ların bitmesi için beklenen en uzun süre.</summary>
+    public TimeSpan Drain { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>Aynı anda bitmeyi bekleyen en fazla workflow; doluysa başlatma atlanır ve "atlandı" sayılır.</summary>
+    public int MaxInFlight { get; set; } = 10_000;
+
+    public int PayloadBytes { get; set; } = 256;
+
+    /// <summary>timer senaryosu: workflow'un beklediği süre.</summary>
+    public TimeSpan Timer { get; set; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>signal senaryosu: workflow'un tamamlanmak için beklediği signal sayısı.</summary>
+    public int Signals { get; set; } = 5;
+
+    /// <summary>child senaryosu: workflow başına child sayısı.</summary>
+    public int Children { get; set; } = 5;
+
+    /// <summary>history senaryosu: workflow başına sıralı activity sayısı.</summary>
+    public int Activities { get; set; } = 50;
+
+    /// <summary>history senaryosu: bu kadar activity'den sonra continue-as-new (0: hiç).</summary>
+    public int ContinueAsNewEvery { get; set; } = 20;
+
+    /// <summary>heartbeat senaryosu: activity başına heartbeat sayısı (aralarında <see cref="HeartbeatInterval"/>).</summary>
+    public int Heartbeats { get; set; } = 10;
+
+    public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>update senaryosu: workflow başına update sayısı (her birinden önce bir query).</summary>
+    public int Updates { get; set; } = 3;
+
+    /// <summary>Worker: eşzamanlı workflow ve activity task poll'u (null: SDK varsayılanı).</summary>
+    public int? WorkflowPollers { get; set; }
+
+    public int? ActivityPollers { get; set; }
+
+    /// <summary>Worker: eşzamanlı yürütülen workflow ve activity task'ı (null: SDK varsayılanı).</summary>
+    public int? MaxConcurrentWorkflowTasks { get; set; }
+
+    public int? MaxConcurrentActivities { get; set; }
+
+    /// <summary>Sonuç raporu (JSON); boşsa yazılmaz.</summary>
+    public string? Output { get; set; }
+
+    /// <summary>İstemci metrikleri için OTLP adresi (ör. Aspire Dashboard http://localhost:4317); boşsa kapalı.</summary>
+    public string? OtlpEndpoint { get; set; }
+
+    /// <summary>Koşu kimliği: workflow ID öneki ve metrik etiketi.</summary>
+    public string RunId { get; set; } = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+
+    public string EffectiveTaskQueue => string.IsNullOrEmpty(TaskQueue) ? $"loadgen-{Scenario}" : TaskQueue;
+
+    public void Validate()
+    {
+        if (!Scenarios.Names.Contains(Scenario))
+        {
+            throw new ArgumentException($"Unknown scenario '{Scenario}'. Known: {string.Join(", ", Scenarios.Names)}.");
+        }
+        if (Mode is not ("both" or "worker" or "load"))
+        {
+            throw new ArgumentException($"Mode must be both, worker or load, not '{Mode}'.");
+        }
+        if (Rate <= 0 || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
+        {
+            throw new ArgumentException("Rate, Duration and MaxInFlight must be positive and Warmup shorter than Duration.");
+        }
+    }
+}

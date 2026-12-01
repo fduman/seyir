@@ -1,0 +1,77 @@
+# Yük testi ortamı (performans çalışması P2): PostgreSQL + Seyir (tek düğüm) + Aspire Dashboard.
+# Yük üreticisi host'ta koşar: eng/load/run.sh. Arayüz: http://localhost:18888
+#   docker compose -f eng/load/compose.yaml up -d --build --wait            # PostgreSQL'li Seyir, 7233
+#   docker compose -f eng/load/compose.yaml --profile sqlite up -d --wait   # SQLite'lı Seyir de, 7243
+# Kaynak sınırları ortam değişkenleriyle: SEYIR_CPUS (varsayılan 4), SEYIR_MEMORY (4g), PG_CPUS (4), PG_MEMORY (4g).
+name: seyir-load
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_PASSWORD: seyir
+      POSTGRES_DB: seyir
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=512MB"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d seyir"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+    cpus: ${PG_CPUS:-4}
+    mem_limit: ${PG_MEMORY:-4g}
+    ports:
+      - "55432:5432" # inceleme için (psql -h localhost -p 55432 -U postgres seyir)
+
+  seyir:
+    build:
+      context: ../..
+      dockerfile: eng/load/Dockerfile
+    image: seyir-server:load
+    environment:
+      Seyir__Store: postgres
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100"
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7233:7233"
+
+  seyir-sqlite:
+    profiles: ["sqlite"]
+    image: seyir-server:load
+    environment:
+      Seyir__Store: sqlite
+      Seyir__Sqlite__ConnectionString: "Data Source=/data/seyir.db"
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir-sqlite
+    volumes:
+      - seyir-sqlite:/data
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7243:7233"
+
+  aspire:
+    image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
+    environment:
+      ASPIRE_DASHBOARD_UNSECURED_ALLOW_ANONYMOUS: "true"
+    ports:
+      - "18888:18888" # arayüz
+      - "4317:18889"  # OTLP/gRPC (yük üreticisi host'tan buraya gönderir)
+
+volumes:
+  seyir-sqlite:
