@@ -188,10 +188,18 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   (signal-with-start dahil), workflow upsert'i, child ve continue-as-new değerleri kayda göre doğrulanır: kayıtsız
   ad, yanlış tip, değer başına 2 KB, toplam 40 KB, 100 anahtar (mesajlar Temporal'ınki; upsert'te
   `BadSearchAttributes`). Değerler olayda ve durumda takma adla durur, görünürlük satırına o anki eşlemeyle sütun adıyla
-  yazılır; sorgu takma adı tanır. Silinen attribute'un sütunu hemen yeniden verilebilir ve eski run'ların o sütundaki
-  değerleri yeni attribute'un sorgularında görünebilir (Temporal SQL'de de böyle). Liste değerleri yalnızca
-  KeywordList'te (tek elemanlı liste değerin kendisi); `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun
-  adlarını döner.
+  yazılır; sorgu takma adı tanır (başka düğümde yeni kaydedilmiş bir ad görülünce eşleme beklemeden yeniden okunur).
+  Silmede kayıtlı olmayan ad sessizce geçilir, sistem ve önceden tanımlı adlar reddedilir; silinen attribute'un sütunu
+  hemen yeniden verilebilir ve eski run'ların o sütundaki değerleri yeni attribute'un sorgularında görünebilir (Temporal
+  SQL'de de böyle). Liste değerleri yalnızca KeywordList'te (tek elemanlı liste değerin kendisi); boş değer (`null`,
+  `[]`) alanı siler; NUL karakterli metin reddedilir. Boyut aşımı (değer ya da upsert'in birleşmiş hali) Temporal gibi
+  workflow'u sonlandırır. Continue-as-new yeni run'a yalnızca komuttaki search attribute'ları, retry ve cron
+  başlangıçtakileri taşır. `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun adlarını döner.
+- Yükseltme: Faz 3 düğümleri kayıtsız adlarla upsert'i kabul ediyordu; Faz 4 kayıt ister. Bu adları kullanan
+  workflow'lar ilk düğüm yükseltilir yükseltilmez kaydedilmelidir (kayıt eski düğümler canlıyken de yapılabilir);
+  kaydedilene kadar o upsert'leri içeren turn'ler yeniden denenir, kayıttan sonra kendiliğinden ilerler. Run'da
+  önceden duran kayıtsız bir ad yalnızca silinebilir. Search attribute'lu başlatma, child ve continue-as-new küme Faz 4
+  biçimine geçene kadar reddedilir (Faz 3 düğümleri bunları yeni run'a aktarmaz).
 - Henüz yok: eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
 - Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
   (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki

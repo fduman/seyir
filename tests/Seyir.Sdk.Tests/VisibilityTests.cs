@@ -150,9 +150,13 @@ public sealed class VisibilityTests
             var reserved = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "AddSearchAttributes",
                 $$$"""{"namespace":"{{{ns}}}","searchAttributes":{"WorkflowId":"INDEXED_VALUE_TYPE_KEYWORD"}}"""));
             Assert.Equal(("Search attribute WorkflowId is reserved by system.", RpcException.StatusCode.InvalidArgument), (reserved.Message, reserved.Code));
-            var missing = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "RemoveSearchAttributes",
-                $$$"""{"namespace":"{{{ns}}}","searchAttributes":["Nope"]}"""));
-            Assert.Equal("Search attribute Nope doesn't exist.", missing.Message);
+            // Temporal SQL: kayıtlı olmayan ad sessizce geçilir, sistem adı reddedilir; boş namespace reddedilir.
+            await Operator.CallAsync(client, "RemoveSearchAttributes", $$$"""{"namespace":"{{{ns}}}","searchAttributes":["Nope"]}""");
+            var system = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "RemoveSearchAttributes",
+                $$$"""{"namespace":"{{{ns}}}","searchAttributes":["WorkflowId"]}"""));
+            Assert.Equal("Unable to remove non-custom search attributes: [WorkflowId].", system.Message);
+            var noNamespace = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "ListSearchAttributes", "{}"));
+            Assert.Equal("Namespace is not set on request.", noNamespace.Message);
 
             var options = new WorkflowOptions("sa-1", "vis-queue")
             {

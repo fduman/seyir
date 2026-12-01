@@ -636,7 +636,8 @@ public sealed partial class FlowEngine
         // ayrıntısı, sonra son tamamlanma sonucu kırpılır. Girdi, header ve memo başlatmada tek tek sınırlandı.
         long budget = _options.MaxEventBatchBytes - 64 * 1024;
         long Size() => (started.Input?.CalculateSize() ?? 0) + (started.Header?.CalculateSize() ?? 0)
-            + (successor.Request.Memo?.CalculateSize() ?? 0) + (continuation?.ContinuedFailure?.CalculateSize() ?? 0)
+            + (successor.Request.Memo?.CalculateSize() ?? 0) + (started.SearchAttributes?.CalculateSize() ?? 0)
+            + (continuation?.ContinuedFailure?.CalculateSize() ?? 0)
             + (continuation?.LastCompletionResult?.CalculateSize() ?? 0);
         if (continuation is not null && Size() > budget && continuation.ContinuedFailure is { } failure)
         {
@@ -656,7 +657,13 @@ public sealed partial class FlowEngine
         {
             continuation = continuation with { LastCompletionResult = null };
         }
-        return successor.Request with { Input = started.Input, Header = started.Header, Continuation = continuation };
+        return successor.Request with
+        {
+            Input = started.Input,
+            Header = started.Header,
+            SearchAttributes = started.SearchAttributes, // Temporal: retry/cron başlangıçtaki search attribute'ları taşır
+            Continuation = continuation,
+        };
     }
 
     // ------------------------------------------------------------------ query

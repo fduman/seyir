@@ -170,10 +170,12 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = RealmNames.IdOf(NamespaceOf(f.Namespace));
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
-            var schema = await node.SearchAttributes.GetAsync(realm, context.CancellationToken);
+            // Faz 3 düğümleri başlangıçtaki search attribute'ları retry/cron ardılına aktarmaz.
+            RequireFormat(ClusterFormat.Faz4, "SearchAttributes");
+            var schema = await node.SearchAttributes.GetAsync(realm, f.SearchAttributes.IndexedFields.Keys, context.CancellationToken);
             if (schema.Validate(f.SearchAttributes, SearchAttributeLimits.Default) is { } badAttributes)
             {
-                throw new RpcException(new Status(StatusCode.InvalidArgument, badAttributes));
+                throw new RpcException(new Status(StatusCode.InvalidArgument, badAttributes.Message));
             }
         }
         int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
@@ -476,15 +478,26 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return task;
     }
 
-    /// <summary>Turn'ün komutları search attribute taşıyor mu (şema yalnızca o zaman okunur).</summary>
-    private static bool HasSearchAttributes(IEnumerable<Temporalio.Api.Command.V1.Command> commands) =>
-        commands.Any(c => c.CommandType switch
+    /// <summary>Turn'ün komutlarındaki search attribute adları (şema yalnızca varsa okunur).</summary>
+    private static HashSet<string> SearchAttributeNames(IEnumerable<Temporalio.Api.Command.V1.Command> commands)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var c in commands)
         {
-            CommandType.UpsertWorkflowSearchAttributes => true,
-            CommandType.StartChildWorkflowExecution => c.StartChildWorkflowExecutionCommandAttributes?.SearchAttributes is { IndexedFields.Count: > 0 },
-            CommandType.ContinueAsNewWorkflowExecution => c.ContinueAsNewWorkflowExecutionCommandAttributes?.SearchAttributes is { IndexedFields.Count: > 0 },
-            _ => false,
-        });
+            var attributes = c.CommandType switch
+            {
+                CommandType.UpsertWorkflowSearchAttributes => c.UpsertWorkflowSearchAttributesCommandAttributes?.SearchAttributes,
+                CommandType.StartChildWorkflowExecution => c.StartChildWorkflowExecutionCommandAttributes?.SearchAttributes,
+                CommandType.ContinueAsNewWorkflowExecution => c.ContinueAsNewWorkflowExecutionCommandAttributes?.SearchAttributes,
+                _ => null,
+            };
+            if (attributes is not null)
+            {
+                names.UnionWith(attributes.IndexedFields.Keys);
+            }
+        }
+        return names;
+    }
 
     public override Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context) =>
         RoutedAsync(context, () => RespondWorkflowTaskCompletedLocalAsync(request, context), (client, options) => client.RespondWorkflowTaskCompletedAsync(request, options));
@@ -510,9 +523,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             ReturnNewTurn = request.ReturnNewWorkflowTask,
             StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
-            SearchAttributeSchema = HasSearchAttributes(request.Commands)
-                ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, context.CancellationToken)
+            SearchAttributeSchema = SearchAttributeNames(request.Commands) is { Count: > 0 } names
+                ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken)
                 : null,
+            NewRunSearchAttributes = format.Supports(ClusterFormat.Faz4),
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch

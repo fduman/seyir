@@ -106,6 +106,19 @@ public sealed partial class WorkflowServiceEndpoint
         {
             return VisibilityQueries.Parse(query ?? "", schema.Custom, node.Options.Time.GetUtcNow());
         }
+        catch (VisibilityQueryException ex) when (ex.Message.StartsWith(VisibilityQueryException.InvalidSearchAttribute, StringComparison.Ordinal))
+        {
+            // Ad başka düğümde yeni kaydedilmiş olabilir: şema bir kez tazelenip yeniden denenir.
+            var fresh = await node.SearchAttributes.RefreshAsync(realm, ct);
+            try
+            {
+                return VisibilityQueries.Parse(query ?? "", fresh.Custom, node.Options.Time.GetUtcNow());
+            }
+            catch (VisibilityQueryException again)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: " + again.Message));
+            }
+        }
         catch (VisibilityQueryException ex)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: " + ex.Message));

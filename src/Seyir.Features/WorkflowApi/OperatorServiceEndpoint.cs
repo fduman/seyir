@@ -26,6 +26,10 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
         var attributes = new Dictionary<string, CatalogValueType>(StringComparer.Ordinal);
         foreach (var (name, type) in request.SearchAttributes)
         {
+            if (string.IsNullOrWhiteSpace(name) || name.Length > MaxNameLength)
+            {
+                throw Invalid($"Search attribute name '{name}' is not valid: it must be 1 to {MaxNameLength} characters.");
+            }
             if (SearchAttributeSchema.IsReserved(name))
             {
                 throw Invalid($"Search attribute {name} is reserved by system.");
@@ -65,7 +69,12 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
         return response;
     }
 
-    private static RealmId RealmOf(string ns) => RealmNames.IdOf(string.IsNullOrEmpty(ns) ? RealmNames.Default : ns);
+    /// <summary>Takma ad uzunluğu sınırı (Temporal SQL'de namespace kaydına yazılır; Seyir'de tabloya).</summary>
+    private const int MaxNameLength = 255;
+
+    /// <summary>Temporal SQL: kayıt namespace'e bağlıdır, boş namespace reddedilir.</summary>
+    private static RealmId RealmOf(string ns) =>
+        string.IsNullOrEmpty(ns) ? throw Invalid("Namespace is not set on request.") : RealmNames.IdOf(ns);
 
     private static RpcException Invalid(string message) => new(new Status(StatusCode.InvalidArgument, message));
 

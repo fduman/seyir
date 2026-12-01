@@ -1,0 +1,122 @@
+using Microsoft.Extensions.Time.Testing;
+using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
+
+namespace Seyir.Core.Tests.Visibility;
+
+/// <summary>Şema önbelleği: tazeleme, bilinmeyen adda erken okuma, kendi kaydını hemen görme, sütun ayırma.</summary>
+public sealed class SearchAttributeRegistryTests
+{
+    private static readonly RealmId Realm = new(Guid.Parse("5e5e5e5e-0000-4000-8000-000000000001"));
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    /// <summary>Yalnızca search attribute tablosunu taklit eden depo; okuma sayısını ve okuma sırasındaki kancayı tutar.</summary>
+    private sealed class FakeStore : ICatalogStore
+    {
+        public List<SearchAttributeAlias> Rows { get; } = [];
+        public int Reads { get; private set; }
+        public Func<Task>? DuringRead { get; set; }
+        public bool Fail { get; set; }
+
+        public async ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct)
+        {
+            Reads++;
+            if (Fail)
+            {
+                throw new InvalidOperationException("db down");
+            }
+            var snapshot = Rows.ToList();
+            if (DuringRead is { } hook)
+            {
+                DuringRead = null;
+                await hook();
+            }
+            return snapshot;
+        }
+
+        public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct)
+        {
+            if (aliases.Any(a => Rows.Any(r => r.Name == a.Name || r.Column == a.Column)))
+            {
+                return ValueTask.FromResult(false);
+            }
+            Rows.AddRange(aliases);
+            return ValueTask.FromResult(true);
+        }
+
+        public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
+        {
+            Rows.RemoveAll(r => names.Contains(r.Name));
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public async Task Schemas_are_cached_and_refreshed_early_for_unknown_names()
+    {
+        var store = new FakeStore();
+        var time = new FakeTimeProvider();
+        var registry = new SearchAttributeRegistry(store, time);
+        Assert.Empty((await registry.GetAsync(Realm, Ct)).Aliases);
+        Assert.Empty((await registry.GetAsync(Realm, Ct)).Aliases);
+        Assert.Equal(1, store.Reads);
+
+        // Başka düğümde kayıt: önbellek süresi dolmadan bilinmeyen ad sorulunca yeniden okunur (saniyede en çok bir kez).
+        store.Rows.Add(new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword));
+        Assert.False((await registry.GetAsync(Realm, ["CustomerId"], Ct)).Defines("CustomerId"));
+        Assert.Equal(1, store.Reads);
+        time.Advance(SearchAttributeRegistry.MissRefreshInterval);
+        Assert.True((await registry.GetAsync(Realm, ["CustomerId"], Ct)).Defines("CustomerId"));
+        Assert.Equal(2, store.Reads);
+        Assert.False((await registry.GetAsync(Realm, ["Nope"], Ct)).Defines("Nope"));
+        Assert.Equal(2, store.Reads);
+
+        // Depo okunamazsa kısa süre eski şema kullanılır, sonra hata yüzeye çıkar.
+        store.Fail = true;
+        time.Advance(SearchAttributeRegistry.RefreshInterval);
+        Assert.True((await registry.GetAsync(Realm, Ct)).Defines("CustomerId"));
+        time.Advance(SearchAttributeRegistry.StaleLimit);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await registry.GetAsync(Realm, Ct));
+    }
+
+    [Fact]
+    public async Task A_stale_read_racing_a_registration_does_not_hide_it()
+    {
+        var store = new FakeStore();
+        var registry = new SearchAttributeRegistry(store, new FakeTimeProvider());
+        // Okuma eski listeyi aldıktan sonra bu düğümde kayıt yapılır; eski liste önbelleğe yazılmamalı.
+        store.DuringRead = async () => await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Amount"] = CatalogValueType.Int }, Ct);
+        Assert.False((await registry.GetAsync(Realm, Ct)).Defines("Amount"));
+        Assert.True((await registry.GetAsync(Realm, Ct)).Defines("Amount"));
+    }
+
+    [Fact]
+    public async Task Columns_are_allocated_per_type_and_reused_after_removal()
+    {
+        var store = new FakeStore();
+        var registry = new SearchAttributeRegistry(store, new FakeTimeProvider());
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType>
+        {
+            ["A"] = CatalogValueType.Int, ["B"] = CatalogValueType.Int, ["C"] = CatalogValueType.Int, ["K"] = CatalogValueType.Keyword,
+        }, Ct);
+        Assert.Equal(["Int01", "Int02", "Int03", "Keyword01"], store.Rows.Select(r => r.Column).Order(StringComparer.Ordinal));
+        var full = await Assert.ThrowsAsync<SearchAttributeRegistrationException>(async () =>
+            await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["D"] = CatalogValueType.Int }, Ct));
+        Assert.Equal("Unable to create search attributes: cannot have more than 3 search attribute of type Int.", full.Message);
+
+        // Temporal SQL: kayıtlı olmayan ad sessizce geçilir, önceden tanımlı ad reddedilir; sütun hemen yeniden verilir.
+        await registry.RemoveAsync(Realm, ["B", "Missing"], Ct);
+        var reserved = await Assert.ThrowsAsync<SearchAttributeRegistrationException>(async () =>
+            await registry.RemoveAsync(Realm, ["TemporalChangeVersion", "WorkflowId"], Ct));
+        Assert.Equal("Unable to remove non-custom search attributes: [TemporalChangeVersion WorkflowId].", reserved.Message);
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["D"] = CatalogValueType.Int }, Ct);
+        Assert.Equal("Int02", store.Rows.Single(r => r.Name == "D").Column);
+        Assert.True((await registry.GetAsync(Realm, Ct)).Defines("D"));
+    }
+}

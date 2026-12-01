@@ -13,16 +13,29 @@ public sealed class SearchAttributeRegistrationException(string message, bool un
 /// <summary>
 /// Realm'lerin search attribute şemaları (Temporal: namespace önbelleğindeki takma ad eşlemesi). Şema görünürlük
 /// deposundan okunur ve <see cref="RefreshInterval"/> boyunca bellekte tutulur: kaydı yapan düğüm hemen, öbürleri en çok
-/// bu süre sonra görür. Görünürlük deposu yoksa şema boştur ve kayıt yapılamaz.
+/// bu süre sonra görür. Şemada olmayan bir ad sorulursa (başka düğümde yeni kaydedilmiş olabilir) şema beklemeden
+/// yeniden okunur; realm başına en çok <see cref="MissRefreshInterval"/>'da bir. Depo okunamazsa en çok
+/// <see cref="StaleLimit"/> eski şema kullanılır. Görünürlük deposu yoksa şema boştur ve kayıt yapılamaz.
 /// </summary>
 public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? time = null)
 {
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
 
+    public static readonly TimeSpan MissRefreshInterval = TimeSpan.FromSeconds(1);
+
+    public static readonly TimeSpan StaleLimit = TimeSpan.FromMinutes(1);
+
+    /// <summary>Önbellekteki realm sayısı sınırı (doğrulanmayan namespace adları belleği büyütmesin).</summary>
+    public const int MaxCachedRealms = 10_000;
+
     private const int AddAttempts = 5;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
-    private readonly ConcurrentDictionary<RealmId, (SearchAttributeSchema Schema, long LoadedAt)> _cache = new();
+    private readonly ConcurrentDictionary<RealmId, Entry> _cache = new();
+    private readonly ConcurrentDictionary<RealmId, long> _generations = new();
+    private readonly Lock _sync = new();
+
+    private sealed record Entry(SearchAttributeSchema Schema, long LoadedAt);
 
     public async ValueTask<SearchAttributeSchema> GetAsync(RealmId realm, CancellationToken ct)
     {
@@ -30,14 +43,77 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
         {
             return SearchAttributeSchema.Empty;
         }
-        long now = _time.GetTimestamp();
-        if (_cache.TryGetValue(realm, out var cached) && _time.GetElapsedTime(cached.LoadedAt, now) < RefreshInterval)
+        if (_cache.TryGetValue(realm, out var cached) && _time.GetElapsedTime(cached.LoadedAt) < RefreshInterval)
         {
             return cached.Schema;
         }
-        var schema = new SearchAttributeSchema(await store.ListSearchAttributesAsync(realm, ct));
-        _cache[realm] = (schema, now);
+        return await LoadAsync(realm, cached, ct);
+    }
+
+    /// <summary>
+    /// <see cref="GetAsync(RealmId, CancellationToken)"/>; şema <paramref name="names"/>'ten birini tanımıyorsa (başka
+    /// düğümde yeni kaydedilmiş olabilir) önbellek beklenmeden yeniden okunur.
+    /// </summary>
+    public async ValueTask<SearchAttributeSchema> GetAsync(RealmId realm, IEnumerable<string> names, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        var schema = await GetAsync(realm, ct);
+        if (store is null || names.All(schema.Defines))
+        {
+            return schema;
+        }
+        return await RefreshAsync(realm, ct);
+    }
+
+    /// <summary>Şemayı yeniden okur; son okuma <see cref="MissRefreshInterval"/>'dan yeniyse önbellektekini döner.</summary>
+    public async ValueTask<SearchAttributeSchema> RefreshAsync(RealmId realm, CancellationToken ct)
+    {
+        if (store is null)
+        {
+            return SearchAttributeSchema.Empty;
+        }
+        if (_cache.TryGetValue(realm, out var cached) && _time.GetElapsedTime(cached.LoadedAt) < MissRefreshInterval)
+        {
+            return cached.Schema;
+        }
+        return await LoadAsync(realm, cached, ct);
+    }
+
+    private async ValueTask<SearchAttributeSchema> LoadAsync(RealmId realm, Entry? cached, CancellationToken ct)
+    {
+        long generation = _generations.GetValueOrDefault(realm);
+        IReadOnlyList<SearchAttributeAlias> aliases;
+        try
+        {
+            aliases = await store!.ListSearchAttributesAsync(realm, ct);
+        }
+        catch (Exception) when (!ct.IsCancellationRequested && cached is not null && _time.GetElapsedTime(cached.LoadedAt) < StaleLimit)
+        {
+            return cached.Schema; // depo geçici olarak okunamıyor: kısa süre eski şemayla devam
+        }
+        var schema = new SearchAttributeSchema(aliases);
+        lock (_sync)
+        {
+            // Okuma sürerken bu düğümde kayıt değiştiyse eski liste önbelleğe yazılmaz (kaydı yapan düğüm hemen görsün).
+            if (_generations.GetValueOrDefault(realm) == generation)
+            {
+                if (_cache.Count >= MaxCachedRealms && !_cache.ContainsKey(realm))
+                {
+                    _cache.Clear();
+                }
+                _cache[realm] = new Entry(schema, _time.GetTimestamp());
+            }
+        }
         return schema;
+    }
+
+    private void Invalidate(RealmId realm)
+    {
+        lock (_sync)
+        {
+            _generations.AddOrUpdate(realm, 1, static (_, g) => g + 1);
+            _cache.TryRemove(realm, out _);
+        }
     }
 
     /// <summary>
@@ -85,14 +161,17 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
             }
             if (added.Count == 0 || await store.AddSearchAttributesAsync(realm, added, ct))
             {
-                _cache.TryRemove(realm, out _);
+                Invalidate(realm);
                 return;
             }
         }
         throw new SearchAttributeRegistrationException("Generated search attributes mapping unavailable.", unavailable: true);
     }
 
-    /// <summary>Kayıtları siler (Temporal: removeSearchAttributesSQL); sütun hemen yeniden verilebilir.</summary>
+    /// <summary>
+    /// Kayıtları siler (Temporal: removeSearchAttributesSQL): sistem ve önceden tanımlı adlar reddedilir, kayıtlı olmayan
+    /// adlar sessizce geçilir. Sütun hemen yeniden verilebilir.
+    /// </summary>
     public async ValueTask RemoveAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(names);
@@ -100,15 +179,12 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
         {
             throw new SearchAttributeRegistrationException("Search attributes require a visibility store.");
         }
-        var current = (await store.ListSearchAttributesAsync(realm, ct)).Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
-        foreach (string name in names)
+        var reserved = names.Where(SearchAttributeSchema.IsReserved).Order(StringComparer.Ordinal).ToList();
+        if (reserved.Count > 0)
         {
-            if (!current.Contains(name))
-            {
-                throw new SearchAttributeRegistrationException($"Search attribute {name} doesn't exist.");
-            }
+            throw new SearchAttributeRegistrationException($"Unable to remove non-custom search attributes: [{string.Join(" ", reserved)}].");
         }
         await store.RemoveSearchAttributesAsync(realm, names, ct);
-        _cache.TryRemove(realm, out _);
+        Invalidate(realm);
     }
 }

@@ -806,7 +806,22 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         }
         var flow = new FlowRef(new RealmId(realm), record.FlowId, run);
         var schema = await searchAttributes.GetAsync(flow.Realm, ct);
-        var entry = await engine.ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, schema), ct);
+        bool unknown = false;
+        var entry = await engine.ReadAsync(flow, (m, version) =>
+        {
+            unknown = m.Info.SearchAttributes is { } attributes && !attributes.IndexedFields.Keys.All(schema.Defines);
+            return CatalogEntries.Of(m, version, schema);
+        }, ct);
+        if (entry is not null && unknown)
+        {
+            // Ad başka düğümde yeni kaydedilmiş olabilir: şema tazelenir, değiştiyse kayıt yeniden okunur (ömrü kısa bir
+            // run'ın satırı bir daha yazılmayabilir).
+            var fresh = await searchAttributes.RefreshAsync(flow.Realm, ct);
+            if (!ReferenceEquals(fresh, schema))
+            {
+                entry = await engine.ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, fresh), ct);
+            }
+        }
         if (entry is not null)
         {
             await catalog.UpsertAsync(entry, ct);

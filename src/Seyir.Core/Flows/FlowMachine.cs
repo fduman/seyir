@@ -169,6 +169,12 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     /// Yoksa yalnızca boyut denetlenir.
     /// </summary>
     public SearchAttributeSchema? SearchAttributeSchema { get; init; }
+
+    /// <summary>
+    /// Child ve continue-as-new komutları search attribute taşıyabilir mi: küme Faz 4 biçimine geçmeden önce Faz 3
+    /// düğümleri bunları yeni run'a aktarmaz (retry/cron ardılı, child başlatma), bu yüzden reddedilir.
+    /// </summary>
+    public bool NewRunSearchAttributes { get; init; } = true;
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -434,7 +440,7 @@ public sealed partial class FlowMachine
             FirstRunId = (continuation?.FirstRunId ?? runId).ToString(),
             Attempt = continuation?.Attempt ?? 1,
             Memo = request.Memo,
-            SearchAttributes = request.SearchAttributes is { IndexedFields.Count: > 0 } ? request.SearchAttributes.Clone() : null,
+            SearchAttributes = WithoutEmpty(request.SearchAttributes),
             RunTimeout = ToDuration(runTimeout),
             ExecutionTimeout = ToDuration(executionTimeout),
             ExecutionExpirationTime = expiration is { } e ? Timestamp.FromDateTimeOffset(e) : null,
@@ -651,7 +657,10 @@ public sealed partial class FlowMachine
         var commands = completion.Commands;
         LastUpdateOutcomes = [];
         _turnSchema = completion.SearchAttributeSchema;
-        if ((ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion)) is { } error)
+        _turnAllowsNewRunAttributes = completion.NewRunSearchAttributes;
+        var validation = ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
+        _turnSchema = null; // makine önbellekte kalır; şema yalnızca bu doğrulama için
+        if (validation is { } error)
         {
             if (error.Terminates)
             {
@@ -1569,7 +1578,7 @@ public sealed partial class FlowMachine
 
     /// <summary>
     /// Aynı zincirde yeni run (retry ya da cron): tip, task queue, süreler, retry politikası, cron ve memo aynen
-    /// sürer; girdi ve header motor tarafından önceki run'ın başlangıç olayından kopyalanır.
+    /// sürer; girdi, header ve search attribute'lar motor tarafından önceki run'ın başlangıç olayından kopyalanır.
     /// </summary>
     private FlowSuccessor Successor(ContinueAsNewInitiator initiator, int attempt, TimeSpan backoff, Failure? failure, Payloads? lastCompletionResult,
         bool copyLastCompletion)
@@ -1581,7 +1590,7 @@ public sealed partial class FlowMachine
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
             FirstTurnDelay = backoff > TimeSpan.Zero ? backoff : null,
             Memo = Info.Memo,
-            SearchAttributes = Info.SearchAttributes,
+            // Search attribute'lar motor tarafından başlangıç olayından kopyalanır (Temporal: retry/cron başlangıçtakileri taşır).
             RetryPolicy = Info.RetryPolicy,
             CronSchedule = Info.CronSchedule,
             RealmName = Info.RealmName,
@@ -1827,9 +1836,16 @@ public sealed partial class FlowMachine
         {
             return new(bad, $"invalid CronSchedule on StartChildWorkflowExecutionCommand: {cronError}");
         }
+        if (NewRunAttributesDisabled(a.SearchAttributes) is { } disabled)
+        {
+            return disabled;
+        }
         if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: ns.Length == 0 || TargetRealm(ns).Id == Info.RealmId) is { } badChildAttributes)
         {
-            return new(WorkflowTaskFailedCause.BadSearchAttributes, badChildAttributes);
+            // Temporal: boyut aşımı workflow'u sonlandırır (BadStartChildExecutionAttributes).
+            return badChildAttributes.SizeLimit
+                ? new(bad, badChildAttributes.Message, Terminates: true)
+                : new(WorkflowTaskFailedCause.BadSearchAttributes, badChildAttributes.Message);
         }
         if (TooLarge(a.Input) || TooLarge(a.Header) || TooLarge(a.Memo))
         {
@@ -2756,8 +2772,15 @@ public sealed partial class FlowMachine
                 {
                     return new(WorkflowTaskFailedCause.BadSearchAttributes, "IndexedFields is empty on command.");
                 }
-                return InvalidSearchAttributes(sa, sameRealm: true) is { } badUpsert
-                    ? new(WorkflowTaskFailedCause.BadSearchAttributes, badUpsert)
+                // Kayıt zorunlu olmadan önce run'a yazılmış kayıtsız adlar silinebilir.
+                var existing = Info.SearchAttributes;
+                if (InvalidSearchAttributes(sa, sameRealm: true, name => existing?.IndexedFields.ContainsKey(name) == true) is { } badUpsert)
+                {
+                    return new(WorkflowTaskFailedCause.BadSearchAttributes, badUpsert.Message, Terminates: badUpsert.SizeLimit);
+                }
+                // Temporal: birleşmiş halin toplam boyutu da sınırlı; aşım workflow'u sonlandırır.
+                return SearchAttributeSchema.TotalSizeError(Merged(existing, sa), SearchAttributeLimits.Default) is { } tooLarge
+                    ? new(WorkflowTaskFailedCause.BadSearchAttributes, tooLarge.Message, Terminates: true)
                     : null;
 
             case CommandType.ModifyWorkflowProperties:
@@ -2778,35 +2801,74 @@ public sealed partial class FlowMachine
     }
 
     private SearchAttributeSchema? _turnSchema;
+    private bool _turnAllowsNewRunAttributes = true;
 
     /// <summary>
     /// Komuttaki search attribute'lar (Temporal: searchattribute.Validator). Başka realm'e giden child'ınkiler ve şema
     /// verilmemişse yalnızca boyut denetlenir.
     /// </summary>
-    private string? InvalidSearchAttributes(SearchAttributes? attributes, bool sameRealm)
+    private SearchAttributeError? InvalidSearchAttributes(SearchAttributes? attributes, bool sameRealm, Func<string, bool>? deletable = null)
     {
         if (attributes is null || attributes.IndexedFields.Count == 0)
         {
             return null;
         }
-        if (sameRealm && _turnSchema is { } schema)
-        {
-            return schema.Validate(attributes, SearchAttributeLimits.Default);
-        }
-        int total = attributes.CalculateSize();
-        return total > SearchAttributeLimits.Default.MaxTotalBytes
-            ? $"total size of search attributes {total} exceeds size limit {SearchAttributeLimits.Default.MaxTotalBytes}"
-            : null;
+        return sameRealm && _turnSchema is { } schema
+            ? schema.Validate(attributes, SearchAttributeLimits.Default, deletable)
+            : SearchAttributeSchema.TotalSizeError(attributes, SearchAttributeLimits.Default);
     }
 
-    /// <summary>Arama özniteliklerini birleştirir (Temporal: boş değer alanı siler).</summary>
+    /// <summary>Küme Faz 4 biçiminde değilken child ve continue-as-new search attribute taşıyamaz (Faz 3 gibi reddedilir).</summary>
+    private TurnRejection? NewRunAttributesDisabled(SearchAttributes? attributes) =>
+        !_turnAllowsNewRunAttributes && attributes is { IndexedFields.Count: > 0 }
+            ? new(WorkflowTaskFailedCause.FeatureDisabled,
+                "Search attributes on child workflows and continue-as-new require every node to be upgraded (cluster format Faz 4).")
+            : null;
+
+    /// <summary>Upsert uygulanmış hali (Temporal: payload.MergeMapOfPayload).</summary>
+    private static SearchAttributes Merged(SearchAttributes? current, SearchAttributes upsert)
+    {
+        var merged = current?.Clone() ?? new SearchAttributes();
+        foreach (var (name, value) in upsert.IndexedFields)
+        {
+            if (SearchAttributeSchema.IsEmptyValue(value))
+            {
+                merged.IndexedFields.Remove(name);
+            }
+            else
+            {
+                merged.IndexedFields[name] = value;
+            }
+        }
+        return merged;
+    }
+
+    /// <summary>Boş değerleri atar (Temporal: FilterNilSearchAttributes); hiç değer kalmazsa null.</summary>
+    internal static SearchAttributes? WithoutEmpty(SearchAttributes? attributes)
+    {
+        if (attributes is null || attributes.IndexedFields.Count == 0)
+        {
+            return null;
+        }
+        var result = new SearchAttributes();
+        foreach (var (name, value) in attributes.IndexedFields)
+        {
+            if (!SearchAttributeSchema.IsEmptyValue(value))
+            {
+                result.IndexedFields[name] = value;
+            }
+        }
+        return result.IndexedFields.Count == 0 ? null : result;
+    }
+
+    /// <summary>Arama özniteliklerini birleştirir (Temporal: boş değer, boş liste dahil, alanı siler).</summary>
     private void MergeSearchAttributes(SearchAttributes upsert)
     {
         _catalogChanged = true;
         Info.SearchAttributes ??= new SearchAttributes();
         foreach (var (name, value) in upsert.IndexedFields)
         {
-            if (IsEmptyPayload(value))
+            if (SearchAttributeSchema.IsEmptyValue(value))
             {
                 Info.SearchAttributes.IndexedFields.Remove(name);
             }
@@ -3015,9 +3077,16 @@ public sealed partial class FlowMachine
         {
             return new(bad, cronError);
         }
+        if (NewRunAttributesDisabled(a.SearchAttributes) is { } disabled)
+        {
+            return disabled;
+        }
         if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: true) is { } badAttributes)
         {
-            return new(WorkflowTaskFailedCause.BadSearchAttributes, badAttributes);
+            // Temporal: boyut aşımı workflow'u sonlandırır (BadContinueAsNewAttributes).
+            return badAttributes.SizeLimit
+                ? new(bad, badAttributes.Message, Terminates: true)
+                : new(WorkflowTaskFailedCause.BadSearchAttributes, badAttributes.Message);
         }
         // Alanlar tek tek ve toplamda sınırlı: ContinuedAsNew ve ardılın Started olayı bunların hepsini taşır, tek
         // journal düğümüne sığmalı (aksi halde turn ne tamamlanır ne reddedilir).
@@ -3041,8 +3110,8 @@ public sealed partial class FlowMachine
         var turnTimeout = Positive(a.WorkflowTaskTimeout) is { } turn ? Duration.FromTimeSpan(turn) : Info.TurnTimeout;
         var backoff = Positive(a.BackoffStartInterval);
         var memo = a.Memo ?? Info.Memo;
-        // Temporal: komut search attribute vermezse run'ınkiler sürer.
-        var searchAttributes = a.SearchAttributes is { IndexedFields.Count: > 0 } ? a.SearchAttributes : Info.SearchAttributes;
+        // Temporal: yeni run'ın search attribute'ları yalnızca komuttakiler (SDK'lar devralınacakları komuta koyar).
+        var searchAttributes = WithoutEmpty(a.SearchAttributes);
 
         var continued = NewEvent(EventType.WorkflowExecutionContinuedAsNew, now);
         continued.WorkflowExecutionContinuedAsNewEventAttributes = new WorkflowExecutionContinuedAsNewEventAttributes

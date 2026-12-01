@@ -6,6 +6,12 @@ using Temporalio.Api.Common.V1;
 
 namespace Seyir.Core.Visibility;
 
+/// <summary>
+/// Doğrulama hatası (Temporal'ın mesajıyla). <paramref name="SizeLimit"/>: değer ya da toplam boyut sınırı aşıldı
+/// (Temporal: ValidateSize; komutta workflow sonlandırılır, diğer hatalarda turn başarısız olur).
+/// </summary>
+public sealed record SearchAttributeError(string Message, bool SizeLimit = false);
+
 /// <summary>Search attribute doğrulama sınırları (Temporal: frontend.searchAttributes* dinamik ayarları, varsayılanlar).</summary>
 public sealed record SearchAttributeLimits(int MaxKeys = 100, int MaxValueBytes = 2 * 1024, int MaxTotalBytes = 40 * 1024)
 {
@@ -115,7 +121,11 @@ public sealed class SearchAttributeSchema
     /// Başlatma ya da upsert değerlerini doğrular (Temporal: Validator.Validate + ValidateSize, mesajlar aynı); geçerliyse
     /// null. Boş değer (binary/null ya da boş liste) upsert'te alanı siler, her tipte geçerlidir.
     /// </summary>
-    public string? Validate(SearchAttributes? attributes, SearchAttributeLimits limits)
+    /// <param name="deletable">
+    /// Kayıtsız olsa da silinebilecek adlar (run'da önceden duran, ör. kayıt zorunlu olmadan önce upsert edilmiş):
+    /// yalnızca boş değerle (silme) kabul edilir.
+    /// </param>
+    public SearchAttributeError? Validate(SearchAttributes? attributes, SearchAttributeLimits limits, Func<string, bool>? deletable = null)
     {
         ArgumentNullException.ThrowIfNull(limits);
         if (attributes is null || attributes.IndexedFields.Count == 0)
@@ -124,32 +134,66 @@ public sealed class SearchAttributeSchema
         }
         if (attributes.IndexedFields.Count > limits.MaxKeys)
         {
-            return $"number of search attributes {attributes.IndexedFields.Count} exceeds limit {limits.MaxKeys}";
+            return new($"number of search attributes {attributes.IndexedFields.Count} exceeds limit {limits.MaxKeys}");
         }
         foreach (var (name, payload) in attributes.IndexedFields)
         {
             if (VisibilityQueries.IsSystemName(name))
             {
-                return $"{name} attribute can't be set in SearchAttributes";
+                return new($"{name} attribute can't be set in SearchAttributes");
             }
             if (!TryResolve(name, out var type, out _))
             {
-                return $"search attribute {name} is not defined";
+                if (deletable is not null && deletable(name) && IsEmptyValue(payload))
+                {
+                    continue;
+                }
+                return new($"search attribute {name} is not defined");
             }
             if (!TryDecode(payload, type, out _))
             {
-                return $"invalid value for search attribute {name} of type {type}: {Printable(payload)}";
+                return new($"invalid value for search attribute {name} of type {type}: {Printable(payload)}");
             }
         }
         foreach (var (name, payload) in attributes.IndexedFields)
         {
             if (payload.Data.Length > limits.MaxValueBytes)
             {
-                return $"search attribute {name} value size {payload.Data.Length} exceeds size limit {limits.MaxValueBytes}";
+                return new($"search attribute {name} value size {payload.Data.Length} exceeds size limit {limits.MaxValueBytes}", SizeLimit: true);
             }
         }
+        return TotalSizeError(attributes, limits);
+    }
+
+    /// <summary>Toplam boyut (Temporal: ValidateSize'ın toplam denetimi; upsert'te birleşmiş haline uygulanır).</summary>
+    public static SearchAttributeError? TotalSizeError(SearchAttributes attributes, SearchAttributeLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(attributes);
+        ArgumentNullException.ThrowIfNull(limits);
         int total = attributes.CalculateSize();
-        return total > limits.MaxTotalBytes ? $"total size of search attributes {total} exceeds size limit {limits.MaxTotalBytes}" : null;
+        return total > limits.MaxTotalBytes
+            ? new($"total size of search attributes {total} exceeds size limit {limits.MaxTotalBytes}", SizeLimit: true)
+            : null;
+    }
+
+    /// <summary>Ad şemada (özel ya da önceden tanımlı) yazılabilir bir attribute mı.</summary>
+    public bool Defines(string name) => TryResolve(name, out _, out _);
+
+    /// <summary>
+    /// Boş değer: veri yok, <c>binary/null</c>, JSON <c>null</c> ya da boş liste (Temporal: MergeMapOfPayload alanı siler).
+    /// </summary>
+    public static bool IsEmptyValue(Payload? payload)
+    {
+        if (payload is null || payload.Data.IsEmpty)
+        {
+            return true;
+        }
+        if (payload.Metadata.TryGetValue("encoding", out var e) && e.ToStringUtf8() == "binary/null")
+        {
+            return true;
+        }
+        string text = payload.Data.Length <= 16 ? payload.Data.ToStringUtf8().Trim() : "";
+        return text is "null" or "[]";
     }
 
     /// <summary>
@@ -244,7 +288,12 @@ public sealed class SearchAttributeSchema
                     {
                         return false;
                     }
-                    items.Add(item.GetString()!);
+                    string text = item.GetString()!;
+                    if (text.Contains('\0', StringComparison.Ordinal))
+                    {
+                        return false; // PostgreSQL jsonb NUL karakterini kabul etmez
+                    }
+                    items.Add(text);
                 }
                 value = items.Count == 0 ? null : items;
                 return true;
@@ -265,9 +314,9 @@ public sealed class SearchAttributeSchema
             }
             return TryScalar(root, type, out value);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException)
         {
-            return false;
+            return false; // InvalidOperationException: eşsiz vekil karakter kaçışı (ör. "\ud800")
         }
     }
 
@@ -277,8 +326,9 @@ public sealed class SearchAttributeSchema
         switch (type)
         {
             case CatalogValueType.Keyword or CatalogValueType.Text when element.ValueKind == JsonValueKind.String:
-                value = element.GetString();
-                return true;
+                string text = element.GetString()!;
+                value = text;
+                return !text.Contains('\0', StringComparison.Ordinal); // PostgreSQL jsonb NUL karakterini kabul etmez
             case CatalogValueType.Int when element.ValueKind == JsonValueKind.Number && element.TryGetInt64(out long l):
                 value = l;
                 return true;
