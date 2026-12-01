@@ -241,13 +241,17 @@ dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
 Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
 workflow ayrıntısı (özet, girdi ve sonuç, olay geçmişi ve olay ayrıntıları, bekleyen activity ve child'lar). Arayüz veri
 dönüştürücüsü bilmez: `json/plain` payload'lar metin, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC
-gösterilir. Sırada: işlemler (terminate, cancel, signal, reset, delete), namespace ve küme sayfaları.
+gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
+Sunucu çağrılarının süre sınırı 15 sn'dir. Sırada: işlemler (terminate, cancel, signal, reset, delete), namespace ve küme
+sayfaları.
 
 ## Bilinen eksikler
 
 - **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis
   (`NodeService`) ve iletim işaretleri yalnızca iç porttan kabul edilir; iç portu güvenlik duvarıyla küme ağına
-  kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek.
+  kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek. Arayüzde de kimlik doğrulama yok:
+  arayüze ulaşan herkes sunucunun bütün namespace'lerini görür (ve işlemler eklenince yapabilir); varsayılan olarak
+  yalnızca localhost'ta dinler, dışarı açılmamalı.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.

@@ -1,6 +1,25 @@
 @page "/"
+@inject SeyirApi Api
 @inject NavigationManager Navigation
 
+<MudProgressLinear Indeterminate="true" />
+
 @code {
-    protected override void OnInitialized() => Navigation.NavigateTo("/namespaces/default/workflows", replace: true);
+    /// <summary>"default" varsa ona, yoksa ilk namespace'e; liste okunamazsa "default"a (sayfa hatayı gösterir).</summary>
+    protected override async Task OnInitializedAsync()
+    {
+        string target = "default";
+        try
+        {
+            var all = await Api.ListNamespacesAsync(CancellationToken.None);
+            if (all.Count > 0 && all.All(n => n.Name != "default"))
+            {
+                target = all[0].Name;
+            }
+        }
+        catch (RpcException)
+        {
+        }
+        Navigation.NavigateTo(Links.Workflows(target), replace: true);
+    }
 }

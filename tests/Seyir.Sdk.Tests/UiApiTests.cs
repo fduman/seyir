@@ -79,7 +79,27 @@ public sealed class UiApiTests
     [InlineData("WorkflowType = 'A'", null, "WorkflowType = 'A'")]
     [InlineData("", WorkflowExecutionStatus.Running, "ExecutionStatus = 'Running'")]
     [InlineData(" WorkflowType = 'A' ", WorkflowExecutionStatus.ContinuedAsNew, "(WorkflowType = 'A') AND ExecutionStatus = 'ContinuedAsNew'")]
-    [InlineData("WorkflowType = 'A' ORDER BY StartTime", WorkflowExecutionStatus.Failed, "WorkflowType = 'A' ORDER BY StartTime")]
+    [InlineData("A = 1 OR B = 2", WorkflowExecutionStatus.Failed, "(A = 1 OR B = 2) AND ExecutionStatus = 'Failed'")]
+    [InlineData("   ", WorkflowExecutionStatus.TimedOut, "ExecutionStatus = 'TimedOut'")]
     public void Status_filters_are_combined_with_the_query(string? query, WorkflowExecutionStatus? status, string expected) =>
         Assert.Equal(expected, WorkflowQueries.Combine(query, status));
+
+    [Fact]
+    public void Links_carry_workflow_ids_and_queries_in_the_query_string()
+    {
+        Assert.Equal("/namespaces/a%20b/workflow?id=orders%2F42&run=r1", Links.Workflow("a b", "orders/42", "r1"));
+        Assert.Equal("/namespaces/default/workflows?query=X%20%3D%20%271%27&status=Running", Links.Workflows("default", " X = '1' ", "Running"));
+        Assert.Equal("/namespaces/default/workflows", Links.Workflows("default", "  ", null));
+        Assert.Equal(WorkflowExecutionStatus.ContinuedAsNew, WorkflowQueries.Parse("ContinuedAsNew"));
+        Assert.Null(WorkflowQueries.Parse("Bogus"));
+    }
+
+    [Fact]
+    public async Task Calls_to_an_unreachable_server_fail_within_the_timeout_with_a_readable_message()
+    {
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{TestServer.FreePort()}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel), TimeSpan.FromSeconds(2));
+        var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => api.ListNamespacesAsync(Ct));
+        Assert.Contains(UiErrors.Of(error), new[] { "Seyir sunucusuna ulaşılamıyor.", "Seyir sunucusu zamanında yanıt vermedi." });
+    }
 }

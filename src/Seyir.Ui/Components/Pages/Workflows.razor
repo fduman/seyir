@@ -1,11 +1,12 @@
 @page "/namespaces/{Namespace}/workflows"
+@implements IDisposable
 @inject SeyirApi Api
 @inject NavigationManager Navigation
 
 <PageTitle>Workflow'lar · @Namespace · Seyir</PageTitle>
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4" Spacing="3">
-    <MudText Typo="Typo.h5">Workflow'lar</MudText>
+    <MudText Typo="Typo.h5" HtmlTag="h1">Workflow'lar</MudText>
     <MudSelect T="string" Value="Namespace" ValueChanged="ChangeNamespace" Label="Namespace" Dense="true"
                Variant="Variant.Outlined" Style="max-width: 280px">
         @foreach (var ns in _namespaces)
@@ -18,24 +19,31 @@
     {
         <MudText Typo="Typo.body2" Color="Color.Secondary">@count workflow</MudText>
     }
+    <MudTooltip Text="Yenile">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="SearchAsync" Disabled="_loading" />
+    </MudTooltip>
 </MudStack>
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
-    <MudTextField T="string" @bind-Value="_query" Label="Sorgu" Placeholder="WorkflowType = 'OrderFlow' AND StartTime > '2026-12-01T00:00:00Z'"
+    <MudTextField T="string" @bind-Value="_queryText" Label="Sorgu" Placeholder="WorkflowType = 'OrderFlow' AND StartTime > '2026-12-01T00:00:00Z'"
                   Variant="Variant.Outlined" Margin="Margin.Dense" Class="seyir-query" Immediate="true" OnKeyDown="OnQueryKey" />
-    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SearchAsync">Ara</MudButton>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyAsync" Disabled="_loading">Ara</MudButton>
 </MudStack>
 
 <MudChipSet T="WorkflowExecutionStatus?" SelectedValue="_status" SelectedValueChanged="ChangeStatusAsync" SelectionMode="SelectionMode.ToggleSelection"
             Class="mb-3">
     @foreach (var status in WorkflowQueries.Statuses)
     {
-        <MudChip T="WorkflowExecutionStatus?" Value="status" Size="Size.Small" Color="StatusColor(status)" Variant="Variant.Outlined">
+        <MudChip T="WorkflowExecutionStatus?" Value="status" Size="Size.Small" Color="StatusChip.ColorOf(status)" Variant="Variant.Outlined">
             @WorkflowQueries.NameOf(status)
         </MudChip>
     }
 </MudChipSet>
 
+@if (_namespaceError is not null)
+{
+    <MudAlert Severity="Severity.Warning" Class="mb-3">Namespace listesi okunamadı: @_namespaceError</MudAlert>
+}
 @if (_error is not null)
 {
     <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
@@ -48,6 +56,7 @@
         <MudTh>Workflow ID</MudTh>
         <MudTh>Run ID</MudTh>
         <MudTh>Tip</MudTh>
+        <MudTh>Task queue</MudTh>
         <MudTh>Başlangıç (UTC)</MudTh>
         <MudTh>Bitiş (UTC)</MudTh>
     </HeaderContent>
@@ -56,11 +65,15 @@
         <MudTd Class="seyir-mono">@context.WorkflowId</MudTd>
         <MudTd Class="seyir-mono">@context.RunId</MudTd>
         <MudTd>@context.Type</MudTd>
+        <MudTd>@context.TaskQueue</MudTd>
         <MudTd>@Times.Format(context.Start)</MudTd>
         <MudTd>@Times.Format(context.Close)</MudTd>
     </RowTemplate>
     <NoRecordsContent>
-        <MudText Typo="Typo.body2">Sorguya uyan workflow yok.</MudText>
+        @if (!_loading && _error is null)
+        {
+            <MudText Typo="Typo.body2">Sorguya uyan workflow yok.</MudText>
+        }
     </NoRecordsContent>
 </MudTable>
 
@@ -75,76 +88,163 @@
     [Parameter]
     public string Namespace { get; set; } = "default";
 
+    /// <summary>Uygulanan sorgu (bağlantıda taşınır: yenileme ve geri tuşu filtreyi korur).</summary>
+    [SupplyParameterFromQuery(Name = "query")]
+    public string? Query { get; set; }
+
+    [SupplyParameterFromQuery(Name = "status")]
+    public string? Status { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private CancellationTokenSource? _search;
+    private int _generation;
+    private (string Namespace, string Query)? _applied; // sayfa jetonunu üreten arama (daha fazla bunu sürdürür)
     private IReadOnlyList<NamespaceSummary> _namespaces = [];
     private readonly List<WorkflowRow> _rows = [];
     private WorkflowPage? _next;
-    private string? _query;
+    private string? _queryText;
     private WorkflowExecutionStatus? _status;
     private long? _count;
-    private bool _loading;
+    private bool _loading = true;
     private string? _error;
+    private string? _namespaceError;
 
-    protected override async Task OnParametersSetAsync()
+    protected override async Task OnInitializedAsync()
     {
         try
         {
-            _namespaces = await Api.ListNamespacesAsync(CancellationToken.None);
+            _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
         }
-        catch (RpcException e)
+        catch (RpcException e) when (e.StatusCode != StatusCode.Cancelled)
         {
-            _error = e.Status.Detail;
+            _namespaceError = UiErrors.Of(e);
         }
-        await SearchAsync();
     }
 
-    private void ChangeNamespace(string ns) => Navigation.NavigateTo($"/namespaces/{Uri.EscapeDataString(ns)}/workflows");
+    protected override async Task OnParametersSetAsync()
+    {
+        _queryText = Query;
+        _status = WorkflowQueries.Parse(Status);
+        if (_applied != (Namespace, WorkflowQueries.Combine(Query, _status)))
+        {
+            await SearchAsync();
+        }
+    }
+
+    private void ChangeNamespace(string ns) => Navigation.NavigateTo(Links.Workflows(ns));
 
     private async Task ChangeStatusAsync(WorkflowExecutionStatus? status)
     {
         _status = status;
-        await SearchAsync();
+        await ApplyAsync();
     }
 
     private async Task OnQueryKey(KeyboardEventArgs e)
     {
         if (e.Key == "Enter")
         {
+            await ApplyAsync();
+        }
+    }
+
+    /// <summary>Sorgu ve filtre bağlantıya yazılır; bağlantı değişmediyse (aynı sorgu) arama yenilenir.</summary>
+    private async Task ApplyAsync()
+    {
+        string target = Links.Workflows(Namespace, _queryText, _status is { } s ? WorkflowQueries.NameOf(s) : null);
+        if (Navigation.ToAbsoluteUri(target) == new Uri(Navigation.Uri))
+        {
             await SearchAsync();
         }
+        else
+        {
+            Navigation.NavigateTo(target);
+        }
     }
 
+    /// <summary>
+    /// Yeni arama: öncekinin çağrıları iptal edilir, sonucu yalnızca son arama yazar (geç gelen eski sonuç satırlara eklenmez).
+    /// </summary>
     private async Task SearchAsync()
     {
+        _search?.Cancel();
+        _search?.Dispose();
+        _search = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        int generation = ++_generation;
+        var ct = _search.Token;
+        string ns = Namespace;
+        string query = WorkflowQueries.Combine(Query, WorkflowQueries.Parse(Status));
+        _applied = (ns, query);
         _rows.Clear();
-        _next = null;
-        _count = null;
-        await LoadAsync(null);
-    }
-
-    private Task LoadMoreAsync() => LoadAsync(_next?.NextPageToken);
-
-    private async Task LoadAsync(Google.Protobuf.ByteString? token)
-    {
-        _loading = true;
-        _error = null;
-        string query = WorkflowQueries.Combine(_query, _status);
+        (_next, _count, _error, _loading) = (null, null, null, true);
         try
         {
-            var page = await Api.ListWorkflowsAsync(Namespace, query, PageSize, token, CancellationToken.None);
+            var page = await Api.ListWorkflowsAsync(ns, query, PageSize, null, ct);
+            if (generation != _generation)
+            {
+                return;
+            }
             _rows.AddRange(page.Rows);
             _next = page;
-            if (token is null)
+            long count = await Api.CountWorkflowsAsync(ns, query, ct);
+            if (generation == _generation)
             {
-                _count = await Api.CountWorkflowsAsync(Namespace, query, CancellationToken.None);
+                _count = count;
             }
         }
-        catch (RpcException e)
+        catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)
         {
-            _error = e.Status.Detail;
+        }
+        catch (RpcException e) when (generation == _generation)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
         }
         finally
         {
-            _loading = false;
+            if (generation == _generation)
+            {
+                _loading = false;
+            }
+        }
+    }
+
+    /// <summary>Son aramanın sonraki sayfası, o aramanın namespace ve sorgusuyla (kutudaki düzenlenmiş metinle değil).</summary>
+    private async Task LoadMoreAsync()
+    {
+        if (_loading || _applied is not { } applied || _next is not { HasMore: true } next || _search is null)
+        {
+            return;
+        }
+        int generation = _generation;
+        var ct = _search.Token;
+        _loading = true;
+        try
+        {
+            var page = await Api.ListWorkflowsAsync(applied.Namespace, applied.Query, PageSize, next.NextPageToken, ct);
+            if (generation == _generation)
+            {
+                _rows.AddRange(page.Rows);
+                _next = page;
+            }
+        }
+        catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)
+        {
+        }
+        catch (RpcException e) when (generation == _generation)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (generation == _generation)
+            {
+                _loading = false;
+            }
         }
     }
 
@@ -152,9 +252,14 @@
     {
         if (e.Item is { } row)
         {
-            Navigation.NavigateTo($"/namespaces/{Uri.EscapeDataString(Namespace)}/workflows/{Uri.EscapeDataString(row.WorkflowId)}/{row.RunId}");
+            Navigation.NavigateTo(Links.Workflow(Namespace, row.WorkflowId, row.RunId));
         }
     }
 
-    private static Color StatusColor(WorkflowExecutionStatus status) => StatusChip.ColorOf(status);
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _search?.Dispose();
+        _disposed.Dispose();
+    }
 }

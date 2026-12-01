@@ -24,8 +24,13 @@ public sealed record NamespaceSummary(string Name, string Id, NamespaceState Sta
 /// Seyir sunucusunun Temporal gRPC API'si üstünde arayüzün kullandığı işlemler. Sunucu hatası
 /// <see cref="Grpc.Core.RpcException"/> olarak çağırana geçer (sayfalar mesajını gösterir).
 /// </summary>
-public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, OperatorService.OperatorServiceClient operators)
+public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, OperatorService.OperatorServiceClient operators, TimeSpan? timeout = null)
 {
+    /// <summary>Bir çağrının süre sınırı: duran ya da ulaşılamayan sunucu sayfayı sonsuza dek bekletmesin.</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
+
+    private DateTime Deadline => DateTime.UtcNow + (timeout ?? DefaultTimeout);
+
     /// <summary>Operatör servisi (sonraki adımlarda search attribute ve namespace silme için).</summary>
     public OperatorService.OperatorServiceClient Operators { get; } = operators;
 
@@ -36,7 +41,7 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
         var token = ByteString.Empty;
         do
         {
-            var page = await workflows.ListNamespacesAsync(new ListNamespacesRequest { PageSize = 100, NextPageToken = token }, cancellationToken: ct);
+            var page = await workflows.ListNamespacesAsync(new ListNamespacesRequest { PageSize = 100, NextPageToken = token }, deadline: Deadline, cancellationToken: ct);
             all.AddRange(page.Namespaces.Select(n => new NamespaceSummary(
                 n.NamespaceInfo.Name, n.NamespaceInfo.Id, n.NamespaceInfo.State, n.NamespaceInfo.Description,
                 n.Config?.WorkflowExecutionRetentionTtl?.ToTimeSpan() ?? TimeSpan.Zero)));
@@ -55,7 +60,7 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             Query = query,
             PageSize = pageSize,
             NextPageToken = nextPageToken ?? ByteString.Empty,
-        }, cancellationToken: ct);
+        }, deadline: Deadline, cancellationToken: ct);
         var rows = response.Executions.Select(e => new WorkflowRow(
             e.Execution.WorkflowId, e.Execution.RunId, e.Type?.Name ?? "", e.Status,
             e.StartTime?.ToDateTimeOffset(), e.CloseTime?.ToDateTimeOffset(), e.TaskQueue)).ToList();
@@ -68,7 +73,7 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
         {
             Namespace = ns,
             Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
-        }, cancellationToken: ct);
+        }, deadline: Deadline, cancellationToken: ct);
 
     /// <summary>Çalıştırmanın bütün geçmişi, sayfa sayfa okunarak (en çok <paramref name="maxEvents"/> olay).</summary>
     public async Task<IReadOnlyList<HistoryEvent>> HistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct)
@@ -83,7 +88,7 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
                 Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
                 MaximumPageSize = 1000,
                 NextPageToken = token,
-            }, cancellationToken: ct);
+            }, deadline: Deadline, cancellationToken: ct);
             events.AddRange(page.History.Events);
             token = page.NextPageToken;
         }
@@ -93,5 +98,5 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
 
     /// <summary>Sorguya uyan workflow sayısı.</summary>
     public async Task<long> CountWorkflowsAsync(string ns, string query, CancellationToken ct) =>
-        (await workflows.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, cancellationToken: ct)).Count;
+        (await workflows.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, deadline: Deadline, cancellationToken: ct)).Count;
 }

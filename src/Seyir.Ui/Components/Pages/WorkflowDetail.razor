@@ -1,4 +1,4 @@
-@page "/namespaces/{Namespace}/workflows/{WorkflowId}/{RunId}"
+@page "/namespaces/{Namespace}/workflow"
 @implements IDisposable
 @using Temporalio.Api.History.V1
 @using Temporalio.Api.WorkflowService.V1
@@ -129,10 +129,16 @@ else if (_error is null)
     private const int MaxEvents = 10_000;
 
     [Parameter] public string Namespace { get; set; } = "default";
-    [Parameter] public string WorkflowId { get; set; } = "";
-    [Parameter] public string RunId { get; set; } = "";
+
+    /// <summary>Workflow ID'si sorgu dizgisinde (<c>/</c> içerebilir).</summary>
+    [SupplyParameterFromQuery(Name = "id")] public string WorkflowId { get; set; } = "";
+
+    /// <summary>Boşsa güncel run.</summary>
+    [SupplyParameterFromQuery(Name = "run")] public string? RunId { get; set; }
 
     private readonly CancellationTokenSource _disposed = new();
+    private CancellationTokenSource? _load;
+    private int _generation;
     private DescribeWorkflowExecutionResponse? _describe;
     private IReadOnlyList<HistoryEvent> _events = [];
     private readonly HashSet<long> _expanded = [];
@@ -148,26 +154,40 @@ else if (_error is null)
     {
         _crumbs =
         [
-            new BreadcrumbItem(Namespace, $"/namespaces/{Uri.EscapeDataString(Namespace)}/workflows"),
+            new BreadcrumbItem(Namespace, Links.Workflows(Namespace)),
             new BreadcrumbItem(WorkflowId, null, disabled: true),
         ];
         _describe = null;
         _error = null;
         _expanded.Clear();
+        _events = [];
+        _load?.Cancel();
+        _load?.Dispose();
+        _load = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        int generation = ++_generation;
+        var ct = _load.Token;
         try
         {
-            var ct = _disposed.Token;
-            _describe = await Api.DescribeAsync(Namespace, WorkflowId, RunId, ct);
-            var events = await Api.HistoryAsync(Namespace, WorkflowId, RunId, MaxEvents + 1, ct);
+            var describe = await Api.DescribeAsync(Namespace, WorkflowId, RunId ?? "", ct);
+            // Geçmiş, ayrıntıdaki run'ınki (run verilmediyse o anki güncel run).
+            var events = await Api.HistoryAsync(Namespace, WorkflowId, describe.WorkflowExecutionInfo.Execution.RunId, MaxEvents + 1, ct);
+            if (generation != _generation)
+            {
+                return;
+            }
+            _describe = describe;
             _truncated = events.Count > MaxEvents;
             _events = _truncated ? events.Take(MaxEvents).ToList() : events;
             Summarize(events);
         }
-        catch (RpcException e)
+        catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)
         {
-            _error = e.StatusCode == StatusCode.NotFound ? "Workflow bulunamadı (silinmiş ya da saklama süresi dolmuş olabilir)." : e.Status.Detail;
         }
-        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        catch (RpcException e) when (generation == _generation)
+        {
+            _error = e.StatusCode == StatusCode.NotFound ? "Workflow bulunamadı (silinmiş ya da saklama süresi dolmuş olabilir)." : UiErrors.Of(e);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
     }
@@ -211,12 +231,12 @@ else if (_error is null)
     }
 
     /// <summary>Bu namespace'teki bir run'ın sayfası (başka namespace'teki ebeveyn henüz adıyla çözülmüyor).</summary>
-    private string RunLink(string workflowId, string runId) =>
-        $"/namespaces/{Uri.EscapeDataString(Namespace)}/workflows/{Uri.EscapeDataString(workflowId)}/{Uri.EscapeDataString(runId)}";
+    private string RunLink(string workflowId, string runId) => Links.Workflow(Namespace, workflowId, runId);
 
     public void Dispose()
     {
         _disposed.Cancel();
+        _load?.Dispose();
         _disposed.Dispose();
     }
 }

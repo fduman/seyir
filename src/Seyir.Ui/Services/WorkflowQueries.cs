@@ -30,14 +30,18 @@ public static class WorkflowQueries
         _ => "Unspecified",
     };
 
+    /// <summary>Sorgudaki addan durum (bağlantıdaki filtre); tanınmazsa null.</summary>
+    public static WorkflowExecutionStatus? Parse(string? name) =>
+        Statuses.Cast<WorkflowExecutionStatus?>().FirstOrDefault(s => NameOf(s!.Value) == name);
+
     /// <summary>
     /// Kullanıcının sorgusunu durum filtresiyle birleştirir: <c>(sorgu) AND ExecutionStatus = 'Running'</c>. Sorgu boşsa yalnızca
-    /// filtre; filtre yoksa sorgu olduğu gibi. ORDER BY içeren sorgu parantezlenemez: filtre o zaman eklenmez.
+    /// filtre; filtre yoksa sorgu olduğu gibi. Sorgu kullanıcının kendi yetkisiyle sunucuda çalışır (Seyir ORDER BY'ı reddeder).
     /// </summary>
     public static string Combine(string? query, WorkflowExecutionStatus? status)
     {
         string user = query?.Trim() ?? "";
-        if (status is not { } s || user.Contains("ORDER BY", StringComparison.OrdinalIgnoreCase))
+        if (status is not { } s)
         {
             return user;
         }
