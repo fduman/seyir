@@ -48,6 +48,32 @@ public sealed class UiApiTests
         });
     }
 
+    [Fact]
+    public async Task The_ui_describes_a_workflow_and_reads_its_history_with_readable_payloads()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
+        await Within(async () =>
+        {
+            string id = $"ui-detail-{Guid.NewGuid():N}";
+            var handle = await client.StartWorkflowAsync("UiDetail", ["merhaba"], new WorkflowOptions(id, "ui-queue"));
+            var running = await api.DescribeAsync("default", id, "", Ct);
+            Assert.Equal((WorkflowExecutionStatus.Running, handle.ResultRunId), (running.WorkflowExecutionInfo.Status, running.WorkflowExecutionInfo.Execution.RunId));
+
+            await handle.TerminateAsync("yeter");
+            var events = await api.HistoryAsync("default", id, handle.ResultRunId!, 100, Ct);
+            Assert.Equal(EventType.WorkflowExecutionStarted, events[0].EventType);
+            Assert.Equal("\"merhaba\"", PayloadText.Of(events[0].WorkflowExecutionStartedEventAttributes.Input));
+            string started = PayloadText.AttributesOf(events[0]);
+            Assert.Contains("\"\\\"merhaba\\\"\"", started, StringComparison.Ordinal); // payload okunur metin, base64 değil
+            Assert.Contains("UiDetail", started, StringComparison.Ordinal);
+            Assert.Equal(EventType.WorkflowExecutionTerminated, events[^1].EventType);
+            Assert.Single(await api.HistoryAsync("default", id, handle.ResultRunId!, 1, Ct));
+        });
+    }
+
     [Theory]
     [InlineData(null, null, "")]
     [InlineData("WorkflowType = 'A'", null, "WorkflowType = 'A'")]

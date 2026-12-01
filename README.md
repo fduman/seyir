@@ -238,9 +238,10 @@ Temporal gRPC API'siyle bağlanır (Temporal Web UI gibi), bu yüzden sunucudan 
 dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
 ```
 
-Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı).
-Zamanlar UTC gösterilir. Sırada: workflow ayrıntısı ve geçmişi, işlemler (terminate, cancel, signal, reset, delete),
-namespace ve küme sayfaları.
+Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
+workflow ayrıntısı (özet, girdi ve sonuç, olay geçmişi ve olay ayrıntıları, bekleyen activity ve child'lar). Arayüz veri
+dönüştürücüsü bilmez: `json/plain` payload'lar metin, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC
+gösterilir. Sırada: işlemler (terminate, cancel, signal, reset, delete), namespace ve küme sayfaları.
 
 ## Bilinen eksikler
 

@@ -1,5 +1,7 @@
 using Google.Protobuf;
+using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
 using Temporalio.Api.OperatorService.V1;
 using Temporalio.Api.WorkflowService.V1;
 
@@ -58,6 +60,35 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             e.Execution.WorkflowId, e.Execution.RunId, e.Type?.Name ?? "", e.Status,
             e.StartTime?.ToDateTimeOffset(), e.CloseTime?.ToDateTimeOffset(), e.TaskQueue)).ToList();
         return new WorkflowPage(rows, response.NextPageToken);
+    }
+
+    /// <summary>Çalıştırmanın ayrıntısı (Temporal: DescribeWorkflowExecution); run ID boşsa güncel run.</summary>
+    public async Task<DescribeWorkflowExecutionResponse> DescribeAsync(string ns, string workflowId, string runId, CancellationToken ct) =>
+        await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+        }, cancellationToken: ct);
+
+    /// <summary>Çalıştırmanın bütün geçmişi, sayfa sayfa okunarak (en çok <paramref name="maxEvents"/> olay).</summary>
+    public async Task<IReadOnlyList<HistoryEvent>> HistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct)
+    {
+        var events = new List<HistoryEvent>();
+        var token = ByteString.Empty;
+        do
+        {
+            var page = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = ns,
+                Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+                MaximumPageSize = 1000,
+                NextPageToken = token,
+            }, cancellationToken: ct);
+            events.AddRange(page.History.Events);
+            token = page.NextPageToken;
+        }
+        while (!token.IsEmpty && events.Count < maxEvents);
+        return events.Count > maxEvents ? events[..maxEvents] : events;
     }
 
     /// <summary>Sorguya uyan workflow sayısı.</summary>
