@@ -56,6 +56,9 @@ public sealed class NamespaceRegistryTests
         public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct) =>
+            throw new NotSupportedException();
     }
 
     private static readonly Dictionary<string, string> NoData = [];
@@ -243,20 +246,27 @@ public sealed class NamespaceRegistryTests
     }
 
     [Fact]
-    public async Task A_deleted_default_namespace_reopens_with_a_new_id_after_the_grace()
+    public async Task Default_and_temporal_system_are_protected_unless_configured_and_default_does_not_reopen_by_itself()
     {
         var store = new FakeStore();
         var time = new FakeTimeProvider();
-        var registry = new NamespaceRegistry(store, time, deleteGrace: TimeSpan.FromSeconds(10));
-        await registry.EnsureDefaultAsync(Ct);
+        var guarded = new NamespaceRegistry(store, time);
+        await guarded.EnsureDefaultAsync(Ct);
+        await Assert.ThrowsAsync<NamespaceProtectedException>(async () => await guarded.DeleteAsync(RealmNames.Default, null, Ct));
+        Assert.Equal("Namespace name 'temporal-system' is reserved.",
+            (await Assert.ThrowsAsync<NamespaceRequestException>(async () => await guarded.RegisterAsync(RealmNames.System, "", "", null, NoData, Ct))).Message);
+
+        // Koruma kapatılınca silinebilir; bekleme süresinden sonra da kendiliğinden yeniden açılmaz (işçiler sessizce yeni
+        // bir namespace'e yazmasın), açılışta da kaydedilmez; kullanıcı yeniden kaydedebilir.
+        var registry = new NamespaceRegistry(store, time, protectedNames: [], deleteGrace: TimeSpan.FromSeconds(10));
         var first = await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct);
         await registry.DeleteAsync(RealmNames.Default, null, Ct);
-
         await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct));
-        await registry.EnsureDefaultAsync(Ct); // bekleme süresinde: hata değil, kayıt da yok
         time.Advance(TimeSpan.FromSeconds(10));
-        var reopened = await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct);
-        Assert.NotEqual(first.Id, reopened.Id);
+        await registry.EnsureDefaultAsync(Ct);
+        await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct));
+        var again = await registry.RegisterAsync(RealmNames.Default, "", "", null, NoData, Ct);
+        Assert.NotEqual(first.Id, again.Id);
     }
 
     [Fact]

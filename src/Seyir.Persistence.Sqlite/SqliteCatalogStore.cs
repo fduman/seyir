@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 
 namespace Seyir.Persistence.Sqlite;
 
@@ -163,6 +164,12 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
                     {
                         throw new RegistrationConflictException();
                     }
+                    await using var unmark = conn.CreateCommand();
+                    unmark.Transaction = tx;
+                    unmark.CommandText = "DELETE FROM search_attribute_scrub WHERE realm_id = $realm AND column_name = $column;";
+                    unmark.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                    unmark.Parameters.AddWithValue("$column", alias.Column);
+                    await unmark.ExecuteNonQueryAsync(token);
                 }
                 return true;
             }, ct);
@@ -180,6 +187,16 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         {
             foreach (string name in names)
             {
+                await using var scrub = conn.CreateCommand();
+                scrub.Transaction = tx;
+                scrub.CommandText = "INSERT INTO search_attribute_scrub (realm_id, column_name, name, value_type, removed_at) " +
+                                    "SELECT realm_id, column_name, name, value_type, $at FROM search_attributes WHERE realm_id = $realm AND name = $name " +
+                                    "ON CONFLICT (realm_id, column_name) DO UPDATE SET name = excluded.name, value_type = excluded.value_type, " +
+                                    "removed_at = excluded.removed_at;";
+                scrub.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                scrub.Parameters.AddWithValue("$name", name);
+                scrub.Parameters.AddWithValue("$at", Micros(DateTimeOffset.UtcNow));
+                await scrub.ExecuteNonQueryAsync(token);
                 await using var delete = conn.CreateCommand();
                 delete.Transaction = tx;
                 delete.CommandText = "DELETE FROM search_attributes WHERE realm_id = $realm AND name = $name;";
@@ -188,6 +205,60 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
                 await delete.ExecuteNonQueryAsync(token);
             }
             return true;
+        }, ct);
+    }
+
+    public async ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = "SELECT realm_id, column_name, name, value_type, removed_at FROM search_attribute_scrub ORDER BY removed_at;";
+        var scrubs = new List<SearchAttributeScrub>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            scrubs.Add(new SearchAttributeScrub(new RealmId(new Guid((byte[])reader.GetValue(0))), reader.GetString(1), reader.GetString(2),
+                (CatalogValueType)reader.GetInt32(3), FromMicros(reader.GetInt64(4))));
+        }
+        return scrubs;
+    }
+
+    public ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        // Sütun adı SQL'e yazılır: yalnızca önceden ayrılmış sütunlar.
+        if (!VisibilityQueries.PreallocatedColumns.ContainsKey(column))
+        {
+            throw new ArgumentException($"Unknown search attribute column '{column}'.", nameof(column));
+        }
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var marked = conn.CreateCommand();
+            marked.Transaction = tx;
+            marked.CommandText = "SELECT removed_at FROM search_attribute_scrub WHERE realm_id = $realm AND column_name = $column;";
+            marked.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+            marked.Parameters.AddWithValue("$column", column);
+            if (await marked.ExecuteScalarAsync(token) is not long removedAt)
+            {
+                return 0; // işaret yok: temizlenmiş ya da aynı attribute yeniden eklenmiş
+            }
+            await using var update = conn.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = $"UPDATE executions_visibility SET search_attributes = json_remove(search_attributes, '$.{column}') " +
+                                 $"WHERE id IN (SELECT id FROM executions_visibility WHERE realm_id = $realm AND {column} IS NOT NULL LIMIT $limit);";
+            update.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+            update.Parameters.AddWithValue("$limit", limit);
+            int scrubbed = await update.ExecuteNonQueryAsync(token);
+            if (scrubbed < limit && FromMicros(removedAt) <= DateTimeOffset.UtcNow - settle)
+            {
+                await using var done = conn.CreateCommand();
+                done.Transaction = tx;
+                done.CommandText = "DELETE FROM search_attribute_scrub WHERE realm_id = $realm AND column_name = $column;";
+                done.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                done.Parameters.AddWithValue("$column", column);
+                await done.ExecuteNonQueryAsync(token);
+            }
+            return scrubbed;
         }, ct);
     }
 
@@ -296,7 +367,9 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         {
             await using var insert = conn.CreateCommand();
             insert.Transaction = tx;
-            insert.CommandText = "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) VALUES ($id, $cell, $at) ON CONFLICT DO NOTHING;";
+            // Namespace temizlendi diye işaretlendiyse (ilerleme kayıtları silindi) geç kalan düğüm yetim kayıt bırakmasın.
+            insert.CommandText = "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) SELECT $id, $cell, $at "
+                + "WHERE EXISTS (SELECT 1 FROM namespaces WHERE id = $id AND purged_at IS NULL) ON CONFLICT DO NOTHING;";
             insert.Parameters.AddWithValue("$id", realm.Value.ToByteArray());
             insert.Parameters.AddWithValue("$cell", cell.Value);
             insert.Parameters.AddWithValue("$at", Micros(DateTimeOffset.UtcNow));
@@ -331,8 +404,8 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         {
             await using var delete = conn.CreateCommand();
             delete.Transaction = tx;
-            delete.CommandText = "DELETE FROM executions_visibility WHERE rowid IN " +
-                                 "(SELECT rowid FROM executions_visibility WHERE realm_id = $realm LIMIT $limit);";
+            delete.CommandText = "DELETE FROM executions_visibility WHERE id IN " +
+                                 "(SELECT id FROM executions_visibility WHERE realm_id = $realm LIMIT $limit);";
             delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
             delete.Parameters.AddWithValue("$limit", limit);
             int deleted = await delete.ExecuteNonQueryAsync(token);
@@ -340,7 +413,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             {
                 await using var aliases = conn.CreateCommand();
                 aliases.Transaction = tx;
-                aliases.CommandText = "DELETE FROM search_attributes WHERE realm_id = $realm;";
+                aliases.CommandText = "DELETE FROM search_attributes WHERE realm_id = $realm; DELETE FROM search_attribute_scrub WHERE realm_id = $realm;";
                 aliases.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
                 await aliases.ExecuteNonQueryAsync(token);
             }

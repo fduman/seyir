@@ -11,8 +11,9 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 - Faz 2 (küme) kapandı: etiket `faz-2`.
 - Faz 3 (Temporal özellik kapsamı: sticky, query, update, child, dış signal/iptal, retry, cron, reset, local activity)
   kapandı: etiket `faz-3`.
-- Faz 4 sürüyor. 4a: `temporalio/features` Python ve .NET paketleri Seyir'e karşı geçiyor (Nexus, schedule ve standalone
-  activity dışında; ayrıntı `eng/features/`). Sıradaki: OpenTelemetry.
+- Faz 4 (işletim: features koşusu, metrikler ve trace'ler, görünürlük ve sorgu dili, namespace yönetimi, saklama süresi
+  ve silme, Blazor arayüz, yönetim servisi) kapanış incelemesinde. `temporalio/features` Python ve .NET paketleri
+  Seyir'e karşı geçiyor (Nexus, schedule ve standalone activity dışında; ayrıntı `eng/features/`).
 
 ## Katmanlar (hafifletilmiş Clean Architecture)
 
@@ -71,19 +72,22 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | Ayar | Anlamı |
 | --- | --- |
 | `Seyir:NodeId` | Düğümün kalıcı adı (yeniden başlatmada aynı kalmalı). Varsayılan: makine adı. |
-| `Seyir:Port` | SDK'ların bağlandığı port (varsayılan 7233). |
+| `Seyir:Store` | `sqlite` (varsayılan) ya da `postgres`. |
+| `Seyir:Port` | SDK'ların bağlandığı port (varsayılan 7233). Geçersiz değer açılışı durdurur (`Seyir:InternalPort` için de). |
+| `Seyir:Bind` | `loopback` ya da `any`: portların dinlendiği arayüzler. Verilmezse `Seyir:Address` yoksa (tek düğüm) yalnızca bu makine, varsa bütün arayüzler. Kimlik doğrulama yok: başka makineden ya da konteynerden (ör. konteynerdeki worker'lar, `eng/features` koşusu, `host.docker.internal`) bağlanılacaksa `any` verin ve portları güvenlik duvarıyla sınırlayın. |
 | `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
 | `Seyir:Address` | Diğer düğümlerin bu düğümün **iç portuna** ulaştığı `host:port`. Varsayılan `localhost:{InternalPort}`: **çok makinede mutlaka verilmeli**. |
-| `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez. |
+| `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez; geçersiz değer açılışı durdurur. |
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
-| `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli. |
+| `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Metrik başına en çok 20 000 seri. |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
-| `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
+| `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
-| `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`; varsayılan boş). |
-| `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
-| `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin temizlik turu aralığı (varsayılan 5 sn). |
+| `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
+| `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
+| `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin ve kaldırılan search attribute sütunlarının temizlik turu aralığı (100 ms–10 dk, varsayılan 5 sn). |
+| `Seyir:Testing:NamespaceDeleteGrace` | Yalnızca testler: bekleme süresinin alt sınırını aşar (tek düğüm). Üretimde kullanmayın. |
 
 ## Metrikler
 
@@ -91,13 +95,14 @@ Adlar, etiketler ve hata türü değerleri Temporal sunucusununkiler; Temporal i
 sorgularla çalışır. Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler (1 ms ile 1000 sn arası).
 `service_name` etiketi Temporal'ın servis ayrımını taklit eder: istemci RPC'leri `frontend`; iç porttan gelenler
 (başka düğümün ilettiği istekler, düğüm servisi) ve kalıcılık `history`; lane'ler `matching`. Böylece iletilen bir
-istek bir kez `frontend` sayılır. Namespace'i olmayan istekler ve kalıcılık çağrıları `namespace="_unknown_"`.
+istek bir kez `frontend` sayılır. Namespace'i olmayan istekler, kayıtlı olmayan (ya da silinmiş) namespace'ler ve
+kalıcılık çağrıları `namespace="_unknown_"`; boş namespace uç noktalardaki gibi `default`.
 
 | Metrik | Etiketler |
 | --- | --- |
-| `service_requests` (istek başında), `service_latency` | `operation` (RPC adı; long poll'lu history okuması `PollWorkflowExecutionHistory`), `namespace` |
-| `service_error_with_type` | + `error_type` (Temporal değerleri: `serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted`, `context.DeadlineExceeded`, ...) |
-| `service_errors` | yalnızca beklenmeyen hatalar; istemci hataları ve iptal sayılmaz, süre dolması sayılır (Temporal gibi) |
+| `service_requests` (istek başında), `service_latency` | `operation` (RPC adı; long poll'lu history okuması `PollWorkflowExecutionHistory`; OperatorService ve AdminService Temporal gibi önekli: `OperatorAddSearchAttributes`, `AdminDescribeCluster`), `namespace` |
+| `service_error_with_type` | + `error_type` (Temporal değerleri: `serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted`, `serviceerror.NamespaceNotFound`, `context.DeadlineExceeded`, ...) |
+| `service_errors` | yalnızca beklenmeyen hatalar; istemci hataları, sınır aşımı (`ResourceExhausted`) ve iptal sayılmaz, süre dolması sayılır (Temporal gibi) |
 | `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `AppendHistoryNodes`, `GetTransferTasks`, `GetTimerTasks`, ...); iptal ve journal çakışması `persistence_errors`'a girmez |
 | `visibility_persistence_requests`, `visibility_persistence_latency`, `visibility_persistence_error_with_type`, `visibility_persistence_errors` | görünürlük deposu: `UpsertWorkflowExecution`, `ListWorkflowExecutions`, `CountWorkflowExecutions` |
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
@@ -114,8 +119,9 @@ update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca 
 belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
-- Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000 ayrı namespace etiketlenir, sonrakiler `_unknown_`. `taskqueue`, `workflowType` ve `activityType` için de ayrı ayrı
-  1000 değer sınırı var. `taskqueue` Temporal'ın varsayılanı gibi gerçek adı taşır; `Seyir:Metrics:BreakdownByTaskQueue=false`
+- Yalnızca kayıtlı namespace'ler etiketlenir (istemcinin uydurduğu adlar seri sınırını dolduramaz); ayrıca düğüm başına en
+  çok 1000 ayrı namespace. `taskqueue`, `workflowType` ve `activityType` için de ayrı ayrı 1000 değer sınırı var; bunların
+  çarpımı metrik başına 20 000 seri sınırını aşarsa yeni seriler OTel'in taşma serisine düşer (`otel.metric.overflow`). `taskqueue` Temporal'ın varsayılanı gibi gerçek adı taşır; `Seyir:Metrics:BreakdownByTaskQueue=false`
   ile `__omitted__` yazılır.
 - Etiketlerden `namespace_state` ve `versioning_behavior` yok.
 - `service_errors_resource_exhausted` Temporal'ın `resource_exhausted_cause` ve `resource_exhausted_scope` etiketlerini
@@ -130,15 +136,17 @@ Temporal'dan farklar:
 
 ## Trace'ler
 
-Span adları ve öznitelikleri Temporal sunucusununkiler; trace'ler OTLP adresi verildiğinde metriklerle birlikte
-dışa aktarılır (kaynak adı `Seyir`).
+Span adları ve öznitelikleri Temporal sunucusununkiler; trace'ler ortak OTLP adresi ya da
+`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` verildiğinde dışa aktarılır (kaynak adı `Seyir`). Örnekleme OTel'in standart
+anahtarlarıyla (`OTEL_TRACES_SAMPLER=parentbased_traceidratio`, `OTEL_TRACES_SAMPLER_ARG=0.1`); varsayılan her trace'i
+örnekler, yük altında örnekleme oranı düşürülmeli.
 
 | Span | Tür | Öznitelikler |
 | --- | --- | --- |
-| `temporal.api.workflowservice.v1.WorkflowService/<Metot>` (her RPC; iç servis `seyir.node.v1.NodeService/<Metot>`) | server | `rpc.system=grpc`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`; WorkflowService'te `temporalWorkflowID`, `temporalRunID` (istekten, yanıttan ya da görev jetonundan) |
+| `temporal.api.workflowservice.v1.WorkflowService/<Metot>` (her RPC; `OperatorService`, `seyir.admin.v1.AdminService` ve iç servis `seyir.node.v1.NodeService` de) | server | `rpc.system=grpc`, `rpc.service`, `rpc.method`, `rpc.grpc.status_code`; WorkflowService'te `temporalWorkflowID`, `temporalRunID` (istekten, yanıttan ya da görev jetonundan) |
 | Aynı ad, iletilen istek ve düğüm servisi çağrısı | client | `rpc.*`; W3C `traceparent` ile karşı düğüme taşınır, karşı düğümün span'ı bunun altındadır |
-| `persistence.<Store>/<Metot>` (`ExecutionStore`, `TaskStore`, `ShardStore`, `ClusterMetadataStore`, `Queue`, `VisibilityStore`) | internal | `persistence.store`, `persistence.method` |
-| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`, `VisibilityUpsertExecution`; Temporal'da karşılığı olmayanlar `Seyir` önekli). Spekülatif turn'ün teslimi ve zaman aşımı da kendi kök span'ını açar | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
+| `persistence.<Store>/<Metot>` (`ExecutionStore`, `TaskStore`, `ShardStore`, `ClusterMetadataStore`, `MetadataStore`, `Queue`, `VisibilityStore`); yalnızca bir RPC'nin ya da kuyruk görevinin altında (heartbeat, kira yenileme gibi arka plan çağrıları span açmaz) | internal | `persistence.store`, `persistence.method` |
+| `queue.Execute/<TaskType>` (`TransferWorkflowTask`, `TransferActivityTask`, `UserTimer`, `ActivityTimeout`, `WorkflowTaskTimeout`, `WorkflowRunTimeout`, `ActivityRetryTimer`, `WorkflowBackoffTimer`, `OutboundTask`, `VisibilityUpsertExecution`, `DeleteHistoryEvent`; Temporal'da karşılığı olmayanlar `Seyir` önekli, ör. `SeyirDeleteHistoryBranch`). Spekülatif turn'ün teslimi ve zaman aşımı da kendi kök span'ını açar | consumer | `temporalWorkflowID`, `temporalRunID`, `queue.task.type`, `queue.task.id` |
 
 İstemcinin gönderdiği `traceparent` RPC span'ının ebeveynidir; göndermezse span kök olur. Hata istisna olayı olarak
 yazılır. RPC span'ının durumu yalnızca sunucu kaynaklı hatalarda (Unknown, DeadlineExceeded, Internal, Unavailable, ...)
@@ -177,24 +185,28 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   bölümsüz run'lar sayılır. Sınırlar: en çok 32 KB, 500 koşul, 1000 değer, 64 iç içe düzey (aşan sorgu
   `InvalidArgument`).
 - Temporal'dan farklar: `RunId` için yalnızca `=`, `!=`, `IN`, `NOT IN` (run kimliği uuid olarak saklanır; geçersiz
-  kimlik hiçbir run'a uymaz); `StateTransitionCount` henüz sayılmaz (boş); olumsuzlanmış KeywordList ve Text koşulları
-  attribute'u olmayan run'ları da kapsar (Temporal SQLite gibi; Temporal PostgreSQL dışarıda bırakır). Store'lar
-  arasında: metin araması SQLite'ta unicode61 (aksan duyarsız), PostgreSQL'de 'simple' yapılandırmasıyla (aksan duyarlı,
-  tire/e-posta ayrımı farklı); Keyword `<`/`>`/`BETWEEN` SQLite'ta bayt, PostgreSQL'de veritabanı collation'ı sırasıyla.
-  `STARTS_WITH` WorkflowId, WorkflowType ve (SQLite'ta) diğer indeksli Keyword sütunlarında indeks kullanır;
-  PostgreSQL'de Keyword attribute'larında tarama. SQLite'ta `VACUUM` sonrası metin dizini yeniden kurulmalı
-  (`INSERT INTO executions_visibility_fts_text (executions_visibility_fts_text) VALUES ('rebuild')`).
+  kimlik hiçbir run'a uymaz; `STARTS_WITH` yok); `StateTransitionCount` sorgularda kabul edilir ama Seyir durum
+  geçişlerini saymaz, değeri her zaman boştur (`StateTransitionCount > 0` hiçbir run döndürmez); olumsuzlanmış
+  KeywordList ve Text koşulları attribute'u olmayan run'ları da kapsar (Temporal SQLite gibi; Temporal PostgreSQL
+  dışarıda bırakır). Store'lar arasında: metin araması SQLite'ta unicode61 (aksan duyarsız, her kelime ayrı), PostgreSQL'de
+  'simple' yapılandırmasıyla (aksan duyarlı, e-posta ve alan adları tek kelime); `GROUP BY` boş grubu SQLite'ta başta,
+  PostgreSQL'de sonda verir. Keyword sütunları iki store'da da bayt sırasıyla karşılaştırılır (PostgreSQL'de
+  `COLLATE "C"`) ve `STARTS_WITH` indeks kullanır. SQLite metin dizini satırlara açık kimlikle bağlıdır (`VACUUM`
+  sonrası yeniden kurmak gerekmez).
 - Özel search attribute'lar (Temporal SQL kuralları): `OperatorService` `AddSearchAttributes`,
   `RemoveSearchAttributes`, `ListSearchAttributes`. Her takma ad namespace'te tipinin ilk boş ayrılmış sütununa
   eşlenir (Keyword 10, KeywordList, Text, Int, Double, Bool, Datetime 3'er); eşleme `search_attributes` tablosunda,
-  düğümler 10 sn önbellekte tutar (kaydı yapan düğüm hemen, öbürleri en çok 10 sn sonra görür). Başlatma
+  düğümler 10 sn önbellekte tutar (kaydı yapan düğüm hemen, öbürleri en çok 10 sn sonra görür; başka düğümün ilettiği
+  istekte bilinmeyen ad eşlemeyi hemen yeniden okutur). Aynı ad aynı tiple yeniden eklenince atlanır, başka tiple
+  eklenince reddedilir (`InvalidArgument`); ters tırnak ya da kontrol karakterli ad reddedilir (sorgu dilinde yazılamaz). Başlatma
   (signal-with-start dahil), workflow upsert'i, child ve continue-as-new değerleri kayda göre doğrulanır: kayıtsız
   ad, yanlış tip, değer başına 2 KB, toplam 40 KB, 100 anahtar (mesajlar Temporal'ınki; upsert'te
   `BadSearchAttributes`). Değerler olayda ve durumda takma adla durur, görünürlük satırına o anki eşlemeyle sütun adıyla
   yazılır; sorgu takma adı tanır (başka düğümde yeni kaydedilmiş bir ad görülünce eşleme beklemeden yeniden okunur).
-  Silmede kayıtlı olmayan ad sessizce geçilir, sistem ve önceden tanımlı adlar reddedilir; silinen attribute'un sütunu
-  hemen yeniden verilebilir ve eski run'ların o sütundaki değerleri yeni attribute'un sorgularında görünebilir (Temporal
-  SQL'de de böyle). Liste değerleri yalnızca KeywordList'te (tek elemanlı liste değerin kendisi); boş değer (`null`,
+  Silmede kayıtlı olmayan ad sessizce geçilir, sistem ve önceden tanımlı adlar reddedilir. Silinen attribute'un
+  sütunundaki değerler arka planda partilerle (2000 kayıt) silinir; sütun ancak bu temizlik bitince ve silmeden sonra en
+  az 80 sn geçince (eski şemalı düğümler o sütuna yazmış olabilir) yeniden verilir. Temporal SQL'de sütun hemen verilir
+  ve eski değerler yeni attribute'un sorgularına karışır. Liste değerleri yalnızca KeywordList'te (tek elemanlı liste değerin kendisi); boş değer (`null`,
   `[]`) alanı siler; NUL karakterli metin reddedilir. Boyut aşımı (değer ya da upsert'in birleşmiş hali) Temporal gibi
   workflow'u sonlandırır. Continue-as-new yeni run'a yalnızca komuttaki search attribute'ları, retry ve cron
   başlangıçtakileri taşır. `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun adlarını döner.
@@ -205,10 +217,11 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
 Namespace kaydı Temporal gibi zorunludur (yerel namespace'ler; çoğaltma ve arşivleme yok): `RegisterNamespace`,
 `DescribeNamespace` (ad ya da kimlikle), `ListNamespaces`, `UpdateNamespace` (açıklama, e-posta, veri birleştirme,
 saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`, `DeleteNamespace` (OperatorService). Kayıtsız namespace `NamespaceNotFound` alır; `default`
-küme açılışında kendiliğinden kaydedilir. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
+küme açılışında (hiç kaydedilmemişse) kendiliğinden kaydedilir. `temporal-system` adı ayrılmıştır, kaydedilemez. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
 olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün). Kayıtlar `namespaces`
 tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk görüşte tabloyu yeniden okur (başka düğümde
-yeni kaydedilen namespace hemen kullanılabilir). Child, dış signal ve dış iptal komutlarının hedef namespace'i de
+yeni kaydedilen namespace hemen kullanılabilir: bilinmeyen ad tabloyu beklemeden yeniden okutur, ad başına saniyede en çok
+bir kez; başka düğümün ilettiği istekte her zaman). Child, dış signal ve dış iptal komutlarının hedef namespace'i de
 kayıttan çözülür.
 
 - Kimlik: ilk kayıtta addan türetilir; o kimlik daha önce kullanılmışsa (silinmiş bir namespace'in) rastgeledir.
@@ -217,13 +230,16 @@ kayıttan çözülür.
 - Silme (Temporal gibi): namespace `Deleted` olur ve `<ad>-deleted-<kimliğin ilk 5 karakteri>` adını alır (yanıtta
   döner); eski ad `NamespaceNotFound`, yeni adı `NamespaceInvalidState` alır (görev jetonlu çağrılar da). Satır kalıcıdır:
   kimlik bir daha verilmez, `ListNamespaces` silinenleri yalnızca `include_deleted` ile gösterir, `namespace_delete_delay`
-  yok sayılır. Her düğüm bir temizlik döngüsü çalıştırır: kendi cell'lerinde realm'i kalıcı olarak kapatır (cell kira
-  durumuna, epoch artırılarak yazılır; sonraki sahipler devralır, kapalı realm'e başlatma, yazı, okuma ve child/signal/
-  iptal teslimi yapılmaz) ve run'larını journal ağaçlarıyla siler. Bütün cell'ler bitince ve bekleme süresi (90 sn: her
-  düğümün namespace listesi silmeyi görür) dolunca görünürlük kayıtları, search attribute eşlemesi ve lane'ler silinir.
-  Aynı ad bekleme süresi dolana kadar yeniden kaydedilemez (`Unavailable`); silinen `default` süre dolunca ilk
-  kullanımda yeni kimlikle açılır. `Seyir:Namespaces:Protected` (virgülle ayrılmış; varsayılan boş) silinemeyen
-  namespace'leri verir (Temporal: `worker.protectedNamespaces`). Sınırlar: zamanı uzak alarm görevleri (ör. uzun
+  yok sayılır. Her düğüm bir temizlik döngüsü çalıştırır. Her turda önce bütün bekleyen namespace'lerin realm'ini kendi
+  cell'lerinde kalıcı olarak kapatır (cell kira durumuna, epoch artırılarak yazılır; sonraki sahipler devralır, kapalı
+  realm'e başlatma, yazı, zamanlayıcı, okuma ve child/signal/iptal teslimi yapılmaz): büyük bir namespace'in silinmesi
+  diğerlerinin kapanmasını bekletmez. Sonra run'ları journal ağaçlarıyla, namespace ve cell başına sınırlı adımlarla
+  siler (namespace'ler sırayla ilerler). Bütün cell'ler bitince ve bekleme süresi (90 sn: her düğümün namespace listesi
+  silmeyi görür) dolunca 1. cell'in sahibi görünürlük kayıtlarını, search attribute eşlemesini ve lane işlerini
+  partilerle siler. Aynı ad bekleme süresi dolana kadar yeniden kaydedilemez (`Unavailable`). Silinen bir namespace
+  (`default` dahil) kendiliğinden yeniden açılmaz; yeniden kaydedilebilir. `Seyir:Namespaces:Protected` (virgülle
+  ayrılmış) silinemeyen namespace'leri verir (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve
+  `temporal-system`, boş değer hiçbirini korumaz. Korumalı listeyi ve bekleme süresini bütün düğümlerde aynı verin. Sınırlar: zamanı uzak alarm görevleri (ör. uzun
   workflow zaman aşımı) kuyrukta zamanları gelince atılır; başarısız yazılardan kalan sahipsiz journal düğümleri silinmez;
   run'lar sonlandırılmadan silinir: silinen namespace'teki ebeveynin başka namespace'lerdeki child'larına kapanış politikası
   uygulanmaz, başka namespace'teki ebeveyn silinen child'ın kapanışını duymaz (kendi zaman aşımına kadar bekler);
@@ -238,12 +254,15 @@ Temporal gRPC API'siyle bağlanır (Temporal Web UI gibi), bu yüzden sunucudan 
 dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233   # http://localhost:8383
 ```
 
-Arayüz varsayılan olarak `http://localhost:8383`'te dinler; `--urls` (ya da `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`) değiştirir.
+Arayüz varsayılan olarak `http://localhost:8383`'te dinler ve yalnızca yerel host adlarını kabul eder; `--urls` (ya da
+`ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`) adresi, `AllowedHosts` kabul edilen adları değiştirir. `Seyir:Ui:Endpoint`
+geçersizse arayüz açılmaz.
 
 Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
 workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
 bağlantıları, olay geçmişi özet sütunu ve seçilen olayın ayrıntısı, bekleyen activity ve child'lar). Geçmiş 1000 olaylık
-sayfalarla okunur (`GetWorkflowExecutionHistory` `MaximumPageSize` verilince sayfalar; verilmezse tek sayfa), en çok 10 000
+sayfalarla okunur (`GetWorkflowExecutionHistory` en çok 1000 olaylık sayfalarla döner, `MaximumPageSize` verilmezse ya da
+büyükse 1000; sayfa jetonu run'a bağlıdır; `CloseEvent` yalnızca son olayı okur), en çok 10 000
 olay gösterilir. Arayüz veri dönüştürücüsü bilmez: `json/plain` ve `json/protobuf` payload'lar JSON, küçük `binary/plain`
 base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
@@ -272,10 +291,13 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 
 - **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis
   (`NodeService`) ve iletim işaretleri yalnızca iç porttan kabul edilir; iç portu güvenlik duvarıyla küme ağına
-  kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek. Arayüzde de kimlik doğrulama yok:
-  arayüze ulaşan herkes sunucunun bütün namespace'lerini görür (işlemler açıksa yapabilir); varsayılan olarak
-  yalnızca localhost'ta dinler, dışarı açılmamalı. Yönetim servisi (küme durumu) SDK portunda kimlik doğrulamasız ve
-  yalnızca okur; düğüm adlarını ve adreslerini gösterir.
+  kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek. SDK portunda da kimlik doğrulama
+  yok (namespace ve workflow silme dahil): `Seyir:Address` verilmemiş tek düğüm varsayılan olarak yalnızca bu makinede
+  dinler (`Seyir:Bind`). Arayüzde de kimlik doğrulama yok: arayüze ulaşan herkes sunucunun bütün namespace'lerini görür
+  (işlemler açıksa yapabilir); varsayılan olarak yalnızca localhost'ta dinler ve yalnızca yerel host adlarını kabul eder
+  (`AllowedHosts`, DNS rebinding'e karşı). Resmî aspnet konteyner imajları `ASPNETCORE_HTTP_PORTS=8080` verir: orada
+  arayüz `*:8080`'de dinler ve `AllowedHosts` açıkça verilmelidir (açılışta uyarı yazılır). Yönetim servisi (küme
+  durumu) SDK portunda kimlik doğrulamasız ve yalnızca okur; düğüm adlarını ve iç adreslerini gösterir.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
@@ -352,7 +374,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
   (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; `ExecuteMultiOperation`, geçmişi tersten okuma,
-  `DescribeTaskQueue`, `GetClusterInfo`. Child'larda `root_workflow_execution` doldurulmaz; turn tamamlamadaki
+  `DescribeTaskQueue`, `GetClusterInfo` (Temporal'ın kendi arayüzü bu yüzden bağlanamaz). Turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
   yok sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
@@ -392,7 +414,11 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   politikası) bitene kadar bekler; sonra durum, current işaretçisi ve görünürlük kaydı silinir. Journal
   ağacı ayrıca, işi sınırlı transaction'larla silinir; reset run'ları tabanın ağacını paylaştığından ağaç onu kullanan son
   run silinince gider; reset'in yazısı tabanın hâlâ var olmasını koşul koyar (silinmekte olan tabandan reset
-  NotFound alır). Sınırlar: arşiv yok; silinen run'ın bekleyen alarmları (ör. uzun timer) kuyrukta zamanları gelince atılır.
+  NotFound alır); silme isteği reset'le yeni run'a geçmez. Saklama süresinin kısaltılması kapanmış run'ları etkilemez
+  (alarm kapanışta kurulmuştur), uzatılması etkiler. Run ID'siz silmede araya continue-as-new girerse önceki run silinir
+  (Temporal'da da benzer yarış var). Sınırlar: arşiv yok; silinen run'ın bekleyen alarmları (ör. uzun timer) kuyrukta
+  zamanları gelince atılır; saklama ve journal temizliği zamanlayıcılarla aynı cell kuyruğunda işlenir (aynı anda çok
+  sayıda run'ın süresi dolarsa o cell'in zamanlayıcıları gecikebilir).
 
 ## Testler
 
@@ -403,7 +429,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   zaman; PostgreSQL Testcontainers ile, Docker gerekir).
 - `Seyir.Architecture.Tests`: katman kuralları (çekirdek altyapı bilmez, Features adapter bilmez, düğüm taşıma bilmez).
 - `Seyir.Sdk.Tests`: resmî Temporal .NET SDK'sı gerçek bir Seyir sunucusunda workflow çalıştırır (tel uyumunun
-  kanıtı). İki düğümlü testler: iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca devralma.
+  kanıtı); görünürlük, namespace, silme, metrik ve trace testleri; arayüzün servis katmanı ve yönetim servisi. İki
+  düğümlü testler (SQLite ve PostgreSQL): iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca
+  devralma, Faz 4 RPC'lerinin (namespace ve search attribute kaydı, sayfalı history, silme) sahibi olmayan düğümden
+  çalışması, yönetim servisi.
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser.
@@ -412,7 +441,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 
 ```bash
 dotnet test --solution Seyir.slnx              # SQLite ile, kurulum gerekmez
-dotnet run --project src/Seyir.Server          # localhost:7233, Seyir:Store=sqlite varsayılan
+dotnet run --project src/Seyir.Server          # 7233 yalnızca bu makinede, Seyir:Store=sqlite varsayılan
+dotnet run --project src/Seyir.Server -- --Seyir:Bind=any   # konteynerden ya da başka makineden de bağlanılacaksa
 dotnet run --project src/Seyir.Server -- --Seyir:Store=postgres --Seyir:Postgres:ConnectionString="Host=..."
 dotnet run -c Release --project bench/Seyir.Benchmarks
 eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir

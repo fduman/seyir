@@ -40,6 +40,9 @@ public static class RealmNames
 {
     public const string Default = "default";
 
+    /// <summary>Temporal'ın iç namespace'i: Seyir'de kullanılmaz, kaydedilemez (Temporal'da her zaman vardır).</summary>
+    public const string System = "temporal-system";
+
     public static RealmId IdOf(string name)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);

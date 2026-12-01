@@ -10,7 +10,7 @@ namespace Seyir.Persistence.Postgres;
 /// alanlarının zamanları timestamptz, search attribute zamanları Unix mikrosaniye. KeywordList JSONB içerme
 /// (<c>@&gt;</c>); Text, <c>&lt;sütun&gt;_tsv</c> tsvector'ünde kelimelerden biri ('simple' yapılandırması). Liste ve metin
 /// koşulu boş sütunda NULL değil FALSE'tur; böylece olumsuzlanmış biçim (<c>!=</c>, <c>NOT IN</c>, dıştan <c>NOT</c>) boş
-/// satırları da kapsar (SQLite ile aynı). STARTS_WITH, LIKE önekidir (<c>text_pattern_ops</c> indeksleri kullanılabilsin).
+/// satırları da kapsar (SQLite ile aynı). STARTS_WITH, LIKE önekidir (keyword sütunları COLLATE "C" olduğundan normal indeksler kullanılır).
 /// </summary>
 internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters)
 {

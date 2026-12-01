@@ -39,7 +39,8 @@ public static partial class VisibilityQueries
         ["TaskQueue"] = new("task_queue", CatalogValueType.Keyword, true),
         ["HistoryLength"] = new("history_length", CatalogValueType.Int, true),
         [ExecutionDuration] = new("execution_duration", CatalogValueType.Int, true),
-        ["StateTransitionCount"] = new("state_transition_count", CatalogValueType.Int, true),
+        // Temporal sorgularıyla uyum için kabul edilir; Seyir durum geçişlerini saymaz, değer her zaman boştur (README).
+        [StateTransitionCount] = new("state_transition_count", CatalogValueType.Int, true),
         ["HistorySizeBytes"] = new("history_size_bytes", CatalogValueType.Int, true),
         ["ParentWorkflowId"] = new("parent_workflow_id", CatalogValueType.Keyword, true),
         ["ParentRunId"] = new("parent_run_id", CatalogValueType.Keyword, true),
@@ -74,6 +75,7 @@ public static partial class VisibilityQueries
 
     private const string ExecutionStatus = "ExecutionStatus";
     private const string ExecutionDuration = "ExecutionDuration";
+    private const string StateTransitionCount = "StateTransitionCount";
     private const string NamespaceDivision = "TemporalNamespaceDivision";
 
     private static Dictionary<string, CatalogColumn> BuildPreallocated()
@@ -409,7 +411,7 @@ public static partial class VisibilityQueries
             }
             switch (column.Type)
             {
-                case CatalogValueType.Int or CatalogValueType.Double:
+                case CatalogValueType.Int or CatalogValueType.Double: // Temporal da Int sütunu kesirli sayıyla karşılaştırır
                     return value is long or double ? value : throw TypeError(value, column, alias);
                 case CatalogValueType.Bool:
                     return value is bool ? value : throw TypeError(value, column, alias);
@@ -429,6 +431,9 @@ public static partial class VisibilityQueries
             }
         }
 
+        private static readonly Dictionary<string, Temporalio.Api.Enums.V1.WorkflowExecutionStatus> StatusNames =
+            Enum.GetValues<Temporalio.Api.Enums.V1.WorkflowExecutionStatus>().ToDictionary(v => v.ToString(), StringComparer.Ordinal);
+
         private static long StatusOf(object value)
         {
             switch (value)
@@ -438,9 +443,8 @@ public static partial class VisibilityQueries
                         ? l
                         : throw Invalid($"invalid {ExecutionStatus} value {l}");
                 case string s:
-                    return s.Length > 0 && char.IsLetter(s[0])
-                        && Enum.TryParse<Temporalio.Api.Enums.V1.WorkflowExecutionStatus>(s, ignoreCase: false, out var status)
-                        && Enum.IsDefined(status)
+                    // Tam ad: Enum.TryParse virgüllü adları birleştirir ('Running,Completed' → Failed) ve boşluğu kırpar.
+                    return StatusNames.TryGetValue(s, out var status)
                         ? (long)status
                         : throw Invalid($"invalid {ExecutionStatus} value '{s}'");
                 default:

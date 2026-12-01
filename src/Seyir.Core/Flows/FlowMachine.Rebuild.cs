@@ -64,6 +64,8 @@ public sealed partial class FlowMachine
         info.SignalCount = 0;
         info.SignalRequestIds.Clear();
         info.CancelRequested = false;
+        // Tabanın silme isteği yeni run'a geçmez: geçseydi yeni run kapanınca saklama alarmı kurulmaz, hiç silinmezdi.
+        info.DeletionRequested = false;
         info.Updates.Clear();
         info.StickyTaskQueue = "";
         info.StickyScheduleToStart = null;

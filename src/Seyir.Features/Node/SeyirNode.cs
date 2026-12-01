@@ -57,8 +57,11 @@ public sealed record SeyirNodeOptions
     /// <summary>Kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; Temporal'da kayıt zorunlu).</summary>
     public bool AutoRegisterNamespaces { get; init; }
 
-    /// <summary>Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces; varsayılan boş).</summary>
-    public IReadOnlyList<string> ProtectedNamespaces { get; init; } = [];
+    /// <summary>
+    /// Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces); null ise
+    /// <see cref="NamespaceRegistry.DefaultProtected"/>.
+    /// </summary>
+    public IReadOnlyList<string>? ProtectedNamespaces { get; init; }
 
     /// <summary>Silmenin her düğüme yayılma süresi; verilmezse <see cref="NamespaceRegistry.DefaultDeleteGrace"/> (testler kısaltır).</summary>
     public TimeSpan? NamespaceDeleteGrace { get; init; }
@@ -101,6 +104,9 @@ public sealed class SeyirNode(
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private volatile Runtime? _runtime;
+
+    /// <summary>Kapanırken de (cell'ler bırakılırken) yönetim görüntüsü düğümün oturumunu ve bıraktığı cell'leri gösterebilsin.</summary>
+    private volatile Runtime? _lastRuntime;
     private volatile bool _stopped;
     private readonly CancellationTokenSource _draining = new();
 
@@ -207,7 +213,11 @@ public sealed class SeyirNode(
         var runtime = _runtime;
         if (runtime is null)
         {
-            return new NodeSnapshot(options.NodeId, Guid.Empty, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
+            // Hazırlanıyor ya da kapanıyor: kapanırken oturum ve hâlâ bırakılan cell'ler gösterilir ("başka süreç" sanılmasın).
+            return _lastRuntime is { } last
+                ? new NodeSnapshot(options.NodeId, last.Membership.SessionId, Ready: false, Draining: true, MembershipFresh: false,
+                    last.Router.CellCount, [.. last.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, Stopping: true))], Ring: null)
+                : new NodeSnapshot(options.NodeId, Guid.Empty, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
         }
         var cells = runtime.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, h.Stopping)).ToList();
         return new NodeSnapshot(options.NodeId, runtime.Membership.SessionId, Ready: true, IsDraining, runtime.Membership.IsFresh,
@@ -315,6 +325,7 @@ public sealed class SeyirNode(
 
             var runtime = new Runtime(router, lanes, cells, agent);
             _runtime = runtime;
+            _lastRuntime = runtime;
             _ready.TrySetResult(runtime);
             IReadOnlyList<FlowEngine> OwnedEngines() =>
                 [.. cells.HostedCells().Select(c => cells.HostOf(c)?.EngineIfRunning).OfType<FlowEngine>()];

@@ -30,8 +30,9 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     public const string Omitted = "__omitted__";
 
     /// <summary>
-    /// Etiketlenen en fazla ayrı namespace. Seyir'de namespace kaydı yok, adı istemci verir: sınırsız etiket OTel'in
-    /// seri sınırını doldurup gerçek serileri taşma kovasına iterdi. Sınırdan sonra gelen yeni adlar <see cref="Unknown"/>.
+    /// Etiketlenen en fazla ayrı namespace (yedek sınır). Asıl süzgeç <see cref="NamespaceKnown"/>: yalnızca kayıtlı
+    /// namespace'ler etiketlenir, istemcinin uydurduğu adlar sınırı doldurup sonraki gerçek namespace'leri
+    /// <see cref="Unknown"/>'a itemez. Sınırdan sonra gelen yeni adlar <see cref="Unknown"/>.
     /// </summary>
     public const int MaxNamespaces = 1000;
 
@@ -152,8 +153,18 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _speculativeLost = _meter.CreateCounter<long>("seyir_speculative_workflow_task_lost", description: "Yazılamadan kaybolan spekülatif turn'ler; bekleyen update ve query'ler yeniden denenir.");
     }
 
-    /// <summary>Etiket olarak yazılacak namespace: boşsa ya da ayrı ad sınırı aşıldıysa <see cref="Unknown"/>.</summary>
-    public string BoundNamespace(string ns) => Bound(_namespaces, ns, MaxNamespaces);
+    /// <summary>
+    /// Namespace kayıtlı mı (eşzamanlı, depoya gitmeden; Temporal: namespace önbelleğinden etiket). Verilmezse her ad
+    /// kabul edilir (testler, gömülü kullanım).
+    /// </summary>
+    public Func<string, bool>? NamespaceKnown { get; set; }
+
+    /// <summary>
+    /// Etiket olarak yazılacak namespace: boşsa, kayıtlı değilse (ya da silindiyse) veya ayrı ad sınırı aşıldıysa
+    /// <see cref="Unknown"/>.
+    /// </summary>
+    public string BoundNamespace(string ns) =>
+        string.IsNullOrEmpty(ns) || (NamespaceKnown is { } known && !known(ns)) ? Unknown : Bound(_namespaces, ns, MaxNamespaces);
 
     private string TaskQueueTag(string? queue) => BreakdownByTaskQueue ? Bound(_taskQueues, queue, MaxTagValues) : Omitted;
 

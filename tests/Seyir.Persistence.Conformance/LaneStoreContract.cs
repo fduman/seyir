@@ -36,11 +36,14 @@ public abstract class LaneStoreContract : IAsyncLifetime
         var otherEpoch = await Store.AcquireAsync(other, Ct);
         Assert.True(await Store.AppendAsync(other, otherEpoch, [T(1)], Ct));
 
-        await Store.DeleteRealmAsync(Realm, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(2), T(3)], Ct));
+        // İşler partilerle silinir; lane kaydı ilk partide gider (eski sahip artık yazamaz).
+        Assert.Equal(2, await Store.DeleteRealmAsync(Realm, 2, Ct));
+        Assert.False(await Store.AppendAsync(Lane, epoch, [T(4)], Ct)); // eski sahip yazamaz
+        Assert.Equal(1, await Store.DeleteRealmAsync(Realm, 2, Ct));
         Assert.Empty(await Store.ReadAsync(Lane, 0, 10, Ct));
-        Assert.False(await Store.AppendAsync(Lane, epoch, [T(2)], Ct)); // eski sahip yazamaz
         Assert.Single(await Store.ReadAsync(other, 0, 10, Ct));
-        await Store.DeleteRealmAsync(Realm, Ct); // tekrar zararsız
+        Assert.Equal(0, await Store.DeleteRealmAsync(Realm, 2, Ct)); // tekrar zararsız
     }
 
     [Fact]

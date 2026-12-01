@@ -159,6 +159,24 @@ public sealed class UiApiTests
                     NextPageToken = Google.Protobuf.ByteString.CopyFromUtf8("bozuk"),
                 }, cancellationToken: Ct));
             Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, bad.StatusCode);
+
+            // Run verilmeden sayfalanırken aynı kimlikle yeni bir run başlasa da sonraki sayfa ilk run'dan gelir.
+            GetWorkflowExecutionHistoryRequest Page(string runId, Google.Protobuf.ByteString token) => new()
+            {
+                Namespace = "default",
+                Execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = id, RunId = runId },
+                MaximumPageSize = 2,
+                NextPageToken = token,
+            };
+            var first = await workflows.GetWorkflowExecutionHistoryAsync(Page("", Google.Protobuf.ByteString.Empty), cancellationToken: Ct);
+            var next = await client.StartWorkflowAsync("UiPages", [], new WorkflowOptions(id, "ui-queue"));
+            var second = await workflows.GetWorkflowExecutionHistoryAsync(Page("", first.NextPageToken), cancellationToken: Ct);
+            Assert.Equal([3L, 4L], second.History.Events.Select(e => e.EventId));
+            Assert.Equal(whole[2].EventType, second.History.Events[0].EventType);
+            var foreign = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.GetWorkflowExecutionHistoryAsync(Page(next.ResultRunId!, first.NextPageToken), cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, foreign.StatusCode);
+            await api.TerminateAsync("default", id, next.ResultRunId!, "bitti", Ct);
         });
     }
 

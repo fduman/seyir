@@ -7,7 +7,7 @@
 #   FEATURES_DIR  temporalio/features checkout'u (varsayılan: ~/repos/temporal-features)
 #   SEYIR_ADDR    konteynerden Seyir'in adresi (varsayılan: host.docker.internal:7233)
 # Önkoşul: Docker ve 7233'te çalışan Seyir, ör.
-#   dotnet run --project src/Seyir.Server -- --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-features.db'
+#   dotnet run --project src/Seyir.Server -- --Seyir:Bind=any --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-features.db'
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 lang=${1:?dil gerekli: py ya da cs}; shift

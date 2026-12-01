@@ -65,6 +65,19 @@ public enum FlowDeleteStatus : byte
 /// <summary><see cref="FlowEngine.DeleteRunAsync"/> sonucu; <see cref="Due"/> yalnızca <see cref="FlowDeleteStatus.NotDue"/>'da.</summary>
 public readonly record struct FlowDeleteResult(FlowDeleteStatus Status, DateTimeOffset? Due = null);
 
+/// <summary>Realm temizliğinin bir adımının sonucu.</summary>
+public enum RealmPurge : byte
+{
+    /// <summary>Realm'in bu cell'deki run'ları bitti.</summary>
+    Done = 1,
+
+    /// <summary>Cell kaybedildi: yeni sahip devam eder.</summary>
+    Lost = 2,
+
+    /// <summary>Adımın sınırı doldu, iş sürüyor.</summary>
+    More = 3,
+}
+
 public enum FlowCallStatus : byte
 {
     Ok = 1,
@@ -164,6 +177,16 @@ public sealed partial class FlowEngine
     }
 
     public CellId Cell => _cell.Cell;
+
+    /// <summary>Cell bu düğümdeyse kiranın epoch'u, değilse null (bir işin sürerken sahipliğin değişip değişmediğini anlamak için).</summary>
+    public Epoch? OwnedEpoch => _cell.IsOwned ? _cell.Epoch : null;
+
+    /// <summary>
+    /// Run depoda duruyor mu (sahiplikten bağımsız, önbelleğe bakmadan). Sahiplik değişmiş olabilecekken yapılan bir yazının
+    /// silinmiş bir run'ı geri getirip getirmediğini anlamak için.
+    /// </summary>
+    public async ValueTask<bool> IsStoredAsync(FlowRef flow, CancellationToken ct) =>
+        !_cell.IsRealmClosed(flow.Realm) && await _flows.GetAsync(_cell.Cell, flow, ct) is not null;
 
     /// <summary>
     /// Spekülatif turn'ü kalıcı dispatch kaydı olmadan doğrudan lane'e verir (Temporal: matching'e doğrudan ekleme).
@@ -1382,31 +1405,43 @@ public sealed partial class FlowEngine
     /// Kapatılmış realm'in run'larını bu cell'den siler (durum, current, journal ağaçları), işi sınırlı
     /// (<see cref="PurgeBatchRuns"/>, <see cref="PurgeBatchJournalNodes"/>) transaction'larla. Hepsi silinince true; cell kaybedilirse false (yeni sahip baştan devam eder).
     /// </summary>
-    public async ValueTask<bool> PurgeRealmAsync(RealmId realm, CancellationToken ct)
+    public async ValueTask<bool> PurgeRealmAsync(RealmId realm, CancellationToken ct) =>
+        await PurgeRealmStepAsync(realm, int.MaxValue, ct) == RealmPurge.Done;
+
+    /// <summary>
+    /// <see cref="PurgeRealmAsync"/>'in en çok <paramref name="maxBatches"/> transaction'lık bir adımı: temizleyici birçok
+    /// namespace'i ve cell'i sırayla ilerletebilsin (büyük bir namespace diğerlerini saatlerce bekletmesin).
+    /// </summary>
+    public async ValueTask<RealmPurge> PurgeRealmStepAsync(RealmId realm, int maxBatches, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maxBatches, 1);
         if (!_cell.IsRealmClosed(realm))
         {
             throw new InvalidOperationException($"Realm {realm} must be closed in cell {_cell.Cell.Value} before it is purged.");
         }
-        while (true)
+        for (int batches = 0; ; batches++)
         {
+            if (batches == maxBatches)
+            {
+                return RealmPurge.More;
+            }
             var epoch = _cell.Epoch;
             if (!_cell.IsOwned)
             {
-                return false;
+                return RealmPurge.Lost;
             }
             var (outcome, deleted) = await _flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(_cell.Cell, epoch, realm, PurgeBatchRuns, PurgeBatchJournalNodes), ct);
             if (outcome == FlowWriteOutcome.LeaseLost)
             {
                 if (await _cell.MarkLostAsync(epoch))
                 {
-                    return false;
+                    return RealmPurge.Lost;
                 }
                 continue; // kendi kira yenilememiz araya girdi
             }
             if (deleted == 0)
             {
-                return true;
+                return RealmPurge.Done;
             }
         }
     }

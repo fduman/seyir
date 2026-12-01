@@ -49,6 +49,8 @@ public sealed class VisibilityQueryTests
     [InlineData("AliasForBool01 BETWEEN false AND true", "invalid expression: cannot do range condition on search attribute 'AliasForBool01' of type Bool")]
     [InlineData("ExecutionStatus = 'Foo'", "invalid expression: invalid ExecutionStatus value 'Foo'")]
     [InlineData("ExecutionStatus = 42", "invalid expression: invalid ExecutionStatus value 42")]
+    [InlineData("ExecutionStatus = 'Running,Completed'", "invalid expression: invalid ExecutionStatus value 'Running,Completed'")]
+    [InlineData("ExecutionStatus = 'Running '", "invalid expression: invalid ExecutionStatus value 'Running '")]
     [InlineData("ExecutionDuration > 'foo'", "invalid expression: invalid duration value for search attribute ExecutionDuration: foo")]
     [InlineData("AliasForText01 = ''", "invalid expression: no tokens found filtering on Text type search attribute AliasForText01")]
     [InlineData("StartTime = 'foo'", "invalid expression: unable to parse datetime 'foo'")]

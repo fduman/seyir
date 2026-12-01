@@ -16,8 +16,9 @@ namespace Seyir.Server;
 /// <summary>
 /// Her RPC'yi <c>service_requests</c>, <c>service_latency</c> ve hata metriklerine yazar (Temporal: TelemetryInterceptor
 /// ve RequestErrorHandler). <c>operation</c> RPC adı; long poll'lu history okuması Temporal gibi
-/// <c>PollWorkflowExecutionHistory</c>. <c>namespace</c> isteğin namespace alanı; boşsa ya da sınır aşıldıysa
-/// <c>_unknown_</c>. İstemci kaynaklı durum kodları (Temporal: isExpectedErrorByStatusCode) <c>service_errors</c>'a
+/// <c>PollWorkflowExecutionHistory</c>; OperatorService ve AdminService RPC'leri Temporal gibi <c>Operator</c>/<c>Admin</c>
+/// önekli. <c>namespace</c> isteğin namespace alanı (boşsa uç noktalar gibi "default"); kayıtlı değilse, alanı yoksa ya da
+/// sınır aşıldıysa <c>_unknown_</c>. İstemci kaynaklı durum kodları (Temporal: isExpectedErrorByStatusCode) <c>service_errors</c>'a
 /// sayılmaz. İç porttan gelen istekler (başka düğümün ilettiği WorkflowService çağrıları ve düğüm servisi)
 /// <c>service_name=history</c>: Temporal'da frontend'in history'ye yaptığı çağrı gibi, istek bir kez frontend sayılır.
 /// Bir trace dinleyicisi bağlıysa her RPC bir sunucu span'ı açar (<see cref="StartSpan{TRequest}"/>).
@@ -35,15 +36,26 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         string service = peers.IsInternal(context) ? SeyirMetrics.History : SeyirMetrics.Frontend;
         string operation = request is GetWorkflowExecutionHistoryRequest { WaitNewEvent: true }
             ? "PollWorkflowExecutionHistory"
-            : Operations.GetOrAdd(context.Method, static m => m[(m.LastIndexOf('/') + 1)..]);
-        string ns = metrics.BoundNamespace(NamespaceField<TRequest>.Read(request));
-        metrics.RecordRequestStarted(service, operation, ns);
+            : Operations.GetOrAdd(context.Method, OperationOf);
+        // Boş namespace uç noktalardaki gibi "default"; ama kimlikle adreslenen namespace isteği (namespace_id) adını taşımaz.
+        string? name = NamespaceField<TRequest>.Read(request) is { } field
+            ? field.Length > 0 ? field : NamespaceField<TRequest>.HasId(request) ? null : RealmNames.Default
+            : null;
+        string ns = name is null ? SeyirMetrics.Unknown : metrics.BoundNamespace(name);
+        // Bu düğüm listeyi henüz tazelemediyse (yeni kaydedilmiş namespace) istek çözülünce yeniden bakılır; sayaç o zaman yazılır.
+        bool recheck = name is not null && ns == SeyirMetrics.Unknown;
+        if (!recheck)
+        {
+            metrics.RecordRequestStarted(service, operation, ns);
+        }
         using var span = SeyirTracing.Source.HasListeners() ? StartSpan(context, request) : null;
         try
         {
             var response = await continuation(request, context).ConfigureAwait(false);
+            ns = Recheck(service, operation, name, ns, recheck);
+            recheck = false; // sonraki bir istisnada sayaç ikinci kez yazılmasın
             metrics.RecordRequestFinished(service, operation, ns, MeteredStores.Elapsed(start));
-            if (span is not null)
+            if (span is { IsAllDataRequested: true })
             {
                 WorkflowTags<TResponse>.Annotate(span, response);
                 span.SetTag("rpc.grpc.status_code", (int)StatusCode.OK);
@@ -54,8 +66,9 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         {
             bool deadlinePassed = context.Deadline <= DateTime.UtcNow;
             var (type, expected) = ErrorTypeOf(ex, deadlinePassed);
+            ns = Recheck(service, operation, name, ns, recheck);
             metrics.RecordRequestFinished(service, operation, ns, MeteredStores.Elapsed(start), type, expected);
-            if (span is not null)
+            if (span is { IsAllDataRequested: true })
             {
                 var code = StatusCodeOf(ex, deadlinePassed);
                 span.SetTag("rpc.grpc.status_code", (int)code);
@@ -77,12 +90,32 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             isRemote: true, out var parent);
         Activity.Current = null; // yalnızca bu async metodun bağlamında
         var span = SeyirTracing.Source.StartActivity(rpc.SpanName, ActivityKind.Server, parent);
-        if (span is not null)
+        if (span is { IsAllDataRequested: true }) // yalnızca bağlam taşıyan (örneklenmemiş) span'a etiket yazılmaz
         {
             rpc.Tag(span);
             WorkflowTags<TRequest>.Annotate(span, request);
         }
         return span;
+    }
+
+    private string Recheck(string service, string operation, string? name, string ns, bool recheck)
+    {
+        if (!recheck)
+        {
+            return ns;
+        }
+        ns = metrics.BoundNamespace(name!);
+        metrics.RecordRequestStarted(service, operation, ns);
+        return ns;
+    }
+
+    /// <summary>Metodun operation adı: Temporal gibi OperatorService ve AdminService RPC'leri önekli.</summary>
+    private static string OperationOf(string method)
+    {
+        string name = method[(method.LastIndexOf('/') + 1)..];
+        return method.Contains(".OperatorService/", StringComparison.Ordinal) ? "Operator" + name
+            : method.Contains(".AdminService/", StringComparison.Ordinal) ? "Admin" + name
+            : name;
     }
 
     private static StatusCode StatusCodeOf(Exception error, bool deadlinePassed) => error switch
@@ -162,20 +195,28 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
     private static class NamespaceField<TRequest>
     {
         private static FieldDescriptor? _field;
+        private static FieldDescriptor? _id;
         private static bool _resolved;
 
-        public static string Read(TRequest request)
+        /// <summary>Mesajın dolu bir namespace_id alanı var mı (DescribeNamespace, DeleteNamespace kimlikle).</summary>
+        public static bool HasId(TRequest request) =>
+            request is IMessage message && _id?.Accessor.GetValue(message) is string { Length: > 0 };
+
+        /// <summary>Namespace alanının değeri; mesajın namespace alanı yoksa null.</summary>
+        public static string? Read(TRequest request)
         {
             if (request is not IMessage message)
             {
-                return "";
+                return null;
             }
             if (!Volatile.Read(ref _resolved))
             {
                 _field = message.Descriptor.FindFieldByName("namespace") is { FieldType: FieldType.String } f ? f : null;
+                _id = message.Descriptor.FindFieldByName("id") is { FieldType: FieldType.String } i ? i
+                    : message.Descriptor.FindFieldByName("namespace_id") is { FieldType: FieldType.String } nid ? nid : null;
                 Volatile.Write(ref _resolved, true);
             }
-            return _field?.Accessor.GetValue(message) as string ?? "";
+            return _field is null ? null : _field.Accessor.GetValue(message) as string ?? "";
         }
     }
 
@@ -199,11 +240,16 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         string type = code switch
         {
             StatusCode.AlreadyExists when HasDetail(rpc, "WorkflowExecutionAlreadyStartedFailure") => "serviceerror.WorkflowExecutionAlreadyStarted",
+            StatusCode.AlreadyExists when HasDetail(rpc, "NamespaceAlreadyExistsFailure") => "serviceerror.NamespaceAlreadyExists",
+            StatusCode.NotFound when HasDetail(rpc, "NamespaceNotFoundFailure") => "serviceerror.NamespaceNotFound",
+            StatusCode.FailedPrecondition when HasDetail(rpc, "NamespaceInvalidStateFailure") => "serviceerror.NamespaceInvalidState",
             StatusCode.Cancelled => "serviceerror.Canceled",
             _ => "serviceerror." + code,
         };
+        // Temporal: ResourceExhausted da beklenen hatadır (yalnızca service_errors_resource_exhausted'e sayılır).
         bool expected = code is StatusCode.Cancelled or StatusCode.InvalidArgument or StatusCode.NotFound or StatusCode.AlreadyExists
-            or StatusCode.PermissionDenied or StatusCode.FailedPrecondition or StatusCode.OutOfRange or StatusCode.Unauthenticated;
+            or StatusCode.PermissionDenied or StatusCode.FailedPrecondition or StatusCode.OutOfRange or StatusCode.Unauthenticated
+            or StatusCode.ResourceExhausted;
         return (type, expected);
     }
 

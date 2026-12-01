@@ -29,7 +29,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         try
         {
-            return (await node.Namespaces.ResolveAsync(NamespaceOf(ns), startsWork, context.CancellationToken)).Id;
+            return (await node.Namespaces.ResolveAsync(NamespaceOf(ns), startsWork, context.CancellationToken, mustExist: peers.IsForwarded(context))).Id;
         }
         catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
         {

@@ -55,6 +55,9 @@ public sealed record CatalogPage(IReadOnlyList<Blob> Executions, CatalogCursor? 
 /// </summary>
 public sealed record SearchAttributeAlias(string Name, string Column, CatalogValueType Type);
 
+/// <summary>Kaldırılmış bir takma adın sütunu: değerleri temizlenene kadar yeniden verilmez.</summary>
+public sealed record SearchAttributeScrub(RealmId Realm, string Column, string Name, CatalogValueType Type, DateTimeOffset RemovedAt);
+
 /// <summary>
 /// Kayıtlı bir namespace (Temporal: namespace kaydı). <see cref="Id"/> ilk kayıtta addan türetilir
 /// (<see cref="RealmNames.IdOf"/>; kayıt zorunlu olmadan önce yazılmış veri buna bağlıdır), o kimlik daha önce
@@ -96,12 +99,26 @@ public interface ICatalogStore
 
     /// <summary>
     /// Kayıtları hep birlikte ekler; bir ad ya da sütun realm'de zaten kullanılıyorsa (eşzamanlı kayıt) hiçbirini
-    /// eklemeden false döner.
+    /// eklemeden false döner. Eklenen sütunların temizlik işaretleri aynı transaction'da silinir (kaldırılıp aynı ad ve
+    /// tiple yeniden eklenen attribute sütununu ve değerlerini geri alır).
     /// </summary>
     ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct);
 
-    /// <summary>Kayıtları siler (olmayanlar yok sayılır); sütundaki eski değerler kalır.</summary>
+    /// <summary>
+    /// Kayıtları siler (olmayanlar yok sayılır) ve sütunlarını temizlenecek diye işaretler (aynı transaction'da): sütundaki
+    /// eski değerler <see cref="ScrubSearchAttributeColumnAsync"/> ile silinene kadar sütun yeniden verilmez.
+    /// </summary>
     ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct);
+
+    /// <summary>Temizlenmeyi bekleyen sütunlar (bütün realm'ler; küçük tablo).</summary>
+    ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct);
+
+    /// <summary>
+    /// Sütun hâlâ temizlenecek diye işaretliyse realm'in en çok <paramref name="limit"/> görünürlük kaydından değerini
+    /// siler, silinen sayıyı döner (işaret yoksa 0: bu arada aynı attribute yeniden eklenmiş olabilir). Değer kalmadıysa ve
+    /// işaret <paramref name="settle"/>'dan eskiyse (deponun saatiyle) işaret de silinir: sütun yeniden verilebilir.
+    /// </summary>
+    ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct);
 
     /// <summary>Bütün namespace kayıtları (silinmişler dahil; küçük tablo, düğümler bellekte tutar).</summary>
     ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct);

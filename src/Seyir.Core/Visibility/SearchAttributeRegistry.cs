@@ -52,15 +52,21 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
 
     /// <summary>
     /// <see cref="GetAsync(RealmId, CancellationToken)"/>; şema <paramref name="names"/>'ten birini tanımıyorsa (başka
-    /// düğümde yeni kaydedilmiş olabilir) önbellek beklenmeden yeniden okunur.
+    /// düğümde yeni kaydedilmiş olabilir) önbellek beklenmeden yeniden okunur. <paramref name="force"/>: adlar başka bir
+    /// düğümde doğrulanmıştı (iletilmiş istek); son okuma ne kadar yeni olursa olsun yeniden okunur.
     /// </summary>
-    public async ValueTask<SearchAttributeSchema> GetAsync(RealmId realm, IEnumerable<string> names, CancellationToken ct)
+    public async ValueTask<SearchAttributeSchema> GetAsync(RealmId realm, IEnumerable<string> names, CancellationToken ct, bool force = false)
     {
         ArgumentNullException.ThrowIfNull(names);
         var schema = await GetAsync(realm, ct);
         if (store is null || names.All(schema.Defines))
         {
             return schema;
+        }
+        if (force)
+        {
+            _cache.TryGetValue(realm, out var cached);
+            return await LoadAsync(realm, cached, ct);
         }
         return await RefreshAsync(realm, ct);
     }
@@ -118,7 +124,10 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
 
     /// <summary>
     /// Attribute'ları kaydeder: her birine tipinin ilk boş ayrılmış sütunu verilir (Temporal: addSearchAttributesSQL).
-    /// Aynı adla kayıtlı olan atlanır. Eşzamanlı kayıtla çakışırsa eşleme yeniden okunup denenir.
+    /// Aynı ad ve tiple kayıtlı olan atlanır; aynı ad başka tiple kayıtlıysa reddedilir (sessizce geçseydi sonraki
+    /// başlatmalar tip hatası alırdı). Kaldırılmış ve değerleri henüz temizlenmemiş sütunlar başka attribute'a verilmez;
+    /// aynı ad ve tiple yeniden eklenen attribute kendi sütununu geri alır. Eşzamanlı kayıtla çakışırsa eşleme yeniden
+    /// okunup denenir.
     /// </summary>
     public async ValueTask AddAsync(RealmId realm, IReadOnlyDictionary<string, CatalogValueType> attributes, CancellationToken ct)
     {
@@ -137,14 +146,26 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
         for (int attempt = 0; attempt < AddAttempts; attempt++)
         {
             var current = await store.ListSearchAttributesAsync(realm, ct);
-            var used = current.Select(a => a.Column).ToHashSet(StringComparer.Ordinal);
-            var names = current.Select(a => a.Name).ToHashSet(StringComparer.Ordinal);
+            var scrubbing = (await store.ListSearchAttributeScrubsAsync(ct)).Where(s => s.Realm == realm).ToList();
+            var used = current.Select(a => a.Column).Concat(scrubbing.Select(s => s.Column)).ToHashSet(StringComparer.Ordinal);
+            var names = current.ToDictionary(a => a.Name, a => a.Type, StringComparer.Ordinal);
             var added = new List<SearchAttributeAlias>();
             foreach (var (name, type) in attributes.OrderBy(a => a.Key, StringComparer.Ordinal))
             {
-                if (names.Contains(name))
+                if (names.TryGetValue(name, out var existing))
                 {
+                    if (existing != type)
+                    {
+                        throw new SearchAttributeRegistrationException(
+                            $"Search attribute {name} is already registered with type {existing}; it cannot be registered as {type}.");
+                    }
                     continue; // Temporal: zaten kayıtlıysa atlanır
+                }
+                // Kaldırılıp aynı ad ve tiple yeniden eklenen: temizlenmekte olan sütunu geri alır (kayıt işareti siler).
+                if (scrubbing.FirstOrDefault(s => s.Name == name && s.Type == type) is { } reclaimed)
+                {
+                    added.Add(new SearchAttributeAlias(name, reclaimed.Column, type));
+                    continue;
                 }
                 var free = VisibilityQueries.PreallocatedColumns.Values
                     .Where(c => c.Type == type && !used.Contains(c.Name))
@@ -170,7 +191,8 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
 
     /// <summary>
     /// Kayıtları siler (Temporal: removeSearchAttributesSQL): sistem ve önceden tanımlı adlar reddedilir, kayıtlı olmayan
-    /// adlar sessizce geçilir. Sütun hemen yeniden verilebilir.
+    /// adlar sessizce geçilir. Sütun, değerleri arka planda görünürlük kayıtlarından silinene kadar yeniden verilmez
+    /// (Temporal SQL'de hemen verilir ve eski değerler yeni takma adın sorgularına karışır).
     /// </summary>
     public async ValueTask RemoveAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
     {

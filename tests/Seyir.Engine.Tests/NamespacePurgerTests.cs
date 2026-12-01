@@ -75,19 +75,25 @@ public sealed class NamespacePurgerTests : IAsyncLifetime
         Assert.Equal(1, events.Failures);
         Assert.Equal(1, await _catalog.CountPurgedCellsAsync(good.Id, Ct));
 
-        // B: bekleme dolunca son cell'i bitiren düğüm namespace'i temizlendi diye işaretler; ilerleme kayıtları silinir.
+        // B: bekleme dolunca kendi cell'ini bitirir; son adımı yalnızca 1. cell'in sahibi (A) yapar.
         _time.Advance(registry.DeleteGrace);
         await nodeB.TickAsync(Ct);
         Assert.Null(await _flows.GetAsync(cell2.Cell, new FlowRef(good.Id, "g-2", goodRun2.RunId), Ct));
+        Assert.Empty(events.Purged);
+        Assert.Equal(2, await _catalog.CountPurgedCellsAsync(good.Id, Ct));
+
+        // A: namespace temizlendi diye işaretlenir; ilerleme kayıtları silinir. "bad" yine başarısız.
+        await nodeA.TickAsync(Ct);
         Assert.Equal([deleted.Name], events.Purged);
         Assert.Equal(0, await _catalog.CountPurgedCellsAsync(good.Id, Ct));
         Assert.Equal([bad.Id], (await registry.PendingDeletionsAsync(Ct)).Select(r => r.Id));
+        Assert.Equal(2, events.Failures);
 
         // "bad": hata geçince sonraki turda biter.
         failing.Fail = false;
         await nodeA.TickAsync(Ct);
         Assert.Empty(await registry.PendingDeletionsAsync(Ct));
-        Assert.Equal(1, events.Failures);
+        Assert.Equal(2, events.Failures);
     }
 
     private async Task<FlowEngine> EngineAsync(int cell, IFlowStore flows)

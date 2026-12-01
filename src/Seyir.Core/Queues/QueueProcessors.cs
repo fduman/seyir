@@ -839,7 +839,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 /// <summary>
 /// Run'ın görünürlük kaydını o anki durumundan yazar (Temporal: visibility task executor mutable state'i okur).
 /// Kayıt sürümlüdür: aynı run'ın geç işlenen eski görevi yeni kaydı ezmez. Run artık yoksa görev atlanır.
-/// Search attribute'lar realm'in şemasıyla sütunlara çevrilir.
+/// Search attribute'lar realm'in şemasıyla sütunlara çevrilir. Kapanmış bir run'ın kaydı yazıldıktan ya da okuma ile yazı
+/// arasında cell el değiştirdikten sonra run yeniden sorulur (yeni sahip run'ı silmiş ve kaydını kaldırmış olabilir); yoksa
+/// ya da realm kapandıysa satır silinir: geç yazı silinmiş bir kaydı geri getirmez.
 /// </summary>
 public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog, SearchAttributeRegistry searchAttributes) : ICatalogHandler
 {
@@ -861,6 +863,7 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
             }
             return true;
         }
+        var epoch = engine.OwnedEpoch;
         var schema = await searchAttributes.GetAsync(flow.Realm, ct);
         bool unknown = false;
         var entry = await engine.ReadAsync(flow, (m, version) =>
@@ -881,6 +884,12 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         if (entry is not null)
         {
             await catalog.UpsertAsync(entry, ct);
+            // Kapanmış run'lar silinebilir (saklama süresi, DeleteWorkflowExecution): sahipliğin değiştiğini bu düğüm henüz
+            // fark etmemiş olsa da (kira veritabanında devralınmış) geç yazı satırı geri getirmesin diye her zaman sorulur.
+            if ((epoch is null || engine.OwnedEpoch != epoch || entry.CloseTime is not null) && !await engine.IsStoredAsync(flow, ct))
+            {
+                await catalog.DeleteExecutionAsync(flow.Realm, run, ct);
+            }
         }
         return true;
     }

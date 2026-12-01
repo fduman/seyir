@@ -109,16 +109,28 @@
     private string? _error;
     private string? _namespaceError;
 
-    protected override async Task OnInitializedAsync()
+    // Namespace listesi aramayı bekletmeden yüklenir; sayfadan çıkılırsa iptal edilir (iptal hata sayılmaz).
+    protected override void OnInitialized() => _ = LoadNamespacesAsync();
+
+    private async Task LoadNamespacesAsync()
     {
         try
         {
             _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
         }
-        catch (RpcException e) when (e.StatusCode != StatusCode.Cancelled)
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (RpcException e)
         {
             _namespaceError = UiErrors.Of(e);
         }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _namespaceError = e.Message;
+        }
+        await InvokeAsync(StateHasChanged);
     }
 
     protected override async Task OnParametersSetAsync()

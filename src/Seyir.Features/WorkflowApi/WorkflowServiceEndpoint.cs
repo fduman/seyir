@@ -155,7 +155,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
-            var schema = await node.SearchAttributes.GetAsync(realm, f.SearchAttributes.IndexedFields.Keys, context.CancellationToken);
+            var schema = await node.SearchAttributes.GetAsync(realm, f.SearchAttributes.IndexedFields.Keys, context.CancellationToken,
+                force: peers.IsForwarded(context));
             if (schema.Validate(f.SearchAttributes, SearchAttributeLimits.Default) is { } badAttributes)
             {
                 throw new RpcException(new Status(StatusCode.InvalidArgument, badAttributes.Message));
@@ -549,7 +550,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
             SearchAttributeSchema = SearchAttributeNames(request.Commands) is { Count: > 0 } names
-                ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken)
+                ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken, force: peers.IsForwarded(context))
                 : null,
             TargetRealms = await TargetRealmsAsync(request.Commands, context),
         };
@@ -716,8 +717,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     // ------------------------------------------------------------------ history
 
     /// <summary>
-    /// <c>MaximumPageSize</c> verilirse history o kadar olaylık sayfalarla, olay kimliği taşıyan bir jetonla döner; verilmezse
-    /// tek sayfada. <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
+    /// History, run'a bağlı bir jetonla <c>MaximumPageSize</c> (verilmezse ya da büyükse <see cref="MaxHistoryPageSize"/>)
+    /// olaylık sayfalarla döner. <c>CloseEvent</c> yalnızca kapanış olayını okur. <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
     /// çalıştırma kapanana ya da süre dolana kadar bekler; süre dolarsa boş sayfa ve aynı isteği tekrarlatan bir sayfa
     /// jetonu döner.
     /// </summary>
@@ -732,9 +733,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = await RealmAsync(request.Namespace, context);
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
-        var flow = await ResolveRunAsync(engine, realm, execution, context);
-
         bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
+        // Sayfa jetonu run'a bağlıdır: run verilmeden sayfalanırken araya continue-as-new ya da reset girse de sonraki
+        // sayfalar aynı run'dan gelir (Temporal da jetonda run kimliğini taşır).
+        var (tokenRun, from) = closeOnly ? (null, 1) : HistoryPageStart(request.NextPageToken);
+        if (tokenRun is { } pinned && !string.IsNullOrEmpty(execution.RunId) && ParseRunId(execution.RunId) != pinned)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "NextPageToken belongs to another run."));
+        }
+        var flow = tokenRun is { } run ? new FlowRef(realm, execution.WorkflowId, run) : await ResolveRunAsync(engine, realm, execution, context);
         if (request.WaitNewEvent && closeOnly)
         {
             var wait = HistoryLongPoll;
@@ -753,49 +760,55 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             }
         }
 
-        bool paged = !closeOnly && request.MaximumPageSize > 0;
-        long from = paged ? HistoryPageStart(request.NextPageToken) : 1;
-        var events = (paged
-                ? await engine.ReadHistoryAsync(flow, from, from + request.MaximumPageSize, context.CancellationToken)
-                : await engine.ReadHistoryAsync(flow, 1, context.CancellationToken))
-            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
-        if (paged)
-        {
-            var page = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { events } } };
-            if (events.Count == request.MaximumPageSize)
-            {
-                page.NextPageToken = ByteString.CopyFromUtf8(string.Create(CultureInfo.InvariantCulture, $"{HistoryPagePrefix}{events[^1].EventId + 1}"));
-            }
-            return page;
-        }
-        var history = new History();
         if (closeOnly)
         {
-            if (events.Count > 0 && IsCloseEvent(events[^1].EventType))
+            // Yalnızca son düğüm okunur (SDK'ların GetResult'u ve arayüz bu yolu kullanır; bütün history okunmaz). Okuma bir
+            // düğüm başından başlamalı: kapanış olayı çok olaylı bir düğümün sonunda olabilir.
+            var (next, lastNode) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.Info.LastJournalNodeId), context.CancellationToken);
+            if (next == 0)
             {
-                history.Events.Add(events[^1]);
+                throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
             }
+            var last = await engine.ReadHistoryAsync(flow, lastNode is > 0 && lastNode < next ? lastNode : 1, next, context.CancellationToken)
+                ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            var closed = new History();
+            if (last.Count > 0 && IsCloseEvent(last[^1].EventType))
+            {
+                closed.Events.Add(last[^1]);
+            }
+            return new GetWorkflowExecutionHistoryResponse { History = closed };
         }
-        else
+        // Temporal: sayfa boyu verilmezse ya da sınırı aşarsa sınır kullanılır (tek yanıtta bütün history yok).
+        int size = request.MaximumPageSize is > 0 and <= MaxHistoryPageSize ? request.MaximumPageSize : MaxHistoryPageSize;
+        var events = await engine.ReadHistoryAsync(flow, from, from + size, context.CancellationToken)
+            ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+        var page = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { events } } };
+        if (events.Count == size)
         {
-            history.Events.AddRange(events);
+            page.NextPageToken = ByteString.CopyFromUtf8(string.Create(CultureInfo.InvariantCulture,
+                $"{HistoryPagePrefix}{flow.RunId:N}:{events[^1].EventId + 1}"));
         }
-        return new GetWorkflowExecutionHistoryResponse { History = history };
+        return page;
     }
+
+    /// <summary>Bir history sayfasının en çok olay sayısı (Temporal: frontend.historyMaxPageSize).</summary>
+    public const int MaxHistoryPageSize = 1000;
 
     private const string HistoryPagePrefix = "seyir-history:";
 
-    /// <summary>Sayfa jetonundaki ilk olay kimliği (boş jeton: baştan).</summary>
-    private static long HistoryPageStart(ByteString token)
+    /// <summary>Sayfa jetonundaki run ve ilk olay kimliği (boş jeton: run yok, baştan).</summary>
+    private static (Guid? Run, long From) HistoryPageStart(ByteString token)
     {
         if (token.IsEmpty)
         {
-            return 1;
+            return (null, 1);
         }
         string text = token.ToStringUtf8();
-        return text.StartsWith(HistoryPagePrefix, StringComparison.Ordinal)
-               && long.TryParse(text.AsSpan(HistoryPagePrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long from) && from >= 1
-            ? from
+        int colon = text.LastIndexOf(':');
+        return text.StartsWith(HistoryPagePrefix, StringComparison.Ordinal) && colon > HistoryPagePrefix.Length
+               && Guid.TryParseExact(text.AsSpan(HistoryPagePrefix.Length, colon - HistoryPagePrefix.Length), "N", out var run)
+               && long.TryParse(text.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out long from) && from >= 1
+            ? (run, from)
             : throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
     }
 

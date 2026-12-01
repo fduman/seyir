@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Seyir.Core.Ports;
 using Temporalio.Api.Enums.V1;
 
@@ -59,10 +60,12 @@ public sealed class NamespaceConflictException(string message) : Exception(messa
 /// <para>
 /// Silme (Temporal: DeleteNamespace): kayıt <c>&lt;ad&gt;-deleted-&lt;kimlik öneki&gt;</c> adını ve Deleted durumunu alır,
 /// satır kalıcı durur (kimlik bir daha verilmez). Her düğümün listesi <see cref="DeleteGrace"/> içinde silmeyi görür; o
-/// süre dolana kadar aynı ad yeniden kaydedilemez. Silinen "default" süre dolunca ilk kullanımda yeni kimlikle kaydedilir.
+/// süre dolana kadar aynı ad yeniden kaydedilemez. Silinen bir namespace (default dahil) kendiliğinden yeniden açılmaz.
 /// </para>
 /// </summary>
-/// <param name="protectedNames">Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces).</param>
+/// <param name="protectedNames">
+/// Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces); verilmezse <see cref="DefaultProtected"/>.
+/// </param>
 /// <param name="deleteGrace">Silmenin her düğüme yayılma süresi; verilmezse <see cref="DefaultDeleteGrace"/>.</param>
 public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time = null, bool autoRegister = false,
     IReadOnlyCollection<string>? protectedNames = null, TimeSpan? deleteGrace = null)
@@ -91,7 +94,13 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     /// <summary>Silmenin her düğüme yayılma süresi (bkz. <see cref="DefaultDeleteGrace"/>).</summary>
     public TimeSpan DeleteGrace { get; } = deleteGrace ?? DefaultDeleteGrace;
 
-    private readonly HashSet<string> _protected = new(protectedNames ?? [], StringComparer.Ordinal);
+    /// <summary>
+    /// Ayar verilmezse korunanlar: varsayılan namespace ve Temporal'ın iç namespace'i (Seyir'de kaydedilemez; listede
+    /// olması açık yapılandırmayla aynı görünsün diye).
+    /// </summary>
+    public static readonly IReadOnlyList<string> DefaultProtected = [RealmNames.Default, RealmNames.System];
+
+    private readonly HashSet<string> _protected = new(protectedNames ?? DefaultProtected, StringComparer.Ordinal);
 
     /// <summary>Temporal: system.namespaceMinRetentionLocal.</summary>
     public static readonly TimeSpan MinRetention = TimeSpan.FromHours(1);
@@ -131,14 +140,45 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     public TimeSpan? RetentionOf(RealmId id) =>
         (_snapshot ?? Volatile.Read(ref _lastLoaded))?.ById.GetValueOrDefault(id)?.Retention;
 
+    private readonly ConcurrentDictionary<string, long> _forcedMisses = new(StringComparer.Ordinal);
+
+    /// <summary>Bulunamayan ad için zorunlu yeniden okumaya izin var mı (ad başına sınırlı; uydurma adlar tabloyu dövmesin).</summary>
+    private bool TakeForcedMiss(string name)
+    {
+        long now = _time.GetTimestamp();
+        if (_forcedMisses.TryGetValue(name, out long last) && _time.GetElapsedTime(last, now) < MissRefreshInterval)
+        {
+            return false;
+        }
+        if (_forcedMisses.Count >= 10_000)
+        {
+            _forcedMisses.Clear();
+        }
+        _forcedMisses[name] = now;
+        return true;
+    }
+
+    /// <summary>
+    /// Ad kullanılabilir bir namespace'in mi (bellekteki listeden; depoya gitmez, metrik etiketi için). Liste henüz
+    /// yüklenmediyse false; depo yoksa (her ad geçerli) true.
+    /// </summary>
+    public bool IsKnown(string name) =>
+        store is null
+        || ((_snapshot ?? Volatile.Read(ref _lastLoaded)) is { } snapshot && snapshot.ByName.TryGetValue(name, out var record)
+            && record.State != NamespaceState.Deleted);
+
     /// <summary>
     /// Adın kaydı; kayıtsızsa kurallara göre kendiliğinden kaydedilir ya da <see cref="NamespaceNotFoundException"/>.
     /// <paramref name="startsWork"/>: yeni iş başlatan istek (Temporal: Start ve SignalWithStart yalnızca Registered'da).
+    /// Bulunamayan ad tabloyu beklemeden yeniden okutur (<see cref="FindAsync(string, CancellationToken, bool)"/>);
+    /// <paramref name="mustExist"/>: ad başka bir düğümde çözülmüştü (iletilmiş istek).
     /// </summary>
-    public async ValueTask<NamespaceRecord> ResolveAsync(string name, bool startsWork, CancellationToken ct)
+    public async ValueTask<NamespaceRecord> ResolveAsync(string name, bool startsWork, CancellationToken ct, bool mustExist = false)
     {
         ArgumentException.ThrowIfNullOrEmpty(name);
-        var record = await FindAsync(name, ct) ?? await AutoRegisterAsync(name, ct) ?? throw new NamespaceNotFoundException(name);
+        var record = await FindAsync(name, ct, mustExist)
+            ?? await AutoRegisterAsync(name, ct)
+            ?? throw new NamespaceNotFoundException(name);
         var allowed = startsWork ? RegisteredOnly : Usable;
         if (!allowed.Contains(record.State))
         {
@@ -148,8 +188,12 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         return record;
     }
 
-    /// <summary>Adın kaydı (silinmişler eski adlarıyla bulunmaz); yoksa null. Bilinmeyen ad tabloyu erken tazeler.</summary>
-    public async ValueTask<NamespaceRecord?> FindAsync(string name, CancellationToken ct)
+    /// <summary>
+    /// Adın kaydı (silinmişler eski adlarıyla bulunmaz); yoksa null. Bilinmeyen ad tabloyu beklemeden yeniden okutur: ad
+    /// başına en çok <see cref="MissRefreshInterval"/>'da bir, <paramref name="mustExist"/> ise her zaman (depo az önce
+    /// okunamadıysa art arda denenmez).
+    /// </summary>
+    public async ValueTask<NamespaceRecord?> FindAsync(string name, CancellationToken ct, bool mustExist = false)
     {
         var snapshot = await SnapshotAsync(ct);
         if (snapshot.ByName.TryGetValue(name, out var record))
@@ -160,7 +204,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         {
             return null;
         }
-        snapshot = await SnapshotAsync(ct, missRefresh: true);
+        snapshot = await SnapshotAsync(ct, missRefresh: true, force: mustExist || TakeForcedMiss(name));
         return snapshot.ByName.GetValueOrDefault(name);
     }
 
@@ -388,12 +432,19 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         {
             throw new NamespaceRequestException($"Namespace name '{name}' is not valid: it must be 1 to {MaxNameLength} characters without control characters.");
         }
+        if (name == RealmNames.System)
+        {
+            throw new NamespaceRequestException($"Namespace name '{name}' is reserved.");
+        }
     }
 
-    /// <summary>Küme açılışında: "default" kayıtlı değilse kaydedilir (Temporal: varsayılan namespace).</summary>
+    /// <summary>
+    /// Küme açılışında: "default" hiç kaydedilmemişse kaydedilir (Temporal: varsayılan namespace). Silinmişse yeniden
+    /// açılmaz (kimliği silinmiş kaydındadır); kullanıcı isterse yeniden kaydeder.
+    /// </summary>
     public async ValueTask EnsureDefaultAsync(CancellationToken ct)
     {
-        if (await FindAsync(RealmNames.Default, ct) is null)
+        if (await FindAsync(RealmNames.Default, ct) is null && !(await SnapshotAsync(ct)).ById.ContainsKey(RealmNames.IdOf(RealmNames.Default)))
         {
             try
             {
@@ -415,27 +466,16 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     {
         var id = RealmNames.IdOf(name);
         bool allowed = store is null || autoRegister || name == RealmNames.Default;
-        if (!allowed || name.Length > MaxNameLength)
+        if (!allowed || name.Length > MaxNameLength || name == RealmNames.System)
         {
             return null;
         }
         var snapshot = await SnapshotAsync(ct);
         if (snapshot.ById.ContainsKey(id))
         {
-            // Kimlik silinmiş bir namespace'in. "default" bekleme süresinden sonra yeni kimlikle yeniden açılır (Temporal'da
-            // silinebilir; Seyir onu her zaman hazır tutar); diğer adlar kendiliğinden yeniden kaydedilmez.
-            if (name != RealmNames.Default || RecentlyDeleted(snapshot, name))
-            {
-                return null;
-            }
-            try
-            {
-                return await RegisterAsync(name, "", "", null, new Dictionary<string, string>(), ct);
-            }
-            catch (NamespaceAlreadyExistsException)
-            {
-                return await FindAsync(name, ct);
-            }
+            // Kimlik silinmiş bir namespace'in: kendiliğinden yeniden kaydedilmez (Temporal gibi; "default" dahil, yoksa ona
+            // bağlı işçiler sessizce yeni, boş bir namespace'e yazardı).
+            return null;
         }
         var now = _time.GetUtcNow();
         var record = new NamespaceRecord(id, name, NamespaceState.Registered, "", "", DefaultRetention, new Dictionary<string, string>(), 1, now, now);
@@ -507,9 +547,23 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             return current;
         }
         long? failedAt = _failedAt;
-        if (!force && usable && failedAt is { } at && _time.GetElapsedTime(at) < MissRefreshInterval)
+        if (usable && failedAt is { } at && _time.GetElapsedTime(at) < MissRefreshInterval)
         {
             return current!; // depo az önce okunamadı: eski listeyle devam, art arda denenmez
+        }
+        if (force)
+        {
+            // Süren okuma bu istekten (ör. başka düğümdeki kayıttan) önce başlamış olabilir: bitmesi beklenir, sonra
+            // yeni bir okuma başlatılır.
+            Task<Snapshot>? inflight;
+            lock (_sync)
+            {
+                inflight = _loading;
+            }
+            if (inflight is not null)
+            {
+                await inflight.WaitAsync(ct);
+            }
         }
         Task<Snapshot> load;
         lock (_sync)

@@ -27,9 +27,10 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
         var attributes = new Dictionary<string, CatalogValueType>(StringComparer.Ordinal);
         foreach (var (name, type) in request.SearchAttributes)
         {
-            if (string.IsNullOrWhiteSpace(name) || name.Length > MaxNameLength)
+            // Ters tırnak ve kontrol karakterli ad kaydedilip yazılabilir ama sorgu dilinde yazılamaz.
+            if (string.IsNullOrWhiteSpace(name) || name.Length > MaxNameLength || name.Any(ch => ch == '`' || char.IsControl(ch)))
             {
-                throw Invalid($"Search attribute name '{name}' is not valid: it must be 1 to {MaxNameLength} characters.");
+                throw Invalid($"Search attribute name '{name}' is not valid: it must be 1 to {MaxNameLength} characters without backticks or control characters.");
             }
             if (SearchAttributeSchema.IsReserved(name))
             {

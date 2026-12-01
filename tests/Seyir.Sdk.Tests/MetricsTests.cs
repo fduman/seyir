@@ -75,6 +75,13 @@ public sealed class MetricsTests
         Assert.True(recorder.Has("service_latency", ("operation", "DescribeWorkflowExecution"), ("namespace", ns)));
         Assert.True(recorder.Has("service_requests", ("operation", "PollWorkflowExecutionHistory"), ("namespace", ns)));
         Assert.True(recorder.Has("service_requests", ("operation", "GetSystemInfo"), ("namespace", "_unknown_")));
+        // Kayıtlı olmayan ad etiket olmaz (uydurma adlar etiket sınırını dolduramaz); OperatorService Temporal gibi önekli.
+        string bogus = $"bogus-{Guid.NewGuid():N}";
+        await Assert.ThrowsAnyAsync<Exception>(() => Operator.CallAsync(client, "ListSearchAttributes", $$$"""{"namespace":"{{{bogus}}}"}"""));
+        await Operator.CallAsync(client, "ListSearchAttributes", $$$"""{"namespace":"{{{ns}}}"}""");
+        Assert.False(recorder.Has("service_requests", ("namespace", bogus)));
+        Assert.True(recorder.Has("service_requests", ("operation", "OperatorListSearchAttributes"), ("namespace", "_unknown_")));
+        Assert.True(recorder.Has("service_requests", ("operation", "OperatorListSearchAttributes"), ("namespace", ns)));
         // Zaten çalışan workflow: istemci hatası, Temporal'ın türüyle sayılır ama service_errors'a girmez.
         Assert.True(recorder.Has("service_error_with_type", ("operation", "StartWorkflowExecution"), ("namespace", ns),
             ("error_type", "serviceerror.WorkflowExecutionAlreadyStarted")));
@@ -127,7 +134,7 @@ public sealed class MetricsTests
     [InlineData(StatusCode.NotFound, false, "serviceerror.NotFound", true)]
     [InlineData(StatusCode.InvalidArgument, false, "serviceerror.InvalidArgument", true)]
     [InlineData(StatusCode.Unavailable, false, "serviceerror.Unavailable", false)]
-    [InlineData(StatusCode.ResourceExhausted, false, "serviceerror.ResourceExhausted", false)]
+    [InlineData(StatusCode.ResourceExhausted, false, "serviceerror.ResourceExhausted", true)]
     [InlineData(StatusCode.Cancelled, false, "serviceerror.Canceled", true)]
     public void Rpc_errors_map_to_temporal_error_types(StatusCode code, bool deadline, string type, bool expected) =>
         Assert.Equal((type, expected), TelemetryInterceptor.ErrorTypeOf(new Grpc.Core.RpcException(new Status(code, "x")), deadline));

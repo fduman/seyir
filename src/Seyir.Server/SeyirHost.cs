@@ -43,13 +43,17 @@ public static class SeyirHost
         services.AddSingleton<ICatalogStore>(sp => new MeteredCatalogStore(sp.GetRequiredService<TCatalog>(), sp.GetRequiredService<SeyirMetrics>()));
     }
 
+    /// <summary>Metrik başına en çok seri (OTel cardinality limit): namespace × operation gibi çarpımlar için 2000'lik varsayılan dar kalır.</summary>
+    public const int MetricCardinalityLimit = 20_000;
+
     /// <summary>
-    /// Metrik ve trace'ler yalnızca bir OTLP adresi verilmişse dışa aktarılır: <c>Seyir:Otlp:Endpoint</c> ya da OTel'in
-    /// standart anahtarları (<c>OTEL_EXPORTER_OTLP_ENDPOINT</c>, <c>..._METRICS_ENDPOINT</c>, <c>..._TRACES_ENDPOINT</c>;
-    /// ortam değişkeni, appsettings ya da komut satırı). Yoksa collector'a boşuna bağlanılmaz. <c>Seyir:Otlp:Endpoint</c>
-    /// standart anahtara yazılır: OTel http/protobuf'ta sinyal yollarını (/v1/metrics, /v1/traces) kendisi ekler.
-    /// Protokol ve başlıklar standart anahtarlarla (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS). Kaynak:
-    /// service.name=seyir, service.instance.id=düğüm kimliği.
+    /// Metrik ve trace'ler yalnızca OTLP adresi verilmiş sinyal için dışa aktarılır: ortak adres (<c>Seyir:Otlp:Endpoint</c>
+    /// ya da <c>OTEL_EXPORTER_OTLP_ENDPOINT</c>) ikisini, <c>..._METRICS_ENDPOINT</c> ve <c>..._TRACES_ENDPOINT</c> yalnızca
+    /// kendi sinyalini açar (ortam değişkeni, appsettings ya da komut satırı). Yoksa collector'a boşuna bağlanılmaz.
+    /// <c>Seyir:Otlp:Endpoint</c> standart anahtar verilmemişse ona yazılır (verilmişse o geçer). Protokol, başlıklar ve
+    /// trace örneklemesi standart anahtarlarla (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS, OTEL_TRACES_SAMPLER,
+    /// OTEL_TRACES_SAMPLER_ARG). Kaynak: service.name=seyir (OTEL_SERVICE_NAME değiştirir), service.version, service.instance.id
+    /// düğüm kimliği. Her metriğin seri sınırı <see cref="MetricCardinalityLimit"/>.
     /// </summary>
     private static void AddTelemetryExport(IServiceCollection services, ConfigurationManager config, string nodeId)
     {
@@ -59,20 +63,41 @@ public static class SeyirHost
             {
                 throw new InvalidOperationException($"Seyir:Otlp:Endpoint must be an absolute URI, not '{endpoint}'.");
             }
-            config["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint;
+            if (string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+            {
+                config["OTEL_EXPORTER_OTLP_ENDPOINT"] = endpoint;
+            }
         }
-        string[] keys = ["OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"];
-        if (!keys.Any(k => !string.IsNullOrEmpty(config[k])))
+        bool common = !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_ENDPOINT"]);
+        bool metrics = common || !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]);
+        bool traces = common || !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]);
+        if (!metrics && !traces)
         {
             return;
         }
-        services.AddOpenTelemetry()
-            .ConfigureResource(r => r.AddService("seyir", serviceInstanceId: nodeId))
-            .WithMetrics(m => m.AddMeter(SeyirMetrics.Name).AddOtlpExporter())
-            .WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
+        string version = typeof(SeyirHost).Assembly.GetName().Version?.ToString() ?? "0.0.0";
+        var otel = services.AddOpenTelemetry()
+            .ConfigureResource(r => r.AddService(config["OTEL_SERVICE_NAME"] is { Length: > 0 } name ? name : "seyir",
+                serviceVersion: version, serviceInstanceId: nodeId));
+        if (metrics)
+        {
+            otel.WithMetrics(m => m.AddMeter(SeyirMetrics.Name)
+                .AddView(_ => new MetricStreamConfiguration { CardinalityLimit = MetricCardinalityLimit })
+                .AddOtlpExporter());
+        }
+        if (traces)
+        {
+            otel.WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
+        }
     }
 
     public static Task<WebApplication> BuildAsync(string[] args) => BuildAsync(args, schemaSteps: null);
+
+    /// <summary>Port ayarı: verilmemişse null; geçersizse açılış durur (sessizce varsayılana düşmez).</summary>
+    private static int? PortOf(ConfigurationManager config, string key) =>
+        config[key] is not { } text ? null
+        : int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int port) && port is > 0 and <= 65535
+            ? port : throw new InvalidOperationException($"{key} must be a port number (1-65535), not '{text}'.");
 
     /// <param name="args">Komut satırı (yapılandırma).</param>
     /// <param name="schemaSteps">Şema adımları; verilmezse deponun adımları. Testler kademeli yükseltmeyi sahte bir
@@ -104,13 +129,22 @@ public static class SeyirHost
         builder.Services.AddSingleton(TimeProvider.System);
 
         // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS henüz yok.
-        int port = int.TryParse(config["Seyir:Port"], System.Globalization.CultureInfo.InvariantCulture, out int p) ? p : 7233;
+        int port = PortOf(config, "Seyir:Port") ?? 7233;
         // Düğümler arası trafik (iç servis, iletilen istekler) ayrı portta: güvenlik duvarıyla küme ağına kapatılabilsin.
-        int internalPort = int.TryParse(config["Seyir:InternalPort"], System.Globalization.CultureInfo.InvariantCulture, out int ip) ? ip : port + 1;
+        int internalPort = PortOf(config, "Seyir:InternalPort") ?? port + 1;
         if (internalPort == port)
         {
             throw new InvalidOperationException("Seyir:InternalPort must differ from Seyir:Port.");
         }
+        // Kimlik doğrulama yok (silme RPC'leri dahil): küme adresi (Seyir:Address) verilmemiş tek düğüm yalnızca bu
+        // makineden ulaşılabilir. Seyir:Bind=any (konteyner, başka makinedeki istemciler) ya da loopback açıkça seçer.
+        bool loopback = config["Seyir:Bind"] switch
+        {
+            null or "" => string.IsNullOrEmpty(config["Seyir:Address"]),
+            { } bind when bind.Equals("loopback", StringComparison.OrdinalIgnoreCase) => true,
+            { } bind when bind.Equals("any", StringComparison.OrdinalIgnoreCase) => false,
+            { } bind => throw new InvalidOperationException($"Seyir:Bind must be loopback or any, not '{bind}'."),
+        };
         builder.WebHost.ConfigureKestrel(k =>
         {
             // Bir worker bütün long poll'larını tek bağlantıdan açar; varsayılan 100 akış sınırı yanıtları poll'ların
@@ -121,7 +155,7 @@ public static class SeyirHost
             k.Limits.Http2.KeepAlivePingTimeout = TimeSpan.FromSeconds(20);
             foreach (int listenPort in new[] { port, internalPort })
             {
-                if (config["Seyir:Bind"] == "loopback")
+                if (loopback)
                 {
                     k.ListenLocalhost(listenPort, listen => listen.Protocols = HttpProtocols.Http2);
                 }
@@ -139,15 +173,19 @@ public static class SeyirHost
             NodeId = config["Seyir:NodeId"] ?? nodeOptions.NodeId,
             // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
-            CellCount = int.TryParse(config["Seyir:CellCount"], System.Globalization.CultureInfo.InvariantCulture, out int cells) ? cells : nodeOptions.CellCount,
+            // Küme kurulurken kalıcı olarak yazılır: yanlış yazılmış değer sessizce varsayılana düşmesin.
+            CellCount = config["Seyir:CellCount"] is { } cellText
+                ? int.TryParse(cellText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cells) && cells > 0
+                    ? cells : throw new InvalidOperationException($"Seyir:CellCount must be a positive integer, not '{cellText}'.")
+                : nodeOptions.CellCount,
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
             // Geliştirme: kayıtsız namespace ilk kullanımda kaydedilir (Temporal'da kayıt zorunlu).
             AutoRegisterNamespaces = config["Seyir:Namespaces:AutoRegister"] is { } autoValue && (bool.TryParse(autoValue, out bool auto)
                 ? auto : throw new InvalidOperationException($"Seyir:Namespaces:AutoRegister must be true or false, not '{autoValue}'.")),
-            // Temporal: worker.protectedNamespaces (virgülle ayrılmış; varsayılan boş).
-            ProtectedNamespaces = (config["Seyir:Namespaces:Protected"] ?? "")
+            // Temporal: worker.protectedNamespaces (virgülle ayrılmış). Verilmezse default ve temporal-system; boş değer hiçbirini korumaz.
+            ProtectedNamespaces = config["Seyir:Namespaces:Protected"]?
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
             // Testler alt sınırı Seyir:Testing:NamespaceDeleteGrace ile aşar (tek düğüm; üretimde kullanılmaz).
             NamespaceDeleteGrace = config["Seyir:Testing:NamespaceDeleteGrace"] is { } testGrace
@@ -192,7 +230,8 @@ public static class SeyirHost
         // Contract adımları küme çapında kapılıdır: diğer canlı düğümlerin bildiği en eski şema sürümüne kadar
         // uygulanır. Operatör kapıyı elle açabilir (ör. eski düğümlerin kapandığından eminse).
         // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
-        bool operatorOpenedGate = bool.TryParse(config["Seyir:Migration:ContractGateOpen"], out bool gate) && gate;
+        bool operatorOpenedGate = config["Seyir:Migration:ContractGateOpen"] is { } gateText && (bool.TryParse(gateText, out bool gate)
+            ? gate : throw new InvalidOperationException($"Seyir:Migration:ContractGateOpen must be true or false, not '{gateText}'."));
         var members = app.Services.GetRequiredService<IMembershipStore>();
         MigrationRunner runner;
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open;
@@ -227,6 +266,8 @@ public static class SeyirHost
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
         var node = app.Services.GetRequiredService<SeyirNode>();
         app.Lifetime.ApplicationStopping.Register(node.BeginDrain);
+        // Metriklerde yalnızca kayıtlı namespace'ler etiket olur (istemcinin uydurduğu adlar etiket sınırını doldurmasın).
+        app.Services.GetRequiredService<SeyirMetrics>().NamespaceKnown = node.Namespaces.IsKnown;
         try
         {
             await node.Namespaces.EnsureDefaultAsync(CancellationToken.None); // Temporal: "default" hazır

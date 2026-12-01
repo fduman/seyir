@@ -88,17 +88,22 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return true;
     }
 
-    public async ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct)
+    public async ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var batch = new NpgsqlBatch(conn);
-        foreach (string sql in (string[])["DELETE FROM lane_task WHERE realm_id = $1", "DELETE FROM lane_state WHERE realm_id = $1"])
-        {
-            var delete = new NpgsqlBatchCommand(sql);
-            delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
-            batch.BatchCommands.Add(delete);
-        }
+        var state = new NpgsqlBatchCommand("DELETE FROM lane_state WHERE realm_id = $1");
+        state.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        batch.BatchCommands.Add(state);
+        var tasks = new NpgsqlBatchCommand(
+            "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, task_no) IN "
+            + "(SELECT realm_id, lane_name, lane_kind, task_no FROM lane_task WHERE realm_id = $1 LIMIT $2)");
+        tasks.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        tasks.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        batch.BatchCommands.Add(tasks);
         await batch.ExecuteNonQueryAsync(ct); // batch tek transaction'da çalışır
+        return tasks.RecordsAffected;
     }
 
     private static async ValueTask<bool> HoldsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)

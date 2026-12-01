@@ -2,6 +2,7 @@ using Npgsql;
 using NpgsqlTypes;
 using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 
 namespace Seyir.Persistence.Postgres;
 
@@ -149,6 +150,10 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
                 await tx.RollbackAsync(ct);
                 return false;
             }
+            await using var unmark = new NpgsqlCommand("DELETE FROM search_attribute_scrub WHERE realm_id = $1 AND column_name = $2", conn, tx);
+            unmark.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            unmark.Parameters.Add(new NpgsqlParameter<string> { TypedValue = alias.Column });
+            await unmark.ExecuteNonQueryAsync(ct);
         }
         await tx.CommitAsync(ct);
         return true;
@@ -157,10 +162,74 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
     public async ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(names);
-        await using var delete = db.CreateCommand("DELETE FROM search_attributes WHERE realm_id = $1 AND name = ANY($2)");
+        // Tek ifade (tek transaction): silinen takma adların sütunları temizlenecek diye işaretlenir.
+        await using var delete = db.CreateCommand(
+            "WITH removed AS (DELETE FROM search_attributes WHERE realm_id = $1 AND name = ANY($2) RETURNING realm_id, column_name, name, value_type) " +
+            "INSERT INTO search_attribute_scrub (realm_id, column_name, name, value_type, removed_at) " +
+            "SELECT realm_id, column_name, name, value_type, now() FROM removed " +
+            "ON CONFLICT (realm_id, column_name) DO UPDATE SET name = excluded.name, value_type = excluded.value_type, removed_at = excluded.removed_at");
         delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
         delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. names] });
         await delete.ExecuteNonQueryAsync(ct);
+    }
+
+    public async ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct)
+    {
+        await using var select = db.CreateCommand("SELECT realm_id, column_name, name, value_type, removed_at FROM search_attribute_scrub ORDER BY removed_at");
+        var scrubs = new List<SearchAttributeScrub>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            scrubs.Add(new SearchAttributeScrub(new RealmId(reader.GetGuid(0)), reader.GetString(1), reader.GetString(2),
+                (CatalogValueType)reader.GetInt16(3), reader.GetFieldValue<DateTimeOffset>(4)));
+        }
+        return scrubs;
+    }
+
+    public async ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        // Sütun adı SQL'e yazılır: yalnızca önceden ayrılmış sütunlar.
+        if (!VisibilityQueries.PreallocatedColumns.ContainsKey(column))
+        {
+            throw new ArgumentException($"Unknown search attribute column '{column}'.", nameof(column));
+        }
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        // İşaret kilitlenir: aynı attribute'un eşzamanlı yeniden eklenmesi (işareti siler) bu partiyle sıralanır, yeniden
+        // eklenen değerler silinmez.
+        bool settled;
+        await using (var marked = new NpgsqlCommand(
+            "SELECT removed_at <= now() - $3 FROM search_attribute_scrub WHERE realm_id = $1 AND column_name = $2 FOR UPDATE", conn, tx))
+        {
+            marked.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            marked.Parameters.Add(new NpgsqlParameter<string> { TypedValue = column });
+            marked.Parameters.Add(new NpgsqlParameter<TimeSpan> { TypedValue = settle });
+            if (await marked.ExecuteScalarAsync(ct) is not bool isSettled)
+            {
+                await tx.RollbackAsync(ct);
+                return 0; // işaret yok: temizlenmiş ya da aynı attribute yeniden eklenmiş
+            }
+            settled = isSettled;
+        }
+        int scrubbed;
+        await using (var update = new NpgsqlCommand(
+            $"UPDATE executions_visibility SET search_attributes = search_attributes - '{column}' WHERE (realm_id, run_id) IN " +
+            $"(SELECT realm_id, run_id FROM executions_visibility WHERE realm_id = $1 AND {column.ToLowerInvariant()} IS NOT NULL LIMIT $2)", conn, tx))
+        {
+            update.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            update.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+            scrubbed = await update.ExecuteNonQueryAsync(ct);
+        }
+        if (settled && scrubbed < limit)
+        {
+            await using var done = new NpgsqlCommand("DELETE FROM search_attribute_scrub WHERE realm_id = $1 AND column_name = $2", conn, tx);
+            done.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            done.Parameters.Add(new NpgsqlParameter<string> { TypedValue = column });
+            await done.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return scrubbed;
     }
 
     private const string NamespaceColumns =
@@ -254,7 +323,10 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
     public async ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct)
     {
         await using var insert = db.CreateCommand(
-            "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) VALUES ($1, $2, now()) ON CONFLICT DO NOTHING");
+            // Namespace temizlendi diye işaretlendiyse (ilerleme kayıtları silindi) geç kalan düğüm yetim kayıt bırakmasın.
+            // FOR SHARE: temizlendi işaretinin eşzamanlı yazısıyla sıralanır (READ COMMITTED'da da yetim kayıt kalmaz).
+            "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) SELECT $1, $2, now() "
+            + "WHERE EXISTS (SELECT 1 FROM namespaces WHERE id = $1 AND purged_at IS NULL FOR SHARE) ON CONFLICT DO NOTHING");
         insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
         insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
         await insert.ExecuteNonQueryAsync(ct);
@@ -291,9 +363,12 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         }
         if (deleted < limit)
         {
-            await using var aliases = new NpgsqlCommand("DELETE FROM search_attributes WHERE realm_id = $1", conn, tx);
-            aliases.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
-            await aliases.ExecuteNonQueryAsync(ct);
+            foreach (string table in (string[])["search_attributes", "search_attribute_scrub"])
+            {
+                await using var aliases = new NpgsqlCommand($"DELETE FROM {table} WHERE realm_id = $1", conn, tx);
+                aliases.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+                await aliases.ExecuteNonQueryAsync(ct);
+            }
         }
         await tx.CommitAsync(ct);
         return deleted;

@@ -90,11 +90,12 @@ public sealed class StoreOp(string store, string operation, bool visibility = fa
 
     /// <summary>
     /// İç çağrıdan önce çağrılır (argümanlar soldan sağa değerlendirilir). Span yaprak: Current olmaz, iç çağrı
-    /// senkron istisna fırlatsa bile çağıranın trace bağlamı bozulmaz.
+    /// senkron istisna fırlatsa bile çağıranın trace bağlamı bozulmaz. Ebeveyni yoksa (heartbeat, kira yenileme, liste
+    /// tazeleme gibi arka plan döngüleri) span açılmaz: boşta duran düğüm her biri için tek span'lık trace göndermesin.
     /// </summary>
     internal StoreCall Begin()
     {
-        var span = SeyirTracing.StartLeaf(SpanName, ActivityKind.Internal);
+        var span = Activity.Current is null ? null : SeyirTracing.StartLeaf(SpanName, ActivityKind.Internal);
         if (span is not null)
         {
             span.SetTag("persistence.store", Store);
@@ -225,8 +226,8 @@ public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : I
 
     private static readonly StoreOp DeleteTaskQueues = new("TaskStore", "SeyirDeleteRealmTaskQueues");
 
-    public ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, DeleteTaskQueues.Begin(), inner.DeleteRealmAsync(realm, ct));
+    public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, DeleteTaskQueues.Begin(), inner.DeleteRealmAsync(realm, limit, ct));
 }
 
 public sealed class MeteredMembershipStore(IMembershipStore inner, SeyirMetrics metrics) : IMembershipStore
@@ -306,6 +307,16 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirRemoveSearchAttributes.Begin(), inner.RemoveSearchAttributesAsync(realm, names, ct));
+
+    private static readonly StoreOp SeyirListSearchAttributeScrubs = new("VisibilityStore", "SeyirListSearchAttributeScrubs");
+    private static readonly StoreOp SeyirScrubSearchAttributeColumn = new("VisibilityStore", "SeyirScrubSearchAttributeColumn");
+
+    public ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirListSearchAttributeScrubs.Begin(), inner.ListSearchAttributeScrubsAsync(ct));
+
+    public ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirScrubSearchAttributeColumn.Begin(),
+            inner.ScrubSearchAttributeColumnAsync(realm, column, limit, settle, ct));
 
     // Temporal metadata store işlemleri.
     private static readonly StoreOp ListNamespaces = new("MetadataStore", "ListNamespaces");

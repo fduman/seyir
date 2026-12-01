@@ -19,7 +19,14 @@ public sealed class AdminServiceEndpoint(ClusterDescriber describer) : AdminServ
     public override async Task<DescribeClusterResponse> DescribeCluster(DescribeClusterRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        return await describer.DescribeAsync(context.CancellationToken);
+        try
+        {
+            return await describer.DescribeAsync(context.CancellationToken);
+        }
+        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Cluster view timed out; retry."));
+        }
     }
 }
 
@@ -69,6 +76,8 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
 
     private async Task<DescribeClusterResponse> BuildAsync()
     {
+        // Paylaşılan iş: ilk çağıranın trace'ine bağlanmasın (span'ları o RPC bittikten sonra da sürebilir).
+        System.Diagnostics.Activity.Current = null;
         using var timeout = new CancellationTokenSource(BuildTimeout, _time);
         var ct = timeout.Token;
         var self = node.Snapshot();

@@ -151,6 +151,8 @@ CREATE TABLE IF NOT EXISTS cluster_setting (
 -- oradan türetilir ve indekslenir (Temporal SQL'in önceden ayrılmış sütunları). Tablo STRICT değil: türetilmiş
 -- sütunlar JSON'dan gelir.
 CREATE TABLE IF NOT EXISTS executions_visibility (
+  -- Açık rowid: FTS dizini satırlara bununla bağlanır ve VACUUM onu yeniden numaralamaz (örtük rowid'i numaralayabilir).
+  id                  INTEGER PRIMARY KEY,
   realm_id            BLOB    NOT NULL,
   run_id              BLOB    NOT NULL,
   version             INTEGER NOT NULL,
@@ -209,7 +211,7 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   KeywordList03               TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.KeywordList03')) VIRTUAL,
   state_transition_count      INTEGER NULL,  -- Temporal: StateTransitionCount (Seyir henüz saymaz)
   TemporalNamespaceDivision   TEXT    GENERATED ALWAYS AS (json_extract(search_attributes, '$.TemporalNamespaceDivision')) VIRTUAL,
-  PRIMARY KEY (realm_id, run_id)
+  UNIQUE (realm_id, run_id)
 );
 
 CREATE INDEX IF NOT EXISTS vis_default ON executions_visibility (realm_id, COALESCE(close_time, 9223372036854775807) DESC, start_time DESC, run_id DESC);
@@ -255,13 +257,14 @@ CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibi
 
 -- Text attribute'ları için FTS5 tablosu (Temporal SQLite gibi: harici içerik, tetikleyicilerle eşitlenir; unicode61,
 -- aksanlar yok sayılır). Dizinde yalnızca Text değeri olan satırlar durur: tetikleyiciler Text değerleri değişmeyen
--- güncellemede (her durum değişikliği) çalışmaz. FTS satırları executions_visibility'nin rowid'iyle eşleşir; VACUUM
--- rowid'leri yeniden numaralayabileceğinden VACUUM sonrası dizin 'rebuild' edilmelidir.
+-- güncellemede (her durum değişikliği) çalışmaz. FTS satırları executions_visibility'nin açık id'siyle eşleşir (VACUUM'dan
+-- etkilenmez).
 CREATE VIRTUAL TABLE IF NOT EXISTS executions_visibility_fts_text USING fts5 (
   Text01,
   Text02,
   Text03,
   content='executions_visibility',
+  content_rowid='id',
   tokenize="unicode61 remove_diacritics 2"
 );
 
@@ -300,6 +303,18 @@ CREATE TABLE IF NOT EXISTS search_attributes (
   value_type   INTEGER NOT NULL,
   PRIMARY KEY (realm_id, name),
   UNIQUE (realm_id, column_name)
+) STRICT, WITHOUT ROWID;
+
+-- Kaldırılan takma adların sütunları: değerleri görünürlük kayıtlarından partilerle silinene kadar sütun yeniden
+-- verilmez (yoksa eski değerler yeni takma adın sorgularına karışırdı). Aynı ad ve tiple yeniden eklenen attribute
+-- sütununu geri alır (name, value_type). removed_at Unix mikrosaniye.
+CREATE TABLE IF NOT EXISTS search_attribute_scrub (
+  realm_id     BLOB    NOT NULL,
+  column_name  TEXT    NOT NULL,
+  name         TEXT    NOT NULL,
+  value_type   INTEGER NOT NULL,
+  removed_at   INTEGER NOT NULL,
+  PRIMARY KEY (realm_id, column_name)
 ) STRICT, WITHOUT ROWID;
 
 -- ---------------------------------------------------------------- namespace'ler (Temporal: namespaces)

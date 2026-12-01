@@ -1,4 +1,5 @@
 @page "/"
+@implements IDisposable
 @inject SeyirApi Api
 @inject NavigationManager Navigation
 
@@ -11,15 +12,26 @@
         string target = "default";
         try
         {
-            var all = await Api.ListNamespacesAsync(CancellationToken.None);
+            var all = await Api.ListNamespacesAsync(_disposed.Token);
             if (all.Count > 0 && all.All(n => n.Name != "default"))
             {
                 target = all[0].Name;
             }
         }
-        catch (RpcException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
         }
-        Navigation.NavigateTo(Links.Workflows(target), replace: true);
+        if (!_disposed.IsCancellationRequested) // kullanıcı bu arada başka sayfaya geçtiyse geri çekilmez
+        {
+            Navigation.NavigateTo(Links.Workflows(target), replace: true);
+        }
+    }
+
+    private readonly CancellationTokenSource _disposed = new();
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
     }
 }

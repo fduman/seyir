@@ -70,19 +70,27 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             return true;
         }, ct);
 
-    public async ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct) =>
-        await db.WriteAsync(async (conn, tx, token) =>
+    public async ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        return await db.WriteAsync(async (conn, tx, token) =>
         {
-            foreach (string sql in (string[])["DELETE FROM lane_task WHERE realm_id = $realm;", "DELETE FROM lane_state WHERE realm_id = $realm;"])
+            int deleted = 0;
+            foreach (string sql in (string[])[
+                "DELETE FROM lane_state WHERE realm_id = $realm;",
+                "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, task_no) IN "
+                + "(SELECT realm_id, lane_name, lane_kind, task_no FROM lane_task WHERE realm_id = $realm LIMIT $limit);"])
             {
                 await using var delete = conn.CreateCommand();
                 delete.Transaction = tx;
                 delete.CommandText = sql;
                 delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
-                await delete.ExecuteNonQueryAsync(token);
+                delete.Parameters.AddWithValue("$limit", limit);
+                deleted = await delete.ExecuteNonQueryAsync(token);
             }
-            return true;
+            return deleted;
         }, ct);
+    }
 
     private static async ValueTask<bool> HoldsAsync(SqliteConnection conn, SqliteTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)
     {

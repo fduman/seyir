@@ -94,6 +94,7 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         CellQueueKind.Dispatch => "dispatch",
         CellQueueKind.Alarm => "alarm",
         CellQueueKind.Relay => "relay",
+        CellQueueKind.Catalog => "catalog",
         _ => "other",
     };
 

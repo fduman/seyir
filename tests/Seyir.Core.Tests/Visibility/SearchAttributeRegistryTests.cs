@@ -41,13 +41,26 @@ public sealed class SearchAttributeRegistryTests
                 return ValueTask.FromResult(false);
             }
             Rows.AddRange(aliases);
+            Scrubs.RemoveAll(s => aliases.Any(a => a.Column == s.Column));
             return ValueTask.FromResult(true);
         }
 
+        public List<SearchAttributeScrub> Scrubs { get; } = [];
+
         public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
         {
+            Scrubs.AddRange(Rows.Where(r => names.Contains(r.Name)).Select(r => new SearchAttributeScrub(realm, r.Column, r.Name, r.Type, DateTimeOffset.UnixEpoch)));
             Rows.RemoveAll(r => names.Contains(r.Name));
             return ValueTask.CompletedTask;
+        }
+
+        public ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct) =>
+            ValueTask.FromResult<IReadOnlyList<SearchAttributeScrub>>([.. Scrubs]);
+
+        public ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct)
+        {
+            Scrubs.RemoveAll(s => s.Realm == realm && s.Column == column);
+            return ValueTask.FromResult(0);
         }
 
         public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
@@ -115,13 +128,42 @@ public sealed class SearchAttributeRegistryTests
             await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["D"] = CatalogValueType.Int }, Ct));
         Assert.Equal("Unable to create search attributes: cannot have more than 3 search attribute of type Int.", full.Message);
 
-        // Temporal SQL: kayıtlı olmayan ad sessizce geçilir, önceden tanımlı ad reddedilir; sütun hemen yeniden verilir.
+        // Temporal SQL: kayıtlı olmayan ad sessizce geçilir, önceden tanımlı ad reddedilir; sütun temizlendikten sonra
+        // yeniden verilir.
         await registry.RemoveAsync(Realm, ["B", "Missing"], Ct);
         var reserved = await Assert.ThrowsAsync<SearchAttributeRegistrationException>(async () =>
             await registry.RemoveAsync(Realm, ["TemporalChangeVersion", "WorkflowId"], Ct));
         Assert.Equal("Unable to remove non-custom search attributes: [TemporalChangeVersion WorkflowId].", reserved.Message);
+        await Assert.ThrowsAsync<SearchAttributeRegistrationException>(async () =>
+            await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["D"] = CatalogValueType.Int }, Ct));
+        await store.ScrubSearchAttributeColumnAsync(Realm, "Int02", 10, TimeSpan.Zero, Ct);
         await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["D"] = CatalogValueType.Int }, Ct);
         Assert.Equal("Int02", store.Rows.Single(r => r.Name == "D").Column);
         Assert.True((await registry.GetAsync(Realm, Ct)).Defines("D"));
+    }
+
+    [Fact]
+    public async Task A_name_registered_with_another_type_is_refused_and_removed_columns_are_held_until_scrubbed()
+    {
+        var store = new FakeStore();
+        var registry = new SearchAttributeRegistry(store, new FakeTimeProvider());
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Customer"] = CatalogValueType.Keyword }, Ct);
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Customer"] = CatalogValueType.Keyword }, Ct); // aynı tip: atlanır
+        var mismatch = await Assert.ThrowsAsync<SearchAttributeRegistrationException>(async () =>
+            await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Customer"] = CatalogValueType.Int }, Ct));
+        Assert.Equal("Search attribute Customer is already registered with type Keyword; it cannot be registered as Int.", mismatch.Message);
+
+        await registry.RemoveAsync(Realm, ["Customer"], Ct);
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Order"] = CatalogValueType.Keyword }, Ct);
+        Assert.Equal("Keyword02", store.Rows.Single(r => r.Name == "Order").Column); // Keyword01 temizlenene kadar verilmez
+        await store.ScrubSearchAttributeColumnAsync(Realm, "Keyword01", 10, TimeSpan.Zero, Ct);
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Region"] = CatalogValueType.Keyword }, Ct);
+        Assert.Equal("Keyword01", store.Rows.Single(r => r.Name == "Region").Column);
+
+        // Kaldırılıp aynı ad ve tiple yeniden eklenen attribute temizlenmekte olan sütununu (ve değerlerini) geri alır.
+        await registry.RemoveAsync(Realm, ["Order"], Ct);
+        await registry.AddAsync(Realm, new Dictionary<string, CatalogValueType> { ["Order"] = CatalogValueType.Keyword }, Ct);
+        Assert.Equal("Keyword02", store.Rows.Single(r => r.Name == "Order").Column);
+        Assert.Empty(store.Scrubs);
     }
 }

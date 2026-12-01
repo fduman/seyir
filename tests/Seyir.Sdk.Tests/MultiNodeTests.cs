@@ -254,6 +254,75 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Phase_four_rpcs_work_from_the_node_that_does_not_own_the_workflow()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, _) = await SplitAsync(a, b);
+        string ns = $"multi-{Guid.NewGuid():N}";
+        var clientA = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{a.Port}") { Namespace = ns });
+        var clientB = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{b.Port}") { Namespace = ns });
+        var customer = Temporalio.Common.SearchAttributeKey.CreateKeyword("Customer");
+        await Within(async () =>
+        {
+            // B'de kaydedilen namespace ve search attribute, B'ye gelip A'ya (cell sahibi) iletilen başlatmada A'da hemen
+            // kullanılabilir: iletilen istekte bilinmeyen ad A'ya tabloyu beklemeden yeniden okutur.
+            await Operator.RegisterNamespaceAsync(clientB, ns);
+            await Operator.CallAsync(clientB, "AddSearchAttributes",
+                $$$"""{"namespace":"{{{ns}}}","searchAttributes":{"Customer":"INDEXED_VALUE_TYPE_KEYWORD"}}""");
+            var router = new CellRouter(Cells);
+            string id = Enumerable.Range(0, 200).Select(i => $"phase4-{i}")
+                .First(x => nodeA.HostedCells.Contains(router.Route(RealmNames.IdOf(ns), x)));
+            var handle = await clientB.StartWorkflowAsync("Absent", [], new WorkflowOptions(id, "phase4")
+            {
+                TypedSearchAttributes = new Temporalio.Common.SearchAttributeCollection.Builder().Set(customer, "c-1").ToSearchAttributeCollection(),
+            });
+            for (int i = 0; i < 3; i++)
+            {
+                await handle.SignalAsync("ping", []);
+            }
+
+            // Görünürlük her iki düğümden.
+            while ((await clientB.CountWorkflowsAsync("Customer = 'c-1'")).Count != 1 || (await clientA.CountWorkflowsAsync("Customer = 'c-1'")).Count != 1)
+            {
+                await Task.Delay(50, Ct);
+            }
+
+            // Sayfalı history sahibi olmayan düğümden; jeton sonraki sayfada da çalışır.
+            string first = await Operator.CallWorkflowServiceAsync(clientB, "GetWorkflowExecutionHistory",
+                $$$"""{"namespace":"{{{ns}}}","execution":{"workflowId":"{{{id}}}"},"maximumPageSize":2}""");
+            string token;
+            using (var page = System.Text.Json.JsonDocument.Parse(first))
+            {
+                token = page.RootElement.GetProperty("nextPageToken").GetString()!;
+            }
+            string second = await Operator.CallWorkflowServiceAsync(clientB, "GetWorkflowExecutionHistory",
+                $$$"""{"namespace":"{{{ns}}}","execution":{"workflowId":"{{{id}}}"},"maximumPageSize":2,"nextPageToken":"{{{token}}}"}""");
+            Assert.Contains("\"eventId\": \"3\"", second, StringComparison.Ordinal);
+
+            // Silme sahibi olmayan düğümden.
+            await Operator.CallWorkflowServiceAsync(clientB, "DeleteWorkflowExecution",
+                $$$"""{"namespace":"{{{ns}}}","workflowExecution":{"workflowId":"{{{id}}}"}}""");
+            while (true)
+            {
+                try
+                {
+                    await handle.DescribeAsync();
+                    await Task.Delay(50, Ct);
+                }
+                catch (RpcException e) when (e.Code == RpcException.StatusCode.NotFound)
+                {
+                    break;
+                }
+            }
+            while ((await clientA.CountWorkflowsAsync("Customer = 'c-1'")).Count != 0)
+            {
+                await Task.Delay(50, Ct);
+            }
+        });
+    }
+
+    [Fact]
     public async Task The_admin_service_shows_both_nodes_and_which_node_holds_each_cell()
     {
         await using var a = await StartNodeAsync("node-a");

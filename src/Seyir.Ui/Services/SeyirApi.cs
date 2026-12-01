@@ -47,8 +47,8 @@ public sealed class SeyirApi(
 
     private DateTime Deadline => DateTime.UtcNow + (timeout ?? DefaultTimeout);
 
-    /// <summary>Operatör servisi (sonraki adımlarda search attribute ve namespace silme için).</summary>
-    public OperatorService.OperatorServiceClient Operators { get; } = operators;
+    /// <summary>Operatör servisi (yalnızca okuyan çağrılar; değiştirenler salt-okunur denetiminden geçmeli).</summary>
+    private OperatorService.OperatorServiceClient Operators { get; } = operators;
 
     /// <summary>Silinmemiş namespace'ler, ada göre.</summary>
     public async Task<IReadOnlyList<NamespaceSummary>> ListNamespacesAsync(CancellationToken ct)

@@ -146,14 +146,16 @@ CREATE TABLE IF NOT EXISTS cluster_setting (
 -- önler. execution_duration nanosaniye (Temporal gibi). Search attribute'lar search_attributes JSON'unda sütun adıyla
 -- durur (özel attribute'ların ada eşlemesi kayıttan gelir); tipli sütunlar oradan türetilir ve indekslenir (Temporal
 -- SQL'in önceden ayrılmış sütunları). Datetime attribute'ları JSON'da ve sütunda Unix mikrosaniye. Text attribute'ları
--- için tsvector sütunları ('simple' yapılandırması, GIN indeksi).
+-- için tsvector sütunları ('simple' yapılandırması, GIN indeksi). Keyword sütunları COLLATE "C": karşılaştırma ve sıralama
+-- veritabanının yerel ayarından bağımsız bayt sırasıdır (SQLite ile aynı) ve STARTS_WITH (LIKE önek) normal indeksleri
+-- kullanır.
 CREATE TABLE IF NOT EXISTS executions_visibility (
   realm_id            uuid        NOT NULL,
   run_id              uuid        NOT NULL,
   version             bigint      NOT NULL,
-  workflow_id         text        NOT NULL,
-  workflow_type_name  text        NOT NULL,
-  task_queue          text        NOT NULL,
+  workflow_id         text COLLATE "C"        NOT NULL,
+  workflow_type_name  text COLLATE "C"        NOT NULL,
+  task_queue          text COLLATE "C"        NOT NULL,
   status              smallint    NOT NULL,  -- temporal.api.enums.v1.WorkflowExecutionStatus
   start_time          timestamptz NOT NULL,
   execution_time      timestamptz NOT NULL,
@@ -161,10 +163,10 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   history_length      bigint      NULL,
   history_size_bytes  bigint      NULL,
   execution_duration  bigint      NULL,
-  parent_workflow_id  text        NULL,
-  parent_run_id       text        NULL,
-  root_workflow_id    text        NOT NULL,
-  root_run_id         text        NOT NULL,
+  parent_workflow_id  text COLLATE "C"        NULL,
+  parent_run_id       text COLLATE "C"        NULL,
+  root_workflow_id    text COLLATE "C"        NOT NULL,
+  root_run_id         text COLLATE "C"        NOT NULL,
   search_attributes   jsonb       NULL,
   info                bytea       NOT NULL,  -- temporal.api.workflow.v1.WorkflowExecutionInfo
   info_codec          smallint    NOT NULL,
@@ -172,9 +174,9 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   TemporalChangeVersion       jsonb            GENERATED ALWAYS AS (search_attributes->'TemporalChangeVersion') STORED,
   BinaryChecksums             jsonb            GENERATED ALWAYS AS (search_attributes->'BinaryChecksums') STORED,
   BuildIds                    jsonb            GENERATED ALWAYS AS (search_attributes->'BuildIds') STORED,
-  BatcherUser                 text             GENERATED ALWAYS AS (search_attributes->>'BatcherUser') STORED,
+  BatcherUser                 text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'BatcherUser') STORED,
   TemporalScheduledStartTime  bigint           GENERATED ALWAYS AS ((search_attributes->>'TemporalScheduledStartTime')::bigint) STORED,
-  TemporalScheduledById       text             GENERATED ALWAYS AS (search_attributes->>'TemporalScheduledById') STORED,
+  TemporalScheduledById       text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'TemporalScheduledById') STORED,
   TemporalSchedulePaused      boolean          GENERATED ALWAYS AS ((search_attributes->>'TemporalSchedulePaused')::boolean) STORED,
   Bool01                      boolean          GENERATED ALWAYS AS ((search_attributes->>'Bool01')::boolean) STORED,
   Bool02                      boolean          GENERATED ALWAYS AS ((search_attributes->>'Bool02')::boolean) STORED,
@@ -188,16 +190,16 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   Int01                       bigint           GENERATED ALWAYS AS ((search_attributes->>'Int01')::bigint) STORED,
   Int02                       bigint           GENERATED ALWAYS AS ((search_attributes->>'Int02')::bigint) STORED,
   Int03                       bigint           GENERATED ALWAYS AS ((search_attributes->>'Int03')::bigint) STORED,
-  Keyword01                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword01') STORED,
-  Keyword02                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword02') STORED,
-  Keyword03                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword03') STORED,
-  Keyword04                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword04') STORED,
-  Keyword05                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword05') STORED,
-  Keyword06                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword06') STORED,
-  Keyword07                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword07') STORED,
-  Keyword08                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword08') STORED,
-  Keyword09                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword09') STORED,
-  Keyword10                   text             GENERATED ALWAYS AS (search_attributes->>'Keyword10') STORED,
+  Keyword01                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword01') STORED,
+  Keyword02                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword02') STORED,
+  Keyword03                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword03') STORED,
+  Keyword04                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword04') STORED,
+  Keyword05                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword05') STORED,
+  Keyword06                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword06') STORED,
+  Keyword07                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword07') STORED,
+  Keyword08                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword08') STORED,
+  Keyword09                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword09') STORED,
+  Keyword10                   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'Keyword10') STORED,
   Text01                      text             GENERATED ALWAYS AS (search_attributes->>'Text01') STORED,
   Text02                      text             GENERATED ALWAYS AS (search_attributes->>'Text02') STORED,
   Text03                      text             GENERATED ALWAYS AS (search_attributes->>'Text03') STORED,
@@ -205,7 +207,7 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   KeywordList02               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList02') STORED,
   KeywordList03               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList03') STORED,
   state_transition_count      bigint           NULL,  -- Temporal: StateTransitionCount (Seyir henüz saymaz)
-  TemporalNamespaceDivision   text             GENERATED ALWAYS AS (search_attributes->>'TemporalNamespaceDivision') STORED,
+  TemporalNamespaceDivision   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'TemporalNamespaceDivision') STORED,
   Text01_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text01', ''))) STORED,
   Text02_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text02', ''))) STORED,
   Text03_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text03', ''))) STORED,
@@ -259,9 +261,6 @@ CREATE INDEX IF NOT EXISTS vis_by_state_transition_count ON executions_visibilit
 CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibility
   (realm_id, TemporalNamespaceDivision, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 
--- WorkflowId/WorkflowType STARTS_WITH (LIKE önek) için text_pattern_ops indeksleri.
-CREATE INDEX IF NOT EXISTS vis_by_workflow_id_prefix ON executions_visibility (realm_id, workflow_id text_pattern_ops);
-CREATE INDEX IF NOT EXISTS vis_by_workflow_type_prefix ON executions_visibility (realm_id, workflow_type_name text_pattern_ops);
 CREATE INDEX IF NOT EXISTS vis_by_text01 ON executions_visibility USING gin (Text01_tsv);
 CREATE INDEX IF NOT EXISTS vis_by_text02 ON executions_visibility USING gin (Text02_tsv);
 CREATE INDEX IF NOT EXISTS vis_by_text03 ON executions_visibility USING gin (Text03_tsv);
@@ -277,6 +276,18 @@ CREATE TABLE IF NOT EXISTS search_attributes (
   value_type   smallint NOT NULL,
   PRIMARY KEY (realm_id, name),
   UNIQUE (realm_id, column_name)
+);
+
+-- Kaldırılan takma adların sütunları: değerleri görünürlük kayıtlarından partilerle silinene kadar sütun yeniden
+-- verilmez (yoksa eski değerler yeni takma adın sorgularına karışırdı). Aynı ad ve tiple yeniden eklenen attribute
+-- sütununu geri alır (name, value_type).
+CREATE TABLE IF NOT EXISTS search_attribute_scrub (
+  realm_id     uuid        NOT NULL,
+  column_name  text        NOT NULL,
+  name         text        NOT NULL,
+  value_type   smallint    NOT NULL,
+  removed_at   timestamptz NOT NULL,
+  PRIMARY KEY (realm_id, column_name)
 );
 
 -- ---------------------------------------------------------------- namespace'ler (Temporal: namespaces)

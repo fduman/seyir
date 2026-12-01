@@ -1,18 +1,19 @@
 namespace Seyir.Core.Ports;
 
 /// <summary>Görünürlük sütununun saklama tipi (Temporal: IndexedValueType; ExecutionStatus sayı olarak saklanır).</summary>
+/// <remarks>Değerler kalıcıdır (search_attributes.value_type): sırası değiştirilmez, yeni tip sona eklenir.</remarks>
 [System.Diagnostics.CodeAnalysis.SuppressMessage("Naming", "CA1720", Justification = "Temporal IndexedValueType adlari.")]
 public enum CatalogValueType : byte
 {
-    Keyword,
-    KeywordList,
-    Text,
-    Int,
-    Double,
-    Bool,
-    Datetime,
+    Keyword = 0,
+    KeywordList = 1,
+    Text = 2,
+    Int = 3,
+    Double = 4,
+    Bool = 5,
+    Datetime = 6,
     /// <summary>Run kimliği (store'un uuid/bayt biçimi); değer <see cref="Guid"/>.</summary>
-    RunId,
+    RunId = 7,
 }
 
 /// <summary>

@@ -117,6 +117,7 @@
     private List<(CellHealth Health, int Count)> _healthCounts = [];
     private PeriodicTimer? _timer;
     private bool _auto;
+    private int _generation;
     private bool _loading = true;
     private bool _onlyProblems;
     private string? _error;
@@ -130,13 +131,18 @@
             return;
         }
         (_loading, _error) = (true, null);
+        int generation = ++_generation; // elle yenileme ve zamanlayıcı çakışırsa eski cevap yenisini ezmesin
         try
         {
             var cluster = await Api.DescribeAsync(_disposed.Token);
+            if (generation != _generation)
+            {
+                return;
+            }
             _cluster = cluster;
             _healthCounts = [.. Enum.GetValues<CellHealth>().Select(h => (h, cluster.Cells.Count(c => ClusterApi.HealthOf(c) == h))).Where(x => x.Item2 > 0)];
         }
-        catch (RpcException) when (_disposed.IsCancellationRequested)
+        catch (Exception) when (_disposed.IsCancellationRequested || generation != _generation)
         {
         }
         catch (RpcException e)
@@ -149,7 +155,10 @@
         }
         finally
         {
-            _loading = false;
+            if (generation == _generation)
+            {
+                _loading = false;
+            }
         }
     }
 
@@ -176,8 +185,9 @@
                 await InvokeAsync(StateHasChanged);
             }
         }
-        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
+            // iptal, atılmış zamanlayıcı ya da devre kapanırken InvokeAsync: döngü sessizce biter
         }
     }
 

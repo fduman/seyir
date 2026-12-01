@@ -68,16 +68,20 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
-    public ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct)
+    public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        int deleted = 0;
         lock (_lock)
         {
             foreach (var key in _lanes.Keys.Where(k => k.Realm == realm).ToList())
             {
+                deleted += _lanes[key].Tasks.Count;
                 _lanes.Remove(key);
             }
         }
-        return ValueTask.CompletedTask;
+        // Bellekte hepsi bir kerede silinir: sınırdan az döner ki çağıran döngü bitsin.
+        return ValueTask.FromResult(Math.Min(deleted, limit - 1));
     }
 
     /// <summary>Lane kaldırıldı: backlog'u silinir ve döner (çağıran normal kuyruğa aktarır).</summary>

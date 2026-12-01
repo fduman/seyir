@@ -277,6 +277,10 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Empty((await Store.ListAsync(new CatalogListRequest(Realm, 10, null), Ct)).Executions);
         Assert.Single((await Store.ListAsync(new CatalogListRequest(other, 10, null), Ct)).Executions);
 
+        var ns = new NamespaceRecord(Realm, "purged", Temporalio.Api.Enums.V1.NamespaceState.Deleted, "", "", TimeSpan.FromDays(1),
+            new Dictionary<string, string>(), 1, T0, T0, "former", T0);
+        Assert.True(await Store.InsertNamespaceAsync(ns, Ct));
+        Assert.True(await Store.InsertNamespaceAsync(ns with { Id = other, Name = "purged-other" }, Ct));
         Assert.Equal(0, await Store.CountPurgedCellsAsync(Realm, Ct));
         await Store.MarkCellPurgedAsync(Realm, new CellId(1), Ct);
         await Store.MarkCellPurgedAsync(Realm, new CellId(1), Ct); // tekrar zararsız
@@ -285,13 +289,13 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Equal(2, await Store.CountPurgedCellsAsync(Realm, Ct));
 
         // Temizlenme zamanı namespace kaydında.
-        var ns = new NamespaceRecord(Realm, "purged", Temporalio.Api.Enums.V1.NamespaceState.Deleted, "", "", TimeSpan.FromDays(1),
-            new Dictionary<string, string>(), 1, T0, T0, "former", T0);
-        Assert.True(await Store.InsertNamespaceAsync(ns, Ct));
         Assert.True(await Store.UpdateNamespaceAsync(ns with { Version = 2, PurgedAt = T0.AddMinutes(2) }, 1, Ct));
         Assert.Equal(T0.AddMinutes(2), (await Store.ListNamespacesAsync(Ct)).Single(r => r.Id == Realm).PurgedAt);
         Assert.Equal(0, await Store.CountPurgedCellsAsync(Realm, Ct)); // ilerleme kayıtları temizlendi işaretiyle silinir
         Assert.Equal(1, await Store.CountPurgedCellsAsync(other, Ct));
+        // Temizlendikten sonra geç kalan bir düğümün işareti yetim kayıt bırakmaz.
+        await Store.MarkCellPurgedAsync(Realm, new CellId(3), Ct);
+        Assert.Equal(0, await Store.CountPurgedCellsAsync(Realm, Ct));
     }
 
     [Fact]
@@ -304,5 +308,38 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         var second = VisibilityQueries.Parse("Text01 = 'second'", null, T0).Filter;
         Assert.Empty((await Store.ListAsync(new CatalogListRequest(Realm, 10, null, first), Ct)).Executions);
         Assert.Single((await Store.ListAsync(new CatalogListRequest(Realm, 10, null, second), Ct)).Executions);
+    }
+
+    [Fact]
+    public async Task Removed_attribute_columns_are_scrubbed_in_batches_before_they_are_released()
+    {
+        Assert.True(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("Customer", "Keyword01", CatalogValueType.Keyword)], Ct));
+        for (int i = 0; i < 3; i++)
+        {
+            await Store.UpsertAsync(Row($"s{i}", Guid.NewGuid(), 1, "OrderFlow", T0, null, """{"Keyword01":"c-42","Int01":7}""", 1), Ct);
+        }
+        await Store.RemoveSearchAttributesAsync(Realm, ["Customer"], Ct);
+        var scrub = Assert.Single(await Store.ListSearchAttributeScrubsAsync(Ct));
+        Assert.Equal((Realm, "Keyword01", "Customer", CatalogValueType.Keyword), (scrub.Realm, scrub.Column, scrub.Name, scrub.Type));
+        Assert.Empty(await Store.ListSearchAttributesAsync(Realm, Ct));
+
+        var stale = VisibilityQueries.Parse("Keyword01 = 'c-42'", null, T0).Filter;
+        var other = VisibilityQueries.Parse("Int01 = 7", null, T0).Filter;
+        Assert.Equal(2, await Store.ScrubSearchAttributeColumnAsync(Realm, "Keyword01", 2, TimeSpan.Zero, Ct));
+        Assert.Single(await Store.ListSearchAttributeScrubsAsync(Ct)); // parti doluydu: işaret kalır
+        Assert.Equal(1, await Store.ScrubSearchAttributeColumnAsync(Realm, "Keyword01", 2, TimeSpan.FromDays(1), Ct));
+        Assert.Single(await Store.ListSearchAttributeScrubsAsync(Ct)); // henüz yerleşmedi
+        Assert.Equal(0, await Store.ScrubSearchAttributeColumnAsync(Realm, "Keyword01", 2, TimeSpan.Zero, Ct));
+        Assert.Empty(await Store.ListSearchAttributeScrubsAsync(Ct));
+        Assert.Equal(0, await Store.ScrubSearchAttributeColumnAsync(Realm, "Keyword01", 2, TimeSpan.Zero, Ct)); // işaret yok
+
+        // Yeniden ekleme işareti kaldırır: temizlik yeniden eklenen değerlere dokunmaz.
+        Assert.True(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("Region", "Keyword02", CatalogValueType.Keyword)], Ct));
+        await Store.RemoveSearchAttributesAsync(Realm, ["Region"], Ct);
+        Assert.True(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("Region", "Keyword02", CatalogValueType.Keyword)], Ct));
+        Assert.Empty(await Store.ListSearchAttributeScrubsAsync(Ct));
+        Assert.Empty((await Store.ListAsync(new CatalogListRequest(Realm, 10, null, stale), Ct)).Executions);
+        Assert.Equal(3, (await Store.ListAsync(new CatalogListRequest(Realm, 10, null, other), Ct)).Executions.Count); // diğer sütunlar durur
+        await Assert.ThrowsAsync<ArgumentException>(async () => await Store.ScrubSearchAttributeColumnAsync(Realm, "run_id; --", 1, TimeSpan.Zero, Ct));
     }
 }
