@@ -437,7 +437,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
   yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi
-  ve FlowState kodlaması, flow'un kayıttan kurulması, görünürlük sorgu çevirisi). `Store`: motor + gerçek veritabanı
+  ve FlowState kodlaması, flow'un kayıttan kurulması, görünürlük sorgu çevirisi, lane eşleşmesi (bekleyen poll'a ve backlog'dan), dinleyici
+  bağlıyken RPC ve persistence metrikleri). `Store`: motor + gerçek veritabanı
   (SQLite geçici dosya ve WAL; PostgreSQL Testcontainers ile, Docker gerekir): başlatma yazısı, tek activity'li
   workflow'un bütün yazıları, geçmiş okuma, dispatch sayfası okuma. Gece CI'ı `eng/allocation-budget.json` bütçelerini
   (Core) zorlar ve sonuçları önceki geceyle karşılaştırır (`eng/compare-benchmarks.sh`): Core'da allocation artışı

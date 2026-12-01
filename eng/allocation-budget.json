@@ -12,5 +12,9 @@
   "JournalCodecBenchmarks.Split(EventCount=4&PayloadBytes=256)": 2200,
   "JournalCodecBenchmarks.Split(EventCount=100&PayloadBytes=256)": 45000,
   "VisibilityQueryBenchmarks.Parse(Shape=Simple)": 1800,
-  "VisibilityQueryBenchmarks.Parse(Shape=Complex)": 8100
+  "VisibilityQueryBenchmarks.Parse(Shape=Complex)": 8100,
+  "LaneMatchBenchmarks.SyncMatchAsync": 1100,
+  "LaneMatchBenchmarks.BacklogMatchAsync": 1100,
+  "MetricsBenchmarks.Rpc": 0,
+  "MetricsBenchmarks.Persistence": 0
 }

@@ -4,6 +4,7 @@
     <PackageReference Include="BenchmarkDotNet" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <ProjectReference Include="../../src/Seyir.Core/Seyir.Core.csproj" />
+    <ProjectReference Include="../../src/Seyir.Observability/Seyir.Observability.csproj" />
     <ProjectReference Include="../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
     <ProjectReference Include="../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
   </ItemGroup>
