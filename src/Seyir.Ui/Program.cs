@@ -11,7 +11,10 @@ string endpoint = builder.Configuration["Seyir:Ui:Endpoint"] ?? "http://localhos
 builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(endpoint));
 builder.Services.AddSingleton(sp => new WorkflowService.WorkflowServiceClient(sp.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton(sp => new OperatorService.OperatorServiceClient(sp.GetRequiredService<GrpcChannel>()));
-builder.Services.AddSingleton<SeyirApi>();
+builder.Services.AddSingleton(sp => new SeyirApi(
+    sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>()));
+// Kimlik doğrulama yok: workflow işlemleri varsayılan olarak kapalı (Seyir:Ui:ReadOnly=false açar).
+builder.Services.AddSingleton(UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]));
 builder.Services.AddMudServices();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 

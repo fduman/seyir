@@ -74,6 +74,59 @@ public sealed class UiApiTests
         });
     }
 
+    [Fact]
+    public async Task The_ui_signals_cancels_terminates_and_deletes_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
+        await Within(async () =>
+        {
+            string id = $"ui-actions-{Guid.NewGuid():N}";
+            var handle = await client.StartWorkflowAsync("UiActions", [], new WorkflowOptions(id, "ui-queue"));
+            string run = handle.ResultRunId!;
+            const string input = """{"tutar": 42, "para": "₺"}""";
+
+            await api.SignalAsync("default", id, run, "fiyat", input, Ct);
+            await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => api.SignalAsync("default", id, run, "fiyat", "{bozuk", Ct));
+            await api.CancelAsync("default", id, run, "kullanıcı istedi", Ct);
+            await api.TerminateAsync("default", id, run, "yeter", Ct);
+
+            var events = await api.HistoryAsync("default", id, run, 100, Ct);
+            var signaled = events.Single(e => e.EventType == EventType.WorkflowExecutionSignaled).WorkflowExecutionSignaledEventAttributes;
+            Assert.Equal(("fiyat", input, SeyirApi.Identity), (signaled.SignalName, PayloadText.Of(signaled.Input), signaled.Identity));
+            Assert.Contains(events, e => e.EventType == EventType.WorkflowExecutionCancelRequested);
+            var terminated = events[^1].WorkflowExecutionTerminatedEventAttributes;
+            Assert.Equal(("yeter", SeyirApi.Identity), (terminated.Reason, terminated.Identity));
+
+            await api.DeleteAsync("default", id, run, Ct);
+            while (true)
+            {
+                try
+                {
+                    await api.DescribeAsync("default", id, run, Ct);
+                    await Task.Delay(50, Ct);
+                }
+                catch (Grpc.Core.RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.NotFound)
+                {
+                    break;
+                }
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(null, true)]
+    [InlineData("false", false)]
+    [InlineData("True", true)]
+    public void The_ui_is_read_only_unless_configured_otherwise(string? value, bool readOnly) =>
+        Assert.Equal(readOnly, UiOptions.From(value).ReadOnly);
+
+    [Fact]
+    public void A_misspelled_read_only_setting_is_refused() =>
+        Assert.Throws<InvalidOperationException>(() => UiOptions.From("hayir"));
+
     [Theory]
     [InlineData(null, null, "")]
     [InlineData("WorkflowType = 'A'", null, "WorkflowType = 'A'")]

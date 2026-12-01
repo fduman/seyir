@@ -242,8 +242,12 @@ dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
 workflow ayrıntısı (özet, girdi ve sonuç, olay geçmişi ve olay ayrıntıları, bekleyen activity ve child'lar). Arayüz veri
 dönüştürücüsü bilmez: `json/plain` payload'lar metin, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC
 gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
-Sunucu çağrılarının süre sınırı 15 sn'dir. Sırada: işlemler (terminate, cancel, signal, reset, delete), namespace ve küme
-sayfaları.
+Sunucu çağrılarının süre sınırı 15 sn'dir.
+
+İşlemler (signal, iptal isteği, sonlandırma, reset, silme) ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde
+kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalıdır. Olaylarda
+kimlik `seyir-ui` görünür; signal girdisi JSON olarak tek bir `json/plain` payload'dır; reset noktaları tamamlanan workflow
+task'larıdır. Sırada: namespace ve küme sayfaları.
 
 ## Bilinen eksikler
 

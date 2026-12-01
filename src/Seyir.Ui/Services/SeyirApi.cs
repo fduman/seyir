@@ -96,6 +96,61 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
         return events.Count > maxEvents ? events[..maxEvents] : events;
     }
 
+    /// <summary>İşlemlerde sunucuya bildirilen kimlik (geçmişteki olaylarda görünür).</summary>
+    public const string Identity = "seyir-ui";
+
+    /// <summary>Temporal: TerminateWorkflowExecution.</summary>
+    public async Task TerminateAsync(string ns, string workflowId, string runId, string reason, CancellationToken ct) =>
+        await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            Reason = reason,
+            Identity = Identity,
+        }, deadline: Deadline, cancellationToken: ct);
+
+    /// <summary>Temporal: RequestCancelWorkflowExecution (workflow kendisi iptal komutuyla kapanır).</summary>
+    public async Task CancelAsync(string ns, string workflowId, string runId, string reason, CancellationToken ct) =>
+        await workflows.RequestCancelWorkflowExecutionAsync(new RequestCancelWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            Reason = reason,
+            Identity = Identity,
+            RequestId = Guid.NewGuid().ToString(),
+        }, deadline: Deadline, cancellationToken: ct);
+
+    /// <summary>Temporal: SignalWorkflowExecution; <paramref name="jsonInput"/> boş değilse tek bir json/plain payload.</summary>
+    public async Task SignalAsync(string ns, string workflowId, string runId, string signalName, string? jsonInput, CancellationToken ct) =>
+        await workflows.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            SignalName = signalName,
+            Input = PayloadText.JsonPayloads(jsonInput),
+            Identity = Identity,
+            RequestId = Guid.NewGuid().ToString(),
+        }, deadline: Deadline, cancellationToken: ct);
+
+    /// <summary>Temporal: ResetWorkflowExecution; yeni run'ın ID'sini döner.</summary>
+    public async Task<string> ResetAsync(string ns, string workflowId, string runId, long workflowTaskFinishEventId, string reason, CancellationToken ct) =>
+        (await workflows.ResetWorkflowExecutionAsync(new ResetWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            WorkflowTaskFinishEventId = workflowTaskFinishEventId,
+            Reason = reason,
+            RequestId = Guid.NewGuid().ToString(),
+        }, deadline: Deadline, cancellationToken: ct)).RunId;
+
+    /// <summary>Temporal: DeleteWorkflowExecution (çalışıyorsa önce sonlandırılır, silme eşzamansız).</summary>
+    public async Task DeleteAsync(string ns, string workflowId, string runId, CancellationToken ct) =>
+        await workflows.DeleteWorkflowExecutionAsync(new DeleteWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+        }, deadline: Deadline, cancellationToken: ct);
+
     /// <summary>Sorguya uyan workflow sayısı.</summary>
     public async Task<long> CountWorkflowsAsync(string ns, string query, CancellationToken ct) =>
         (await workflows.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, deadline: Deadline, cancellationToken: ct)).Count;

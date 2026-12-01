@@ -20,6 +20,9 @@
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
         <MudText Typo="Typo.h5" Class="seyir-mono">@WorkflowId</MudText>
         <StatusChip Status="info.Status" />
+        <MudSpacer />
+        <WorkflowActions Namespace="@Namespace" WorkflowId="@WorkflowId" RunId="@info.Execution.RunId"
+                         Running="info.Status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints" Changed="LoadAsync" />
     </MudStack>
 
     <MudTabs Elevation="0" Outlined="true" TabPanelsClass="pa-4">
@@ -141,6 +144,7 @@ else if (_error is null)
     private int _generation;
     private DescribeWorkflowExecutionResponse? _describe;
     private IReadOnlyList<HistoryEvent> _events = [];
+    private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private readonly HashSet<long> _expanded = [];
     private bool _truncated;
     private string _input = "";
@@ -158,6 +162,12 @@ else if (_error is null)
             new BreadcrumbItem(WorkflowId, null, disabled: true),
         ];
         _describe = null;
+        await LoadAsync();
+    }
+
+    /// <summary>Ayrıntı ve geçmiş (sayfa açılınca ve bir işlemden sonra).</summary>
+    private async Task LoadAsync()
+    {
         _error = null;
         _expanded.Clear();
         _events = [];
@@ -178,6 +188,8 @@ else if (_error is null)
             _describe = describe;
             _truncated = events.Count > MaxEvents;
             _events = _truncated ? events.Take(MaxEvents).ToList() : events;
+            _resetPoints = [.. events.Where(e => e.EventType == EventType.WorkflowTaskCompleted)
+                .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Times.Format(e.EventTime?.ToDateTimeOffset())}"))];
             Summarize(events);
         }
         catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)

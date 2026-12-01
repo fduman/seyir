@@ -1,0 +1,155 @@
+@inject SeyirApi Api
+@inject UiOptions Options
+@inject NavigationManager Navigation
+@inject ISnackbar Snackbar
+
+@if (!Options.ReadOnly)
+{
+    <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
+        <MudButton OnClick="@(() => Open(Action.Signal))" Disabled="!Running">Signal</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Cancel))" Disabled="!Running">İptal iste</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Terminate))" Disabled="!Running" Color="Color.Warning">Sonlandır</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Reset))" Disabled="ResetPoints.Count == 0">Reset</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Delete))" Color="Color.Error">Sil</MudButton>
+    </MudButtonGroup>
+
+    <MudDialog @bind-Visible="_open" Options="_dialogOptions">
+        <TitleContent>
+            <MudText Typo="Typo.h6">@Title</MudText>
+        </TitleContent>
+        <DialogContent>
+            @switch (_action)
+            {
+                case Action.Signal:
+                    <MudTextField T="string" @bind-Value="_signalName" Label="Signal adı" Required="true" Variant="Variant.Outlined" Class="mb-3" />
+                    <MudTextField T="string" @bind-Value="_input" Label="Girdi (JSON, isteğe bağlı)" Lines="5" Variant="Variant.Outlined" Class="seyir-query" />
+                    break;
+                case Action.Reset:
+                    <MudSelect T="long" @bind-Value="_resetPoint" Label="Reset noktası (tamamlanan workflow task)" Variant="Variant.Outlined" Class="mb-3">
+                        @foreach (var point in ResetPoints)
+                        {
+                            <MudSelectItem T="long" Value="point.EventId">@point.Label</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" />
+                    break;
+                case Action.Delete:
+                    <MudText>Workflow çalışıyorsa önce sonlandırılır; durumu, geçmişi ve görünürlük kaydı kalıcı olarak silinir.</MudText>
+                    break;
+                default:
+                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" />
+                    break;
+            }
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mt-3">@_error</MudAlert>
+            }
+        </DialogContent>
+        <DialogActions>
+            <MudButton OnClick="@(() => _open = false)" Disabled="_busy">Vazgeç</MudButton>
+            <MudButton Color="@(_action is Action.Delete or Action.Terminate ? Color.Error : Color.Primary)" Variant="Variant.Filled"
+                       OnClick="RunAsync" Disabled="_busy">@Title</MudButton>
+        </DialogActions>
+    </MudDialog>
+}
+
+@code {
+    /// <summary>Reset'in seçilebilir noktası (Temporal: WorkflowTaskCompleted olayları).</summary>
+    public sealed record ResetPoint(long EventId, string Label);
+
+    private enum Action
+    {
+        Signal,
+        Cancel,
+        Terminate,
+        Reset,
+        Delete,
+    }
+
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+    [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
+    [Parameter, EditorRequired] public string RunId { get; set; } = "";
+    [Parameter] public bool Running { get; set; }
+    [Parameter] public IReadOnlyList<ResetPoint> ResetPoints { get; set; } = [];
+
+    /// <summary>İşlem yapıldı: sayfa durumu yeniden okusun.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private readonly DialogOptions _dialogOptions = new() { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true };
+    private bool _open;
+    private bool _busy;
+    private Action _action;
+    private string? _reason;
+    private string? _signalName;
+    private string? _input;
+    private long _resetPoint;
+    private string? _error;
+
+    private string Title => _action switch
+    {
+        Action.Signal => "Signal gönder",
+        Action.Cancel => "İptal iste",
+        Action.Terminate => "Sonlandır",
+        Action.Reset => "Reset",
+        _ => "Sil",
+    };
+
+    private void Open(Action action)
+    {
+        (_action, _reason, _signalName, _input, _error, _open) = (action, null, null, null, null, true);
+        _resetPoint = ResetPoints.Count > 0 ? ResetPoints[^1].EventId : 0;
+    }
+
+    private async Task RunAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            switch (_action)
+            {
+                case Action.Signal:
+                    if (string.IsNullOrWhiteSpace(_signalName))
+                    {
+                        _error = "Signal adı gerekli.";
+                        return;
+                    }
+                    await Api.SignalAsync(Namespace, WorkflowId, RunId, _signalName.Trim(), _input, CancellationToken.None);
+                    break;
+                case Action.Cancel:
+                    await Api.CancelAsync(Namespace, WorkflowId, RunId, _reason ?? "", CancellationToken.None);
+                    break;
+                case Action.Terminate:
+                    await Api.TerminateAsync(Namespace, WorkflowId, RunId, _reason ?? "", CancellationToken.None);
+                    break;
+                case Action.Reset:
+                    string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", CancellationToken.None);
+                    _open = false;
+                    Snackbar.Add("Reset yapıldı; yeni run açılıyor.", Severity.Success);
+                    Navigation.NavigateTo(Links.Workflow(Namespace, WorkflowId, newRun));
+                    return;
+                case Action.Delete:
+                    await Api.DeleteAsync(Namespace, WorkflowId, RunId, CancellationToken.None);
+                    _open = false;
+                    Snackbar.Add("Silme istendi.", Severity.Success);
+                    Navigation.NavigateTo(Links.Workflows(Namespace));
+                    return;
+            }
+            _open = false;
+            Snackbar.Add($"{Title}: tamam.", Severity.Success);
+            await Changed.InvokeAsync();
+        }
+        catch (RpcException e)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            _error = "Girdi geçerli bir JSON değil.";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

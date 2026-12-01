@@ -29,6 +29,28 @@ public static class PayloadText
         };
     }
 
+    /// <summary>
+    /// Kullanıcının yazdığı JSON tek bir <c>json/plain</c> payload olarak (SDK'ların varsayılan dönüştürücüsünün biçimi); boşsa
+    /// payload yok. Geçersiz JSON <see cref="System.Text.Json.JsonException"/> fırlatır.
+    /// </summary>
+    public static Payloads? JsonPayloads(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return null;
+        }
+        using (System.Text.Json.JsonDocument.Parse(json))
+        {
+        }
+        return new Payloads
+        {
+            Payloads_ =
+            {
+                new Payload { Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") }, Data = ByteString.CopyFromUtf8(json.Trim()) },
+            },
+        };
+    }
+
     /// <summary>Birden çok payload, satır satır.</summary>
     public static string Of(Payloads? payloads) =>
         payloads is null || payloads.Payloads_.Count == 0 ? "" : string.Join(Environment.NewLine, payloads.Payloads_.Select(Of));
