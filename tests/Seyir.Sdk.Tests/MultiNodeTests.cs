@@ -40,6 +40,38 @@ public abstract class MultiNodeTests : IAsyncLifetime
     protected static string[] NodeArgs(string nodeId, string[] extra) => ["--Seyir:NodeId=" + nodeId, $"--Seyir:CellCount={Cells}", .. extra];
 
     [Fact]
+    public async Task Worker_heartbeats_sent_to_either_node_reach_the_same_registry()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        await SplitAsync(a, b);
+        using var channelA = a.OpenChannel();
+        using var channelB = b.OpenChannel();
+        var viaA = new protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channelA);
+        var viaB = new protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channelB);
+        string queue = $"hb-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            await viaA.RecordWorkerHeartbeatAsync(new protocol::Temporalio.Api.WorkflowService.V1.RecordWorkerHeartbeatRequest
+            {
+                Namespace = "default", WorkerHeartbeat = { WorkerHeartbeatTests.Heartbeat("from-a", queue) },
+            }, cancellationToken: Ct);
+            await viaB.RecordWorkerHeartbeatAsync(new protocol::Temporalio.Api.WorkflowService.V1.RecordWorkerHeartbeatRequest
+            {
+                Namespace = "default", WorkerHeartbeat = { WorkerHeartbeatTests.Heartbeat("from-b", queue) },
+            }, cancellationToken: Ct);
+            foreach (var client in new[] { viaA, viaB })
+            {
+                var count = await client.CountWorkersAsync(new protocol::Temporalio.Api.WorkflowService.V1.CountWorkersRequest
+                {
+                    Namespace = "default", Query = $"TaskQueue = '{queue}'",
+                }, cancellationToken: Ct);
+                Assert.Equal(2, count.Count);
+            }
+        });
+    }
+
+    [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
         using var spans = new SpanRecorder();

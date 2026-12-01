@@ -145,6 +145,15 @@ public sealed class SeyirNode(
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
 
+    /// <summary>
+    /// Worker heartbeat'leri (bellekte). Bir namespace'inki o namespace'in worker anahtarının (<see cref="WorkerRegistryLane"/>)
+    /// sahibi düğümde tutulur; diğer düğümler oraya iletir.
+    /// </summary>
+    public Seyir.Core.Workers.WorkerRegistry Workers { get; } = new(time: options.Time);
+
+    /// <summary>Namespace'in worker kaydının yönlendirme anahtarı (lane açılmaz; yalnızca sahip düğümü seçer).</summary>
+    public static LaneKey WorkerRegistryLane(RealmId realm) => new(realm, FlowMachine.ReservedTaskQueuePrefix + "workers", LaneKind.Turn);
+
     /// <summary>Çalışan düğüm bileşenleri.</summary>
     private sealed record Runtime(CellRouter Router, LaneRegistry Lanes, CellController Cells, MembershipAgent Membership);
 

@@ -1021,13 +1021,26 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        try
+        {
+            await ShutdownStickyAsync(request, context);
+        }
+        finally
+        {
+            await RecordShutdownHeartbeatAsync(request, context);
+        }
+        return new ShutdownWorkerResponse();
+    }
+
+    private async ValueTask ShutdownStickyAsync(ShutdownWorkerRequest request, ServerCallContext context)
+    {
         if (string.IsNullOrEmpty(request.StickyTaskQueue) || !LanePartitions.IsValidName(request.StickyTaskQueue))
         {
-            return new ShutdownWorkerResponse();
+            return;
         }
         if (await node.Namespaces.FindAsync(NamespaceOf(request.Namespace), context.CancellationToken) is not { } registered)
         {
-            return new ShutdownWorkerResponse();
+            return;
         }
         var key = new LaneKey(registered.Id, request.StickyTaskQueue, LaneKind.StickyTurn);
         try
@@ -1046,7 +1059,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             // Lane kapanmadıysa da işler sticky alarmıyla normal kuyruğa geçer.
         }
-        return new ShutdownWorkerResponse();
     }
 
     /// <summary>

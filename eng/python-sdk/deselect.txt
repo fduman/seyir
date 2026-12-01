@@ -27,8 +27,6 @@ tests/worker/test_workflow.py::test_workflow_current_build_id_appropriately_set
 # Nexus endpoint'i (OperatorService.CreateNexusEndpoint)
 tests/worker/test_worker.py::test_custom_slot_supplier
 tests/worker/test_interceptor.py::test_worker_interceptor
-# worker heartbeat (RecordWorkerHeartbeat, ListWorkers)
-tests/worker/test_workflow.py::test_workflow_buffered_metrics_worker_heartbeat
 # Zamanlamaya bağlı: SDK'nın yerel zaman aşımı iptali (StartToClose + 5 sn) testin 5 sn'lik bekleyişiyle yarışıyor;
 # sunucu zaman aşımını Temporal'dan erken bildirdiği için Seyir'de bekleyiş iptalden önce bitiyor.
 tests/worker/test_activity.py::test_sync_activity_cancel_after_return_does_not_kill_thread_pool_worker

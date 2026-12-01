@@ -408,8 +408,14 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   geçerli kalır). Seçenek değişikliği (zaman aşımları, retry politikası, task queue, öncelik) süren zaman aşımlarına ve
   sonraki dağıtımlara uygulanır; `restore_original` zamanlamadaki hâle döndürür. Describe `paused`, `pause_info`,
   `PAUSED`/`PAUSE_REQUESTED` durumlarını ve güncel `activity_options`'ı verir.
+- **Worker heartbeat:** `RecordWorkerHeartbeat`, `ListWorkers`, `DescribeWorker`, `CountWorkers` (namespace yeteneği
+  `worker_heartbeats` açık; SDK'lar buna bakıp heartbeat gönderir). Kayıt Temporal gibi bellekte ve namespace başına tek
+  düğümde (namespace'in ayrılmış worker anahtarının sahibi); diğer düğümler oraya iletir. 5 dakika heartbeat
+  göndermeyen worker düşer; sahiplik değişirse kayıt sonraki heartbeat'lerle dolar. `ShutdownWorker`'daki son heartbeat
+  de kaydedilir. Sorgu görünürlük dilinin WHERE ifadesi: `WorkerInstanceKey`, `WorkerIdentity`, `HostName`,
+  `TaskQueue`, `DeploymentName`, `BuildId`, `SdkName`, `SdkVersion`, `Status`, `StartTime`, `HeartbeatTime`.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; worker deployment ve versioning; batch işlemleri;
-  workflow rule'ları; workflow pause/unpause; worker heartbeat. Temporal'ın kendi arayüzüyle bağlantı henüz
+  workflow rule'ları; workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
   denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
@@ -473,8 +479,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 631 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule, standalone activity,
-  worker deployment/versioning, Nexus endpoint'leri, worker heartbeat), zamanlamaya ya da ortama bağlı birkaç
-  test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz.
+  worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
+  test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
+  ör. `test_workflow_buffered_metrics_worker_heartbeat`, `-m requires_local_server` ile elle koşulabilir).
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
   yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi
   ve FlowState kodlaması, flow'un kayıttan kurulması, görünürlük sorgu çevirisi, lane eşleşmesi (bekleyen poll'a ve backlog'dan), dinleyici
