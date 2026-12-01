@@ -270,7 +270,7 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                format is { } f ? () => f.Supports(ClusterFormat.Faz4) && f.AppliedVersion >= ClusterFormat.NamespacesSchema : null, SearchAttributes);
+                format is { } f ? () => f.Supports(ClusterFormat.Faz4) : null, SearchAttributes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

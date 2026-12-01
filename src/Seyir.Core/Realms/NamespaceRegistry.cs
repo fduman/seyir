@@ -30,6 +30,9 @@ public sealed class NamespaceRequestException(string message) : Exception(messag
 /// <summary>Namespace kaydı küme yükseltmesi bitmeden değiştirilemez (FailedPrecondition).</summary>
 public sealed class NamespaceUnavailableException(string message) : Exception(message);
 
+/// <summary>Namespace kayıtları depodan okunamıyor ve eski liste de yok (Unavailable).</summary>
+public sealed class NamespaceRegistryUnavailableException(string message, Exception inner) : Exception(message, inner);
+
 /// <summary>Namespace kaydı eşzamanlı bir değişiklikle çakıştı ve yeniden denemeler tükendi (Unavailable).</summary>
 public sealed class NamespaceConflictException(string message) : Exception(message);
 
@@ -54,6 +57,11 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
 
     public static readonly TimeSpan StaleLimit = TimeSpan.FromMinutes(1);
 
+    /// <summary>Tek bir depo okumasının süre sınırı: takılan veritabanı istekleri sınırsız bekletmez.</summary>
+    public static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(5);
+
+    private const int MaxMissingNames = 10_000;
+
     /// <summary>Temporal: system.namespaceMinRetentionLocal.</summary>
     public static readonly TimeSpan MinRetention = TimeSpan.FromHours(1);
 
@@ -74,6 +82,13 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     private Snapshot? _lastLoaded;
     private Task<Snapshot>? _loading;
     private long _generation;
+    private long? _failedAt;
+
+    /// <summary>
+    /// Kısa süre önce bulunamamış (kayıtsız, görünürlük kaydı da olmayan) adlar: yanlış yapılandırılmış istemci her istekte
+    /// depoya gitmesin. Kayıt değişince temizlenir.
+    /// </summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, long> _missing = new(StringComparer.Ordinal);
 
     /// <summary>Kayıtların okunduğu depo; zorunluluk yokken (ya da depo yoksa) null: kayıtlar bellekte.</summary>
     private ICatalogStore? Store => store is not null && _enforce() ? store : null;
@@ -276,9 +291,18 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     {
         var id = RealmNames.IdOf(name);
         var db = Store;
+        if (db is not null && _missing.TryGetValue(name, out long missedAt) && _time.GetElapsedTime(missedAt) < MissRefreshInterval)
+        {
+            return null;
+        }
         bool allowed = db is null || autoRegister || name == RealmNames.Default || await db.HasExecutionsAsync(id, ct);
         if (!allowed || name.Length > MaxNameLength)
         {
+            if (_missing.Count >= MaxMissingNames)
+            {
+                _missing.Clear();
+            }
+            _missing[name] = _time.GetTimestamp();
             return null;
         }
         var snapshot = await SnapshotAsync(ct);
@@ -322,7 +346,8 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     {
         lock (_sync)
         {
-            _snapshot = new Snapshot([.. snapshot.All.Where(r => r.Id != updated.Id), updated], snapshot.LoadedAt, snapshot.FromStore);
+            var latest = _snapshot ?? snapshot; // değişiklik sırasında eklenen kayıt kaybolmasın
+            _snapshot = new Snapshot([.. latest.All.Where(r => r.Id != updated.Id), updated], latest.LoadedAt, latest.FromStore);
         }
     }
 
@@ -334,11 +359,14 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             _snapshot = null;
             _loading = null; // değişiklikten önce başlamış okuma yeni isteklere verilmez
         }
+        _missing.Clear();
     }
 
     /// <summary>
     /// Bellekteki liste; süresi dolduysa (ya da <paramref name="force"/>; ya da <paramref name="missRefresh"/> ve son okuma
-    /// <see cref="MissRefreshInterval"/>'dan eskiyse) depodan okunur. Eşzamanlı istekler aynı okumayı bekler.
+    /// <see cref="MissRefreshInterval"/>'dan eskiyse) depodan okunur. Eşzamanlı istekler aynı okumayı bekler. Süresi dolmuş
+    /// ama <see cref="StaleLimit"/>'ten genç liste beklemeden verilir, yenileme arka planda sürer (Temporal'ın kaydı gibi);
+    /// okuma kısa süre önce başarısız olduysa depo yeniden denenmez.
     /// </summary>
     private async ValueTask<Snapshot> SnapshotAsync(CancellationToken ct, bool missRefresh = false, bool force = false)
     {
@@ -346,16 +374,26 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         {
             return _snapshot is { FromStore: false } memory ? memory : new Snapshot([], _time.GetTimestamp(), fromStore: false);
         }
-        var current = _snapshot;
         // Bellek kayıtları (zorunluluktan önce) depoya geçişte atılır.
-        if (!force && current is { FromStore: true } && Fresh(current, missRefresh))
+        var current = _snapshot is { FromStore: true } loaded ? loaded : null;
+        bool usable = current is not null && _time.GetElapsedTime(current.LoadedAt) < StaleLimit;
+        if (!force && current is not null && Fresh(current, missRefresh))
         {
             return current;
+        }
+        long? failedAt = _failedAt;
+        if (!force && usable && failedAt is { } at && _time.GetElapsedTime(at) < MissRefreshInterval)
+        {
+            return current!; // depo az önce okunamadı: eski listeyle devam, art arda denenmez
         }
         Task<Snapshot> load;
         lock (_sync)
         {
             load = _loading ??= LoadAsync();
+        }
+        if (!force && !missRefresh && usable)
+        {
+            return current!; // yenileme arka planda
         }
         return await load.WaitAsync(ct);
     }
@@ -372,7 +410,8 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         }
         try
         {
-            var records = await store!.ListNamespacesAsync(CancellationToken.None);
+            using var timeout = new CancellationTokenSource(LoadTimeout, _time);
+            var records = await store!.ListNamespacesAsync(timeout.Token);
             var loaded = new Snapshot(records, _time.GetTimestamp(), fromStore: true);
             lock (_sync)
             {
@@ -382,6 +421,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
                     _lastLoaded = loaded;
                 }
                 _loading = null;
+                _failedAt = null;
             }
             return loaded;
         }
@@ -390,16 +430,19 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             lock (_sync)
             {
                 _loading = null;
+                _failedAt = _time.GetTimestamp();
+                _snapshot ??= previous; // geçersizleştirmeden sonra da eski liste kısa süre kullanılır
             }
             return previous; // depo geçici olarak okunamıyor: kısa süre eski listeyle devam
         }
-        catch
+        catch (Exception ex)
         {
             lock (_sync)
             {
                 _loading = null;
+                _failedAt = _time.GetTimestamp();
             }
-            throw;
+            throw new NamespaceRegistryUnavailableException("Namespace registry is unavailable.", ex);
         }
     }
 

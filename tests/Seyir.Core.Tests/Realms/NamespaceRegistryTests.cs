@@ -16,11 +16,15 @@ public sealed class NamespaceRegistryTests
         public List<NamespaceRecord> Rows { get; } = [];
         public HashSet<RealmId> WithExecutions { get; } = [];
         public int Reads { get; private set; }
+        public int ExecutionChecks { get; private set; }
+        public bool Fail { get; set; }
 
         public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
         {
             Reads++;
-            return ValueTask.FromResult<IReadOnlyList<NamespaceRecord>>([.. Rows]);
+            return Fail
+                ? ValueTask.FromException<IReadOnlyList<NamespaceRecord>>(new InvalidOperationException("db down"))
+                : ValueTask.FromResult<IReadOnlyList<NamespaceRecord>>([.. Rows]);
         }
 
         public ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct)
@@ -44,7 +48,11 @@ public sealed class NamespaceRegistryTests
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct) => ValueTask.FromResult(WithExecutions.Contains(realm));
+        public ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
+        {
+            ExecutionChecks++;
+            return ValueTask.FromResult(WithExecutions.Contains(realm));
+        }
 
         public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => throw new NotSupportedException();
@@ -144,6 +152,50 @@ public sealed class NamespaceRegistryTests
         await a.UpdateAsync("shared", r => r with { Description = "a" }, Ct);
         var merged = await b.UpdateAsync("shared", r => r with { OwnerEmail = "b@example.com" }, Ct);
         Assert.Equal(("a", "b@example.com", 3L), (merged.Description, merged.OwnerEmail, merged.Version));
+    }
+
+    [Fact]
+    public async Task Expired_lists_are_served_while_refreshing_and_survive_short_store_outages()
+    {
+        var store = new FakeStore();
+        var time = new FakeTimeProvider();
+        var registry = new NamespaceRegistry(store, time);
+        await registry.RegisterAsync("a", "", "", null, NoData, Ct);
+        Assert.NotNull(await registry.FindAsync("a", Ct));
+
+        // Süresi doldu, depo okunamıyor: eski liste beklemeden verilir; arka plandaki okuma başarısız olur.
+        time.Advance(NamespaceRegistry.RefreshInterval);
+        store.Fail = true;
+        Assert.NotNull(await registry.FindAsync("a", Ct));
+        await Task.Delay(50, Ct); // arka plandaki okuma bitsin
+        int reads = store.Reads;
+        // Az önce başarısız oldu: art arda denenmez (bilinmeyen ad için bile).
+        Assert.Null(await registry.FindAsync("b", Ct));
+        Assert.Equal(reads, store.Reads);
+
+        // StaleLimit'ten sonra eski liste de yok: Unavailable.
+        time.Advance(NamespaceRegistry.StaleLimit);
+        await Assert.ThrowsAsync<NamespaceRegistryUnavailableException>(async () => await registry.FindAsync("a", Ct));
+        store.Fail = false;
+        time.Advance(NamespaceRegistry.MissRefreshInterval);
+        Assert.NotNull(await registry.FindAsync("a", Ct));
+    }
+
+    [Fact]
+    public async Task Unknown_names_do_not_hit_the_store_on_every_request()
+    {
+        var store = new FakeStore();
+        var time = new FakeTimeProvider();
+        var registry = new NamespaceRegistry(store, time);
+        await registry.EnsureDefaultAsync(Ct);
+        for (int i = 0; i < 5; i++)
+        {
+            await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("typo", startsWork: false, Ct));
+        }
+        Assert.Equal(1, store.ExecutionChecks);
+        // Kayıt olunca hemen görülür.
+        await registry.RegisterAsync("typo", "", "", null, NoData, Ct);
+        Assert.Equal("typo", (await registry.ResolveAsync("typo", startsWork: false, Ct)).Name);
     }
 
     [Fact]

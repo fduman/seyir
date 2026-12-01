@@ -42,6 +42,8 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!request.IsGlobalNamespace, "Cannot register global namespace when not enabled");
+        // Temporal: saklama süresi zorunlu (validateRetentionDuration; CLI kendi varsayılanını gönderir).
+        Require(request.WorkflowExecutionRetentionPeriod is not null, "A valid retention period is not set on request.");
         try
         {
             await node.Namespaces.RegisterAsync(request.Namespace, request.Description, request.OwnerEmail,
@@ -59,7 +61,9 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(string.IsNullOrEmpty(request.Namespace) || string.IsNullOrEmpty(request.Id),
-            "GetNamespace operation failed. Both ID and Name specified in request.");
+            "GetNamespace operation failed.  Both ID and Name specified in request.");
+        Require(!string.IsNullOrEmpty(request.Namespace) || !string.IsNullOrEmpty(request.Id),
+            "GetNamespace operation failed.  Both ID and Name are empty.");
         NamespaceRecord? record;
         if (!string.IsNullOrEmpty(request.Id))
         {
@@ -217,6 +221,7 @@ internal static class NamespaceErrors
         NamespaceInvalidStateException invalid => InvalidState(invalid),
         NamespaceRequestException request => new RpcException(new Status(StatusCode.InvalidArgument, request.Message)),
         NamespaceConflictException conflict => new RpcException(new Status(StatusCode.Unavailable, conflict.Message)),
+        NamespaceRegistryUnavailableException registry => new RpcException(new Status(StatusCode.Unavailable, registry.Message)),
         NamespaceUnavailableException unavailable => new RpcException(new Status(StatusCode.FailedPrecondition, unavailable.Message)),
         _ => null,
     };
