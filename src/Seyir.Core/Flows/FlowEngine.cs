@@ -218,12 +218,13 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>
-    /// İleri history sayfası (Temporal: GetWorkflowExecutionHistory). <paramref name="fromEventId"/> bir düğüm başı
-    /// olmalı (1 ya da önceki sayfanın <see cref="HistoryPage.Next"/>'i); sayfa bütün düğümlerden oluşur ve en çok
+    /// İleri history sayfası (Temporal: GetWorkflowExecutionHistory). İlk sayfa 1'den; sonrakiler önceki sayfanın
+    /// <see cref="HistoryPage.Next"/>'inden ve <see cref="HistoryPage.NextTxn"/>'ine bağlı olarak okunur (zincir tam
+    /// bilinir: başarısız yazıların sahipsiz düğümleri karışmaz). Sayfa bütün düğümlerden oluşur ve en çok
     /// <paramref name="maxEvents"/> olaydır, yalnızca tek bir düğüm ondan büyükse o düğüm bütün döner. Run yoksa null;
-    /// başlangıç bir düğüm başı değilse <see cref="HistoryPageStartException"/>.
+    /// başlangıç geçersizse <see cref="HistoryPageStartException"/>.
     /// </summary>
-    public async ValueTask<HistoryPage?> ReadHistoryPageAsync(FlowRef flow, long fromEventId, int maxEvents, CancellationToken ct)
+    public async ValueTask<HistoryPage?> ReadHistoryPageAsync(FlowRef flow, long fromEventId, long? anchorTxnId, int maxEvents, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(fromEventId, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEvents, 1);
@@ -233,45 +234,54 @@ public sealed partial class FlowEngine
             return null;
         }
         long end = position.Next;
-        if (fromEventId >= end)
+        if (fromEventId > 1 && anchorTxnId is null || fromEventId > end)
         {
-            return fromEventId == end ? new HistoryPage([], null) : throw new HistoryPageStartException(fromEventId);
+            throw new HistoryPageStartException(fromEventId);
         }
+        if (fromEventId == end)
+        {
+            return new HistoryPage([], null);
+        }
+        long? anchor = fromEventId == 1 ? 0 : anchorTxnId;
         for (long window = maxEvents; ; window *= 2)
         {
             long to = end - fromEventId <= window ? end : fromEventId + window;
-            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, fromEventId, to, ct);
+            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, fromEventId, to, anchor, ct);
             if (nodes.Count > 0)
             {
-                if (nodes[0].NodeId != fromEventId)
+                if (nodes[0].Node.NodeId != fromEventId)
                 {
                     throw new HistoryPageStartException(fromEventId);
                 }
                 var events = Flatten(nodes);
                 long next = events[^1].EventId + 1;
-                return new HistoryPage(events, next < end ? next : null);
+                return next < end ? new HistoryPage(events, next, nodes[^1].TxnId) : new HistoryPage(events, null);
             }
             if (to == end)
             {
-                throw new HistoryPageStartException(fromEventId); // son düğümün ortası
+                throw new HistoryPageStartException(fromEventId); // düğüm başı değil ya da zincire bağlı değil
             }
         }
     }
 
     /// <summary>
     /// Tersten history sayfası (Temporal: GetWorkflowExecutionHistoryReverse): <paramref name="beforeEventId"/>'den
-    /// (hariç; null: son olay dahil) geriye bütün düğümler, en yeni olay başta. Boyut kuralı ileri sayfadaki gibi.
-    /// <see cref="HistoryPage.Next"/>: sonraki sayfanın üst sınırı (ilk düğüme varıldıysa null).
+    /// (hariç; null: son olay dahil) geriye bütün düğümler, en yeni olay başta. Boyut kuralı ileri sayfadaki gibi. Geriye
+    /// okumada zincirin başı bilinmez: sayfanın son düğümü bilinen txn'e (ilk sayfada run'ın son yazısı, sonra önceki
+    /// sayfanın <see cref="HistoryPage.NextTxn"/>'i) bağlanmıyorsa okuma başlangıcı sahipsiz bir düğüme denk gelmiştir ve
+    /// pencere genişletilir. <see cref="HistoryPage.Next"/>: sonraki sayfanın üst sınırı (ilk düğüme varıldıysa null).
     /// </summary>
-    public async ValueTask<HistoryPage?> ReadHistoryPageReverseAsync(FlowRef flow, long? beforeEventId, int maxEvents, CancellationToken ct)
+    public async ValueTask<HistoryPage?> ReadHistoryPageReverseAsync(FlowRef flow, long? beforeEventId, long? expectedTxnId, int maxEvents,
+        CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEvents, 1);
-        var position = await ReadAsync(flow, m => (Location: JournalLocation.Of(m.Info), Next: m.NextEventId), ct);
+        var position = await ReadAsync(flow, m => (Location: JournalLocation.Of(m.Info), Next: m.NextEventId, Tail: m.Info.LastJournalTxnId), ct);
         if (position.Next == 0)
         {
             return null;
         }
         long to = beforeEventId ?? position.Next;
+        long expected = beforeEventId is null ? position.Tail : expectedTxnId ?? throw new HistoryPageStartException(to);
         if (to < 1 || to > position.Next)
         {
             throw new HistoryPageStartException(to);
@@ -283,30 +293,27 @@ public sealed partial class FlowEngine
         for (long window = maxEvents; ; window *= 2)
         {
             long from = to - 1 <= window ? 1 : to - window;
-            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, from, to, ct);
-            if (nodes.Count > 0)
+            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, from, to, anchorTxnId: null, ct);
+            if (nodes.Count > 0 && nodes[^1].TxnId == expected && nodes[^1].Node.Events[^1].EventId == to - 1)
             {
                 var events = Flatten(nodes);
-                if (events[^1].EventId != to - 1)
-                {
-                    throw new HistoryPageStartException(to); // üst sınır bir düğümün ortası
-                }
                 events.Reverse();
-                return new HistoryPage(events, nodes[0].NodeId > 1 ? nodes[0].NodeId : null);
+                var first = nodes[0];
+                return first.Node.NodeId > 1 ? new HistoryPage(events, first.Node.NodeId, first.PrevTxnId) : new HistoryPage(events, null);
             }
             if (from == 1)
             {
-                throw new HistoryPageStartException(to);
+                throw new HistoryPageStartException(to); // 1'den okuma zincire bağlıdır: üst sınır ya da txn geçersiz
             }
         }
     }
 
-    private static List<HistoryEvent> Flatten(List<JournalNode> nodes)
+    private static List<HistoryEvent> Flatten(List<WholeJournalNode> nodes)
     {
-        var events = new List<HistoryEvent>(nodes.Sum(n => n.Events.Count));
+        var events = new List<HistoryEvent>(nodes.Sum(n => n.Node.Events.Count));
         foreach (var node in nodes)
         {
-            events.AddRange(node.Events);
+            events.AddRange(node.Node.Events);
         }
         return events;
     }
@@ -1895,8 +1902,11 @@ public sealed class CellLostException(CellId cell) : Exception($"Cell {cell.Valu
     public CellId Cell { get; } = cell;
 }
 
-/// <summary>Bir history sayfası: olaylar ve sonraki sayfanın başlangıcı (son sayfada null).</summary>
-public sealed record HistoryPage(IReadOnlyList<HistoryEvent> Events, long? Next);
+/// <summary>
+/// Bir history sayfası: olaylar, sonraki sayfanın başlangıcı (son sayfada null) ve sonraki okumanın bağlanacağı txn
+/// (ileri: bu sayfanın son düğümü; tersten: bu sayfanın ilk düğümünün öncesi).
+/// </summary>
+public sealed record HistoryPage(IReadOnlyList<HistoryEvent> Events, long? Next, long? NextTxn = null);
 
 /// <summary>History sayfasının başlangıcı geçersiz: bir journal düğümünün başı değil ya da history'nin dışında.</summary>
 public sealed class HistoryPageStartException(long eventId) : Exception($"History page cannot start at event {eventId}.")

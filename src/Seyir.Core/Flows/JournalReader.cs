@@ -53,6 +53,9 @@ public sealed record JournalLocation(Guid Tree, Guid Branch, IReadOnlyList<Journ
     }
 }
 
+/// <summary>Bütün okunan bir journal düğümü ve zincirdeki yeri (kendi txn'i ve bağlı olduğu önceki txn).</summary>
+public sealed record WholeJournalNode(JournalNode Node, long TxnId, long PrevTxnId);
+
 /// <summary>Bir çalıştırmanın journal'ını olay listesi olarak okur (geçerli zincir, sahipsiz düğümler elenir).</summary>
 public static class JournalReader
 {
@@ -78,7 +81,7 @@ public static class JournalReader
     {
         var events = new List<HistoryEvent>();
         long? lastTxn = await ReadNodesCoreAsync(journal, cell, location, fromEventId, exclusiveMaxEventId, pageSize,
-            (kept, _) => events.AddRange(kept), ct);
+            (kept, _, _) => events.AddRange(kept), ct);
         return (events, lastTxn);
     }
 
@@ -90,7 +93,7 @@ public static class JournalReader
         JournalLocation location, long exclusiveMaxEventId, CancellationToken ct, int pageSize = 100)
     {
         var nodes = new List<JournalNode>();
-        long? lastTxn = await ReadNodesCoreAsync(journal, cell, location, 1, exclusiveMaxEventId, pageSize, (kept, overflow) =>
+        long? lastTxn = await ReadNodesCoreAsync(journal, cell, location, 1, exclusiveMaxEventId, pageSize, (kept, overflow, _) =>
         {
             if (overflow)
             {
@@ -109,19 +112,33 @@ public static class JournalReader
     /// (history sayfaları için): <paramref name="fromEventId"/>'den önce başlayan düğüm atlanır, üst sınırı aşan düğüm
     /// alınmaz. Aralıkta bütün düğüm yoksa boş liste.
     /// </summary>
-    public static async ValueTask<List<JournalNode>> ReadWholeNodesAsync(IJournalStore journal, CellId cell, JournalLocation location,
-        long fromEventId, long exclusiveMaxEventId, CancellationToken ct, int pageSize = 100)
+    /// <remarks>
+    /// <paramref name="anchorTxnId"/> verilirse ilk düğüm o txn'e bağlı olmalıdır (zincir tam bilinir). Verilmezse ilk
+    /// düğümde en yüksek txn seçilir: bu, başarısız bir yazının sahipsiz düğümü olabilir. Çağıran sonucu bilinen bir txn'e
+    /// karşı doğrulamalıdır (ör. son düğümün txn'i); aralık eksik ya da kopuk dönebilir, hata verilmez.
+    /// </remarks>
+    public static async ValueTask<List<WholeJournalNode>> ReadWholeNodesAsync(IJournalStore journal, CellId cell, JournalLocation location,
+        long fromEventId, long exclusiveMaxEventId, long? anchorTxnId, CancellationToken ct, int pageSize = 100)
     {
-        var nodes = new List<JournalNode>();
-        await ReadNodesCoreAsync(journal, cell, location, fromEventId, exclusiveMaxEventId, pageSize, (kept, overflow) =>
+        var nodes = new List<WholeJournalNode>();
+        try
+        {
+            await ReadNodesCoreAsync(journal, cell, location, fromEventId, exclusiveMaxEventId, pageSize, (kept, overflow, row) =>
         {
             if (!overflow && kept.Count > 0)
             {
-                nodes.Add(new JournalNode(kept[0].EventId, kept));
+                nodes.Add(new WholeJournalNode(new JournalNode(kept[0].EventId, kept), row.TxnId, row.PrevTxnId));
             }
-        }, ct, alignToNode: true);
+        }, ct, alignToNode: true, anchorTxnId);
+        }
+        catch (ChainBrokenException)
+        {
+            // Okunan kısım döner; doğrulamayı çağıran yapar.
+        }
         return nodes;
     }
+
+    private sealed class ChainBrokenException : Exception;
 
     /// <summary>
     /// Okumanın çekirdeği: her geçerli düğümün aralıktaki olayları <paramref name="onNode"/>'a verilir (ikinci değer:
@@ -129,8 +146,8 @@ public static class JournalReader
     /// bir düğümün ortasında olabilir; okuma ondan sonraki ilk düğümle başlar (aralıkta düğüm yoksa hata değil).
     /// </summary>
     private static async ValueTask<long?> ReadNodesCoreAsync(IJournalStore journal, CellId cell, JournalLocation location,
-        long fromEventId, long exclusiveMaxEventId, int pageSize, Action<List<HistoryEvent>, bool> onNode, CancellationToken ct,
-        bool alignToNode = false)
+        long fromEventId, long exclusiveMaxEventId, int pageSize, Action<List<HistoryEvent>, bool, JournalRow> onNode, CancellationToken ct,
+        bool alignToNode = false, long? anchorTxnId = null)
     {
         ArgumentNullException.ThrowIfNull(journal);
         ArgumentNullException.ThrowIfNull(location);
@@ -140,7 +157,7 @@ public static class JournalReader
         }
         // Çapasız okuma ilk düğümde en yüksek txn'i seçer; baştan okumada çapa 0'dır (ilk düğümün prev'i). Dal sınırında
         // çapa taşınır: yeni dalın ilk düğümü atanın son düğümüne bağlıdır.
-        long? anchor = fromEventId == 1 ? 0 : null;
+        long? anchor = anchorTxnId ?? (fromEventId == 1 ? 0 : null);
         long? lastTxn = null;
         long expected = fromEventId;
         bool any = false; // bir düğümün olayı alındı mı
@@ -174,6 +191,10 @@ public static class JournalReader
                             overflow |= e.EventId >= exclusiveMaxEventId;
                             continue;
                         }
+                        if (e.EventId != expected && alignToNode)
+                        {
+                            throw new ChainBrokenException(); // sahipsiz bir dalın ortası: çağıran doğrular
+                        }
                         if (e.EventId != expected)
                         {
                             throw new InvalidOperationException($"Journal {location.Tree}/{segment.Branch}: expected event {expected}, found {e.EventId}.");
@@ -182,7 +203,7 @@ public static class JournalReader
                         any = true;
                         expected++;
                     }
-                    onNode(kept, overflow);
+                    onNode(kept, overflow, node);
                 }
                 if (page.Next is not { } next)
                 {
@@ -190,14 +211,14 @@ public static class JournalReader
                 }
                 read = JournalPaging.NextRead(read, next);
             }
-            if (max < exclusiveMaxEventId && expected != max && (any || !alignToNode))
+            if (max < exclusiveMaxEventId && expected != max && !alignToNode)
             {
                 // Ata beklenen yere kadar gitmiyor: hangi dalda eksik olduğunu söyle.
                 throw new InvalidOperationException($"Journal {location.Tree}/{segment.Branch} ends at event {expected - 1}, expected {max - 1}.");
             }
             anchor = lastTxn ?? anchor;
         }
-        if (expected != exclusiveMaxEventId && (any || !alignToNode))
+        if (expected != exclusiveMaxEventId && !alignToNode)
         {
             throw new InvalidOperationException($"Journal {location.Tree}/{location.Branch} ends at event {expected - 1}, expected {exclusiveMaxEventId - 1}.");
         }

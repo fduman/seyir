@@ -19,8 +19,10 @@ public sealed partial class WorkflowServiceEndpoint
 
     /// <summary>
     /// Task queue'nun tek türünün (workflow ya da activity; sticky kuyruk da olur) son beş dakikada poll eden worker'ları,
-    /// <c>ReportStats</c> ile backlog ve iş hızları, eski <c>IncludeTaskQueueStatus</c> ile backlog ipucu. Eski
-    /// "enhanced" kip (sürümlere göre döküm) desteklenmez; backlog yaşı ve öncelik dökümü verilmez.
+    /// <c>ReportStats</c> ile backlog ve iş hızları, eski <c>IncludeTaskQueueStatus</c> ile backlog ipucu. Eski "enhanced"
+    /// kip (Temporal CLI'ın varsayılanı) sürümsüz worker'lar için desteklenir: istenen türlerin (verilmezse workflow ve
+    /// activity) döküm <c>VersionsInfo[""]</c> altındadır; Seyir'de sürümlü worker olmadığından istenen build ID'leri boş
+    /// döner. Backlog yaşı ve öncelik dökümü verilmez.
     /// </summary>
     public override async Task<DescribeTaskQueueResponse> DescribeTaskQueue(DescribeTaskQueueRequest request, ServerCallContext context)
     {
@@ -28,61 +30,18 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(context);
         string ns = NamespaceOf(request.Namespace);
         Require(!string.IsNullOrEmpty(request.TaskQueue?.Name), "TaskQueue is required.");
+        string name = request.TaskQueue!.Name;
+        bool sticky = request.TaskQueue.Kind == TaskQueueKind.Sticky;
+        Require(sticky ? IsValidStickyName(name) : LanePartitions.IsValidName(name), sticky ? "Invalid sticky task queue name." : "TaskQueue name is reserved.");
+        var realm = await RealmAsync(ns, context);
 #pragma warning disable CS0612 // eski alanlar: Temporal hâlâ kabul ediyor
         if (request.ApiMode == DescribeTaskQueueMode.Enhanced)
         {
-            throw new RpcException(new Status(StatusCode.Unimplemented, "DescribeTaskQueue enhanced mode is not supported by this Seyir server; use ReportStats."));
+            return await DescribeEnhancedAsync(request, realm, ns, name, sticky, context);
         }
         bool includeStatus = request.IncludeTaskQueueStatus;
 #pragma warning restore CS0612
-        string name = request.TaskQueue!.Name;
-        bool sticky = request.TaskQueue.Kind == TaskQueueKind.Sticky;
-        var kind = request.TaskQueueType switch
-        {
-            TaskQueueType.Unspecified or TaskQueueType.Workflow => sticky ? LaneKind.StickyTurn : LaneKind.Turn,
-            TaskQueueType.Activity when !sticky => LaneKind.Step,
-            TaskQueueType.Activity => throw new RpcException(new Status(StatusCode.InvalidArgument, "Sticky task queues have only workflow tasks.")),
-            _ => throw new RpcException(new Status(StatusCode.InvalidArgument, $"TaskQueueType {request.TaskQueueType} is not supported.")),
-        };
-        Require(sticky ? IsValidStickyName(name) : LanePartitions.IsValidName(name), sticky ? "Invalid sticky task queue name." : "TaskQueue name is reserved.");
-        var realm = await RealmAsync(ns, context);
-
-        List<DescribeTaskQueueResponse> parts = [];
-        if (peers.IsForwarded(context))
-        {
-            // Başka düğümün birleştirdiği tek bölüm: yalnızca bu düğümdeki lane (yeniden iletilmez).
-            var key = LanePartitions.KeyOf(realm, name, kind, sticky ? 0 : peers.ForwardedPartition(context) ?? 0);
-            if (!(await RouteLaneAsync(key, context)).IsLocal)
-            {
-                throw new RpcException(new Status(StatusCode.Unavailable, "Task queue partition moved; retry."));
-            }
-            parts.Add(ToResponse(await (await LanesAsync(context)).DescribeAsync(key, context.CancellationToken)));
-        }
-        else
-        {
-            var forward = request.Clone();
-            forward.ReportStats = true; // birleştirmek için her bölümün sayıları
-            int partitions = sticky ? 1 : LanePartitions.Count;
-            for (int p = 0; p < partitions; p++)
-            {
-                var key = LanePartitions.KeyOf(realm, name, kind, p);
-                var route = await RouteLaneAsync(key, context);
-                if (route.IsLocal)
-                {
-                    parts.Add(ToResponse(await (await LanesAsync(context)).DescribeAsync(key, context.CancellationToken)));
-                }
-                else if (route.OwnerAddress is { } owner)
-                {
-                    parts.Add(await peers.ForwardAsync(owner, context, (client, options) => client.DescribeTaskQueueAsync(forward, options), p));
-                }
-                else
-                {
-                    throw new RpcException(new Status(StatusCode.Unavailable, "The owner of the task queue is not known yet; retry."));
-                }
-            }
-        }
-
-        var response = Merge(parts);
+        var response = await DescribeKindAsync(realm, ns, name, KindOf(request.TaskQueueType, sticky), sticky, context);
         long backlog = response.Stats?.ApproximateBacklogCount ?? 0;
         if (!request.ReportStats)
         {
@@ -91,14 +50,98 @@ public sealed partial class WorkflowServiceEndpoint
         if (includeStatus)
         {
 #pragma warning disable CS0612
-            response.TaskQueueStatus = new TaskQueueStatus
-            {
-                BacklogCountHint = backlog,
-                RatePerSecond = DefaultPollerRate,
-            };
+            response.TaskQueueStatus = new TaskQueueStatus { BacklogCountHint = backlog, RatePerSecond = DefaultPollerRate };
 #pragma warning restore CS0612
         }
         return response;
+    }
+
+#pragma warning disable CS0612
+    private async Task<DescribeTaskQueueResponse> DescribeEnhancedAsync(DescribeTaskQueueRequest request, Seyir.Core.RealmId realm, string ns,
+        string name, bool sticky, ServerCallContext context)
+    {
+        var types = request.TaskQueueTypes.Count > 0
+            ? request.TaskQueueTypes.Distinct().ToList()
+            : sticky ? [TaskQueueType.Workflow] : [TaskQueueType.Workflow, TaskQueueType.Activity];
+        var unversioned = new TaskQueueVersionInfo();
+        foreach (var type in types)
+        {
+            var part = await DescribeKindAsync(realm, ns, name, KindOf(type, sticky), sticky, context);
+            var info = new TaskQueueTypeInfo { Stats = request.ReportStats ? part.Stats : null };
+            if (request.ReportPollers)
+            {
+                info.Pollers.AddRange(part.Pollers);
+            }
+            unversioned.TypesInfo[(int)type] = info;
+        }
+        var response = new DescribeTaskQueueResponse();
+        var versions = request.Versions;
+        if (versions is null || versions.Unversioned || versions.AllActive)
+        {
+            response.VersionsInfo[""] = unversioned;
+        }
+        foreach (string buildId in versions?.BuildIds ?? [])
+        {
+            if (buildId.Length > 0)
+            {
+                response.VersionsInfo[buildId] = new TaskQueueVersionInfo(); // Seyir'de sürümlü worker yok
+            }
+        }
+        return response;
+    }
+#pragma warning restore CS0612
+
+    private static LaneKind KindOf(TaskQueueType type, bool sticky) => type switch
+    {
+        TaskQueueType.Unspecified or TaskQueueType.Workflow => sticky ? LaneKind.StickyTurn : LaneKind.Turn,
+        TaskQueueType.Activity when !sticky => LaneKind.Step,
+        TaskQueueType.Activity => throw new RpcException(new Status(StatusCode.InvalidArgument, "Sticky task queues have only workflow tasks.")),
+        _ => throw new RpcException(new Status(StatusCode.InvalidArgument, $"TaskQueueType {type} is not supported.")),
+    };
+
+    /// <summary>
+    /// Bir türün bütün bölümlerinin gözlemi (poller'lar ve istatistikler birlikte). Her bölüm sahibinde okunur: başka
+    /// düğümdeki bölüm için tek türlük bir istek iletilir; iletilmiş istek yalnızca bu düğümdeki bölümü okur.
+    /// </summary>
+    private async Task<DescribeTaskQueueResponse> DescribeKindAsync(Seyir.Core.RealmId realm, string ns, string name, LaneKind kind, bool sticky,
+        ServerCallContext context)
+    {
+        if (peers.IsForwarded(context))
+        {
+            var key = LanePartitions.KeyOf(realm, name, kind, sticky ? 0 : peers.ForwardedPartition(context) ?? 0);
+            if (!(await RouteLaneAsync(key, context)).IsLocal)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "Task queue partition moved; retry."));
+            }
+            return ToResponse(await (await LanesAsync(context)).DescribeAsync(key, context.CancellationToken));
+        }
+        var forward = new DescribeTaskQueueRequest
+        {
+            Namespace = ns,
+            TaskQueue = new TaskQueue { Name = name, Kind = sticky ? TaskQueueKind.Sticky : TaskQueueKind.Normal },
+            TaskQueueType = kind == LaneKind.Step ? TaskQueueType.Activity : TaskQueueType.Workflow,
+            ReportStats = true,
+        };
+        List<DescribeTaskQueueResponse> parts = [];
+        int partitions = sticky ? 1 : LanePartitions.Count;
+        for (int p = 0; p < partitions; p++)
+        {
+            var key = LanePartitions.KeyOf(realm, name, kind, p);
+            var route = await RouteLaneAsync(key, context);
+            if (route.IsLocal)
+            {
+                parts.Add(ToResponse(await (await LanesAsync(context)).DescribeAsync(key, context.CancellationToken)));
+            }
+            else if (route.OwnerAddress is { } owner)
+            {
+                parts.Add(await peers.ForwardAsync(owner, context, (client, options) => client.DescribeTaskQueueAsync(forward, options), p));
+            }
+            else
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "The owner of the task queue is not known yet; retry."));
+            }
+        }
+        return Merge(parts);
     }
 
     /// <summary>

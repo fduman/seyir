@@ -768,7 +768,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
         // Sayfa jetonu run'a bağlıdır: run verilmeden sayfalanırken araya continue-as-new ya da reset girse de sonraki
         // sayfalar aynı run'dan gelir (Temporal da jetonda run kimliğini taşır).
-        var (tokenRun, from) = closeOnly ? (null, 1) : HistoryPageStart(request.NextPageToken, HistoryPagePrefix);
+        var (tokenRun, from, fromTxn) = closeOnly ? (null, 1, null) : HistoryPageStart(request.NextPageToken, HistoryPagePrefix);
         if (tokenRun is { } pinned && !string.IsNullOrEmpty(execution.RunId) && ParseRunId(execution.RunId) != pinned)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "NextPageToken belongs to another run."));
@@ -826,11 +826,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
         // Temporal: sayfa boyu verilmezse ya da sınırı aşarsa sınır kullanılır (tek yanıtta bütün history yok). Sayfalar bütün
         // journal düğümlerinden oluşur: sonraki sayfa bir düğüm başından okunur.
-        var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageAsync(flow, from, PageSize(request.MaximumPageSize), context.CancellationToken));
+        var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageAsync(flow, from, fromTxn, PageSize(request.MaximumPageSize), context.CancellationToken));
         var response = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { page.Events } } };
         if (page.Next is { } nextFrom)
         {
-            response.NextPageToken = HistoryPageToken(HistoryPagePrefix, flow.RunId, nextFrom);
+            response.NextPageToken = HistoryPageToken(HistoryPagePrefix, flow.RunId, nextFrom, page.NextTxn!.Value);
         }
         return response;
     }
@@ -853,18 +853,18 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = await RealmAsync(request.Namespace, context);
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
-        var (tokenRun, before) = HistoryPageStart(request.NextPageToken, HistoryReversePagePrefix);
+        var (tokenRun, before, beforeTxn) = HistoryPageStart(request.NextPageToken, HistoryReversePagePrefix);
         if (tokenRun is { } pinned && !string.IsNullOrEmpty(execution.RunId) && ParseRunId(execution.RunId) != pinned)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "NextPageToken belongs to another run."));
         }
         var flow = tokenRun is { } run ? new FlowRef(realm, execution.WorkflowId, run) : await ResolveRunAsync(engine, realm, execution, context);
-        var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageReverseAsync(flow, tokenRun is null ? null : before,
+        var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageReverseAsync(flow, tokenRun is null ? null : before, beforeTxn,
             PageSize(request.MaximumPageSize), context.CancellationToken));
         var response = new GetWorkflowExecutionHistoryReverseResponse { History = new History { Events = { page.Events } } };
         if (page.Next is { } next)
         {
-            response.NextPageToken = HistoryPageToken(HistoryReversePagePrefix, flow.RunId, next);
+            response.NextPageToken = HistoryPageToken(HistoryReversePagePrefix, flow.RunId, next, page.NextTxn!.Value);
         }
         return response;
     }
@@ -883,8 +883,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
     }
 
-    private static ByteString HistoryPageToken(string prefix, Guid run, long eventId) =>
-        ByteString.CopyFromUtf8(string.Create(CultureInfo.InvariantCulture, $"{prefix}{run:N}:{eventId}"));
+    private static ByteString HistoryPageToken(string prefix, Guid run, long eventId, long txn) =>
+        ByteString.CopyFromUtf8(string.Create(CultureInfo.InvariantCulture, $"{prefix}{run:N}:{eventId}:{txn}"));
 
     /// <summary>Bir history sayfasının en çok olay sayısı (Temporal: frontend.historyMaxPageSize).</summary>
     public const int MaxHistoryPageSize = 1000;
@@ -893,18 +893,20 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private const string HistoryReversePagePrefix = "seyir-history-reverse:";
 
     /// <summary>Sayfa jetonundaki run ve olay kimliği (ileri: ilk olay, tersten: üst sınır; boş jeton: run yok, baştan).</summary>
-    private static (Guid? Run, long From) HistoryPageStart(ByteString token, string prefix)
+    private static (Guid? Run, long From, long? Txn) HistoryPageStart(ByteString token, string prefix)
     {
         if (token.IsEmpty)
         {
-            return (null, 1);
+            return (null, 1, null);
         }
+        // <önek><run>:<olay>:<txn>: sonraki okuma o txn'e bağlanır (sahipsiz journal düğümleri karışmaz).
         string text = token.ToStringUtf8();
-        int colon = text.LastIndexOf(':');
-        return text.StartsWith(prefix, StringComparison.Ordinal) && colon > prefix.Length
-               && Guid.TryParseExact(text.AsSpan(prefix.Length, colon - prefix.Length), "N", out var run)
-               && long.TryParse(text.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out long from) && from >= 1
-            ? (run, from)
+        string[] parts = text.StartsWith(prefix, StringComparison.Ordinal) ? text[prefix.Length..].Split(':') : [];
+        return parts.Length == 3
+               && Guid.TryParseExact(parts[0], "N", out var run)
+               && long.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out long from) && from >= 1
+               && long.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out long txn)
+            ? (run, from, txn)
             : throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
     }
 

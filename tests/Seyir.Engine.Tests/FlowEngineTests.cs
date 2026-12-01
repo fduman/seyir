@@ -91,6 +91,55 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task History_pages_skip_orphan_journal_nodes_left_by_failed_writes()
+    {
+        var engine = NewEngine();
+        var flow = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId); // düğüm 1: olay 1-2
+        long started = await StartTurnAsync(engine, flow); // düğüm 3: olay 3
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, Complete(), now), Ct)).Status); // düğüm 4: olay 4-5
+        var expected = await HistoryAsync(engine, flow);
+        Assert.Equal(5, expected.Count);
+
+        // Başarısız bir yazının sahipsiz düğümleri: 4'te daha yüksek txn'li, 5'te (geçerli zincirde düğüm başı değil) ona bağlı.
+        var info = (await engine.ReadAsync(flow, m => m.Info.Clone(), Ct))!;
+        var tree = new Guid(info.JournalTreeId.Span);
+        var branch = new Guid(info.JournalBranchId.Span);
+        HistoryEvent Fake(long id) => new() { EventId = id, EventType = EventType.MarkerRecorded };
+        await _journal.AppendAsync(new JournalAppend(Cell, tree, branch, 4, 1_000_000, 999, info.LastWriteVersion, FlowCodec.EncodeEvents([Fake(4)])), Ct);
+        await _journal.AppendAsync(new JournalAppend(Cell, tree, branch, 5, 1_000_001, 1_000_000, info.LastWriteVersion, FlowCodec.EncodeEvents([Fake(5)])), Ct);
+
+        for (int size = 1; size <= 6; size++)
+        {
+            var forward = new List<HistoryEvent>();
+            long? from = 1, txn = null;
+            while (from is { } f)
+            {
+                var page = (await engine.ReadHistoryPageAsync(flow, f, txn, size, Ct))!;
+                forward.AddRange(page.Events);
+                (from, txn) = (page.Next, page.NextTxn);
+            }
+            Assert.Equal(expected, forward);
+
+            var reverse = new List<HistoryEvent>();
+            long? before = null;
+            txn = null;
+            do
+            {
+                var page = (await engine.ReadHistoryPageReverseAsync(flow, before, txn, size, Ct))!;
+                reverse.AddRange(page.Events);
+                (before, txn) = (page.Next, page.NextTxn);
+            }
+            while (before is not null);
+            Assert.Equal(Enumerable.Reverse(expected), reverse);
+        }
+
+        // Jeton zincire bağlı değilse (txn yanlış) sayfa reddedilir.
+        await Assert.ThrowsAsync<HistoryPageStartException>(async () => await engine.ReadHistoryPageAsync(flow, 4, 12_345, 10, Ct));
+        await Assert.ThrowsAsync<HistoryPageStartException>(async () => await engine.ReadHistoryPageAsync(flow, 4, null, 10, Ct));
+        await Assert.ThrowsAsync<HistoryPageStartException>(async () => await engine.ReadHistoryPageReverseAsync(flow, 4, 12_345, 10, Ct));
+    }
+
+    [Fact]
     public async Task Cache_eviction_keeps_recently_used_flows_and_drops_closed_ones_first()
     {
         var counting = new CountingFlowStore(_flows);

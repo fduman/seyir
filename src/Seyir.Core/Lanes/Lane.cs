@@ -171,7 +171,9 @@ public sealed class Lane : IDisposable
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     private readonly List<long> _pendingDeletes = [];
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
-    private readonly Dictionary<string, (long Stamp, DateTimeOffset At, double Rate)> _pollers = []; // kimlik başına son poll
+    // Kimlik başına son poll, en yeni başta (Temporal: pollerHistory). Sınır dolunca ve süresi geçenler sondan atılır.
+    private readonly Dictionary<string, LinkedListNode<PollerSeen>> _pollers = [];
+    private readonly LinkedList<PollerSeen> _pollerOrder = new();
     private readonly RateWindow _added;
     private readonly RateWindow _dispatched;
     private readonly long _created;
@@ -210,24 +212,8 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             long now = time.GetTimestamp();
-            List<LanePoller> pollers = [];
-            List<string>? expired = null;
-            foreach (var (identity, seen) in _pollers)
-            {
-                if (time.GetElapsedTime(seen.Stamp, now) > _options.PollerHistoryTtl)
-                {
-                    (expired ??= []).Add(identity);
-                }
-                else
-                {
-                    pollers.Add(new LanePoller(identity, seen.At, seen.Rate));
-                }
-            }
-            foreach (string identity in expired ?? [])
-            {
-                _pollers.Remove(identity);
-            }
-            pollers.Sort((a, b) => b.LastAccess.CompareTo(a.LastAccess));
+            ForgetExpiredPollersLocked(now);
+            var pollers = _pollerOrder.Select(p => new LanePoller(p.Identity, p.At, p.Rate)).ToList();
             return new LaneDescription(pollers, backlogCount, _added.Rate(now), _dispatched.Rate(now));
         }
     }
@@ -235,21 +221,33 @@ public sealed class Lane : IDisposable
     /// <summary>Worker'ın poll'unu gözlem için kaydeder (Temporal: pollerHistory). Kilit altında çağrılır.</summary>
     private void NotePollLocked(PollRequest poll, long now)
     {
-        if (!_pollers.ContainsKey(poll.Identity) && _pollers.Count >= _options.MaxPollerHistory)
+        var seen = new PollerSeen(poll.Identity, now, _options.Time.GetUtcNow(), poll.RatePerSecond);
+        if (_pollers.TryGetValue(poll.Identity, out var node))
         {
-            string? oldest = null;
-            long oldestStamp = long.MaxValue;
-            foreach (var (identity, seen) in _pollers)
-            {
-                if (seen.Stamp < oldestStamp)
-                {
-                    (oldest, oldestStamp) = (identity, seen.Stamp);
-                }
-            }
-            _pollers.Remove(oldest!);
+            node.Value = seen;
+            _pollerOrder.Remove(node);
+            _pollerOrder.AddFirst(node);
+            return;
         }
-        _pollers[poll.Identity] = (now, _options.Time.GetUtcNow(), poll.RatePerSecond);
+        ForgetExpiredPollersLocked(now);
+        if (_pollers.Count >= _options.MaxPollerHistory && _pollerOrder.Last is { } oldest)
+        {
+            _pollerOrder.RemoveLast();
+            _pollers.Remove(oldest.Value.Identity);
+        }
+        _pollers[poll.Identity] = _pollerOrder.AddFirst(seen);
     }
+
+    private void ForgetExpiredPollersLocked(long now)
+    {
+        while (_pollerOrder.Last is { } last && _options.Time.GetElapsedTime(last.Value.Stamp, now) > _options.PollerHistoryTtl)
+        {
+            _pollerOrder.RemoveLast();
+            _pollers.Remove(last.Value.Identity);
+        }
+    }
+
+    private readonly record struct PollerSeen(string Identity, long Stamp, DateTimeOffset At, double Rate);
 
     public LaneKey Key => _key;
 
@@ -351,10 +349,6 @@ public sealed class Lane : IDisposable
     {
         ArgumentNullException.ThrowIfNull(record);
         ThrowIfClosed();
-        lock (_lock)
-        {
-            _added.Add(_options.Time.GetTimestamp());
-        }
         if (TakeWaiter() is { } waiter)
         {
             StartedTask? started;
@@ -368,9 +362,23 @@ public sealed class Lane : IDisposable
                 throw;
             }
             waiter.Complete(started); // bayatsa (null) poller boş döner; SDK hemen yeniden poll eder
+            if (started is not null)
+            {
+                NoteAdded();
+            }
             return;
         }
         await AppendToBacklogAsync(record, ct);
+        NoteAdded();
+    }
+
+    /// <summary>Eklenen iş hızı: yalnızca kabul edilen iş (senkron eşleşen ya da backlog'a yazılan) sayılır.</summary>
+    private void NoteAdded()
+    {
+        lock (_lock)
+        {
+            _added.Add(_options.Time.GetTimestamp());
+        }
     }
 
     // ------------------------------------------------------------------ query
@@ -566,6 +574,10 @@ public sealed class Lane : IDisposable
     private async ValueTask<StartedTask?> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(poll);
+        lock (_lock)
+        {
+            NotePollLocked(poll, _options.Time.GetTimestamp()); // poll başında ve sonunda (Temporal: UpdatePollerInfo)
+        }
         var time = _options.Time;
         if (timeout < TimeSpan.Zero || timeout > _options.MaxPollTimeout)
         {
@@ -874,7 +886,6 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             _lastPoll = _options.Time.GetTimestamp();
-            NotePollLocked(poll, _lastPoll);
             if (_queries.First is not { } first || poll.Remaining is { } left && left <= TimeSpan.Zero)
             {
                 return null;

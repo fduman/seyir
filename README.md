@@ -384,8 +384,18 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   aşımları (başlama için 5 sn, sticky'de sticky süresi; tamamlama için workflow task süresi) bellektedir; düğüm çökerse
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
   (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener.
-- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; geçmişi tersten okuma,
-  `DescribeTaskQueue`, `GetClusterInfo` (Temporal'ın kendi arayüzü bu yüzden bağlanamaz). Turn tamamlamadaki
+- **History sayfaları:** sayfalar bütün journal düğümlerinden oluşur: en çok `MaximumPageSize` (verilmezse ya da büyükse
+  1000) olay; tek bir düğüm daha büyükse o düğüm bütün döner. Jeton run'a ve journal zincirine bağlıdır: başarısız
+  yazıların sahipsiz düğümleri sayfalara karışmaz. `GetWorkflowExecutionHistoryReverse`
+  aynı kuralla en yeni olaydan geriye okur.
+- **Task queue gözlemi:** `DescribeTaskQueue` istenen türün (workflow, activity ya da bir worker'ın sticky kuyruğu) son
+  5 dakikada poll eden worker'larını verir. `ReportStats` ile backlog (en çok 100.000'e kadar sayılır) ve son 30 saniyenin
+  eklenen ve verilen iş hızları da gelir. Her bölüm sahibine iletilip sonuçlar birleştirilir. Eski "enhanced" kip
+  (Temporal CLI'ın varsayılanı) sürümsüz worker'lar için desteklenir; backlog yaşı ve öncelik dökümü verilmez. `ListTaskQueuePartitions` bölümleri ve sahiplerinin adresini,
+  `GetClusterInfo` küme adını (`Seyir:ClusterName`, varsayılan `active`), kalıcı küme kimliğini ve history shard sayısı
+  olarak cell sayısını verir.
+- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; worker deployment ve versioning; batch işlemleri;
+  workflow rule'ları; pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz denenmedi. Turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
   yok sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.

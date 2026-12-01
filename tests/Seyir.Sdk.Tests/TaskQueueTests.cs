@@ -73,12 +73,18 @@ public sealed class TaskQueueTests
             }, cancellationToken: Ct);
             Assert.Equal(3, status.TaskQueueStatus.BacklogCountHint);
 
-            var enhanced = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.DescribeTaskQueueAsync(new DescribeTaskQueueRequest
+            // Eski enhanced kip (Temporal CLI'ın varsayılanı): sürümsüz döküm, türlere göre.
+            var enhanced = await workflows.DescribeTaskQueueAsync(new DescribeTaskQueueRequest
             {
                 Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, ApiMode = DescribeTaskQueueMode.Enhanced,
-            }, cancellationToken: Ct));
+                ReportStats = true, ReportPollers = true,
+                Versions = new protocol::Temporalio.Api.TaskQueue.V1.TaskQueueVersionSelection { Unversioned = true, BuildIds = { "b1" } },
+            }, cancellationToken: Ct);
+            var unversioned = enhanced.VersionsInfo[""];
+            Assert.Equal(3, unversioned.TypesInfo[(int)TaskQueueType.Workflow].Stats.ApproximateBacklogCount);
+            Assert.Equal(0, unversioned.TypesInfo[(int)TaskQueueType.Activity].Stats.ApproximateBacklogCount);
+            Assert.Empty(enhanced.VersionsInfo["b1"].TypesInfo);
 #pragma warning restore CS0612
-            Assert.Equal(Grpc.Core.StatusCode.Unimplemented, enhanced.StatusCode);
 
             var sticky = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.DescribeTaskQueueAsync(new DescribeTaskQueueRequest
             {
