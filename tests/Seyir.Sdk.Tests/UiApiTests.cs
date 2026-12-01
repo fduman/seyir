@@ -300,7 +300,8 @@ public sealed class UiApiTests
 
             var described = await cluster.DescribeAsync(Ct);
             var self = Assert.Single(described.Members);
-            Assert.True(self.Reachable);
+            Assert.Equal(Seyir.Protocol.Admin.Reachability.Reachable, self.Reachability);
+            Assert.Equal("Çalışıyor", ClusterApi.StateOf(self));
             Assert.Equal(described.CellCount, described.Cells.Count);
             Assert.All(described.Cells, c => Assert.Equal(self.NodeId, c.RingOwner));
         });
@@ -309,16 +310,22 @@ public sealed class UiApiTests
     [Fact]
     public void Cell_health_compares_the_holders_with_the_ring_owner()
     {
-        static Seyir.Protocol.Admin.CellInfo Cell(string owner, params string[] hosts)
+        static Seyir.Protocol.Admin.CellInfo Cell(string owner, bool known, params string[] holders)
         {
-            var cell = new Seyir.Protocol.Admin.CellInfo { Cell = 1, RingOwner = owner };
-            cell.HostedBy.AddRange(hosts);
+            var cell = new Seyir.Protocol.Admin.CellInfo { Cell = 1, RingOwner = owner, OwnerKnown = known };
+            // "!" ile biten tutan kirayı bırakıyor.
+            cell.Holders.AddRange(holders.Select(h => new Seyir.Protocol.Admin.CellHolder { NodeId = h.TrimEnd('!'), Epoch = 3, Stopping = h.EndsWith('!') }));
             return cell;
         }
-        Assert.Equal(CellHealth.Settled, ClusterApi.HealthOf(Cell("a", "a")));
-        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a")));
-        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", "b")));
-        Assert.Equal(CellHealth.Contested, ClusterApi.HealthOf(Cell("a", "a", "b")));
+        Assert.Equal(CellHealth.Settled, ClusterApi.HealthOf(Cell("a", true, "a")));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", true)));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", true, "b")));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", true, "a", "b!")));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", true, "a!")));
+        Assert.Equal(CellHealth.Contested, ClusterApi.HealthOf(Cell("a", true, "a", "b")));
+        Assert.Equal(CellHealth.Unknown, ClusterApi.HealthOf(Cell("a", false)));
+        Assert.Equal(CellHealth.Unknown, ClusterApi.HealthOf(Cell("", false)));
+        Assert.Equal(CellHealth.Contested, ClusterApi.HealthOf(Cell("a", false, "b", "c")));
     }
 
     [Theory]
@@ -327,6 +334,9 @@ public sealed class UiApiTests
     [InlineData(90.0, "90 sn")]
     [InlineData(120.0, "2 dk")]
     [InlineData(0.0, "—")]
+    [InlineData(-5.0, "—")]
+    [InlineData(36 * 3600.0, "36 sa")]
+    [InlineData(1.5, "1.5 sn")]
     public void Durations_are_short(double seconds, string expected) => Assert.Equal(expected, Durations.Format(TimeSpan.FromSeconds(seconds)));
 
     private static SeyirApi Writable(GrpcChannel channel) =>

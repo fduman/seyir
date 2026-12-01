@@ -180,6 +180,7 @@ public static class SeyirHost
             new TracingClientInterceptor()));
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
+        builder.Services.AddSingleton<ClusterDescriber>(); // yönetim servisinin görüntüsü (kısa süre paylaşılır)
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());

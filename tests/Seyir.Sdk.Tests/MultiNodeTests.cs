@@ -267,7 +267,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
             while (true)
             {
                 cluster = await admin.DescribeClusterAsync(new Seyir.Protocol.Admin.DescribeClusterRequest(), cancellationToken: Ct);
-                if (cluster.Cells.All(c => c.HostedBy.Count == 1 && c.HostedBy[0] == c.RingOwner))
+                if (cluster.Cells.All(c => c.OwnerKnown && c.Holders.Count == 1 && c.Holders[0].NodeId == c.RingOwner && !c.Holders[0].Stopping))
                 {
                     break;
                 }
@@ -276,12 +276,15 @@ public abstract class MultiNodeTests : IAsyncLifetime
             Assert.Equal(("node-a", Cells), (cluster.AnsweredBy, cluster.CellCount));
             Assert.Equal(Enumerable.Range(1, Cells), cluster.Cells.Select(c => c.Cell));
             Assert.Equal(["node-a", "node-b"], cluster.Members.Select(m => m.NodeId).Order(StringComparer.Ordinal));
-            Assert.All(cluster.Members, m => Assert.True(m.Reachable && m.Ready && m.MembershipFresh, m.ReachableError));
+            Assert.All(cluster.Members, m => Assert.True(
+                m.Reachability == Seyir.Protocol.Admin.Reachability.Reachable && m.Ready && m.MembershipFresh && m.Listed && m.CellCount == Cells,
+                m.UnreachableDetail));
             Assert.True(cluster.AppliedSchemaVersion > 0);
             // node-b'nin cell'leri ona sorularak öğrenildi (cevaplayan node-a).
             var b2 = cluster.Members.Single(m => m.NodeId == "node-b");
-            Assert.Equal(nodeB.HostedCells.Select(c => c.Value).Order(), b2.HostedCells.Where(c => c.Running).Select(c => c.Cell).Order());
-            Assert.All(b2.HostedCells, c => Assert.True(c.Epoch > 0));
+            var running = b2.HostedCells.Where(c => c.HasEpoch && !c.Stopping).ToList();
+            Assert.Equal(nodeB.HostedCells.Select(c => c.Value).Order(), running.Select(c => c.Cell).Order());
+            Assert.All(running, c => Assert.True(c.Epoch > 0));
         });
 
         // İç servis SDK portunda sunulmaz.

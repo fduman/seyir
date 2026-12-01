@@ -1,28 +1,76 @@
+using System.Globalization;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Ports;
 using Seyir.Features.Node;
 using Seyir.Protocol.Admin;
+using Seyir.Protocol.Node;
 
 namespace Seyir.Features.WorkflowApi;
 
 /// <summary>
-/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur: üyelik kayıtları veritabanından,
-/// her düğümün tuttuğu cell'ler o düğüme iç porttan sorularak (<c>DescribeNode</c>), halka bu düğümün görüntüsünden.
-/// Ulaşılamayan üye çağrıyı başarısız kılmaz, "ulaşılamadı" olarak döner.
+/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; işi <see cref="ClusterDescriber"/>
+/// yapar (cevabı kısa süre paylaşır).
 /// </summary>
 /// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
-public sealed class AdminServiceEndpoint(SeyirNode node, PeerClients peers, IMembershipStore members, ClusterFormat format)
-    : AdminService.AdminServiceBase
+public sealed class AdminServiceEndpoint(ClusterDescriber describer) : AdminService.AdminServiceBase
 {
-    /// <summary>Bir üyeye sorulan durumun süre sınırı: duran bir düğüm bütün sayfayı bekletmesin.</summary>
-    private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(3);
-
     public override async Task<DescribeClusterResponse> DescribeCluster(DescribeClusterRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);
-        var ct = context.CancellationToken;
+        return await describer.DescribeAsync(context.CancellationToken);
+    }
+}
+
+/// <summary>
+/// Kümenin yönetim görüntüsü: üyelik kayıtları veritabanından, her düğümün tuttuğu cell'ler o düğüme iç porttan
+/// sorularak (<c>DescribeNode</c>), halka bu düğümün görüntüsünden. Ulaşılamayan üye görüntüyü başarısız kılmaz.
+/// Kimlik doğrulamasız bir çağrının her seferinde bütün üyelere sorması istenmez: aynı anda gelen çağrılar tek işi
+/// paylaşır, biten görüntü <see cref="CacheFor"/> boyunca yeniden kullanılır ve aynı anda en çok
+/// <see cref="MaxParallelPeers"/> üyeye sorulur.
+/// </summary>
+public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembershipStore members, ClusterFormat format, TimeProvider? time = null)
+    : IDisposable
+{
+    /// <summary>Bir üyeye sorulan durumun süre sınırı: duran bir düğüm bütün görüntüyü bekletmesin.</summary>
+    private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Bütün görüntünün süre sınırı (çağıranın iptalinden bağımsız: iş başka çağıranlarla paylaşılır).</summary>
+    private static readonly TimeSpan BuildTimeout = TimeSpan.FromSeconds(30);
+
+    public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(1);
+
+    public const int MaxParallelPeers = 16;
+
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly Lock _lock = new();
+    private readonly SemaphoreSlim _peerSlots = new(MaxParallelPeers);
+    private Task<DescribeClusterResponse>? _last;
+    private long _lastAt;
+
+    public Task<DescribeClusterResponse> DescribeAsync(CancellationToken ct)
+    {
+        Task<DescribeClusterResponse> task;
+        lock (_lock)
+        {
+            if (_last is { } last && (!last.IsCompleted || (last.IsCompletedSuccessfully && _time.GetElapsedTime(_lastAt) < CacheFor)))
+            {
+                task = last;
+            }
+            else
+            {
+                task = Task.Run(BuildAsync, CancellationToken.None);
+                (_last, _lastAt) = (task, _time.GetTimestamp());
+            }
+        }
+        return task.WaitAsync(ct);
+    }
+
+    private async Task<DescribeClusterResponse> BuildAsync()
+    {
+        using var timeout = new CancellationTokenSource(BuildTimeout, _time);
+        var ct = timeout.Token;
         var self = node.Snapshot();
         if (!self.Ready)
         {
@@ -33,21 +81,19 @@ public sealed class AdminServiceEndpoint(SeyirNode node, PeerClients peers, IMem
         {
             records = await members.ListLiveAsync(ct);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             throw new RpcException(new Status(StatusCode.Unavailable, "Membership could not be read; retry."));
         }
 
-        var asks = records.Select(r => r.NodeId == self.NodeId
-            ? Task.FromResult(ToWire(self))
-            : AskAsync(r, ct)).ToList();
-        var described = await Task.WhenAll(asks);
+        var described = await Task.WhenAll(records.Select(r => IsSelf(r, self) ? Task.FromResult(ToMember(self)) : AskAsync(r, ct)));
         var response = new DescribeClusterResponse
         {
             AnsweredBy = self.NodeId,
             CellCount = self.CellCount,
             AppliedSchemaVersion = format.AppliedVersion,
             FormatLevel = format.Level,
+            Time = Timestamp.FromDateTimeOffset(_time.GetUtcNow()),
         };
         for (int i = 0; i < records.Count; i++)
         {
@@ -56,75 +102,127 @@ public sealed class AdminServiceEndpoint(SeyirNode node, PeerClients peers, IMem
             member.NodeId = record.NodeId;
             member.Address = record.Address;
             member.SchemaVersion = record.SchemaVersion;
-            member.SessionStartTime = Timestamp.FromDateTime(new DateTime(record.SessionStartTicks, DateTimeKind.Utc));
+            member.Listed = true;
+            if (record.SessionStartTicks >= DateTime.MinValue.Ticks && record.SessionStartTicks <= DateTime.MaxValue.Ticks)
+            {
+                member.SessionStartTime = Timestamp.FromDateTime(new DateTime(record.SessionStartTicks, DateTimeKind.Utc));
+            }
             member.HeartbeatTime = Timestamp.FromDateTimeOffset(record.HeartbeatAt);
             member.ExpireTime = Timestamp.FromDateTimeOffset(record.ExpiresAt);
             response.Members.Add(member);
         }
-        if (!records.Any(r => r.NodeId == self.NodeId))
+        if (!records.Any(r => IsSelf(r, self)))
         {
-            // Bu düğümün kaydı canlı listede yok (üyelik bayat): yine de kendi durumunu göster.
-            var member = ToWire(self);
+            // Bu düğümün kaydı canlı listede yok (üyelik bayat ya da yerine geçilmiş): yine de kendi durumunu göster.
+            var member = ToMember(self);
             member.NodeId = self.NodeId;
             member.Address = node.Options.Address;
             member.SchemaVersion = node.Options.SchemaVersion;
             response.Members.Add(member);
         }
 
-        var hosts = response.Members
-            .SelectMany(m => m.HostedCells.Where(c => c.Running).Select(c => (c.Cell, m.NodeId)))
-            .ToLookup(x => x.Cell, x => x.NodeId);
+        var holders = response.Members
+            .SelectMany(m => m.HostedCells.Where(c => c.HasEpoch).Select(c => (c.Cell, Holder: new CellHolder { NodeId = m.NodeId, Epoch = c.Epoch, Stopping = c.Stopping })))
+            .ToLookup(x => x.Cell, x => x.Holder);
+        var known = response.Members
+            .Where(m => m.Listed && m.Reachability == Reachability.Reachable && m.Ready)
+            .Select(m => m.NodeId)
+            .ToHashSet(StringComparer.Ordinal);
         for (int cell = 1; cell <= self.CellCount; cell++)
         {
-            var info = new CellInfo { Cell = cell, RingOwner = self.Ring?.OwnerOf(new CellId(cell))?.NodeId ?? "" };
-            info.HostedBy.AddRange(hosts[cell].Order(StringComparer.Ordinal));
+            string owner = self.Ring?.OwnerOf(new CellId(cell))?.NodeId ?? "";
+            var info = new CellInfo { Cell = cell, RingOwner = owner, OwnerKnown = known.Contains(owner) };
+            info.Holders.AddRange(holders[cell].OrderBy(h => h.NodeId, StringComparer.Ordinal));
             response.Cells.Add(info);
         }
         return response;
     }
 
-    /// <summary>Düğümün yönetim görüntüsü, iç servis biçiminde (üyelik alanları çağıran tarafından doldurulur).</summary>
-    public static ClusterMember ToWire(NodeSnapshot snapshot)
+    /// <summary>Kayıt bu sürecin mi: ad yetmez, oturum da aynı olmalı (aynı adla yeniden başlamış bir süreç başkadır).</summary>
+    private static bool IsSelf(MemberRecord record, NodeSnapshot self) => record.NodeId == self.NodeId && record.SessionId == self.SessionId;
+
+    /// <summary>Düğümün kendi görüntüsü, iç servis biçiminde.</summary>
+    public static DescribeNodeResponse ToWire(NodeSnapshot snapshot)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
-        var member = new ClusterMember
+        var response = new DescribeNodeResponse
         {
             NodeId = snapshot.NodeId,
-            Reachable = true,
+            SessionId = snapshot.SessionId.ToString("N", CultureInfo.InvariantCulture),
             Ready = snapshot.Ready,
             Draining = snapshot.Draining,
             MembershipFresh = snapshot.MembershipFresh,
+            CellCount = snapshot.CellCount,
         };
-        member.HostedCells.AddRange(snapshot.Cells.Select(c => new HostedCell
+        foreach (var c in snapshot.Cells)
         {
-            Cell = c.Cell.Value,
-            Running = c.Epoch is not null,
-            Epoch = c.Epoch?.Value ?? 0,
-        }));
+            var cell = new NodeCell { Cell = c.Cell.Value, Stopping = c.Stopping };
+            if (c.Epoch is { } epoch)
+            {
+                cell.Epoch = epoch.Value;
+            }
+            response.Cells.Add(cell);
+        }
+        return response;
+    }
+
+    private static MemberInfo ToMember(NodeSnapshot snapshot) => ToMember(ToWire(snapshot));
+
+    private static MemberInfo ToMember(DescribeNodeResponse node)
+    {
+        var member = new MemberInfo
+        {
+            NodeId = node.NodeId,
+            Reachability = Reachability.Reachable,
+            Ready = node.Ready,
+            Draining = node.Draining,
+            MembershipFresh = node.MembershipFresh,
+            CellCount = node.CellCount,
+        };
+        foreach (var c in node.Cells)
+        {
+            var cell = new HostedCell { Cell = c.Cell, Stopping = c.Stopping };
+            if (c.HasEpoch)
+            {
+                cell.Epoch = c.Epoch;
+            }
+            member.HostedCells.Add(cell);
+        }
         return member;
     }
 
-    private async Task<ClusterMember> AskAsync(MemberRecord record, CancellationToken ct)
+    private async Task<MemberInfo> AskAsync(MemberRecord record, CancellationToken ct)
     {
+        await _peerSlots.WaitAsync(ct);
         try
         {
-            var member = await peers.DescribeNodeAsync(record.Address, PeerTimeout, ct);
-            // Adres başka bir düğüme geçmişse (yeniden başlatma, adres çakışması) onun cell'leri bu üyeye yazılmasın.
-            return member.NodeId == record.NodeId
-                ? member
-                : Unreachable($"Address answered as node '{member.NodeId}'.");
+            var answer = await peers.DescribeNodeAsync(record.Address, PeerTimeout, ct);
+            // Adreste başka bir süreç (yeniden başlatma, adres çakışması): onun cell'leri bu kayda yazılmasın.
+            return answer.NodeId == record.NodeId && Guid.TryParse(answer.SessionId, out var session) && session == record.SessionId
+                ? ToMember(answer)
+                : Unreachable(Reachability.OtherProcess, $"{answer.NodeId}/{answer.SessionId}");
+        }
+        catch (RpcException ex) when (!ct.IsCancellationRequested && ex.StatusCode == StatusCode.Unimplemented)
+        {
+            return Unreachable(Reachability.Unsupported, "");
         }
         catch (RpcException ex) when (!ct.IsCancellationRequested)
         {
-            return Unreachable(ex.StatusCode == StatusCode.Unimplemented
-                ? "Node does not support DescribeNode (older version)."
-                : $"{ex.StatusCode}: {ex.Status.Detail}");
+            return Unreachable(Reachability.Unreachable, $"{ex.StatusCode}: {ex.Status.Detail}");
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is HttpRequestException or ObjectDisposedException or OperationCanceledException)
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
-            return Unreachable(ex.Message);
+            // Bozuk adres, kapanan kanal, ağ hatası: bir üye bütün görüntüyü başarısız kılmasın.
+            return Unreachable(Reachability.Unreachable, ex.Message);
+        }
+        finally
+        {
+            _peerSlots.Release();
         }
     }
 
-    private static ClusterMember Unreachable(string error) => new() { Reachable = false, ReachableError = error };
+    public void Dispose() => _peerSlots.Dispose();
+
+    private static MemberInfo Unreachable(Reachability reachability, string detail) =>
+        new() { Reachability = reachability, UnreachableDetail = detail };
 }

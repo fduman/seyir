@@ -207,11 +207,11 @@ public sealed class SeyirNode(
         var runtime = _runtime;
         if (runtime is null)
         {
-            return new NodeSnapshot(options.NodeId, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
+            return new NodeSnapshot(options.NodeId, Guid.Empty, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
         }
-        var cells = runtime.Cells.Hosts().Select(h => new HostedCellState(h.Cell, h.RunningEpoch)).ToList();
-        return new NodeSnapshot(options.NodeId, Ready: true, IsDraining, runtime.Membership.IsFresh, runtime.Router.CellCount, cells,
-            runtime.Membership.View.Ring);
+        var cells = runtime.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, h.Stopping)).ToList();
+        return new NodeSnapshot(options.NodeId, runtime.Membership.SessionId, Ready: true, IsDraining, runtime.Membership.IsFresh,
+            runtime.Router.CellCount, cells, runtime.Membership.View.Ring);
     }
 
     /// <summary>Bu düğümde çalışan cell'ler.</summary>
@@ -410,14 +410,21 @@ public sealed class SeyirNode(
     }
 }
 
-/// <summary>Küme yapılandırması geçersiz (ör. cell sayısı); yeniden denemek düzeltmez, düğüm başlamaz.</summary>
-/// <summary>Düğümde host'u olan bir cell; <see cref="Epoch"/> null ise kira henüz alınmadı.</summary>
-public readonly record struct HostedCellState(CellId Cell, Epoch? Epoch);
+/// <summary>
+/// Düğümde host'u olan bir cell; <see cref="Epoch"/> null ise kira henüz alınmadı. <see cref="Stopping"/>: host
+/// durduruluyor (kira bırakılmak üzere).
+/// </summary>
+public readonly record struct HostedCellState(CellId Cell, Epoch? Epoch, bool Stopping);
 
-/// <summary>Düğümün yönetim görüntüsü (<see cref="SeyirNode.Snapshot"/>).</summary>
+/// <summary>
+/// Düğümün yönetim görüntüsü (<see cref="SeyirNode.Snapshot"/>). <see cref="Ready"/>: bileşenler kurulu (kapanırken de
+/// false). <see cref="SessionId"/>: bu başlatılışın üyelik oturumu (hazır değilken boş).
+/// </summary>
 public sealed record NodeSnapshot(
-    string NodeId, bool Ready, bool Draining, bool MembershipFresh, int CellCount, IReadOnlyList<HostedCellState> Cells, CellRing? Ring);
+    string NodeId, Guid SessionId, bool Ready, bool Draining, bool MembershipFresh, int CellCount, IReadOnlyList<HostedCellState> Cells,
+    CellRing? Ring);
 
+/// <summary>Küme yapılandırması geçersiz (ör. cell sayısı); yeniden denemek düzeltmez, düğüm başlamaz.</summary>
 public sealed class ClusterConfigurationException(string message) : Exception(message);
 
 /// <summary>Düğüm istek kabul edemiyor (kapanıyor). Uç noktalar bunu taşıma katmanının "yeniden dene" hatasına çevirir.</summary>

@@ -235,8 +235,10 @@ kayıttan çözülür.
 Temporal gRPC API'siyle bağlanır (Temporal Web UI gibi), bu yüzden sunucudan ayrı çalışır ve ölçeklenir.
 
 ```
-dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
+dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233   # http://localhost:8383
 ```
+
+Arayüz varsayılan olarak `http://localhost:8383`'te dinler; `--urls` (ya da `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`) değiştirir.
 
 Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
 workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
@@ -258,10 +260,13 @@ sonlandırılır. Silme yalnızca gösterilen run'ı siler.
 
 Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir;
 yalnızca okur. Küme sayfası Seyir yönetim servisini (`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca
-okur) kullanır: canlı üyeler (adres, şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve onu gerçekten tutan
-düğüm(ler) ile kira epoch'u, uygulanmış şema sürümü ve küme biçim düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar
-(`NodeService/DescribeNode`, 3 sn); cevap vermeyen ya da eski sürüm düğüm "ulaşılamadı" görünür. Halka cevaplayan düğümün
-üyelik görüntüsüdür.
+okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
+tutan düğüm(ler) ile epoch'u (devirde kirayı bırakmakta olan eski sahip de görünür), uygulanmış şema sürümü ve küme biçim
+düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar (`NodeService/DescribeNode`, 3 sn, aynı anda en çok 16 üye); cevap
+vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir süreç (aynı adla yeniden başlamış ya da adres
+çakışması) "başka süreç" görünür ve halkada o üyeye düşen cell'lerin durumu bilinmiyor sayılır. Kimlik doğrulamasız
+çağrının her seferinde bütün üyelere sorması istenmediğinden görüntü yaklaşık 1 sn paylaşılır. Halka cevaplayan düğümün
+üyelik görüntüsüdür; o görüntü bayatsa sayfa uyarır. Başlangıç zamanı düğümün saatiyle, heartbeat veritabanının saatiyle.
 
 ## Bilinen eksikler
 

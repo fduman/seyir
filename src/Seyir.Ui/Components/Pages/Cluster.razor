@@ -10,10 +10,12 @@
     @if (_cluster is { } head)
     {
         <MudText Typo="Typo.body2" Color="Color.Secondary">
-            @head.Members.Count düğüm · @head.CellCount cell · şema @head.AppliedSchemaVersion · biçim düzeyi @head.FormatLevel · cevaplayan @head.AnsweredBy
+            @head.Members.Count düğüm · @head.CellCount cell · uygulanmış şema @head.AppliedSchemaVersion · biçim düzeyi @head.FormatLevel ·
+            cevaplayan @head.AnsweredBy · @Times.Format(head.Time?.ToDateTimeOffset()) UTC
         </MudText>
     }
     <MudSpacer />
+    <MudSwitch T="bool" Value="_auto" ValueChanged="@((bool on) => SetAuto(on))" Label="5 sn'de bir yenile" Color="Color.Primary" />
     <MudTooltip Text="Yenile">
         <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
     </MudTooltip>
@@ -25,38 +27,49 @@
 }
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+    <MudAlert Severity="Severity.Error" Class="mb-3">
+        @_error@(_cluster is not null ? " Aşağıda önceki okuma gösteriliyor." : "")
+    </MudAlert>
 }
 
 @if (_cluster is { } cluster)
 {
+    @if (cluster.Members.FirstOrDefault(m => m.NodeId == cluster.AnsweredBy && m.Reachability == Reachability.Reachable) is { } self
+         && (!self.MembershipFresh || !self.Listed))
+    {
+        <MudAlert Severity="Severity.Warning" Class="mb-3">
+            Cevaplayan düğümün (@cluster.AnsweredBy) üyelik görüntüsü bayat; halka ve cell sahipleri güncel olmayabilir.
+        </MudAlert>
+    }
+
     <MudText Typo="Typo.subtitle1" Class="mb-2">Düğümler</MudText>
-    <MudTable T="ClusterMember" Items="cluster.Members" Dense="true" Class="mb-6">
+    <MudTable T="MemberInfo" Items="cluster.Members" Dense="true" Class="mb-6">
         <HeaderContent>
             <MudTh>Düğüm</MudTh>
-            <MudTh>Adres</MudTh>
+            <MudTh>İç adres</MudTh>
             <MudTh>Durum</MudTh>
             <MudTh>Cell</MudTh>
-            <MudTh>Şema</MudTh>
-            <MudTh>Başlangıç (UTC)</MudTh>
-            <MudTh>Son heartbeat (UTC)</MudTh>
+            <MudTh>Bildiği şema</MudTh>
+            <MudTh><MudTooltip Text="Düğümün kendi saatiyle">Başlangıç (UTC)</MudTooltip></MudTh>
+            <MudTh><MudTooltip Text="Veritabanının saatiyle">Son heartbeat (UTC)</MudTooltip></MudTh>
         </HeaderContent>
         <RowTemplate>
             <MudTd Class="seyir-mono">@context.NodeId</MudTd>
             <MudTd Class="seyir-mono">@context.Address</MudTd>
             <MudTd>
-                @if (!context.Reachable)
+                @{ string detail = ClusterApi.DetailOf(context); }
+                @if (detail.Length > 0)
                 {
-                    <MudTooltip Text="@context.ReachableError">
-                        <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">Ulaşılamadı</MudChip>
+                    <MudTooltip Text="@detail">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@ClusterApi.StateOf(context)</MudChip>
                     </MudTooltip>
                 }
                 else
                 {
-                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@StateOf(context)</MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@ClusterApi.StateOf(context)</MudChip>
                 }
             </MudTd>
-            <MudTd>@(context.Reachable ? $"{context.HostedCells.Count(c => c.Running)}/{context.HostedCells.Count}" : "")</MudTd>
+            <MudTd>@CellsOf(context, cluster.CellCount)</MudTd>
             <MudTd>@context.SchemaVersion</MudTd>
             <MudTd>@Times.Format(context.SessionStartTime?.ToDateTimeOffset())</MudTd>
             <MudTd>@Times.Format(context.HeartbeatTime?.ToDateTimeOffset())</MudTd>
@@ -65,9 +78,8 @@
 
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Class="mb-2">
         <MudText Typo="Typo.subtitle1">Cell'ler</MudText>
-        @foreach (var health in Enum.GetValues<CellHealth>())
+        @foreach (var (health, n) in _healthCounts)
         {
-            int n = cluster.Cells.Count(c => ClusterApi.HealthOf(c) == health);
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(health)">@ClusterApi.NameOf(health): @n</MudChip>
         }
         <MudSpacer />
@@ -78,29 +90,33 @@
             <MudTh>Cell</MudTh>
             <MudTh>Durum</MudTh>
             <MudTh>Halkadaki sahibi</MudTh>
-            <MudTh>Tutan</MudTh>
-            <MudTh>Epoch</MudTh>
+            <MudTh>Tutan (epoch)</MudTh>
         </HeaderContent>
         <RowTemplate>
+            @{ var health = ClusterApi.HealthOf(context); }
             <MudTd>@context.Cell</MudTd>
-            <MudTd><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(ClusterApi.HealthOf(context))">@ClusterApi.NameOf(ClusterApi.HealthOf(context))</MudChip></MudTd>
+            <MudTd><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(health)">@ClusterApi.NameOf(health)</MudChip></MudTd>
             <MudTd Class="seyir-mono">@context.RingOwner</MudTd>
-            <MudTd Class="seyir-mono">@string.Join(", ", context.HostedBy)</MudTd>
-            <MudTd>@EpochOf(cluster, context)</MudTd>
+            <MudTd Class="seyir-mono">@HoldersOf(context)</MudTd>
         </RowTemplate>
         <NoRecordsContent>
-            <MudText Typo="Typo.body2">Bütün cell'ler yerinde.</MudText>
+            <MudText Typo="Typo.body2">@(_onlyProblems ? "Bütün cell'ler yerinde." : "Cell yok.")</MudText>
         </NoRecordsContent>
     </MudTable>
     <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">
         Halka cevaplayan düğümün üyelik görüntüsüdür. Devir ve kısa süreli çakışma üyelik değişince olağandır; sahipliğin doğruluğunu
-        veritabanındaki epoch fence'i sağlar.
+        veritabanındaki epoch fence'i sağlar. Halkadaki sahibi ulaşılamayan cell'lerin durumu bilinmiyor görünür.
     </MudText>
 }
 
 @code {
+    private static readonly TimeSpan AutoInterval = TimeSpan.FromSeconds(5);
+
     private readonly CancellationTokenSource _disposed = new();
     private DescribeClusterResponse? _cluster;
+    private List<(CellHealth Health, int Count)> _healthCounts = [];
+    private PeriodicTimer? _timer;
+    private bool _auto;
     private bool _loading = true;
     private bool _onlyProblems;
     private string? _error;
@@ -109,10 +125,16 @@
 
     private async Task LoadAsync()
     {
+        if (_disposed.IsCancellationRequested)
+        {
+            return;
+        }
         (_loading, _error) = (true, null);
         try
         {
-            _cluster = await Api.DescribeAsync(_disposed.Token);
+            var cluster = await Api.DescribeAsync(_disposed.Token);
+            _cluster = cluster;
+            _healthCounts = [.. Enum.GetValues<CellHealth>().Select(h => (h, cluster.Cells.Count(c => ClusterApi.HealthOf(c) == h))).Where(x => x.Item2 > 0)];
         }
         catch (RpcException) when (_disposed.IsCancellationRequested)
         {
@@ -121,32 +143,75 @@
         {
             _error = e.StatusCode == StatusCode.Unimplemented ? "Sunucu yönetim servisini (seyir.admin.v1) desteklemiyor." : UiErrors.Of(e);
         }
+        catch (Exception e) when (!_disposed.IsCancellationRequested && e is not OutOfMemoryException)
+        {
+            _error = $"Küme durumu okunamadı: {e.Message}";
+        }
         finally
         {
             _loading = false;
         }
     }
 
+    private void SetAuto(bool auto)
+    {
+        _auto = auto;
+        _timer?.Dispose();
+        _timer = null;
+        if (auto)
+        {
+            _timer = new PeriodicTimer(AutoInterval);
+            _ = RefreshPeriodicallyAsync(_timer);
+        }
+    }
+
+    /// <summary>Anahtar kapanınca ya da sayfadan çıkılınca zamanlayıcı atılır ve döngü biter.</summary>
+    private async Task RefreshPeriodicallyAsync(PeriodicTimer timer)
+    {
+        try
+        {
+            while (await timer.WaitForNextTickAsync(_disposed.Token))
+            {
+                await LoadAsync();
+                await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (Exception e) when (e is OperationCanceledException or ObjectDisposedException)
+        {
+        }
+    }
+
     private IEnumerable<CellInfo> CellsShown(DescribeClusterResponse cluster) =>
         _onlyProblems ? cluster.Cells.Where(c => ClusterApi.HealthOf(c) != CellHealth.Settled) : cluster.Cells;
 
-    private static string EpochOf(DescribeClusterResponse cluster, CellInfo cell) => string.Join(", ", cluster.Members
-        .Where(m => cell.HostedBy.Contains(m.NodeId))
-        .SelectMany(m => m.HostedCells.Where(h => h.Cell == cell.Cell && h.Running).Select(h => h.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+    private static string HoldersOf(CellInfo cell) => string.Join(", ", cell.Holders.Select(h =>
+        $"{h.NodeId} ({h.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture)}{(h.Stopping ? ", bırakıyor" : "")})"));
 
-    private static string StateOf(ClusterMember m) => !m.Ready ? "Hazırlanıyor" : m.Draining ? "Kapanıyor" : !m.MembershipFresh ? "Üyelik bayat" : "Çalışıyor";
+    private static string CellsOf(MemberInfo member, int clusterCells)
+    {
+        if (member.Reachability != Reachability.Reachable)
+        {
+            return "";
+        }
+        string cells = $"{member.HostedCells.Count(c => c.HasEpoch && !c.Stopping)}/{member.HostedCells.Count}";
+        return member.CellCount != clusterCells && member.Ready ? $"{cells} (cell sayısı {member.CellCount}!)" : cells;
+    }
 
-    private static Color StateColor(ClusterMember m) => !m.Ready || m.Draining || !m.MembershipFresh ? Color.Warning : Color.Success;
+    private static Color StateColor(MemberInfo m) => m.Reachability != Reachability.Reachable ? Color.Error
+        : m.Draining || !m.Ready || !m.MembershipFresh || !m.Listed ? Color.Warning
+        : Color.Success;
 
     private static Color ColorOf(CellHealth health) => health switch
     {
         CellHealth.Settled => Color.Success,
         CellHealth.Moving => Color.Warning,
-        _ => Color.Error,
+        CellHealth.Contested => Color.Error,
+        _ => Color.Default,
     };
 
     public void Dispose()
     {
+        _timer?.Dispose();
         _disposed.Cancel();
         _disposed.Dispose();
     }

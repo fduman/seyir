@@ -12,7 +12,6 @@ import "temporal/api/history/v1/message.proto";
 import "temporal/api/query/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
-import "seyir/admin/v1/admin.proto";
 
 service NodeService {
   // Dispatch kaydını lane'in sahibine teslim eder (Temporal: matching AddWorkflowTask / AddActivityTask). Yanıt
@@ -37,10 +36,28 @@ service NodeService {
   rpc ReadQueryHistory(ReadQueryHistoryRequest) returns (ReadQueryHistoryResponse);
 
   // Düğümün kendi durumu: tuttuğu cell'ler ve epoch'ları (yönetim servisinin DescribeCluster'ı için). Yalnızca okur.
-  rpc DescribeNode(DescribeNodeRequest) returns (seyir.admin.v1.ClusterMember);
+  rpc DescribeNode(DescribeNodeRequest) returns (DescribeNodeResponse);
 }
 
 message DescribeNodeRequest {}
+
+// İç sözleşme (yönetim servisinin cevabından ayrı: düğümler arası sözleşme sürüm geçişlerinde korunur).
+message DescribeNodeResponse {
+  string node_id = 1;
+  // Düğümün bu başlatılışının üyelik oturumu (çağıran üyelik kaydıyla karşılaştırır).
+  string session_id = 2;
+  bool ready = 3;
+  bool draining = 4;
+  bool membership_fresh = 5;
+  int32 cell_count = 6;
+  repeated NodeCell cells = 7;
+}
+
+message NodeCell {
+  int32 cell = 1;
+  optional int64 epoch = 2;
+  bool stopping = 3;
+}
 
 message ReadQueryHistoryRequest {
   string realm_id = 1;

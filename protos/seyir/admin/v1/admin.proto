@@ -11,7 +11,8 @@ import "google/protobuf/timestamp.proto";
 
 service AdminService {
   // Üyeler, cell'lerin halkadaki ve gerçek sahipleri, şema ve küme biçim düzeyi. Cevaplayan düğüm diğer canlı
-  // üyelere iç porttan sorar; cevap vermeyen üye "ulaşılamadı" olarak döner (çağrı başarısız olmaz).
+  // üyelere iç porttan sorar; cevap vermeyen üye "ulaşılamadı" olarak döner (çağrı başarısız olmaz). Cevap kısa bir
+  // süre (≈1 sn) paylaşılır: art arda çağrılar her üyeye yeniden sormaz.
   rpc DescribeCluster(DescribeClusterRequest) returns (DescribeClusterResponse);
 }
 
@@ -25,40 +26,67 @@ message DescribeClusterResponse {
   int32 applied_schema_version = 3;
   // Küme biçim düzeyi: uygulanmış en yüksek contract adımı; bundan eski düğümler açılamaz.
   int32 format_level = 4;
-  repeated ClusterMember members = 5;
+  repeated MemberInfo members = 5;
   repeated CellInfo cells = 6;
+  // Cevabın üretildiği an (cevaplayan düğümün saatiyle).
+  google.protobuf.Timestamp time = 7;
 }
 
-message ClusterMember {
+enum Reachability {
+  REACHABILITY_UNSPECIFIED = 0;
+  REACHABILITY_REACHABLE = 1;
+  // İç servisine ulaşılamadı ya da hata döndü (ayrıntı unreachable_detail'de).
+  REACHABILITY_UNREACHABLE = 2;
+  // Düğüm DescribeNode'u bilmiyor (eski sürüm).
+  REACHABILITY_UNSUPPORTED = 3;
+  // Adresteki süreç bu üyelik kaydının oturumu değil (yeniden başlatma ya da adres çakışması).
+  REACHABILITY_OTHER_PROCESS = 4;
+}
+
+message MemberInfo {
   string node_id = 1;
+  // Düğümler arası (iç port) adres.
   string address = 2;
   // Düğümün bildiği en yüksek şema sürümü.
   int32 schema_version = 3;
+  // Düğümün kendi saatiyle (heartbeat ve süre sonu veritabanının saatiyle).
   google.protobuf.Timestamp session_start_time = 4;
   google.protobuf.Timestamp heartbeat_time = 5;
   google.protobuf.Timestamp expire_time = 6;
-  // false: iç servisine ulaşılamadı; reachable_error nedenini, aşağıdaki alanlar boş.
-  bool reachable = 7;
-  string reachable_error = 8;
+  Reachability reachability = 7;
+  string unreachable_detail = 8;
+  // Düğüm bileşenlerini kurdu mu (kapanırken de false olur).
   bool ready = 9;
   bool draining = 10;
   // Üyelik görüntüsü taze mi (bayatsa düğüm hiçbir cell'e sahip sayılmaz).
   bool membership_fresh = 11;
   repeated HostedCell hosted_cells = 12;
+  // false: canlı üyelik kaydı yok (yalnızca cevaplayan düğüm kendisi için böyle döner); zaman alanları boş.
+  bool listed = 13;
+  // Düğümün bildiği cell sayısı (kümeninkinden farklıysa yapılandırma hatası).
+  int32 cell_count = 14;
 }
 
 message HostedCell {
   int32 cell = 1;
-  // false: host var ama kira henüz alınmadı ya da alınıyor.
-  bool running = 2;
-  // Çalışıyorsa kiranın epoch'u.
-  int64 epoch = 3;
+  // Kira alınmışsa epoch'u; yoksa (alınıyor) boş.
+  optional int64 epoch = 2;
+  // Host durduruluyor: cell başka düğüme düşüyor, kira bırakılmak üzere.
+  bool stopping = 3;
 }
 
 message CellInfo {
   int32 cell = 1;
   // Halkaya göre sahibi olması gereken düğüm (boş: küme boş).
   string ring_owner = 2;
-  // Cell'i tuttuğunu bildiren düğümler (yakınsamış kümede tek düğüm, ring_owner).
-  repeated string hosted_by = 3;
+  // Kirayı tuttuğunu bildiren düğümler (yakınsamış kümede tek düğüm, ring_owner).
+  repeated CellHolder holders = 3;
+  // Halkadaki sahip ulaşılabilir ve hazır mı: değilse cell'in durumu bilinmiyor.
+  bool owner_known = 4;
+}
+
+message CellHolder {
+  string node_id = 1;
+  int64 epoch = 2;
+  bool stopping = 3;
 }

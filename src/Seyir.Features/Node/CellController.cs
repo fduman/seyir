@@ -13,7 +13,7 @@ namespace Seyir.Features.Node;
 public sealed class CellController(string nodeId, int cellCount, Func<CellId, CellHost> hostFactory) : IAsyncDisposable
 {
     private readonly Dictionary<CellId, CellHost> _hosts = [];
-    private readonly List<Task> _stopping = [];
+    private readonly List<(CellHost Host, Task Stop)> _stopping = [];
     private readonly Lock _lock = new();
 
     /// <summary>Bu düğümde çalıştırılan cell'in host'u; yoksa null.</summary>
@@ -25,12 +25,16 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
         }
     }
 
-    /// <summary>Bu düğümdeki host'lar, cell sırasıyla.</summary>
-    public IReadOnlyList<CellHost> Hosts()
+    /// <summary>
+    /// Bu düğümdeki host'lar, cell sırasıyla; durdurulmakta olanlar da (kirayı bırakana kadar tutuyor olabilirler:
+    /// devir anında yönetim görüntüsünde görünsünler).
+    /// </summary>
+    public IReadOnlyList<(CellHost Host, bool Stopping)> Hosts()
     {
         lock (_lock)
         {
-            return [.. _hosts.Values.OrderBy(h => h.Cell.Value)];
+            _stopping.RemoveAll(s => s.Stop.IsCompleted);
+            return [.. _hosts.Values.Select(h => (h, false)).Concat(_stopping.Select(s => (s.Host, true))).OrderBy(h => h.Item1.Cell.Value)];
         }
     }
 
@@ -57,7 +61,7 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
         }
         lock (_lock)
         {
-            _stopping.RemoveAll(t => t.IsCompleted);
+            _stopping.RemoveAll(s => s.Stop.IsCompleted);
             for (int i = 1; i <= cellCount; i++)
             {
                 var cell = new CellId(i);
@@ -68,7 +72,7 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
                 }
                 else if (!mine && _hosts.Remove(cell, out var host))
                 {
-                    _stopping.Add(host.DisposeAsync().AsTask());
+                    _stopping.Add((host, host.DisposeAsync().AsTask()));
                 }
             }
         }
@@ -79,7 +83,7 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
         List<Task> stops;
         lock (_lock)
         {
-            stops = [.. _stopping, .. _hosts.Values.Select(h => h.DisposeAsync().AsTask())];
+            stops = [.. _stopping.Select(s => s.Stop), .. _hosts.Values.Select(h => h.DisposeAsync().AsTask())];
             _hosts.Clear();
             _stopping.Clear();
         }

@@ -339,7 +339,7 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
     /// <paramref name="address"/>'teki düğümün yönetim görüntüsü (yönetim servisi için). Hatalar olduğu gibi yükselir;
     /// çağıran üyeyi ulaşılamadı sayar.
     /// </summary>
-    public async Task<Seyir.Protocol.Admin.ClusterMember> DescribeNodeAsync(string address, TimeSpan timeout, CancellationToken ct) =>
+    public async Task<DescribeNodeResponse> DescribeNodeAsync(string address, TimeSpan timeout, CancellationToken ct) =>
         await PeerOf(address).Node.DescribeNodeAsync(new DescribeNodeRequest(), InternalCall(timeout, ct));
 
     /// <summary>İç çağrı seçenekleri: süre sınırı, iptal ve iletildi işareti (karşı taraf yeniden iletmez).</summary>

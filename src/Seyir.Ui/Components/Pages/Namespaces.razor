@@ -1,4 +1,5 @@
 @page "/namespaces"
+@implements IDisposable
 @inject SeyirApi Api
 
 <PageTitle>Namespace'ler · Seyir</PageTitle>
@@ -40,6 +41,7 @@
 </MudTable>
 
 @code {
+    private readonly CancellationTokenSource _disposed = new();
     private IReadOnlyList<NamespaceSummary> _namespaces = [];
     private bool _loading = true;
     private string? _error;
@@ -51,15 +53,28 @@
         (_loading, _error) = (true, null);
         try
         {
-            _namespaces = await Api.ListNamespacesAsync(CancellationToken.None);
+            _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
         }
         catch (RpcException e)
         {
             _error = UiErrors.Of(e);
         }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _error = $"Namespace listesi okunamadı: {e.Message}";
+        }
         finally
         {
             _loading = false;
         }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
     }
 }

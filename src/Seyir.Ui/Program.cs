@@ -7,6 +7,16 @@ using Temporalio.Api.WorkflowService.V1;
 
 // Seyir arayüzü: Seyir sunucusuna (Temporal gRPC API, varsayılan localhost:7233) bağlanan ayrı Blazor uygulaması.
 var builder = WebApplication.CreateBuilder(args);
+// Build çıktısından Development dışında çalışırken de framework'ün ve paketlerin statik dosyaları (_framework/blazor.web.js,
+// MudBlazor) bulunsun; ASP.NET Core bunu kendiliğinden yalnızca Development'ta yapar. Yayımlanmış uygulamada bildirim
+// dosyası yoktur ve çağrının etkisi olmaz.
+builder.WebHost.UseStaticWebAssets();
+// Varsayılan adres http://localhost:8383 (yalnızca bu makine); --urls, ASPNETCORE_URLS ya da HTTP_PORTS verilirse onlar geçer.
+if (string.IsNullOrEmpty(builder.Configuration["urls"]) && string.IsNullOrEmpty(builder.Configuration["http_ports"])
+    && string.IsNullOrEmpty(builder.Configuration["https_ports"]))
+{
+    builder.WebHost.UseUrls(UiDefaults.Url);
+}
 string endpoint = builder.Configuration["Seyir:Ui:Endpoint"] ?? "http://localhost:7233";
 // Büyük geçmiş sayfaları ve payload'lar (Temporal'ın payload sınırı 2 MB) varsayılan 4 MB'a sığmayabilir.
 builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxReceiveMessageSize = 64 * 1024 * 1024 }));
@@ -36,6 +46,12 @@ app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 await app.RunAsync();
+
+/// <summary>Arayüzün varsayılanları.</summary>
+internal static class UiDefaults
+{
+    public const string Url = "http://localhost:8383";
+}
 
 /// <summary>Arayüzün açılış günlükleri.</summary>
 internal static partial class UiLog

@@ -5,14 +5,17 @@ namespace Seyir.Ui.Services;
 /// <summary>Bir cell'in arayüzde gösterilen durumu.</summary>
 public enum CellHealth
 {
-    /// <summary>Halkadaki sahibi tutuyor.</summary>
+    /// <summary>Halkadaki sahibi tutuyor, başkası tutmuyor.</summary>
     Settled,
 
-    /// <summary>Kimse tutmuyor ya da halkadaki sahibinden başka biri tutuyor (devir sürüyor ya da düğüm ulaşılamıyor).</summary>
+    /// <summary>Devir sürüyor: kimse tutmuyor, başka biri tutuyor ya da eski sahip kirayı bırakıyor.</summary>
     Moving,
 
-    /// <summary>Birden çok düğüm tuttuğunu bildiriyor (kısa süreli olabilir; yazıları epoch fence'i ayırır).</summary>
+    /// <summary>Birden çok düğüm (durdurulmayan) tuttuğunu bildiriyor; yazıları epoch fence'i ayırır.</summary>
     Contested,
+
+    /// <summary>Halkadaki sahip ulaşılamıyor ya da hazır değil: durum bilinmiyor.</summary>
+    Unknown,
 }
 
 /// <summary>Seyir yönetim servisi (<c>seyir.admin.v1</c>) üstünde arayüzün kullandığı küme bilgisi.</summary>
@@ -24,18 +27,57 @@ public sealed class ClusterApi(AdminService.AdminServiceClient admin, TimeSpan? 
     public static CellHealth HealthOf(CellInfo cell)
     {
         ArgumentNullException.ThrowIfNull(cell);
-        return cell.HostedBy.Count switch
+        int active = cell.Holders.Count(h => !h.Stopping);
+        if (active > 1)
         {
-            > 1 => CellHealth.Contested,
-            1 when cell.HostedBy[0] == cell.RingOwner => CellHealth.Settled,
-            _ => CellHealth.Moving,
-        };
+            return CellHealth.Contested;
+        }
+        if (!cell.OwnerKnown)
+        {
+            return CellHealth.Unknown;
+        }
+        return cell.Holders.Count == 1 && cell.Holders[0].NodeId == cell.RingOwner && !cell.Holders[0].Stopping
+            ? CellHealth.Settled
+            : CellHealth.Moving;
     }
 
     public static string NameOf(CellHealth health) => health switch
     {
         CellHealth.Settled => "Yerinde",
         CellHealth.Moving => "Devrediliyor",
-        _ => "Çakışma",
+        CellHealth.Contested => "Çakışma",
+        _ => "Bilinmiyor",
     };
+
+    /// <summary>Üyenin durumu; kapanış önce gelir (kapanan düğümün bileşenleri sökülmüş olabilir).</summary>
+    public static string StateOf(MemberInfo member)
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        return member.Reachability switch
+        {
+            Reachability.Unreachable => "Ulaşılamadı",
+            Reachability.Unsupported => "Eski sürüm",
+            Reachability.OtherProcess => "Başka süreç",
+            _ when member.Draining => "Kapanıyor",
+            _ when !member.Ready => "Hazırlanıyor",
+            _ when !member.MembershipFresh => "Üyelik bayat",
+            _ when !member.Listed => "Üyelik kaydı yok",
+            _ => "Çalışıyor",
+        };
+    }
+
+    /// <summary>Durumun açıklaması (ipucu).</summary>
+    public static string DetailOf(MemberInfo member)
+    {
+        ArgumentNullException.ThrowIfNull(member);
+        return member.Reachability switch
+        {
+            Reachability.Unreachable => $"İç servisine ulaşılamadı: {member.UnreachableDetail}",
+            Reachability.Unsupported => "Düğüm küme durumunu bildiremiyor (DescribeNode'u bilmeyen eski sürüm).",
+            Reachability.OtherProcess => $"Adresteki süreç bu üyelik kaydının oturumu değil (yeniden başlatma ya da adres çakışması): {member.UnreachableDetail}",
+            _ when !member.Listed => "Bu düğümün canlı üyelik kaydı yok; cell'lerini bırakmış olmalı.",
+            _ when !member.MembershipFresh => "Heartbeat'ler başarısız: düğüm hiçbir cell'e sahip sayılmaz.",
+            _ => "",
+        };
+    }
 }

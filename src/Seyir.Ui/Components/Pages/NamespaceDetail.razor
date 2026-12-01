@@ -41,7 +41,7 @@
                         <tr><td>Açıklama</td><td>@info.Description</td></tr>
                         <tr><td>Sahip e-postası</td><td>@info.OwnerEmail</td></tr>
                         <tr><td>Saklama süresi</td><td>@Durations.Format(_describe.Config?.WorkflowExecutionRetentionTtl?.ToTimeSpan())</td></tr>
-                        <tr><td>Workflow sayısı</td><td>@(_count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")</td></tr>
+                        <tr><td>Workflow sayısı</td><td>@(_countError ?? _count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")</td></tr>
                         @foreach (var (key, value) in info.Data.OrderBy(d => d.Key, StringComparer.Ordinal))
                         {
                             <tr><td>@key</td><td>@value</td></tr>
@@ -95,10 +95,17 @@
     private bool _loading = true;
     private string? _error;
     private string? _attributesError;
+    private string? _countError;
+    private string? _shown;
     private List<BreadcrumbItem> _crumbs = [];
 
     protected override async Task OnParametersSetAsync()
     {
+        if (_shown == Namespace)
+        {
+            return;
+        }
+        _shown = Namespace;
         _crumbs = [new BreadcrumbItem("Namespace'ler", Links.Namespaces), new BreadcrumbItem(Namespace, null, disabled: true)];
         (_describe, _count, _custom, _system) = (null, null, [], []);
         await LoadAsync();
@@ -111,7 +118,7 @@
         _load = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
         var ct = _load.Token;
         int generation = ++_generation;
-        (_loading, _error, _attributesError) = (true, null, null);
+        (_loading, _error, _attributesError, _countError) = (true, null, null, null);
         try
         {
             var describe = await Api.DescribeNamespaceAsync(Namespace, ct);
@@ -121,30 +128,12 @@
             }
             _describe = describe;
             StateHasChanged();
-            if (describe.NamespaceInfo.State == Temporalio.Api.Enums.V1.NamespaceState.Deleted)
+            if (describe.NamespaceInfo?.State is null or Temporalio.Api.Enums.V1.NamespaceState.Deleted)
             {
                 return; // silinmiş namespace'in workflow'ları ve alanları temizleniyor
             }
-            var count = Api.CountWorkflowsAsync(Namespace, "", ct);
-            var attributes = Api.SearchAttributesAsync(Namespace, ct);
-            try
-            {
-                var response = await attributes;
-                if (generation == _generation)
-                {
-                    _custom = [.. response.CustomAttributes.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => (a.Key, a.Value.ToString()))];
-                    _system = [.. response.SystemAttributes.Keys.Order(StringComparer.Ordinal)];
-                }
-            }
-            catch (RpcException e) when (!ct.IsCancellationRequested)
-            {
-                _attributesError = UiErrors.Of(e);
-            }
-            long total = await count;
-            if (generation == _generation)
-            {
-                _count = total;
-            }
+            // Sayı ve alanlar birbirinden bağımsız okunur; birinin hatası diğerini ya da sayfayı düşürmez.
+            await Task.WhenAll(LoadAttributesAsync(generation, ct), LoadCountAsync(generation, ct));
         }
         catch (RpcException) when (ct.IsCancellationRequested)
         {
@@ -162,6 +151,51 @@
             {
                 _loading = false;
             }
+        }
+    }
+
+    private async Task LoadAttributesAsync(int generation, CancellationToken ct)
+    {
+        try
+        {
+            var response = await Api.SearchAttributesAsync(Namespace, ct);
+            if (generation == _generation)
+            {
+                _custom = [.. response.CustomAttributes.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => (a.Key, a.Value.ToString()))];
+                _system = [.. response.SystemAttributes.Keys.Order(StringComparer.Ordinal)];
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is not OutOfMemoryException)
+        {
+            if (generation == _generation)
+            {
+                _attributesError = e is RpcException rpc ? UiErrors.Of(rpc) : e.Message;
+            }
+        }
+        catch (Exception e) when (ct.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task LoadCountAsync(int generation, CancellationToken ct)
+    {
+        try
+        {
+            long total = await Api.CountWorkflowsAsync(Namespace, "", ct);
+            if (generation == _generation)
+            {
+                _count = total;
+            }
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested && e is not OutOfMemoryException)
+        {
+            if (generation == _generation)
+            {
+                _countError = $"okunamadı ({(e is RpcException rpc ? UiErrors.Of(rpc) : e.Message)})";
+            }
+        }
+        catch (Exception e) when (ct.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
         }
     }
 
