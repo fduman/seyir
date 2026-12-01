@@ -301,14 +301,35 @@ public sealed partial class FlowEngine
     /// Signal-with-start: UseExisting'de signal çalışan run'a verilir. Karar yazmadan önce verilir: tekrar ya da
     /// çakışma journal'da sahipsiz ağaç bırakmaz.
     /// </summary>
-    public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct)
+    public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct) =>
+        (await StartCoreAsync(request, update: null, ct)).Start;
+
+    /// <summary>
+    /// Update-with-start (Temporal: ExecuteMultiOperation [StartWorkflow, UpdateWorkflow]). Yeni bir run doğarsa update,
+    /// run yazılmadan önce o run'a kaydedilir: ilk turn'le runner'a gider (Temporal: update kayıt defterine başlatmadan
+    /// önce eklenir). Çalışan run'a (aynı başlatma isteği, aynı update ya da çakışma politikası UseExisting) normal update
+    /// gibi verilir; bu update kayıtlı ve tamamlanmışsa başlatma denenmeden sonucu döner. Update, Temporal'daki gibi bellekte
+    /// kabul edilir: run yazıldıktan sonra cell kaybedilirse kaybolur, istemci yeniden dener (aynı istek kimliği run'ı
+    /// tekrar başlatmaz).
+    /// </summary>
+    /// <returns>Başlatmanın sonucu ve update'in kabulü (başlatma başarısızsa null: update denenmedi).</returns>
+    public ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> StartWithUpdateAsync(FlowStartRequest request,
+        Temporalio.Api.Update.V1.Request update, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(update);
+        return StartCoreAsync(request, update, ct);
+    }
+
+    private async ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> StartCoreAsync(FlowStartRequest request,
+        Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_cell.IsRealmClosed(request.Realm))
         {
-            return new FlowCallResult(FlowCallStatus.NotFound); // silinen namespace
+            return (new FlowCallResult(FlowCallStatus.NotFound), null); // silinen namespace
         }
         var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
+        string? updateId = update?.Meta.UpdateId;
 
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
         {
@@ -316,30 +337,73 @@ public sealed partial class FlowEngine
             Guid? previous = null;
             if (current is not null)
             {
+                var currentRef = new FlowRef(request.Realm, request.FlowId, current.RunId);
+                var currentStatus = (WorkflowExecutionStatus)current.ExecutionStatus;
+                if (update is not null)
+                {
+                    // Temporal: önce tamamlanmış update'e bakılır (run kapanmış olsa da sonucu döner, başlatma yok).
+                    var completed = await ReadAsync(currentRef, m => m.Updates.TryGetValue(updateId!, out var r) && r.CompletedEventId > 0 ? r.Clone() : null, ct);
+                    if (completed is not null)
+                    {
+                        return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus),
+                            new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: completed, RunClosed: current.Status != FlowRunStatus.Running));
+                    }
+                }
                 if (current.CreateRequestId == request.RequestId)
                 {
-                    return new FlowCallResult(FlowCallStatus.Ok, current.RunId, // aynı isteğin tekrarı (Temporal: Started = true)
-                        RunStatus: (WorkflowExecutionStatus)current.ExecutionStatus);
+                    if (update is not null)
+                    {
+                        // Aynı update-with-start isteğinin tekrarı: update bu run'a (Temporal: canDedup).
+                        return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus),
+                            await AdmitUpdateAsync(currentRef, update, null, ct));
+                    }
+                    return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, // aynı isteğin tekrarı (Temporal: Started = true)
+                        RunStatus: currentStatus), null);
                 }
                 if (current.Status == FlowRunStatus.Running)
                 {
-                    var running = new FlowRef(request.Realm, request.FlowId, current.RunId);
+                    var running = currentRef;
+                    if (update is not null && (request.ConflictPolicy == WorkflowIdConflictPolicy.UseExisting || _updates.Find(running, updateId!) is not null))
+                    {
+                        var admission = await AdmitUpdateAsync(running, update, null, ct);
+                        if (admission.Kind == UpdateAdmissionKind.Closed)
+                        {
+                            current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct); // araya kapanış girdi
+                            continue;
+                        }
+                        return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: WorkflowExecutionStatus.Running), admission);
+                    }
                     FlowCallResult result;
                     Guid resultRun = current.RunId;
+                    FlowUpdate? preRegistered = null;
                     switch (request.ConflictPolicy)
                     {
                         case WorkflowIdConflictPolicy.UseExisting when request.InitialSignal is { } signal:
                             result = await UpdateAsync(running, (m, now) => m.SignalFromStart(signal, now), ct);
                             break;
                         case WorkflowIdConflictPolicy.UseExisting:
-                            return new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false);
+                            return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false), null);
                         case WorkflowIdConflictPolicy.TerminateExisting:
                             resultRun = Guid.NewGuid();
                             var newRun = resultRun;
-                            result = await UpdateAsync(running, (m, now) => m.TerminateForStart(request, newRun, now), ct);
+                            // Yeni run'ın ilk turn'ü yazıyla birlikte doğar: update ondan önce kayıtlı olmalı.
+                            preRegistered = update is null ? null : PreRegister(running with { RunId = newRun }, update);
+                            try
+                            {
+                                result = await UpdateAsync(running, (m, now) => m.TerminateForStart(request, newRun, now), ct);
+                            }
+                            catch
+                            {
+                                Forget(preRegistered);
+                                throw;
+                            }
+                            if (result.Status != FlowCallStatus.Ok)
+                            {
+                                Forget(preRegistered);
+                            }
                             break;
                         default:
-                            return new FlowCallResult(FlowCallStatus.AlreadyRunning, current.RunId, StartRequestId: current.CreateRequestId);
+                            return (new FlowCallResult(FlowCallStatus.AlreadyRunning, current.RunId, StartRequestId: current.CreateRequestId), null);
                     }
                     if (result.Status is FlowCallStatus.Closed or FlowCallStatus.NotFound)
                     {
@@ -347,28 +411,30 @@ public sealed partial class FlowEngine
                         continue;
                     }
                     return result.Status == FlowCallStatus.Ok
-                        ? new FlowCallResult(FlowCallStatus.Ok, resultRun, Started: request.ConflictPolicy == WorkflowIdConflictPolicy.TerminateExisting)
-                        : result;
+                        ? (new FlowCallResult(FlowCallStatus.Ok, resultRun, Started: request.ConflictPolicy == WorkflowIdConflictPolicy.TerminateExisting),
+                            preRegistered is null ? null : new UpdateAdmission(UpdateAdmissionKind.Pending, preRegistered))
+                        : (result, null);
                 }
                 if (!ReuseAllowed(request.ReusePolicy, current))
                 {
-                    return new FlowCallResult(FlowCallStatus.ReuseRejected, current.RunId, StartRequestId: current.CreateRequestId);
+                    return (new FlowCallResult(FlowCallStatus.ReuseRejected, current.RunId, StartRequestId: current.CreateRequestId), null);
                 }
                 mode = FlowCreateMode.ReplaceClosed;
                 previous = current.RunId;
             }
 
-            var created = await TryCreateAsync(request, mode, previous, ct);
+            var created = await TryCreateAsync(request, mode, previous, update, ct);
             switch (created.Status)
             {
                 case CreateStatus.Committed:
-                    return new FlowCallResult(FlowCallStatus.Ok, created.RunId);
+                    return (new FlowCallResult(FlowCallStatus.Ok, created.RunId),
+                        created.Update is null ? null : new UpdateAdmission(UpdateAdmissionKind.Pending, created.Update));
                 case CreateStatus.CellLost:
-                    return new FlowCallResult(FlowCallStatus.CellLost);
+                    return (new FlowCallResult(FlowCallStatus.CellLost), null);
                 case CreateStatus.LimitExceeded:
-                    return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                    return (new FlowCallResult(FlowCallStatus.LimitExceeded), null);
                 case CreateStatus.RealmClosed:
-                    return new FlowCallResult(FlowCallStatus.NotFound);
+                    return (new FlowCallResult(FlowCallStatus.NotFound), null);
                 case CreateStatus.Retry:
                     continue; // kendi kira yenilememiz fence'ledi: aynı kararla yeni epoch'ta tekrar
                 default:
@@ -376,7 +442,22 @@ public sealed partial class FlowEngine
                     continue;
             }
         }
-        return new FlowCallResult(FlowCallStatus.Conflict);
+        return (new FlowCallResult(FlowCallStatus.Conflict), null);
+    }
+
+    /// <summary>Henüz yazılmamış bir run için update kaydı (update-with-start); yazı commit olmazsa <see cref="Forget(FlowUpdate?)"/>.</summary>
+    private FlowUpdate PreRegister(FlowRef run, Temporalio.Api.Update.V1.Request update)
+    {
+        ThrowIfLost();
+        return _updates.Add(run, update.Meta.UpdateId, update.Clone(), FlowUpdateStage.Admitted);
+    }
+
+    private void Forget(FlowUpdate? preRegistered)
+    {
+        if (preRegistered is not null)
+        {
+            Abandon(preRegistered, FlowUpdateAbort.Cleared);
+        }
     }
 
     /// <summary>Temporal: kapanmış run'ın ID'si politikaya göre yeniden kullanılabilir mi.</summary>
@@ -397,9 +478,11 @@ public sealed partial class FlowEngine
         RealmClosed,
     }
 
-    private readonly record struct CreateResult(CreateStatus Status, Guid RunId = default, CurrentRun? Existing = null);
+    private readonly record struct CreateResult(CreateStatus Status, Guid RunId = default, CurrentRun? Existing = null, FlowUpdate? Update = null);
 
-    private async ValueTask<CreateResult> TryCreateAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous, CancellationToken ct)
+    /// <param name="update">Update-with-start: yeni run yazılmadan önce ona kaydedilir; commit olmazsa kayıt silinir.</param>
+    private async ValueTask<CreateResult> TryCreateAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous,
+        Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
         var machine = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
         var changes = machine.TakeChanges();
@@ -407,6 +490,26 @@ public sealed partial class FlowEngine
         {
             return new CreateResult(CreateStatus.LimitExceeded);
         }
+        var preRegistered = update is null ? null : PreRegister(FlowCodec.RefOf(machine.Info), update);
+        bool committed = false;
+        try
+        {
+            var result = await TryWriteNewAsync(request, mode, previous, machine, changes, nodes, ct);
+            committed = result.Status == CreateStatus.Committed;
+            return committed ? result with { Update = preRegistered } : result;
+        }
+        finally
+        {
+            if (!committed)
+            {
+                Forget(preRegistered);
+            }
+        }
+    }
+
+    private async ValueTask<CreateResult> TryWriteNewAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous, FlowMachine machine,
+        FlowChanges changes, IReadOnlyList<JournalNodeBatch> nodes, CancellationToken ct)
+    {
 
         var ticket = await _cell.BeginWriteAsync(Math.Max(1, nodes.Count + changes.Tasks.Count), FlowCodec.EarliestAlarm(changes.Tasks), ct);
         if (ticket is not { } t)

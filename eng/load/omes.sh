@@ -18,8 +18,7 @@
 #   history   -> workflow_with_many_actions           yalnızca --max-concurrent 1 ile: child ID'leri iterasyona değil koşuya
 #                                                     bağlı (omes-<koşu>-child-wf-N); eşzamanlı iterasyonlar aynı ID'yi
 #                                                     başlatır, çalışan child'a ChildWorkflowExecutionAlreadyStarted doğru yanıt
-#   karışık (child, signal, query, update, continue-as-new) -> throughput_stress   GEÇMİYOR: ExecuteMultiOperation
-#                                                     (update-with-start) Seyir'de yok (Unimplemented), iterasyonlar bitmez
+#   karışık (child, signal, query, update, update-with-start, continue-as-new) -> throughput_stress   geçiyor
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 scenario=${1:?omes senaryosu gerekli (docker run --rm temporaliotest/omes:cli-latest list-scenarios)}; shift

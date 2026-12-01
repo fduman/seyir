@@ -27,6 +27,46 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        var stage = ValidateUpdate(request);
+        var meta = request.Request!.Meta!;
+
+        string ns = NamespaceOf(request.Namespace);
+        var realm = await RealmAsync(ns, context);
+        var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
+        if (meta.UpdateId.Length == 0)
+        {
+            meta.UpdateId = Guid.NewGuid().ToString(); // yönlendirmeden sonra: aynı istek tek kimlik taşır
+        }
+        try
+        {
+            for (int attempt = 0; attempt < 3; attempt++)
+            {
+                var flow = await ResolveRunAsync(engine, realm, request.WorkflowExecution, context);
+                var admission = await engine.AdmitUpdateAsync(flow, request.Request, request.FirstExecutionRunId, context.CancellationToken);
+                try
+                {
+                    return await UpdateFromAdmissionAsync(engine, flow, meta.UpdateId, admission, stage, context);
+                }
+                catch (FlowUpdateAbortedException ex) when (ex.Reason == FlowUpdateAbort.Continuing && string.IsNullOrEmpty(request.WorkflowExecution.RunId))
+                {
+                    // Run continue-as-new ile kapandı, update henüz görülmemişti: yeni run'a ver (Temporal: iç yeniden deneme).
+                }
+                catch (FlowUpdateAbortedException ex)
+                {
+                    throw UpdateAborted(ex.Reason);
+                }
+            }
+            throw new RpcException(new Status(StatusCode.Unavailable, "workflow update was aborted"));
+        }
+        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
+        {
+            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Update did not reach the requested stage in time."));
+        }
+    }
+
+    /// <summary>Update isteğinin doğrulaması; beklenecek aşamayı (varsayılan Completed) döner.</summary>
+    private UpdateWorkflowExecutionLifecycleStage ValidateUpdate(UpdateWorkflowExecutionRequest request)
+    {
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
         Require(request.Request?.Meta is not null, "Update meta is not set on request.");
         var limits = node.Options.Engine.MachineLimits;
@@ -45,66 +85,45 @@ public sealed partial class WorkflowServiceEndpoint
             throw new RpcException(new Status(StatusCode.PermissionDenied,
                 "UpdateWorkflowExecution issued asynchronously and waiting on update admitted is not supported."));
         }
+        return stage;
+    }
 
-        string ns = NamespaceOf(request.Namespace);
-        var realm = await RealmAsync(ns, context);
-        var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
-        if (meta.UpdateId.Length == 0)
+    /// <summary>
+    /// Kabul sonucunu yanıta çevirir: reddedilen kabuller Temporal'ın hatalarıyla, kayıtlı update sonucuyla, bekleyen update
+    /// istenen aşamaya kadar beklenerek. Bekleyen update iptal edilirse <see cref="FlowUpdateAbortedException"/> çağırana gider.
+    /// </summary>
+    private async Task<UpdateWorkflowExecutionResponse> UpdateFromAdmissionAsync(FlowEngine engine, FlowRef flow, string updateId,
+        UpdateAdmission admission, UpdateWorkflowExecutionLifecycleStage stage, ServerCallContext context)
+    {
+        var limits = node.Options.Engine.MachineLimits;
+        switch (admission.Kind)
         {
-            meta.UpdateId = Guid.NewGuid().ToString(); // yönlendirmeden sonra: aynı istek tek kimlik taşır
+            case UpdateAdmissionKind.NotFound:
+                throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+            case UpdateAdmissionKind.Closed:
+                throw new RpcException(new Status(StatusCode.NotFound, "workflow execution already completed"));
+            case UpdateAdmissionKind.NotReady:
+                throw Detailed(StatusCode.FailedPrecondition,
+                    "Unable to perform workflow execution update due to Workflow Task in failed state.", new WorkflowNotReadyFailure());
+            case UpdateAdmissionKind.InFlightLimit:
+                throw Detailed(StatusCode.ResourceExhausted,
+                    $"limit on number of concurrent in-flight updates has been reached ({limits.MaxInFlightUpdates})",
+                    new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
+            case UpdateAdmissionKind.InFlightSizeLimit:
+                throw Detailed(StatusCode.ResourceExhausted,
+                    $"limit on total payload size of in-flight updates has been reached ({limits.MaxInFlightUpdateBytes} bytes)",
+                    new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
+            case UpdateAdmissionKind.TotalLimit:
+                throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                    $"The limit on the total number of distinct updates in this workflow has been reached ({limits.MaxUpdatesPerRun}). "
+                    + "Make sure any duplicate updates share an Update ID so the server can deduplicate them, and consider rejecting updates that you aren't going to process. "
+                    + "You can also Continue-as-New to avoid this; we recommend you check Continue-as-New Suggested in your Workflow."));
+            case UpdateAdmissionKind.Recorded:
+                return UpdateResponse(flow, updateId, UpdateWorkflowExecutionLifecycleStage.Completed,
+                    await RecordedOutcomeAsync(engine, flow, admission, context));
         }
-        try
-        {
-            for (int attempt = 0; attempt < 3; attempt++)
-            {
-                var flow = await ResolveRunAsync(engine, realm, request.WorkflowExecution, context);
-                var admission = await engine.AdmitUpdateAsync(flow, request.Request, request.FirstExecutionRunId, context.CancellationToken);
-                switch (admission.Kind)
-                {
-                    case UpdateAdmissionKind.NotFound:
-                        throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
-                    case UpdateAdmissionKind.Closed:
-                        throw new RpcException(new Status(StatusCode.NotFound, "workflow execution already completed"));
-                    case UpdateAdmissionKind.NotReady:
-                        throw Detailed(StatusCode.FailedPrecondition,
-                            "Unable to perform workflow execution update due to Workflow Task in failed state.", new WorkflowNotReadyFailure());
-                    case UpdateAdmissionKind.InFlightLimit:
-                        throw Detailed(StatusCode.ResourceExhausted,
-                            $"limit on number of concurrent in-flight updates has been reached ({limits.MaxInFlightUpdates})",
-                            new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
-                    case UpdateAdmissionKind.InFlightSizeLimit:
-                        throw Detailed(StatusCode.ResourceExhausted,
-                            $"limit on total payload size of in-flight updates has been reached ({limits.MaxInFlightUpdateBytes} bytes)",
-                            new ResourceExhaustedFailure { Cause = ResourceExhaustedCause.ConcurrentLimit, Scope = ResourceExhaustedScope.Namespace });
-                    case UpdateAdmissionKind.TotalLimit:
-                        throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                            $"The limit on the total number of distinct updates in this workflow has been reached ({limits.MaxUpdatesPerRun}). "
-                            + "Make sure any duplicate updates share an Update ID so the server can deduplicate them, and consider rejecting updates that you aren't going to process. "
-                            + "You can also Continue-as-New to avoid this; we recommend you check Continue-as-New Suggested in your Workflow."));
-                    case UpdateAdmissionKind.Recorded:
-                        return UpdateResponse(flow, meta.UpdateId, UpdateWorkflowExecutionLifecycleStage.Completed,
-                            await RecordedOutcomeAsync(engine, flow, admission, context));
-                }
-                try
-                {
-                    var (reached, outcome) = await WaitUpdateAsync(admission.Update!, stage, context.CancellationToken);
-                    return UpdateResponse(flow, meta.UpdateId, reached, outcome);
-                }
-                catch (FlowUpdateAbortedException ex) when (ex.Reason == FlowUpdateAbort.Continuing && string.IsNullOrEmpty(request.WorkflowExecution.RunId))
-                {
-                    // Run continue-as-new ile kapandı, update henüz görülmemişti: yeni run'a ver (Temporal: iç yeniden deneme).
-                }
-                catch (FlowUpdateAbortedException ex)
-                {
-                    throw UpdateAborted(ex.Reason);
-                }
-            }
-            throw new RpcException(new Status(StatusCode.Unavailable, "workflow update was aborted"));
-        }
-        catch (OperationCanceledException) when (context.CancellationToken.IsCancellationRequested)
-        {
-            throw new RpcException(new Status(StatusCode.DeadlineExceeded, "Update did not reach the requested stage in time."));
-        }
+        var (reached, outcome) = await WaitUpdateAsync(admission.Update!, stage, context.CancellationToken);
+        return UpdateResponse(flow, updateId, reached, outcome);
     }
 
     public override Task<PollWorkflowExecutionUpdateResponse> PollWorkflowExecutionUpdate(PollWorkflowExecutionUpdateRequest request, ServerCallContext context) =>

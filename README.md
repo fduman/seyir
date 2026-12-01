@@ -325,6 +325,14 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
   başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. `UserMetadata`, `Priority`, `VersioningOverride`
   yok sayılır.
+- **Update-with-start (`ExecuteMultiOperation`):** yalnızca [StartWorkflow, UpdateWorkflow] (Temporal gibi). Run yoksa ya da
+  kapanmışsa (ID yeniden kullanım politikası izin veriyorsa) yeni run doğar; update run yazılmadan önce ona kaydedilir ve
+  ilk turn'le runner'a gider. Run çalışıyorsa update ona verilir: aynı başlatma isteği, aynı update kimliği ya da çakışma
+  politikası `UseExisting` (varsayılan `Fail`: `WorkflowExecutionAlreadyStarted`). Update kayıtlı ve tamamlanmışsa başlatma
+  denenmeden sonucu döner. Cron, başlatma gecikmesi, eager başlatma, update'te run ID ya da first execution run ID
+  reddedilir. Hatalar `MultiOperationExecutionFailure` ile işlem başına durum taşır (diğer işlem `Aborted`). Update
+  bellekte kabul edilir (Temporal gibi): run yazıldıktan sonra ilk turn'den önce cell kaybedilirse update kaybolur,
+  istemcinin yeniden denemesi aynı istek kimliğiyle run'ı ikinci kez başlatmaz ve update'i yeniden verir.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
   `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok
   sayılır; `reason` 32 KB, `identity` 1000 baytla sınırlıdır (`InvalidArgument`).
@@ -373,7 +381,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   aşımları (başlama için 5 sn, sticky'de sticky süresi; tamamlama için workflow task süresi) bellektedir; düğüm çökerse
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
   (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener.
-- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; `ExecuteMultiOperation`, geçmişi tersten okuma,
+- **Eksik özellikler:** Nexus; schedule'lar; standalone activity; geçmişi tersten okuma,
   `DescribeTaskQueue`, `GetClusterInfo` (Temporal'ın kendi arayüzü bu yüzden bağlanamaz). Turn tamamlamadaki
   `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
   yok sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
