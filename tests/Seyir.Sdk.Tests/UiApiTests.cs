@@ -80,7 +80,7 @@ public sealed class UiApiTests
     {
         await using var server = await TestServer.StartAsync();
         using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
-        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        var api = Writable(channel);
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
         await Within(async () =>
         {
@@ -89,15 +89,22 @@ public sealed class UiApiTests
             string run = handle.ResultRunId!;
             const string input = """{"tutar": 42, "para": "₺"}""";
 
-            await api.SignalAsync("default", id, run, "fiyat", input, Ct);
-            await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => api.SignalAsync("default", id, run, "fiyat", "{bozuk", Ct));
-            await api.CancelAsync("default", id, run, "kullanıcı istedi", Ct);
+            // Aynı diyalogdan iki deneme (çift tıklama): tek signal, tek iptal isteği.
+            string signal = Guid.NewGuid().ToString(), cancel = Guid.NewGuid().ToString();
+            await api.SignalAsync("default", id, run, "fiyat", input, signal, Ct);
+            await api.SignalAsync("default", id, run, "fiyat", input, signal, Ct);
+            await Assert.ThrowsAnyAsync<System.Text.Json.JsonException>(() => api.SignalAsync("default", id, run, "fiyat", "{bozuk", Guid.NewGuid().ToString(), Ct));
+            await api.CancelAsync("default", id, run, "kullanıcı istedi", cancel, Ct);
+            await api.CancelAsync("default", id, run, "kullanıcı istedi", cancel, Ct);
             await api.TerminateAsync("default", id, run, "yeter", Ct);
+            var closed = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() =>
+                api.SignalAsync("default", id, run, "geç", null, Guid.NewGuid().ToString(), Ct));
+            Assert.Equal(Grpc.Core.StatusCode.NotFound, closed.StatusCode);
 
             var events = await api.HistoryAsync("default", id, run, 100, Ct);
             var signaled = events.Single(e => e.EventType == EventType.WorkflowExecutionSignaled).WorkflowExecutionSignaledEventAttributes;
             Assert.Equal(("fiyat", input, SeyirApi.Identity), (signaled.SignalName, PayloadText.Of(signaled.Input), signaled.Identity));
-            Assert.Contains(events, e => e.EventType == EventType.WorkflowExecutionCancelRequested);
+            Assert.Single(events, e => e.EventType == EventType.WorkflowExecutionCancelRequested);
             var terminated = events[^1].WorkflowExecutionTerminatedEventAttributes;
             Assert.Equal(("yeter", SeyirApi.Identity), (terminated.Reason, terminated.Identity));
 
@@ -123,7 +130,7 @@ public sealed class UiApiTests
         await using var server = await TestServer.StartAsync();
         using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
         var workflows = new WorkflowServiceClient(channel);
-        var api = new SeyirApi(workflows, new OperatorServiceClient(channel));
+        var api = new SeyirApi(workflows, new OperatorServiceClient(channel), options: new UiOptions(ReadOnly: false));
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
         await Within(async () =>
         {
@@ -131,7 +138,7 @@ public sealed class UiApiTests
             var handle = await client.StartWorkflowAsync("UiPages", [], new WorkflowOptions(id, "ui-queue"));
             for (int i = 0; i < 4; i++)
             {
-                await api.SignalAsync("default", id, handle.ResultRunId!, $"s{i}", null, Ct);
+                await api.SignalAsync("default", id, handle.ResultRunId!, $"s{i}", null, Guid.NewGuid().ToString(), Ct);
             }
             await api.TerminateAsync("default", id, handle.ResultRunId!, "bitti", Ct);
 
@@ -219,6 +226,33 @@ public sealed class UiApiTests
     public void A_misspelled_read_only_setting_is_refused() =>
         Assert.Throws<InvalidOperationException>(() => UiOptions.From("hayir"));
 
+    [Fact]
+    public async Task A_read_only_ui_refuses_actions_before_calling_the_server()
+    {
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{TestServer.FreePort()}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        Assert.True(api.ReadOnly);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.TerminateAsync("default", "w", "", "", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.CancelAsync("default", "w", "", "", "r", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.SignalAsync("default", "w", "", "s", null, "r", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.ResetAsync("default", "w", "", 3, "", true, "r", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.DeleteAsync("default", "w", "", Ct));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  \n ")]
+    public void Empty_signal_input_sends_no_payload(string? input) => Assert.Null(PayloadText.JsonPayloads(input));
+
+    [Fact]
+    public void Signal_input_is_one_trimmed_json_payload()
+    {
+        var payloads = PayloadText.JsonPayloads("  {\"a\": 1}\n")!;
+        var payload = Assert.Single(payloads.Payloads_);
+        Assert.Equal(("json/plain", "{\"a\": 1}"), (payload.Metadata["encoding"].ToStringUtf8(), payload.Data.ToStringUtf8()));
+    }
+
     [Theory]
     [InlineData(null, null, "")]
     [InlineData("WorkflowType = 'A'", null, "WorkflowType = 'A'")]
@@ -247,4 +281,7 @@ public sealed class UiApiTests
         var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => api.ListNamespacesAsync(Ct));
         Assert.Contains(UiErrors.Of(error), new[] { "Seyir sunucusuna ulaşılamıyor.", "Seyir sunucusu zamanında yanıt vermedi." });
     }
+
+    private static SeyirApi Writable(GrpcChannel channel) =>
+        new(new WorkflowServiceClient(channel), new OperatorServiceClient(channel), options: new UiOptions(ReadOnly: false));
 }

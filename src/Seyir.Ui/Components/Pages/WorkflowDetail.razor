@@ -25,7 +25,8 @@
         </MudTooltip>
         <MudSpacer />
         <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
-                         Running="info.Status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints" Changed="LoadAsync" />
+                         Running="info.Status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
+                         ResetPointsTruncated="_truncated" Changed="LoadAsync" />
     </MudStack>
 
     <MudTabs Elevation="0" Outlined="true" TabPanelsClass="pa-4">
@@ -198,8 +199,17 @@ else if (_error is null)
             new BreadcrumbItem(Namespace, Links.Workflows(Namespace)),
             new BreadcrumbItem(WorkflowId ?? "", null, disabled: true),
         ];
+        // Başka bir run'a geçildi: önceki run'dan türetilenler (reset noktaları, girdi, sonuç) yeni run'ın ayrıntısıyla
+        // birlikte gösterilmesin.
         _describe = null;
+        ClearHistory();
         await LoadAsync();
+    }
+
+    private void ClearHistory()
+    {
+        (_events, _truncated, _resetPoints, _childNamespaces) = ([], false, [], []);
+        (_input, _outcome, _previousRun, _parentNamespace) = ("", WorkflowOutcome.None, null, null);
     }
 
     /// <summary>
@@ -258,6 +268,7 @@ else if (_error is null)
             else
             {
                 _historyError = message;
+                ClearHistory(); // eski geçmişten reset noktası kalmasın
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)

@@ -247,9 +247,14 @@ base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC gösteril
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (signal, iptal isteği, sonlandırma, reset, silme) ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde
-kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalıdır. Olaylarda
-kimlik `seyir-ui` görünür; signal girdisi JSON olarak tek bir `json/plain` payload'dır; reset noktaları tamamlanan workflow
-task'larıdır. Sırada: namespace ve küme sayfaları.
+kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalı ve `AllowedHosts`
+ile host adı sınırlanmalıdır (açılışta uyarı yazılır). Salt-okunur ayarda değiştiren çağrılar arayüzün servis katmanında da
+reddedilir. Signal, iptal ve sonlandırma olaylarında kimlik `seyir-ui` görünür (reset olaylarında Temporal'daki gibi
+sunucunun `history-resetter` kimliği); signal girdisi JSON olarak tek bir `json/plain` payload'dır. Bir diyalogdan yapılan
+denemeler aynı istek kimliğini taşır: çift tıklama ya da süre aşımından sonra yeniden deneme işlemi iki kez uygulamaz
+(sonlandırma ve silme zaten tekrarlanabilir). Reset noktaları tamamlanan workflow task'larıdır (kesilmiş geçmişte yalnızca
+gösterilen olaylardakiler); signal'ların yeniden uygulanması seçilebilir; workflow'un güncel run'ı çalışıyorsa
+sonlandırılır. Silme yalnızca gösterilen run'ı siler. Sırada: namespace ve küme sayfaları.
 
 ## Bilinen eksikler
 

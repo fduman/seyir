@@ -1,3 +1,4 @@
+@implements IDisposable
 @inject SeyirApi Api
 @inject UiOptions Options
 @inject NavigationManager Navigation
@@ -6,16 +7,17 @@
 @if (!Options.ReadOnly)
 {
     <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
-        <MudButton OnClick="@(() => Open(Action.Signal))" Disabled="!Running">Signal</MudButton>
-        <MudButton OnClick="@(() => Open(Action.Cancel))" Disabled="!Running">İptal iste</MudButton>
-        <MudButton OnClick="@(() => Open(Action.Terminate))" Disabled="!Running" Color="Color.Warning">Sonlandır</MudButton>
-        <MudButton OnClick="@(() => Open(Action.Reset))" Disabled="ResetPoints.Count == 0">Reset</MudButton>
-        <MudButton OnClick="@(() => Open(Action.Delete))" Color="Color.Error">Sil</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Signal))" Disabled="@(!Running || _busy)">Signal gönder</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Cancel))" Disabled="@(!Running || _busy)">İptal iste</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Terminate))" Disabled="@(!Running || _busy)" Color="Color.Warning">Sonlandır</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Reset))" Disabled="@(ResetPoints.Count == 0 || _busy)">Reset</MudButton>
+        <MudButton OnClick="@(() => Open(Action.Delete))" Disabled="_busy" Color="Color.Error">Sil</MudButton>
     </MudButtonGroup>
 
-    <MudDialog @bind-Visible="_open" Options="_dialogOptions">
+    @* İşlem sürerken diyalog kapatılamaz: sonuç (hata dahil) diyalogda gösterilir. *@
+    <MudDialog @bind-Visible="_open" Options="@(_busy ? BusyDialog : IdleDialog)">
         <TitleContent>
-            <MudText Typo="Typo.h6">@Title</MudText>
+            <MudText Typo="Typo.h6">@TitleOf(_action)</MudText>
         </TitleContent>
         <DialogContent>
             @switch (_action)
@@ -31,13 +33,19 @@
                             <MudSelectItem T="long" Value="point.EventId">@point.Label</MudSelectItem>
                         }
                     </MudSelect>
-                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" />
+                    @if (ResetPointsTruncated)
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">Geçmiş kesildi: yalnızca gösterilen olaylardaki noktalar listelenir; en son nokta listede olmayabilir.</MudAlert>
+                    }
+                    <MudCheckBox T="bool" @bind-Value="_reapplySignals" Label="Noktadan sonraki signal'ları yeni run'a yeniden uygula" />
+                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" MaxLength="MaxReason" />
+                    <MudText Typo="Typo.body2" Class="mt-3">Seçilen noktadan yeni bir run başlar. Workflow'un güncel run'ı çalışıyorsa (gösterilen run eski olsa bile) sonlandırılır.</MudText>
                     break;
                 case Action.Delete:
-                    <MudText>Workflow çalışıyorsa önce sonlandırılır; durumu, geçmişi ve görünürlük kaydı kalıcı olarak silinir.</MudText>
+                    <MudText>Bu run çalışıyorsa önce sonlandırılır; durumu, geçmişi ve görünürlük kaydı kalıcı olarak silinir. Zincirdeki diğer run'lar kalır. Silme birkaç saniye içinde tamamlanır; liste o ana kadar run'ı göstermeye devam edebilir.</MudText>
                     break;
                 default:
-                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" />
+                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" MaxLength="MaxReason" />
                     break;
             }
             @if (_error is not null)
@@ -48,7 +56,7 @@
         <DialogActions>
             <MudButton OnClick="@(() => _open = false)" Disabled="_busy">Vazgeç</MudButton>
             <MudButton Color="@(_action is Action.Delete or Action.Terminate ? Color.Error : Color.Primary)" Variant="Variant.Filled"
-                       OnClick="RunAsync" Disabled="_busy">@Title</MudButton>
+                       OnClick="RunAsync" Disabled="_busy">@TitleOf(_action)</MudButton>
         </DialogActions>
     </MudDialog>
 }
@@ -66,26 +74,42 @@
         Delete,
     }
 
+    /// <summary>Neden metninin arayüzdeki üst sınırı (sunucunun bayt sınırının çok altında).</summary>
+    private const int MaxReason = 1000;
+
+    private static readonly DialogOptions IdleDialog = new() { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true };
+    private static readonly DialogOptions BusyDialog = new() { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = false, BackdropClick = false };
+
     [Parameter, EditorRequired] public string Namespace { get; set; } = "";
     [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
     [Parameter, EditorRequired] public string RunId { get; set; } = "";
     [Parameter] public bool Running { get; set; }
     [Parameter] public IReadOnlyList<ResetPoint> ResetPoints { get; set; } = [];
 
+    /// <summary>Reset noktaları kesilmiş bir geçmişten mi (son nokta eksik olabilir).</summary>
+    [Parameter] public bool ResetPointsTruncated { get; set; }
+
     /// <summary>İşlem yapıldı: sayfa durumu yeniden okusun.</summary>
     [Parameter] public EventCallback Changed { get; set; }
 
-    private readonly DialogOptions _dialogOptions = new() { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true };
     private bool _open;
     private bool _busy;
+    private bool _disposed;
     private Action _action;
     private string? _reason;
     private string? _signalName;
     private string? _input;
     private long _resetPoint;
+    private bool _reapplySignals = true;
     private string? _error;
 
-    private string Title => _action switch
+    /// <summary>
+    /// Diyalog açılırken üretilir; aynı diyalogdan yapılan her deneme (çift tıklama, süre aşımından sonra yeniden) aynı
+    /// isteği taşır ve sunucu onu bir kez uygular.
+    /// </summary>
+    private string _requestId = "";
+
+    private static string TitleOf(Action action) => action switch
     {
         Action.Signal => "Signal gönder",
         Action.Cancel => "İptal iste",
@@ -94,62 +118,98 @@
         _ => "Sil",
     };
 
+    private static string DoneOf(Action action) => action switch
+    {
+        Action.Signal => "Signal gönderildi.",
+        Action.Cancel => "İptal istendi.",
+        Action.Terminate => "Sonlandırıldı.",
+        Action.Reset => "Reset yapıldı; yeni run açılıyor.",
+        _ => "Silme istendi.",
+    };
+
     private void Open(Action action)
     {
-        (_action, _reason, _signalName, _input, _error, _open) = (action, null, null, null, null, true);
+        if (_busy)
+        {
+            return;
+        }
+        (_action, _reason, _signalName, _input, _error, _reapplySignals, _open) = (action, null, null, null, null, true, true);
+        _requestId = Guid.NewGuid().ToString();
         _resetPoint = ResetPoints.Count > 0 ? ResetPoints[^1].EventId : 0;
     }
 
     private async Task RunAsync()
     {
+        // Disabled düğme ancak tarayıcıya ulaşınca etkili olur: hızlı ikinci tık buraya da gelir.
+        if (_busy || Options.ReadOnly)
+        {
+            return;
+        }
+        var action = _action;
+        if (action == Action.Signal && string.IsNullOrWhiteSpace(_signalName))
+        {
+            _error = "Signal adı gerekli.";
+            return;
+        }
         _busy = true;
         _error = null;
+        string? navigateTo = null;
         try
         {
-            switch (_action)
+            // Sayfadan çıkılsa da işlem yarıda kesilmez (sunucuda uygulanmış olabilir); yalnızca süre sınırı var.
+            switch (action)
             {
                 case Action.Signal:
-                    if (string.IsNullOrWhiteSpace(_signalName))
-                    {
-                        _error = "Signal adı gerekli.";
-                        return;
-                    }
-                    await Api.SignalAsync(Namespace, WorkflowId, RunId, _signalName.Trim(), _input, CancellationToken.None);
+                    await Api.SignalAsync(Namespace, WorkflowId, RunId, _signalName!.Trim(), _input, _requestId, CancellationToken.None);
                     break;
                 case Action.Cancel:
-                    await Api.CancelAsync(Namespace, WorkflowId, RunId, _reason ?? "", CancellationToken.None);
+                    await Api.CancelAsync(Namespace, WorkflowId, RunId, _reason ?? "", _requestId, CancellationToken.None);
                     break;
                 case Action.Terminate:
                     await Api.TerminateAsync(Namespace, WorkflowId, RunId, _reason ?? "", CancellationToken.None);
                     break;
                 case Action.Reset:
-                    string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", CancellationToken.None);
-                    _open = false;
-                    Snackbar.Add("Reset yapıldı; yeni run açılıyor.", Severity.Success);
-                    Navigation.NavigateTo(Links.Workflow(Namespace, WorkflowId, newRun));
-                    return;
+                    string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", _reapplySignals, _requestId,
+                        CancellationToken.None);
+                    navigateTo = Links.Workflow(Namespace, WorkflowId, newRun);
+                    break;
                 case Action.Delete:
                     await Api.DeleteAsync(Namespace, WorkflowId, RunId, CancellationToken.None);
-                    _open = false;
-                    Snackbar.Add("Silme istendi.", Severity.Success);
-                    Navigation.NavigateTo(Links.Workflows(Namespace));
-                    return;
+                    navigateTo = Links.Workflows(Namespace);
+                    break;
             }
-            _open = false;
-            Snackbar.Add($"{Title}: tamam.", Severity.Success);
-            await Changed.InvokeAsync();
         }
         catch (RpcException e)
         {
-            _error = UiErrors.Of(e);
+            _error = e.StatusCode == StatusCode.NotFound ? "Workflow bulunamadı ya da artık çalışmıyor; sayfayı yenileyin." : UiErrors.Of(e);
         }
         catch (System.Text.Json.JsonException)
         {
             _error = "Girdi geçerli bir JSON değil.";
         }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+            _error = $"İşlem yapılamadı: {e.Message}";
+        }
         finally
         {
             _busy = false;
         }
+        if (_error is not null || _disposed)
+        {
+            return; // Sayfadan çıkılmışsa kullanıcı başka bir sayfaya çekilmez.
+        }
+        _open = false;
+        Snackbar.Add(DoneOf(action), Severity.Success);
+        if (navigateTo is not null)
+        {
+            Navigation.NavigateTo(navigateTo);
+        }
+        else
+        {
+            await Changed.InvokeAsync();
+        }
     }
+
+    public void Dispose() => _disposed = true;
 }

@@ -22,10 +22,26 @@ public sealed record NamespaceSummary(string Name, string Id, NamespaceState Sta
 
 /// <summary>
 /// Seyir sunucusunun Temporal gRPC API'si üstünde arayüzün kullandığı işlemler. Sunucu hatası
-/// <see cref="Grpc.Core.RpcException"/> olarak çağırana geçer (sayfalar mesajını gösterir).
+/// <see cref="Grpc.Core.RpcException"/> olarak çağırana geçer (sayfalar mesajını gösterir). Salt-okunur ayarda
+/// (<see cref="UiOptions.ReadOnly"/>, verilmezse açık) değiştiren işlemler sunucuya gitmeden reddedilir: düğmeleri
+/// gizlemek tek koruma olmasın.
 /// </summary>
-public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, OperatorService.OperatorServiceClient operators, TimeSpan? timeout = null)
+public sealed class SeyirApi(
+    WorkflowService.WorkflowServiceClient workflows, OperatorService.OperatorServiceClient operators, TimeSpan? timeout = null, UiOptions? options = null)
 {
+    private readonly bool _readOnly = (options ?? new UiOptions()).ReadOnly;
+
+    /// <summary>Değiştiren işlemlere izin var mı.</summary>
+    public bool ReadOnly => _readOnly;
+
+    private void RequireWritable()
+    {
+        if (_readOnly)
+        {
+            throw new InvalidOperationException("Arayüz salt-okunur (Seyir:Ui:ReadOnly); işlemler kapalı.");
+        }
+    }
+
     /// <summary>Bir çağrının süre sınırı: duran ya da ulaşılamayan sunucu sayfayı sonsuza dek bekletmesin.</summary>
     public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(15);
 
@@ -121,7 +137,9 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
     public const string Identity = "seyir-ui";
 
     /// <summary>Temporal: TerminateWorkflowExecution.</summary>
-    public async Task TerminateAsync(string ns, string workflowId, string runId, string reason, CancellationToken ct) =>
+    public async Task TerminateAsync(string ns, string workflowId, string runId, string reason, CancellationToken ct)
+    {
+        RequireWritable();
         await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
         {
             Namespace = ns,
@@ -129,20 +147,32 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             Reason = reason,
             Identity = Identity,
         }, deadline: Deadline, cancellationToken: ct);
+    }
 
-    /// <summary>Temporal: RequestCancelWorkflowExecution (workflow kendisi iptal komutuyla kapanır).</summary>
-    public async Task CancelAsync(string ns, string workflowId, string runId, string reason, CancellationToken ct) =>
+    /// <summary>
+    /// Temporal: RequestCancelWorkflowExecution (workflow kendisi iptal komutuyla kapanır). Aynı <paramref name="requestId"/>
+    /// ile yeniden denemek (çift tıklama, süre aşımından sonra) tek istek sayılır.
+    /// </summary>
+    public async Task CancelAsync(string ns, string workflowId, string runId, string reason, string requestId, CancellationToken ct)
+    {
+        RequireWritable();
         await workflows.RequestCancelWorkflowExecutionAsync(new RequestCancelWorkflowExecutionRequest
         {
             Namespace = ns,
             WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
             Reason = reason,
             Identity = Identity,
-            RequestId = Guid.NewGuid().ToString(),
+            RequestId = requestId,
         }, deadline: Deadline, cancellationToken: ct);
+    }
 
-    /// <summary>Temporal: SignalWorkflowExecution; <paramref name="jsonInput"/> boş değilse tek bir json/plain payload.</summary>
-    public async Task SignalAsync(string ns, string workflowId, string runId, string signalName, string? jsonInput, CancellationToken ct) =>
+    /// <summary>
+    /// Temporal: SignalWorkflowExecution; <paramref name="jsonInput"/> boş değilse tek bir json/plain payload. Aynı
+    /// <paramref name="requestId"/> ile yeniden denemek tek signal sayılır.
+    /// </summary>
+    public async Task SignalAsync(string ns, string workflowId, string runId, string signalName, string? jsonInput, string requestId, CancellationToken ct)
+    {
+        RequireWritable();
         await workflows.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
         {
             Namespace = ns,
@@ -150,27 +180,45 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             SignalName = signalName,
             Input = PayloadText.JsonPayloads(jsonInput),
             Identity = Identity,
-            RequestId = Guid.NewGuid().ToString(),
+            RequestId = requestId,
         }, deadline: Deadline, cancellationToken: ct);
+    }
 
-    /// <summary>Temporal: ResetWorkflowExecution; yeni run'ın ID'sini döner.</summary>
-    public async Task<string> ResetAsync(string ns, string workflowId, string runId, long workflowTaskFinishEventId, string reason, CancellationToken ct) =>
-        (await workflows.ResetWorkflowExecutionAsync(new ResetWorkflowExecutionRequest
+    /// <summary>
+    /// Temporal: ResetWorkflowExecution; yeni run'ın ID'sini döner. Aynı <paramref name="requestId"/> ile yeniden denemek
+    /// aynı run'ı döner. <paramref name="reapplySignals"/> false ise noktadan sonraki signal'lar yeni run'a taşınmaz.
+    /// Olaylarda sıfırlayanın kimliği Temporal'daki gibi sunucunun (history-resetter) kimliğidir.
+    /// </summary>
+    public async Task<string> ResetAsync(string ns, string workflowId, string runId, long workflowTaskFinishEventId, string reason,
+        bool reapplySignals, string requestId, CancellationToken ct)
+    {
+        RequireWritable();
+        var request = new ResetWorkflowExecutionRequest
         {
             Namespace = ns,
             WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
             WorkflowTaskFinishEventId = workflowTaskFinishEventId,
             Reason = reason,
-            RequestId = Guid.NewGuid().ToString(),
-        }, deadline: Deadline, cancellationToken: ct)).RunId;
+            RequestId = requestId,
+            Identity = Identity,
+        };
+        if (!reapplySignals)
+        {
+            request.ResetReapplyExcludeTypes.Add(ResetReapplyExcludeType.Signal);
+        }
+        return (await workflows.ResetWorkflowExecutionAsync(request, deadline: Deadline, cancellationToken: ct)).RunId;
+    }
 
-    /// <summary>Temporal: DeleteWorkflowExecution (çalışıyorsa önce sonlandırılır, silme eşzamansız).</summary>
-    public async Task DeleteAsync(string ns, string workflowId, string runId, CancellationToken ct) =>
+    /// <summary>Temporal: DeleteWorkflowExecution (çalışıyorsa önce sonlandırılır, silme eşzamansız). Yalnızca bu run silinir.</summary>
+    public async Task DeleteAsync(string ns, string workflowId, string runId, CancellationToken ct)
+    {
+        RequireWritable();
         await workflows.DeleteWorkflowExecutionAsync(new DeleteWorkflowExecutionRequest
         {
             Namespace = ns,
             WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
         }, deadline: Deadline, cancellationToken: ct);
+    }
 
     /// <summary>Sorguya uyan workflow sayısı.</summary>
     public async Task<long> CountWorkflowsAsync(string ns, string query, CancellationToken ct) =>

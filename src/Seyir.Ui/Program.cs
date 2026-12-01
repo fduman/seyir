@@ -12,14 +12,21 @@ string endpoint = builder.Configuration["Seyir:Ui:Endpoint"] ?? "http://localhos
 builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxReceiveMessageSize = 64 * 1024 * 1024 }));
 builder.Services.AddSingleton(sp => new WorkflowService.WorkflowServiceClient(sp.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton(sp => new OperatorService.OperatorServiceClient(sp.GetRequiredService<GrpcChannel>()));
-builder.Services.AddSingleton(sp => new SeyirApi(
-    sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>()));
 // Kimlik doğrulama yok: workflow işlemleri varsayılan olarak kapalı (Seyir:Ui:ReadOnly=false açar).
-builder.Services.AddSingleton(UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]));
+var ui = UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]);
+builder.Services.AddSingleton(ui);
+builder.Services.AddSingleton(sp => new SeyirApi(
+    sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>(), options: ui));
 builder.Services.AddMudServices();
 builder.Services.AddRazorComponents().AddInteractiveServerComponents();
 
 var app = builder.Build();
+if (!ui.ReadOnly)
+{
+    // İşlemler açık ve kimlik doğrulama yok: arayüz yalnızca güvenilen ağa açılmalı; AllowedHosts ile host adı da
+    // sınırlanmalı (DNS rebinding ile bir web sayfasının operatörün tarayıcısı üzerinden arayüzü kullanmasına karşı).
+    UiLog.ActionsEnabled(app.Logger);
+}
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/error", createScopeForErrors: true);
@@ -28,3 +35,11 @@ app.UseAntiforgery();
 app.MapStaticAssets();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 await app.RunAsync();
+
+/// <summary>Arayüzün açılış günlükleri.</summary>
+internal static partial class UiLog
+{
+    [LoggerMessage(EventId = 1, Level = LogLevel.Warning, Message = "Seyir UI workflow actions are enabled (Seyir:Ui:ReadOnly=false) and the UI has no "
+        + "authentication. Expose it only on a trusted network and set AllowedHosts.")]
+    public static partial void ActionsEnabled(ILogger logger);
+}
