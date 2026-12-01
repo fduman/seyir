@@ -60,12 +60,12 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        bool cancelRequested = false;
+        StepHeartbeatSignal signal = default;
         var status = await UpdateStepByIdCoreAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
-            (m, step, now) => m.RecordStepHeartbeat(step.ScheduledEventId, request.Details, now, out cancelRequested, step.Attempt), context);
+            (m, step, now) => m.RecordStepHeartbeat(step.ScheduledEventId, request.Details, now, out signal, step.Attempt), context);
         return status switch
         {
-            FlowCallStatus.Ok => new RecordActivityTaskHeartbeatByIdResponse { CancelRequested = cancelRequested },
+            FlowCallStatus.Ok => new RecordActivityTaskHeartbeatByIdResponse { CancelRequested = signal.CancelRequested, ActivityPaused = signal.Paused, ActivityReset = signal.Reset },
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Heartbeat details exceed size limit.")),
             _ => throw TaskFailure(status, "Activity task"),
         };

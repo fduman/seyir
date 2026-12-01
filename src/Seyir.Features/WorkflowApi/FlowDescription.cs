@@ -99,8 +99,12 @@ internal static class FlowDescription
             ActivityId = step.ActivityId,
             ActivityType = scheduled.ActivityType,
             State = step.CancelRequestedEventId != 0 ? PendingActivityState.CancelRequested
+                : step.Paused ? step.StartedTime is not null ? PendingActivityState.PauseRequested : PendingActivityState.Paused
                 : step.StartedTime is not null ? PendingActivityState.Started
                 : PendingActivityState.Scheduled,
+            Paused = step.Paused,
+            PauseInfo = step.PauseInfo,
+            ActivityOptions = FlowMachine.OptionsOf(scheduled),
             HeartbeatDetails = step.HeartbeatDetails,
             LastHeartbeatTime = step.LastHeartbeatTime,
             LastStartedTime = step.StartedTime,

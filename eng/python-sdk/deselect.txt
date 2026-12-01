@@ -12,13 +12,6 @@ tests/worker/test_workflow.py::test_workflow_headers_with_codec
 tests/worker/test_extstore.py::test_store_metadata_schedule_action
 # standalone activity
 tests/worker/test_extstore.py::test_store_metadata_standalone_activity
-# activity pause / unpause / reset (ResetActivity, PauseActivity)
-tests/worker/test_activity.py::test_activity_async_heartbeat_reset
-tests/worker/test_activity.py::test_activity_reset_catch
-tests/worker/test_activity.py::test_activity_reset_history
-tests/worker/test_workflow.py::test_activity_pause_cancellation_details
-tests/worker/test_workflow.py::test_activity_pause_unpause
-tests/worker/test_workflow.py::test_external_activity_cancellation_details
 # worker deployment ve versioning
 tests/worker/test_worker.py::test_child_workflows_can_use_versioning_override
 tests/worker/test_worker.py::test_continue_as_new_with_ramping_version

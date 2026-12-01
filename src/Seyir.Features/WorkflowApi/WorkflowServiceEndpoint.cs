@@ -795,13 +795,13 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
         var engine = await EngineAsync(FlowOf(token), context);
-        bool cancelRequested = false;
+        StepHeartbeatSignal signal = default;
         var result = await engine.UpdateAsync(FlowOf(token),
-            (m, now) => m.RecordStepHeartbeat(token.ScheduledEventId, request.Details, now, out cancelRequested, token.Attempt),
+            (m, now) => m.RecordStepHeartbeat(token.ScheduledEventId, request.Details, now, out signal, token.Attempt),
             context.CancellationToken);
         return result.Status switch
         {
-            FlowCallStatus.Ok => new RecordActivityTaskHeartbeatResponse { CancelRequested = cancelRequested },
+            FlowCallStatus.Ok => new RecordActivityTaskHeartbeatResponse { CancelRequested = signal.CancelRequested, ActivityPaused = signal.Paused, ActivityReset = signal.Reset },
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument, "Heartbeat details exceed size limit.")),
             _ => throw TaskFailure(result.Status, "Activity task"),
         };

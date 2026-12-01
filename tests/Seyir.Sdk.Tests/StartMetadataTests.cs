@@ -42,7 +42,7 @@ public sealed class StartMetadataTests
     public async Task Start_reports_the_first_run_and_keeps_summary_details_and_priority()
     {
         await using var server = await TestServer.StartAsync();
-        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        using var channel = server.OpenChannel();
         var workflows = new WorkflowServiceClient(channel);
         await Within(async () =>
         {
@@ -87,7 +87,7 @@ public sealed class StartMetadataTests
     public async Task Eager_start_returns_the_first_workflow_task_in_the_response()
     {
         await using var server = await TestServer.StartAsync();
-        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        using var channel = server.OpenChannel();
         var workflows = new WorkflowServiceClient(channel);
         await Within(async () =>
         {
@@ -127,7 +127,7 @@ public sealed class StartMetadataTests
     public async Task Waiting_history_reads_return_new_events_as_they_are_written()
     {
         await using var server = await TestServer.StartAsync();
-        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        using var channel = server.OpenChannel();
         var workflows = new WorkflowServiceClient(channel);
         await Within(async () =>
         {
@@ -170,7 +170,7 @@ public sealed class StartMetadataTests
     {
         await using var server = await TestServer.StartAsync();
         var client = await server.ConnectAsync();
-        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        using var channel = server.OpenChannel();
         var workflows = new WorkflowServiceClient(channel);
         using var worker = new TemporalWorker(client, new TemporalWorkerOptions("root-execution")
             .AddWorkflow<RootParentWorkflow>().AddWorkflow<RootChildWorkflow>());

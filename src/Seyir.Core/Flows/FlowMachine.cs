@@ -812,9 +812,9 @@ public sealed partial class FlowMachine
             return FlowOpResult.Closed;
         }
         if (!_steps.TryGetValue(scheduledEventId, out var step) || step.RetryAt is not null
-            || (attempt != 0 && attempt != step.Attempt))
+            || (attempt != 0 && attempt != step.Attempt) || (step.Paused && step.StartedTime is null))
         {
-            return FlowOpResult.Stale; // yok ya da geri çekilmede (önceki denemenin geç kalmış dağıtımı)
+            return FlowOpResult.Stale; // yok, geri çekilmede (önceki denemenin geç kalmış dağıtımı) ya da duraklatılmış
         }
         if (step.StartedTime is not null)
         {
@@ -885,12 +885,15 @@ public sealed partial class FlowMachine
         {
             step.HeartbeatDetails = lastHeartbeatDetails;
         }
+        int attempt0 = step.Attempt;
+        ApplyPendingStepReset(step);
         var retryState = RetryStateFor(step, failure, now, out var backoff);
         if (retryState == RetryState.InProgress)
         {
             RetryStepLater(step, failure, identity, backoff, now, ActivityResult.Failed);
             return FlowOpResult.Ok;
         }
+        step.Attempt = attempt0; // sonuç olayı gerçek denemeyi taşır
         var failed = NewEvent(EventType.ActivityTaskFailed, now);
         failed.ActivityTaskFailedEventAttributes = new ActivityTaskFailedEventAttributes
         {
@@ -905,11 +908,12 @@ public sealed partial class FlowMachine
 
     /// <summary>
     /// Heartbeat (Temporal: RecordActivityTaskHeartbeat): son heartbeat zamanı ve ayrıntısı kaydedilir; heartbeat zaman
-    /// aşımı buna göre ölçülür. <paramref name="cancelRequested"/>: workflow iptal istedi (runner iptal etmeli).
+    /// aşımı buna göre ölçülür. <paramref name="signal"/>: workflow iptal istedi, step duraklatıldı ya da sıfırlandı
+    /// (runner denemeyi bırakmalı).
     /// </summary>
-    public FlowOpResult RecordStepHeartbeat(long scheduledEventId, Payloads? details, DateTimeOffset now, out bool cancelRequested, int attempt = 0)
+    public FlowOpResult RecordStepHeartbeat(long scheduledEventId, Payloads? details, DateTimeOffset now, out StepHeartbeatSignal signal, int attempt = 0)
     {
-        cancelRequested = false;
+        signal = default;
         if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
         {
             return rejection;
@@ -922,7 +926,7 @@ public sealed partial class FlowMachine
         step.LastHeartbeatTime = Timestamp.FromDateTimeOffset(now);
         step.HeartbeatDetails = details;
         _upsertSteps.Add(scheduledEventId);
-        cancelRequested = step.CancelRequestedEventId != 0;
+        signal = new StepHeartbeatSignal(step.CancelRequestedEventId != 0, step.Paused, step.ResetRequested);
         return FlowOpResult.Ok;
     }
 
@@ -1299,19 +1303,25 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Stale;
         }
+        if (RecheckStepDeadline(step, type, now) is { } recheck)
+        {
+            return recheck; // seçenekler değişti: süre kalktı ya da uzadı
+        }
         bool started = step.StartedTime is not null;
         // Temporal zaman aşımlarını önce son tarihe, eşitse türe göre sıralar (timerSequence: ScheduleToStart
         // ScheduleToClose'dan önce). Başlamamış denemenin ScheduleToStart son tarihi ScheduleToClose'unkinden geç değilse
         // (eşitlenmiş ya da eşit verilmiş süreler) activity ScheduleToStart ile kapanır. Saate değil son tarihlere bakılır:
         // alarm geç işlense de sonuç aynı.
-        if (type == TimeoutType.ScheduleToClose && !started && step.RetryAt is null
+        if (type == TimeoutType.ScheduleToClose && !started && step.RetryAt is null && !step.Paused
             && Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart && Positive(step.Scheduled.ScheduleToCloseTimeout) is { } toClose
             && step.AttemptScheduledTime.ToDateTimeOffset() + toStart <= step.ScheduledTime.ToDateTimeOffset() + toClose)
         {
             type = TimeoutType.ScheduleToStart;
         }
-        if ((type == TimeoutType.ScheduleToStart && (started || step.RetryAt is not null))
-            || (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && !started))
+        // Duraklatılmış step'in ScheduleToStart'ı işlemez: duraklatma kalkınca yeniden kurulur.
+        if ((type == TimeoutType.ScheduleToStart && (started || step.RetryAt is not null || step.Paused))
+            || (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && !started)
+            || (type == TimeoutType.Heartbeat && Positive(step.Scheduled.HeartbeatTimeout) is null))
         {
             return FlowOpResult.Stale;
         }
@@ -1331,6 +1341,11 @@ public sealed partial class FlowMachine
         var failure = TimeoutFailure(type, step);
         // Yalnızca çalışma sırasındaki zaman aşımları yeniden denenir (Temporal: StartToClose, Heartbeat).
         var backoff = TimeSpan.Zero;
+        int attempt0 = step.Attempt;
+        if (type is TimeoutType.StartToClose or TimeoutType.Heartbeat)
+        {
+            ApplyPendingStepReset(step);
+        }
         var retryState = type is TimeoutType.StartToClose or TimeoutType.Heartbeat
             ? RetryStateFor(step, failure, now, out backoff)
             : RetryState.Timeout;
@@ -1339,6 +1354,7 @@ public sealed partial class FlowMachine
             RetryStepLater(step, failure, step.Identity, backoff, now, ActivityResult.TimedOut, type);
             return FlowOpResult.Ok;
         }
+        step.Attempt = attempt0; // sonuç olayı gerçek denemeyi taşır
         if (retryState == RetryState.Timeout && type is TimeoutType.StartToClose or TimeoutType.Heartbeat)
         {
             // Sonraki deneme ScheduleToClose'u aşacaktı: Temporal sonucu ScheduleToClose zaman aşımı olarak yazar
@@ -1384,26 +1400,16 @@ public sealed partial class FlowMachine
     /// <summary>Geri çekilme bitti: step'in yeni denemesi lane'e dağıtılır.</summary>
     private FlowOpResult RetryStep(StepRetry retry, DateTimeOffset now)
     {
-        if (!_steps.TryGetValue(retry.ScheduledEventId, out var step) || step.Attempt != retry.Attempt || step.RetryAt is null)
+        if (!_steps.TryGetValue(retry.ScheduledEventId, out var step) || step.Attempt != retry.Attempt || step.RetryAt is null
+            || (retry.FireTime is not null && !Equals(retry.FireTime, step.RetryAt)))
         {
             return FlowOpResult.Stale;
         }
-        step.RetryAt = null;
-        step.AttemptScheduledTime = Timestamp.FromDateTimeOffset(now);
-        _backoffSteps--;
-        _unstartedSteps++;
+        LeaveBackoff(step);
         _upsertSteps.Add(step.ScheduledEventId);
-        AddDispatchTask(now, new DispatchRecord
+        if (!step.Paused)
         {
-            RealmId = Info.RealmId,
-            FlowId = Info.FlowId,
-            RunId = Info.RunId,
-            TaskQueue = step.Scheduled.TaskQueue.Name,
-            Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
-        });
-        if (Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart)
-        {
-            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
+            DispatchStep(step, now); // duraklatılmışsa deneme bekler; duraklatma kalkınca dağıtılır
         }
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
@@ -1509,10 +1515,9 @@ public sealed partial class FlowMachine
         step.Identity = "";
         step.LastHeartbeatTime = null;
         step.HeartbeatTimeoutTime = null;
-        step.RetryAt = Timestamp.FromDateTimeOffset(now + backoff);
         _backoffSteps++;
         _upsertSteps.Add(step.ScheduledEventId);
-        AddAlarmTask(now + backoff, NewAlarmRecord(r => r.StepRetry = new StepRetry { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt }));
+        AddStepRetryAlarm(step, now + backoff);
         UpdateWaitReasons(now);
     }
 

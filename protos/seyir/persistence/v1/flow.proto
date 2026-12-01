@@ -13,6 +13,7 @@ import "temporal/api/common/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
+import "temporal/api/workflow/v1/message.proto";
 
 // Bir flow çalıştırmasının özet durumu (flow_run.info).
 message FlowInfo {
@@ -178,6 +179,19 @@ message StepInfo {
   google.protobuf.Timestamp retry_at = 16;
   // Kurulu heartbeat zaman aşımı alarmının zamanı; başka zamanlı (yinelenmiş ya da eski) heartbeat alarmı bayattır.
   google.protobuf.Timestamp heartbeat_timeout_time = 17;
+
+  // Operatör komutları (Temporal: PauseActivity, ResetActivity, UpdateActivityOptions).
+  // Duraklatılmış: yeni deneme dağıtılmaz ve başlatılamaz; çalışan deneme sürer, heartbeat'te activity_paused döner.
+  bool paused = 18;
+  temporal.api.workflow.v1.PendingActivityInfo.PauseInfo pause_info = 19;
+  // Çalışan deneme sıfırlandı: heartbeat'te activity_reset döner; deneme biterse sonraki deneme 1. sayılır.
+  bool reset_requested = 20;
+  // Çalışan deneme bitince heartbeat ayrıntısı temizlenir (sıfırlama ya da devam ettirme isteği).
+  bool reset_heartbeat_requested = 21;
+  // Çalışan deneme bitince deneme sayısı 1'e döner (heartbeat'e yansımaz: devam ettirmede deneme sayısını sıfırlama).
+  bool reset_attempt_requested = 22;
+  // Seçenekler ilk kez değiştirildiğinde zamanlamadaki hâli (restore_original_options için).
+  temporal.api.history.v1.ActivityTaskScheduledEventAttributes original_scheduled = 23;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.
@@ -312,6 +326,9 @@ message RelayRetry {
 message StepRetry {
   int64 scheduled_event_id = 1;
   int32 attempt = 2;
+  // Alarmın kurulduğu an (step.retry_at ile eşleşmeli): aynı denemenin önceki geri çekilme alarmı bayattır
+  // (duraklatma/sıfırlama aynı deneme numarasını yeniden kurabilir). Eski kayıtlarda yok.
+  google.protobuf.Timestamp fire_time = 3;
 }
 
 // Geri çekilme süresi dolan turn'ün dağıtılması.

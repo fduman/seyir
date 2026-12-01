@@ -728,6 +728,31 @@ public sealed class TestServer : IAsyncDisposable
         return new TestServer(app, db, port, deleteOnDispose);
     }
 
+    /// <summary>
+    /// Ham gRPC kanalı; düğüm cell'lerini henüz almamışken dönen Unavailable yeniden denenir (SDK istemcisi gibi).
+    /// </summary>
+    public Grpc.Net.Client.GrpcChannel OpenChannel() => Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{Port}", new Grpc.Net.Client.GrpcChannelOptions
+    {
+        ServiceConfig = new Grpc.Net.Client.Configuration.ServiceConfig
+        {
+            MethodConfigs =
+            {
+                new Grpc.Net.Client.Configuration.MethodConfig
+                {
+                    Names = { Grpc.Net.Client.Configuration.MethodName.Default },
+                    RetryPolicy = new Grpc.Net.Client.Configuration.RetryPolicy
+                    {
+                        MaxAttempts = 5,
+                        InitialBackoff = TimeSpan.FromMilliseconds(200),
+                        MaxBackoff = TimeSpan.FromSeconds(2),
+                        BackoffMultiplier = 2,
+                        RetryableStatusCodes = { Grpc.Core.StatusCode.Unavailable },
+                    },
+                },
+            },
+        },
+    });
+
     public Task<TemporalClient> ConnectAsync() => TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{Port}"));
 
     public static string NewDatabasePath() => Path.Combine(Path.GetTempPath(), $"seyir-sdk-{Guid.NewGuid():N}.db");

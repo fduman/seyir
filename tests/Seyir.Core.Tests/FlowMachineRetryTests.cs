@@ -188,8 +188,8 @@ public sealed class FlowMachineRetryTests
         var heartbeatAlarm = SingleAlarm(m.TakeChanges(), a => a.StepTimeout is { TimeoutType: (int)TimeoutType.Heartbeat });
 
         var details = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("42%") } } };
-        Assert.Equal(FlowOpResult.Ok, m.RecordStepHeartbeat(id, details, T0.AddSeconds(6), out bool cancel, attempt: 1));
-        Assert.False(cancel);
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepHeartbeat(id, details, T0.AddSeconds(6), out var cancel, attempt: 1));
+        Assert.False(cancel.CancelRequested);
         m.TakeChanges();
 
         // 10. saniyede alarm ateşlenir ama son heartbeat 6. saniyede: 16. saniyeye ertelenir.
