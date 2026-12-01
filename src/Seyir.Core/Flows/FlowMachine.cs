@@ -509,6 +509,7 @@ public sealed partial class FlowMachine
             RetryPolicy = info.RetryPolicy,
             CronSchedule = cronSchedule,
             Priority = request.Priority,
+            EagerExecutionAccepted = request.EagerTurn is not null && delay == TimeSpan.Zero,
         };
         started.UserMetadata = request.UserMetadata;
         if (request.Parent is { } parent)
@@ -550,10 +551,11 @@ public sealed partial class FlowMachine
         }
         else
         {
-            machine.ScheduleTurn(now, attempt: 1);
+            // Eager başlatma: turn aynı yazıda başlatılır (Temporal gibi), kuyruğa dağıtılmaz; worker almazsa StartToClose
+            // zaman aşımıyla sonraki deneme normal yoldan dağıtılır.
+            machine.ScheduleTurn(now, attempt: 1, dispatch: request.EagerTurn is null);
             if (request.EagerTurn is { } eager && machine.Info.Turn is { } first)
             {
-                // Aynı yazıda başlatılır (Temporal gibi): kuyruktaki dağıtım bayat bulunur, başka poller'a gitmez.
                 machine.RecordTurnStarted(first.ScheduledEventId, eager.RequestId, eager.Identity, now);
             }
         }

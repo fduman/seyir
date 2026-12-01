@@ -6,6 +6,7 @@
     <ProjectReference Include="../Seyir.Observability/Seyir.Observability.csproj" />
     <ProjectReference Include="../Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
     <ProjectReference Include="../Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
+    <PackageReference Include="Grpc.AspNetCore.HealthChecks" />
     <PackageReference Include="OpenTelemetry.Extensions.Hosting" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" />
   </ItemGroup>

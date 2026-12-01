@@ -224,6 +224,13 @@ public static class SeyirHost
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());
+        // gRPC health servisi (grpc.health.v1; Temporal SDK'ları ve yük dengeleyiciler sorar): düğüm hazır ve kapanmıyorsa
+        // SERVING. Bilinen adlar boş ad ve WorkflowService; başka ad NOT_FOUND.
+        builder.Services.AddGrpcHealthChecks(o =>
+        {
+            o.Services.Map("", _ => true);
+            o.Services.Map(NodeHealthCheck.WorkflowService, _ => true);
+        }).AddCheck<NodeHealthCheck>("seyir-node");
         AddTelemetryExport(builder.Services, config, nodeOptions.NodeId);
 
         var app = builder.Build();
@@ -284,6 +291,7 @@ public static class SeyirHost
         app.MapGrpcService<WorkflowServiceEndpoint>();
         app.MapGrpcService<OperatorServiceEndpoint>(); // search attribute kaydı
         app.MapGrpcService<AdminServiceEndpoint>(); // Seyir yönetim servisi: küme durumu, yalnızca okur
+        app.MapGrpcHealthChecksService();
         // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma); yalnızca iç porttan kabul edilir.
         app.MapGrpcService<NodeServiceEndpoint>();
         return app;

@@ -103,6 +103,17 @@ public sealed class StartMetadataTests
             Assert.Equal([EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted],
                 task.History.Events.Select(e => e.EventType));
             Assert.Equal("eager-worker", task.History.Events[2].WorkflowTaskStartedEventAttributes.Identity);
+            Assert.True(task.History.Events[0].WorkflowExecutionStartedEventAttributes.EagerExecutionAccepted);
+
+            // Yanıtı kaybolan isteğin tekrarı aynı task'ı yeniden alır (Temporal gibi); kuyruğa da dağıtılmadı.
+            var retried = await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct);
+            Assert.Equal(started.RunId, retried.RunId);
+            Assert.Equal(task.TaskToken, retried.EagerWorkflowTask.TaskToken);
+            var queue = await workflows.DescribeTaskQueueAsync(new DescribeTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new TaskQueue { Name = "start-metadata" }, ReportStats = true,
+            }, cancellationToken: Ct);
+            Assert.Equal(0, queue.Stats.ApproximateBacklogCount);
 
             // Başlatma gecikmesiyle eager yok (Temporal gibi).
             var delayed = Start($"{id}-delayed");

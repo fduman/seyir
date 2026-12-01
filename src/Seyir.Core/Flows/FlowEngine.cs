@@ -473,17 +473,21 @@ public sealed partial class FlowEngine
         Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
         var (start, admission) = await DecideStartAsync(request, update, ct);
-        if (start.Status is FlowCallStatus.Ok or FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected && start.RunId != Guid.Empty)
+        if (start.Status == FlowCallStatus.Ok && start.Started)
         {
-            // Temporal: first_execution_run_id (başlatma yanıtı ve "zaten başlamış" hatası); run zincirin başını bilir.
+            start = start with { FirstRunId = start.RunId.ToString() }; // bu istek zinciri başlattı (ya da onun tekrarı)
+        }
+        else if (start.Status is FlowCallStatus.Ok or FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected && start.RunId != Guid.Empty)
+        {
+            // Temporal: first_execution_run_id; var olan run zincirin başını bilir.
             var run = new FlowRef(request.Realm, request.FlowId, start.RunId);
             try
             {
                 start = start with { FirstRunId = await ReadAsync(run, static m => m.FirstRunId, ct) };
             }
-            catch (CellLostException)
+            catch (Exception ex) when (ex is not OutOfMemoryException and not OperationCanceledException)
             {
-                // Karar verildi ve yazıldı; alan yalnızca bilgi (istemci yanıtta görmezse run kimliğini kullanır).
+                // Karar verildi; alan yalnızca bilgi (istemci yanıtta görmezse run kimliğini kullanır).
             }
         }
         return (start, admission);

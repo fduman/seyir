@@ -118,7 +118,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         bool eager = request.RequestEagerExecution && start.FirstTurnDelay is null && start.CronSchedule is null;
         if (eager)
         {
-            start = start with { EagerTurn = new FlowEagerTurn(request.Identity, Guid.NewGuid().ToString()) };
+            // Poll kimliği başlatma isteğinden: yanıtı kaybolan istek yeniden denenince aynı task yeniden kurulur (Temporal gibi).
+            start = start with { EagerTurn = new FlowEagerTurn(request.Identity, "eager-" + start.RequestId) };
         }
         var result = await engine.StartAsync(start, context.CancellationToken);
         var response = result.Status switch
@@ -486,7 +487,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// </summary>
     private static RpcException ExecutionFailure(FlowCallStatus status) => status switch
     {
-        FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "Workflow execution already completed.")),
+        FlowCallStatus.Closed => new RpcException(new Status(StatusCode.NotFound, "workflow execution already completed")),
         FlowCallStatus.NotFound or FlowCallStatus.Stale => new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")),
         _ => Failure(status),
     };

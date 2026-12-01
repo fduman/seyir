@@ -34,6 +34,23 @@ public sealed class ClusterInfoTests
         Assert.Equal(4, again.HistoryShardCount); // cell sayısı kümeye bir kez yazılır
     }
 
+    [Fact]
+    public async Task Health_service_reports_the_node_and_rejects_unknown_services()
+    {
+        await using var server = await TestServer.StartAsync();
+        await InfoAsync(server); // düğüm hazır
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var health = new Grpc.Health.V1.Health.HealthClient(channel);
+        foreach (string service in new[] { "", "temporal.api.workflowservice.v1.WorkflowService" })
+        {
+            var reply = await health.CheckAsync(new Grpc.Health.V1.HealthCheckRequest { Service = service }, cancellationToken: Ct);
+            Assert.Equal(Grpc.Health.V1.HealthCheckResponse.Types.ServingStatus.Serving, reply.Status);
+        }
+        var unknown = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+            await health.CheckAsync(new Grpc.Health.V1.HealthCheckRequest { Service = "whatever" }, cancellationToken: Ct));
+        Assert.Equal(Grpc.Core.StatusCode.NotFound, unknown.StatusCode);
+    }
+
     private static async Task<GetClusterInfoResponse> InfoAsync(TestServer server)
     {
         using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");

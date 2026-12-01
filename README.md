@@ -401,7 +401,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `GetClusterInfo` küme adını (`Seyir:ClusterName`, varsayılan `active`), kalıcı küme kimliğini ve history shard sayısı
   olarak cell sayısını verir.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; worker deployment ve versioning; batch işlemleri;
-  workflow rule'ları; pause/unpause; worker heartbeat; gRPC health servisi. Temporal'ın kendi arayüzüyle bağlantı henüz
+  workflow rule'ları; pause/unpause; worker heartbeat. Temporal'ın kendi arayüzüyle bağlantı henüz
   denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
@@ -463,7 +463,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
-  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 623 test geçiyor. Dışarıda kalanlar
+  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 624 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule, standalone activity, activity
   pause/reset, worker deployment/versioning, Nexus endpoint'leri, worker heartbeat), zamanlamaya ya da ortama bağlı birkaç
   test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz.

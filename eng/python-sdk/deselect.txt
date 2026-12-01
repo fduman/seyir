@@ -42,5 +42,3 @@ tests/worker/test_activity.py::test_sync_activity_cancel_after_return_does_not_k
 # Ortama bağlı: kaynak pyproject.toml'u ve ağ davranışı
 tests/test_service.py::test_version
 tests/test_service.py::test_connect_timeout_bounds_tcp_connection
-# gRPC health servisi (grpc.health.v1) yok
-tests/test_service.py::test_check_health
