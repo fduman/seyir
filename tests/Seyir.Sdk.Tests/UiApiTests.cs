@@ -282,6 +282,53 @@ public sealed class UiApiTests
         Assert.Contains(UiErrors.Of(error), new[] { "Seyir sunucusuna ulaşılamıyor.", "Seyir sunucusu zamanında yanıt vermedi." });
     }
 
+    [Fact]
+    public async Task The_ui_describes_a_namespace_and_the_cluster()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
+        var cluster = new ClusterApi(new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel));
+        await Within(async () =>
+        {
+            var ns = await api.DescribeNamespaceAsync("default", Ct);
+            Assert.Equal(("default", NamespaceState.Registered), (ns.NamespaceInfo.Name, ns.NamespaceInfo.State));
+            var attributes = await api.SearchAttributesAsync("default", Ct);
+            Assert.Contains("WorkflowType", attributes.SystemAttributes.Keys);
+            var missing = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => api.DescribeNamespaceAsync("yok-boyle-bir-namespace", Ct));
+            Assert.Equal(Grpc.Core.StatusCode.NotFound, missing.StatusCode);
+
+            var described = await cluster.DescribeAsync(Ct);
+            var self = Assert.Single(described.Members);
+            Assert.True(self.Reachable);
+            Assert.Equal(described.CellCount, described.Cells.Count);
+            Assert.All(described.Cells, c => Assert.Equal(self.NodeId, c.RingOwner));
+        });
+    }
+
+    [Fact]
+    public void Cell_health_compares_the_holders_with_the_ring_owner()
+    {
+        static Seyir.Protocol.Admin.CellInfo Cell(string owner, params string[] hosts)
+        {
+            var cell = new Seyir.Protocol.Admin.CellInfo { Cell = 1, RingOwner = owner };
+            cell.HostedBy.AddRange(hosts);
+            return cell;
+        }
+        Assert.Equal(CellHealth.Settled, ClusterApi.HealthOf(Cell("a", "a")));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a")));
+        Assert.Equal(CellHealth.Moving, ClusterApi.HealthOf(Cell("a", "b")));
+        Assert.Equal(CellHealth.Contested, ClusterApi.HealthOf(Cell("a", "a", "b")));
+    }
+
+    [Theory]
+    [InlineData(30 * 24 * 3600.0, "30 gün")]
+    [InlineData(12 * 3600.0, "12 sa")]
+    [InlineData(90.0, "90 sn")]
+    [InlineData(120.0, "2 dk")]
+    [InlineData(0.0, "—")]
+    public void Durations_are_short(double seconds, string expected) => Assert.Equal(expected, Durations.Format(TimeSpan.FromSeconds(seconds)));
+
     private static SeyirApi Writable(GrpcChannel channel) =>
         new(new WorkflowServiceClient(channel), new OperatorServiceClient(channel), options: new UiOptions(ReadOnly: false));
 }

@@ -1,0 +1,65 @@
+@page "/namespaces"
+@inject SeyirApi Api
+
+<PageTitle>Namespace'ler · Seyir</PageTitle>
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4">
+    <MudText Typo="Typo.h5" HtmlTag="h1">Namespace'ler</MudText>
+    <MudSpacer />
+    <MudTooltip Text="Yenile">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
+    </MudTooltip>
+</MudStack>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+}
+
+<MudTable T="NamespaceSummary" Items="_namespaces" Dense="true" Hover="true" Loading="_loading">
+    <HeaderContent>
+        <MudTh>Ad</MudTh>
+        <MudTh>Durum</MudTh>
+        <MudTh>Saklama süresi</MudTh>
+        <MudTh>Açıklama</MudTh>
+        <MudTh>ID</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd><MudLink Href="@Links.Namespace(context.Name)">@context.Name</MudLink></MudTd>
+        <MudTd><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="NamespaceText.ColorOf(context.State)">@NamespaceText.NameOf(context.State)</MudChip></MudTd>
+        <MudTd>@Durations.Format(context.Retention)</MudTd>
+        <MudTd>@context.Description</MudTd>
+        <MudTd Class="seyir-mono">@context.Id</MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        @if (!_loading && _error is null)
+        {
+            <MudText Typo="Typo.body2">Namespace yok.</MudText>
+        }
+    </NoRecordsContent>
+</MudTable>
+
+@code {
+    private IReadOnlyList<NamespaceSummary> _namespaces = [];
+    private bool _loading = true;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        (_loading, _error) = (true, null);
+        try
+        {
+            _namespaces = await Api.ListNamespacesAsync(CancellationToken.None);
+        }
+        catch (RpcException e)
+        {
+            _error = UiErrors.Of(e);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}

@@ -198,6 +198,22 @@ public sealed class SeyirNode(
     public IReadOnlySet<string> LiveAddresses =>
         _runtime?.Membership.View.Ring.Members.Select(m => m.Address).ToHashSet(StringComparer.Ordinal) ?? new HashSet<string>();
 
+    /// <summary>
+    /// Düğümün yönetim görüntüsü (yalnızca okur): hazır mı, tuttuğu cell'ler ve kira epoch'ları, halka. Düğüm henüz
+    /// hazır değilse cell'ler ve halka boştur.
+    /// </summary>
+    public NodeSnapshot Snapshot()
+    {
+        var runtime = _runtime;
+        if (runtime is null)
+        {
+            return new NodeSnapshot(options.NodeId, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
+        }
+        var cells = runtime.Cells.Hosts().Select(h => new HostedCellState(h.Cell, h.RunningEpoch)).ToList();
+        return new NodeSnapshot(options.NodeId, Ready: true, IsDraining, runtime.Membership.IsFresh, runtime.Router.CellCount, cells,
+            runtime.Membership.View.Ring);
+    }
+
     /// <summary>Bu düğümde çalışan cell'ler.</summary>
     public IReadOnlyList<CellId> HostedCells => _runtime?.Cells.HostedCells() ?? [];
 
@@ -395,6 +411,13 @@ public sealed class SeyirNode(
 }
 
 /// <summary>Küme yapılandırması geçersiz (ör. cell sayısı); yeniden denemek düzeltmez, düğüm başlamaz.</summary>
+/// <summary>Düğümde host'u olan bir cell; <see cref="Epoch"/> null ise kira henüz alınmadı.</summary>
+public readonly record struct HostedCellState(CellId Cell, Epoch? Epoch);
+
+/// <summary>Düğümün yönetim görüntüsü (<see cref="SeyirNode.Snapshot"/>).</summary>
+public sealed record NodeSnapshot(
+    string NodeId, bool Ready, bool Draining, bool MembershipFresh, int CellCount, IReadOnlyList<HostedCellState> Cells, CellRing? Ring);
+
 public sealed class ClusterConfigurationException(string message) : Exception(message);
 
 /// <summary>Düğüm istek kabul edemiyor (kapanıyor). Uç noktalar bunu taşıma katmanının "yeniden dene" hatasına çevirir.</summary>

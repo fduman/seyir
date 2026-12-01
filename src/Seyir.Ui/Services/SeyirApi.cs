@@ -67,6 +67,14 @@ public sealed class SeyirApi(
         return [.. all.OrderBy(n => n.Name, StringComparer.Ordinal)];
     }
 
+    /// <summary>Namespace ayrıntısı (Temporal: DescribeNamespace).</summary>
+    public async Task<DescribeNamespaceResponse> DescribeNamespaceAsync(string ns, CancellationToken ct) =>
+        await workflows.DescribeNamespaceAsync(new DescribeNamespaceRequest { Namespace = ns }, deadline: Deadline, cancellationToken: ct);
+
+    /// <summary>Namespace'in search attribute'ları (Temporal: OperatorService.ListSearchAttributes): kayıtlı özel ve sistem alanları.</summary>
+    public async Task<ListSearchAttributesResponse> SearchAttributesAsync(string ns, CancellationToken ct) =>
+        await Operators.ListSearchAttributesAsync(new ListSearchAttributesRequest { Namespace = ns }, deadline: Deadline, cancellationToken: ct);
+
     /// <summary>Görünürlük sorgusuyla (Temporal sorgu dili) bir sayfa workflow.</summary>
     public async Task<WorkflowPage> ListWorkflowsAsync(string ns, string query, int pageSize, ByteString? nextPageToken, CancellationToken ct)
     {

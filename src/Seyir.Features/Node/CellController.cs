@@ -25,6 +25,15 @@ public sealed class CellController(string nodeId, int cellCount, Func<CellId, Ce
         }
     }
 
+    /// <summary>Bu düğümdeki host'lar, cell sırasıyla.</summary>
+    public IReadOnlyList<CellHost> Hosts()
+    {
+        lock (_lock)
+        {
+            return [.. _hosts.Values.OrderBy(h => h.Cell.Value)];
+        }
+    }
+
     /// <summary>Bu düğümde çalıştırılan cell'ler.</summary>
     public IReadOnlyList<CellId> HostedCells()
     {

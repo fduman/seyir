@@ -192,6 +192,13 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         }
     }
 
+    public override Task<Seyir.Protocol.Admin.ClusterMember> DescribeNode(DescribeNodeRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        return Task.FromResult(AdminServiceEndpoint.ToWire(node.Snapshot()));
+    }
+
     private static WireTurn ToWire(Core.Lanes.StartedTurn turn)
     {
         var wire = new WireTurn

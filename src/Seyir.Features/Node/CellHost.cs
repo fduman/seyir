@@ -78,6 +78,9 @@ public sealed class CellHost : IAsyncDisposable
         return await _ready.Task.WaitAsync(ct);
     }
 
+    /// <summary>Devralınmışsa kiranın epoch'u, değilse null (yönetim görüntüsü için).</summary>
+    public Epoch? RunningEpoch => _context is { IsOwned: true } context && _engine is not null ? context.Epoch : null;
+
     /// <summary>Devralınmışsa motor, değilse null (beklemez).</summary>
     public FlowEngine? EngineIfRunning => IsRunning ? _engine : null;
 

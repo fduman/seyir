@@ -253,6 +253,44 @@ public abstract class MultiNodeTests : IAsyncLifetime
         Assert.Fail("activity did not complete in time");
     }
 
+    [Fact]
+    public async Task The_admin_service_shows_both_nodes_and_which_node_holds_each_cell()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (_, nodeB) = await SplitAsync(a, b);
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        await Within(async () =>
+        {
+            Seyir.Protocol.Admin.DescribeClusterResponse cluster;
+            while (true)
+            {
+                cluster = await admin.DescribeClusterAsync(new Seyir.Protocol.Admin.DescribeClusterRequest(), cancellationToken: Ct);
+                if (cluster.Cells.All(c => c.HostedBy.Count == 1 && c.HostedBy[0] == c.RingOwner))
+                {
+                    break;
+                }
+                await Task.Delay(50, Ct);
+            }
+            Assert.Equal(("node-a", Cells), (cluster.AnsweredBy, cluster.CellCount));
+            Assert.Equal(Enumerable.Range(1, Cells), cluster.Cells.Select(c => c.Cell));
+            Assert.Equal(["node-a", "node-b"], cluster.Members.Select(m => m.NodeId).Order(StringComparer.Ordinal));
+            Assert.All(cluster.Members, m => Assert.True(m.Reachable && m.Ready && m.MembershipFresh, m.ReachableError));
+            Assert.True(cluster.AppliedSchemaVersion > 0);
+            // node-b'nin cell'leri ona sorularak öğrenildi (cevaplayan node-a).
+            var b2 = cluster.Members.Single(m => m.NodeId == "node-b");
+            Assert.Equal(nodeB.HostedCells.Select(c => c.Value).Order(), b2.HostedCells.Where(c => c.Running).Select(c => c.Cell).Order());
+            Assert.All(b2.HostedCells, c => Assert.True(c.Epoch > 0));
+        });
+
+        // İç servis SDK portunda sunulmaz.
+        var node = new Seyir.Protocol.Node.NodeService.NodeServiceClient(channel);
+        var denied = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+            await node.DescribeNodeAsync(new Seyir.Protocol.Node.DescribeNodeRequest(), cancellationToken: Ct));
+        Assert.Equal(Grpc.Core.StatusCode.PermissionDenied, denied.StatusCode);
+    }
+
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);

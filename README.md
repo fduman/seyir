@@ -254,15 +254,23 @@ sunucunun `history-resetter` kimliği); signal girdisi JSON olarak tek bir `json
 denemeler aynı istek kimliğini taşır: çift tıklama ya da süre aşımından sonra yeniden deneme işlemi iki kez uygulamaz
 (sonlandırma ve silme zaten tekrarlanabilir). Reset noktaları tamamlanan workflow task'larıdır (kesilmiş geçmişte yalnızca
 gösterilen olaylardakiler); signal'ların yeniden uygulanması seçilebilir; workflow'un güncel run'ı çalışıyorsa
-sonlandırılır. Silme yalnızca gösterilen run'ı siler. Sırada: namespace ve küme sayfaları.
+sonlandırılır. Silme yalnızca gösterilen run'ı siler.
+
+Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir;
+yalnızca okur. Küme sayfası Seyir yönetim servisini (`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca
+okur) kullanır: canlı üyeler (adres, şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve onu gerçekten tutan
+düğüm(ler) ile kira epoch'u, uygulanmış şema sürümü ve küme biçim düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar
+(`NodeService/DescribeNode`, 3 sn); cevap vermeyen ya da eski sürüm düğüm "ulaşılamadı" görünür. Halka cevaplayan düğümün
+üyelik görüntüsüdür.
 
 ## Bilinen eksikler
 
 - **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis
   (`NodeService`) ve iletim işaretleri yalnızca iç porttan kabul edilir; iç portu güvenlik duvarıyla küme ağına
   kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek. Arayüzde de kimlik doğrulama yok:
-  arayüze ulaşan herkes sunucunun bütün namespace'lerini görür (ve işlemler eklenince yapabilir); varsayılan olarak
-  yalnızca localhost'ta dinler, dışarı açılmamalı.
+  arayüze ulaşan herkes sunucunun bütün namespace'lerini görür (işlemler açıksa yapabilir); varsayılan olarak
+  yalnızca localhost'ta dinler, dışarı açılmamalı. Yönetim servisi (küme durumu) SDK portunda kimlik doğrulamasız ve
+  yalnızca okur; düğüm adlarını ve adreslerini gösterir.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
   cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.

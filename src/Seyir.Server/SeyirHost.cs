@@ -239,6 +239,7 @@ public static class SeyirHost
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
         app.MapGrpcService<WorkflowServiceEndpoint>();
         app.MapGrpcService<OperatorServiceEndpoint>(); // search attribute kaydı
+        app.MapGrpcService<AdminServiceEndpoint>(); // Seyir yönetim servisi: küme durumu, yalnızca okur
         // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma); yalnızca iç porttan kabul edilir.
         app.MapGrpcService<NodeServiceEndpoint>();
         return app;

@@ -1,0 +1,174 @@
+@page "/namespaces/{Namespace}"
+@using Temporalio.Api.WorkflowService.V1
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>@Namespace · Namespace · Seyir</PageTitle>
+
+<MudBreadcrumbs Items="_crumbs" Class="px-0 pt-0" />
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4" Spacing="3">
+    <MudText Typo="Typo.h5" HtmlTag="h1">@Namespace</MudText>
+    @if (_describe?.NamespaceInfo is { } head)
+    {
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="NamespaceText.ColorOf(head.State)">@NamespaceText.NameOf(head.State)</MudChip>
+    }
+    <MudSpacer />
+    <MudButton Href="@Links.Workflows(Namespace)" Variant="Variant.Outlined" Size="Size.Small">Workflow'lar</MudButton>
+    <MudTooltip Text="Yenile">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
+    </MudTooltip>
+</MudStack>
+
+@if (_loading && _describe is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+}
+
+@if (_describe?.NamespaceInfo is { } info)
+{
+    <MudGrid>
+        <MudItem xs="12" md="6">
+            <MudPaper Class="pa-4" Outlined="true">
+                <MudText Typo="Typo.subtitle1" Class="mb-2">Bilgi</MudText>
+                <MudSimpleTable Dense="true" Elevation="0">
+                    <tbody>
+                        <tr><td>ID</td><td class="seyir-mono">@info.Id</td></tr>
+                        <tr><td>Açıklama</td><td>@info.Description</td></tr>
+                        <tr><td>Sahip e-postası</td><td>@info.OwnerEmail</td></tr>
+                        <tr><td>Saklama süresi</td><td>@Durations.Format(_describe.Config?.WorkflowExecutionRetentionTtl?.ToTimeSpan())</td></tr>
+                        <tr><td>Workflow sayısı</td><td>@(_count?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "")</td></tr>
+                        @foreach (var (key, value) in info.Data.OrderBy(d => d.Key, StringComparer.Ordinal))
+                        {
+                            <tr><td>@key</td><td>@value</td></tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" md="6">
+            <MudPaper Class="pa-4" Outlined="true">
+                <MudText Typo="Typo.subtitle1" Class="mb-2">Search attribute'lar</MudText>
+                @if (_attributesError is not null)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true">@_attributesError</MudAlert>
+                }
+                else if (_custom.Count == 0)
+                {
+                    <MudText Typo="Typo.body2">Kayıtlı özel search attribute yok.</MudText>
+                }
+                else
+                {
+                    <MudSimpleTable Dense="true" Elevation="0">
+                        <thead><tr><th>Ad</th><th>Tip</th></tr></thead>
+                        <tbody>
+                            @foreach (var (name, type) in _custom)
+                            {
+                                <tr><td class="seyir-mono">@name</td><td>@type</td></tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+                @if (_system.Count > 0)
+                {
+                    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-3">Sistem alanları: @string.Join(", ", _system)</MudText>
+                }
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+}
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private CancellationTokenSource? _load;
+    private int _generation;
+    private DescribeNamespaceResponse? _describe;
+    private long? _count;
+    private List<(string Name, string Type)> _custom = [];
+    private List<string> _system = [];
+    private bool _loading = true;
+    private string? _error;
+    private string? _attributesError;
+    private List<BreadcrumbItem> _crumbs = [];
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _crumbs = [new BreadcrumbItem("Namespace'ler", Links.Namespaces), new BreadcrumbItem(Namespace, null, disabled: true)];
+        (_describe, _count, _custom, _system) = (null, null, [], []);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _load?.Cancel();
+        _load?.Dispose();
+        _load = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        var ct = _load.Token;
+        int generation = ++_generation;
+        (_loading, _error, _attributesError) = (true, null, null);
+        try
+        {
+            var describe = await Api.DescribeNamespaceAsync(Namespace, ct);
+            if (generation != _generation)
+            {
+                return;
+            }
+            _describe = describe;
+            StateHasChanged();
+            if (describe.NamespaceInfo.State == Temporalio.Api.Enums.V1.NamespaceState.Deleted)
+            {
+                return; // silinmiş namespace'in workflow'ları ve alanları temizleniyor
+            }
+            var count = Api.CountWorkflowsAsync(Namespace, "", ct);
+            var attributes = Api.SearchAttributesAsync(Namespace, ct);
+            try
+            {
+                var response = await attributes;
+                if (generation == _generation)
+                {
+                    _custom = [.. response.CustomAttributes.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => (a.Key, a.Value.ToString()))];
+                    _system = [.. response.SystemAttributes.Keys.Order(StringComparer.Ordinal)];
+                }
+            }
+            catch (RpcException e) when (!ct.IsCancellationRequested)
+            {
+                _attributesError = UiErrors.Of(e);
+            }
+            long total = await count;
+            if (generation == _generation)
+            {
+                _count = total;
+            }
+        }
+        catch (RpcException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (RpcException e) when (generation == _generation)
+        {
+            _error = e.StatusCode == StatusCode.NotFound ? "Namespace bulunamadı." : UiErrors.Of(e);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            if (generation == _generation)
+            {
+                _loading = false;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+        _load?.Dispose();
+    }
+}

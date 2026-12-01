@@ -1,0 +1,64 @@
+// Seyir yönetim servisi: kümenin durumu (Temporal: adminservice DescribeCluster / ListClusterMembers). SDK portunda
+// sunulur ve yalnızca okur; arayüz ve operatör araçları kullanır. Kural: alan numaraları asla yeniden kullanılmaz;
+// kaldırılan alan "reserved" olur.
+syntax = "proto3";
+
+package seyir.admin.v1;
+
+option csharp_namespace = "Seyir.Protocol.Admin";
+
+import "google/protobuf/timestamp.proto";
+
+service AdminService {
+  // Üyeler, cell'lerin halkadaki ve gerçek sahipleri, şema ve küme biçim düzeyi. Cevaplayan düğüm diğer canlı
+  // üyelere iç porttan sorar; cevap vermeyen üye "ulaşılamadı" olarak döner (çağrı başarısız olmaz).
+  rpc DescribeCluster(DescribeClusterRequest) returns (DescribeClusterResponse);
+}
+
+message DescribeClusterRequest {}
+
+message DescribeClusterResponse {
+  // Cevaplayan düğüm; halka bu düğümün üyelik görüntüsüdür.
+  string answered_by = 1;
+  int32 cell_count = 2;
+  // Veritabanına uygulanmış en yüksek şema adımı (cevaplayan düğümün son gördüğü).
+  int32 applied_schema_version = 3;
+  // Küme biçim düzeyi: uygulanmış en yüksek contract adımı; bundan eski düğümler açılamaz.
+  int32 format_level = 4;
+  repeated ClusterMember members = 5;
+  repeated CellInfo cells = 6;
+}
+
+message ClusterMember {
+  string node_id = 1;
+  string address = 2;
+  // Düğümün bildiği en yüksek şema sürümü.
+  int32 schema_version = 3;
+  google.protobuf.Timestamp session_start_time = 4;
+  google.protobuf.Timestamp heartbeat_time = 5;
+  google.protobuf.Timestamp expire_time = 6;
+  // false: iç servisine ulaşılamadı; reachable_error nedenini, aşağıdaki alanlar boş.
+  bool reachable = 7;
+  string reachable_error = 8;
+  bool ready = 9;
+  bool draining = 10;
+  // Üyelik görüntüsü taze mi (bayatsa düğüm hiçbir cell'e sahip sayılmaz).
+  bool membership_fresh = 11;
+  repeated HostedCell hosted_cells = 12;
+}
+
+message HostedCell {
+  int32 cell = 1;
+  // false: host var ama kira henüz alınmadı ya da alınıyor.
+  bool running = 2;
+  // Çalışıyorsa kiranın epoch'u.
+  int64 epoch = 3;
+}
+
+message CellInfo {
+  int32 cell = 1;
+  // Halkaya göre sahibi olması gereken düğüm (boş: küme boş).
+  string ring_owner = 2;
+  // Cell'i tuttuğunu bildiren düğümler (yakınsamış kümede tek düğüm, ring_owner).
+  repeated string hosted_by = 3;
+}

@@ -12,6 +12,7 @@ import "temporal/api/history/v1/message.proto";
 import "temporal/api/query/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
+import "seyir/admin/v1/admin.proto";
 
 service NodeService {
   // Dispatch kaydını lane'in sahibine teslim eder (Temporal: matching AddWorkflowTask / AddActivityTask). Yanıt
@@ -34,7 +35,12 @@ service NodeService {
   // Query görevi bir poller'a verilirken run'ın history'sini flow'un sahibinden okur (Temporal: matching'in
   // query için GetMutableState ve history okuması). History yanıtta taşınır (istek küçük kalır).
   rpc ReadQueryHistory(ReadQueryHistoryRequest) returns (ReadQueryHistoryResponse);
+
+  // Düğümün kendi durumu: tuttuğu cell'ler ve epoch'ları (yönetim servisinin DescribeCluster'ı için). Yalnızca okur.
+  rpc DescribeNode(DescribeNodeRequest) returns (seyir.admin.v1.ClusterMember);
 }
+
+message DescribeNodeRequest {}
 
 message ReadQueryHistoryRequest {
   string realm_id = 1;

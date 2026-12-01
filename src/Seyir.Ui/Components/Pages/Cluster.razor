@@ -1,0 +1,153 @@
+@page "/cluster"
+@using Seyir.Protocol.Admin
+@implements IDisposable
+@inject ClusterApi Api
+
+<PageTitle>Küme · Seyir</PageTitle>
+
+<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4" Spacing="3">
+    <MudText Typo="Typo.h5" HtmlTag="h1">Küme</MudText>
+    @if (_cluster is { } head)
+    {
+        <MudText Typo="Typo.body2" Color="Color.Secondary">
+            @head.Members.Count düğüm · @head.CellCount cell · şema @head.AppliedSchemaVersion · biçim düzeyi @head.FormatLevel · cevaplayan @head.AnsweredBy
+        </MudText>
+    }
+    <MudSpacer />
+    <MudTooltip Text="Yenile">
+        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
+    </MudTooltip>
+</MudStack>
+
+@if (_loading && _cluster is null)
+{
+    <MudProgressLinear Indeterminate="true" />
+}
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+}
+
+@if (_cluster is { } cluster)
+{
+    <MudText Typo="Typo.subtitle1" Class="mb-2">Düğümler</MudText>
+    <MudTable T="ClusterMember" Items="cluster.Members" Dense="true" Class="mb-6">
+        <HeaderContent>
+            <MudTh>Düğüm</MudTh>
+            <MudTh>Adres</MudTh>
+            <MudTh>Durum</MudTh>
+            <MudTh>Cell</MudTh>
+            <MudTh>Şema</MudTh>
+            <MudTh>Başlangıç (UTC)</MudTh>
+            <MudTh>Son heartbeat (UTC)</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd Class="seyir-mono">@context.NodeId</MudTd>
+            <MudTd Class="seyir-mono">@context.Address</MudTd>
+            <MudTd>
+                @if (!context.Reachable)
+                {
+                    <MudTooltip Text="@context.ReachableError">
+                        <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">Ulaşılamadı</MudChip>
+                    </MudTooltip>
+                }
+                else
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@StateOf(context)</MudChip>
+                }
+            </MudTd>
+            <MudTd>@(context.Reachable ? $"{context.HostedCells.Count(c => c.Running)}/{context.HostedCells.Count}" : "")</MudTd>
+            <MudTd>@context.SchemaVersion</MudTd>
+            <MudTd>@Times.Format(context.SessionStartTime?.ToDateTimeOffset())</MudTd>
+            <MudTd>@Times.Format(context.HeartbeatTime?.ToDateTimeOffset())</MudTd>
+        </RowTemplate>
+    </MudTable>
+
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Class="mb-2">
+        <MudText Typo="Typo.subtitle1">Cell'ler</MudText>
+        @foreach (var health in Enum.GetValues<CellHealth>())
+        {
+            int n = cluster.Cells.Count(c => ClusterApi.HealthOf(c) == health);
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(health)">@ClusterApi.NameOf(health): @n</MudChip>
+        }
+        <MudSpacer />
+        <MudSwitch T="bool" @bind-Value="_onlyProblems" Label="Yalnızca yerinde olmayanlar" Color="Color.Primary" />
+    </MudStack>
+    <MudTable T="CellInfo" Items="CellsShown(cluster)" Dense="true" Virtualize="true" FixedHeader="true" Height="50vh">
+        <HeaderContent>
+            <MudTh>Cell</MudTh>
+            <MudTh>Durum</MudTh>
+            <MudTh>Halkadaki sahibi</MudTh>
+            <MudTh>Tutan</MudTh>
+            <MudTh>Epoch</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd>@context.Cell</MudTd>
+            <MudTd><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(ClusterApi.HealthOf(context))">@ClusterApi.NameOf(ClusterApi.HealthOf(context))</MudChip></MudTd>
+            <MudTd Class="seyir-mono">@context.RingOwner</MudTd>
+            <MudTd Class="seyir-mono">@string.Join(", ", context.HostedBy)</MudTd>
+            <MudTd>@EpochOf(cluster, context)</MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText Typo="Typo.body2">Bütün cell'ler yerinde.</MudText>
+        </NoRecordsContent>
+    </MudTable>
+    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">
+        Halka cevaplayan düğümün üyelik görüntüsüdür. Devir ve kısa süreli çakışma üyelik değişince olağandır; sahipliğin doğruluğunu
+        veritabanındaki epoch fence'i sağlar.
+    </MudText>
+}
+
+@code {
+    private readonly CancellationTokenSource _disposed = new();
+    private DescribeClusterResponse? _cluster;
+    private bool _loading = true;
+    private bool _onlyProblems;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        (_loading, _error) = (true, null);
+        try
+        {
+            _cluster = await Api.DescribeAsync(_disposed.Token);
+        }
+        catch (RpcException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        catch (RpcException e)
+        {
+            _error = e.StatusCode == StatusCode.Unimplemented ? "Sunucu yönetim servisini (seyir.admin.v1) desteklemiyor." : UiErrors.Of(e);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private IEnumerable<CellInfo> CellsShown(DescribeClusterResponse cluster) =>
+        _onlyProblems ? cluster.Cells.Where(c => ClusterApi.HealthOf(c) != CellHealth.Settled) : cluster.Cells;
+
+    private static string EpochOf(DescribeClusterResponse cluster, CellInfo cell) => string.Join(", ", cluster.Members
+        .Where(m => cell.HostedBy.Contains(m.NodeId))
+        .SelectMany(m => m.HostedCells.Where(h => h.Cell == cell.Cell && h.Running).Select(h => h.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+
+    private static string StateOf(ClusterMember m) => !m.Ready ? "Hazırlanıyor" : m.Draining ? "Kapanıyor" : !m.MembershipFresh ? "Üyelik bayat" : "Çalışıyor";
+
+    private static Color StateColor(ClusterMember m) => !m.Ready || m.Draining || !m.MembershipFresh ? Color.Warning : Color.Success;
+
+    private static Color ColorOf(CellHealth health) => health switch
+    {
+        CellHealth.Settled => Color.Success,
+        CellHealth.Moving => Color.Warning,
+        _ => Color.Error,
+    };
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}
