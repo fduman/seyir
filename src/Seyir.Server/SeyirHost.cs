@@ -171,6 +171,8 @@ public static class SeyirHost
         nodeOptions = nodeOptions with
         {
             NodeId = config["Seyir:NodeId"] ?? nodeOptions.NodeId,
+            ClusterName = config["Seyir:ClusterName"] is { Length: > 0 } clusterName ? clusterName : nodeOptions.ClusterName,
+            PersistenceStore = store,
             // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             // Küme kurulurken kalıcı olarak yazılır: yanlış yazılmış değer sessizce varsayılana düşmesin.

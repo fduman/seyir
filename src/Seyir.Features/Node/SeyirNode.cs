@@ -29,6 +29,12 @@ public sealed record SeyirNodeOptions
     /// </summary>
     public int CellCount { get; init; } = 16;
 
+    /// <summary>Kümenin adı (Temporal: clusterMetadata.currentClusterName; tek kümede varsayılan "active").</summary>
+    public string ClusterName { get; init; } = "active";
+
+    /// <summary>Kalıcılık deposunun adı (GetClusterInfo'da kalıcılık ve görünürlük deposu olarak görünür).</summary>
+    public string PersistenceStore { get; init; } = "sqlite";
+
     /// <summary>Bu sunucunun bildiği en yüksek şema sürümü (üyelikte yayımlanır).</summary>
     public int SchemaVersion { get; init; }
 
@@ -256,6 +262,14 @@ public sealed class SeyirNode(
         var owner = runtime.Membership.View.Ring.OwnerOf(cell);
         throw new CellNotOwnedException(cell, owner is { } o && o.NodeId != options.NodeId ? o.Address : null);
     }
+
+    private string? _clusterId;
+
+    /// <summary>
+    /// Kümenin kalıcı kimliği (Temporal: cluster_id). Küme ayarlarına ilk soran düğüm yazar; sonra bütün düğümlerde aynıdır.
+    /// </summary>
+    public async ValueTask<string> ClusterIdAsync(CancellationToken ct) =>
+        _clusterId ??= await settings.GetOrInitAsync("cluster_id", Guid.NewGuid().ToString(), ct);
 
     /// <summary>Bir kümede izin verilen en çok cell (Temporal'da tipik shard sayıları 4-16384).</summary>
     public const int MaxCellCount = 16_384;

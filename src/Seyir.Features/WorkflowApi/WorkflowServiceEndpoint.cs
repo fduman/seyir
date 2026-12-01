@@ -42,10 +42,39 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     // ------------------------------------------------------------------ küme ve realm
 
+    /// <summary>SDK'ların sürüm kontrolleri için Temporal uyumlu bir sürüm.</summary>
+    public const string ServerVersion = "1.25.0-seyir.0";
+
+    /// <summary>
+    /// Küme bilgisi (Temporal arayüzü ve CLI). Tek kümelidir: failover sürümleri Temporal'ın tek küme varsayılanları; history
+    /// shard sayısı cell sayısıdır. Görünürlük aynı depodadır.
+    /// </summary>
+    public override async Task<GetClusterInfoResponse> GetClusterInfo(GetClusterInfoRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        var snapshot = node.Snapshot();
+        if (!snapshot.Ready)
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, "Node is not ready yet."));
+        }
+        return new GetClusterInfoResponse
+        {
+            ServerVersion = ServerVersion,
+            ClusterId = await node.ClusterIdAsync(context.CancellationToken),
+            ClusterName = node.Options.ClusterName,
+            VersionInfo = new Temporalio.Api.Version.V1.VersionInfo { Current = new Temporalio.Api.Version.V1.ReleaseInfo { Version = ServerVersion } },
+            HistoryShardCount = snapshot.CellCount,
+            PersistenceStore = node.Options.PersistenceStore,
+            VisibilityStore = node.Options.PersistenceStore,
+            InitialFailoverVersion = 1,
+            FailoverVersionIncrement = 10,
+        };
+    }
+
     public override Task<GetSystemInfoResponse> GetSystemInfo(GetSystemInfoRequest request, ServerCallContext context) =>
         Task.FromResult(new GetSystemInfoResponse
         {
-            ServerVersion = "1.25.0-seyir.0", // SDK'ların sürüm kontrolleri için Temporal uyumlu bir sürüm
+            ServerVersion = ServerVersion,
             Capabilities = new GetSystemInfoResponse.Types.Capabilities
             {
                 SignalAndQueryHeader = true,
