@@ -267,6 +267,14 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         return Convert.ToInt32(await select.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    public async ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct)
+    {
+        await using var delete = db.CreateCommand("DELETE FROM executions_visibility WHERE realm_id = $1 AND run_id = $2");
+        delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = runId });
+        await delete.ExecuteNonQueryAsync(ct);
+    }
+
     public async ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

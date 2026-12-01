@@ -215,6 +215,39 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_deleted_run_leaves_its_journal_tree_until_no_run_uses_it()
+    {
+        var tree = Guid.NewGuid();
+        var based = Snapshot("based", steps: new() { [1] = B(1) }) with { JournalTreeId = tree };
+        var reset = Snapshot("reset") with { JournalTreeId = tree }; // reset run'ı tabanın ağacını paylaşır
+        foreach (var run in new[] { based, reset })
+        {
+            await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, run), Ct);
+        }
+        await Append(tree, tree, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(tree, Guid.NewGuid(), node: 1, txn: 11, prev: 0, b: 2);
+        var task = new QueuedTask(CellQueueKind.Catalog, new QueueKey(0, 500), B(9));
+
+        Assert.Equal(FlowWriteOutcome.LeaseLost,
+            await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, new Epoch(Epoch.Value - 1), based.Flow, 1, [task]), Ct));
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, Epoch, based.Flow, 2, [task]), Ct));
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, Epoch, based.Flow, 1, [task]), Ct));
+        Assert.Null(await Stores.Flows.GetAsync(Cell, based.Flow, Ct));
+        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "based", Ct));
+        Assert.Equal([task.Key], (await Stores.Queue.ReadAsync(Cell, CellQueueKind.Catalog, QueueKey.Min, QueueKey.Max, 10, Ct)).Tasks.Select(t => t.Key));
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, Epoch, based.Flow, 1, []), Ct));
+
+        // Ağacı reset run'ı kullanıyor: silinmez. O da silinince parça parça silinir.
+        Assert.Equal(0, await Stores.Flows.DeleteJournalTreeAsync(Cell, tree, 10, Ct));
+        Assert.Single((await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, 100, PageSize: 10), Ct)).Nodes);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, Epoch, reset.Flow, 1, []), Ct));
+        Assert.Equal(1, await Stores.Flows.DeleteJournalTreeAsync(Cell, tree, 1, Ct));
+        Assert.Equal(1, await Stores.Flows.DeleteJournalTreeAsync(Cell, tree, 1, Ct));
+        Assert.Equal(0, await Stores.Flows.DeleteJournalTreeAsync(Cell, tree, 1, Ct));
+        Assert.Empty((await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, 100, PageSize: 10), Ct)).Nodes);
+    }
+
+    [Fact]
     public async Task Run_listing_pages_in_key_order_and_can_start_at_a_realm()
     {
         var other = new RealmId(Guid.Parse("99999999-2222-3333-4444-555555555555"));

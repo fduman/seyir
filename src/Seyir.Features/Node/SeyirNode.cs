@@ -113,6 +113,15 @@ public sealed class SeyirNode(
     public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time, options.AutoRegisterNamespaces,
         options.ProtectedNamespaces, options.NamespaceDeleteGrace);
 
+    /// <summary>Motor seçenekleri: kapanan run'ların silme alarmı namespace'in saklama süresiyle kurulur.</summary>
+    private FlowEngineOptions EngineOptions() => options.Engine with
+    {
+        MachineLimits = options.Engine.MachineLimits with
+        {
+            Retention = options.Engine.MachineLimits.Retention ?? (realm => Namespaces.RetentionOf(realm)),
+        },
+    };
+
     /// <summary>Namespace silinebilir mi: temizlik görünürlük deposundaki ilerleme tablosunu kullanır.</summary>
     public bool CanPurgeNamespaces => catalog is not null;
 
@@ -283,7 +292,7 @@ public sealed class SeyirNode(
                 return await peers.DeliverAsync(o.Address, delivery, ct);
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
-                options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
+                EngineOptions(), options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
                 SearchAttributes: SearchAttributes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;

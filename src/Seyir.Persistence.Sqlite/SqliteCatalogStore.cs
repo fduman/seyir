@@ -313,6 +313,17 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         return Convert.ToInt32(await select.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
+    public async ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct) =>
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var delete = conn.CreateCommand();
+            delete.Transaction = tx;
+            delete.CommandText = "DELETE FROM executions_visibility WHERE realm_id = $realm AND run_id = $run;";
+            delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+            delete.Parameters.AddWithValue("$run", runId.ToByteArray());
+            return await delete.ExecuteNonQueryAsync(token);
+        }, ct);
+
     public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

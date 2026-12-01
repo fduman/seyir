@@ -294,6 +294,28 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     }
 
     /// <summary>
+    /// Temporal: DeleteWorkflowExecution. Run (run ID yoksa güncel run) çalışıyorsa önce sonlandırılır, sonra eşzamansız
+    /// silinir: durum, journal ve görünürlük kaydı (kapanış işleri bittikten sonra).
+    /// </summary>
+    public override Task<DeleteWorkflowExecutionResponse> DeleteWorkflowExecution(DeleteWorkflowExecutionRequest request, ServerCallContext context) =>
+        RoutedAsync(context, () => DeleteWorkflowExecutionLocalAsync(request, context), (client, options) => client.DeleteWorkflowExecutionAsync(request, options));
+
+    private async Task<DeleteWorkflowExecutionResponse> DeleteWorkflowExecutionLocalAsync(DeleteWorkflowExecutionRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        var execution = request.WorkflowExecution;
+        Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        var realm = await RealmAsync(request.Namespace, context);
+        var engine = await EngineAsync(realm, execution!.WorkflowId, context);
+        var result = string.IsNullOrEmpty(execution.RunId)
+            ? await engine.UpdateCurrentAsync(realm, execution.WorkflowId, (m, now) => m.RequestDeletion(now), context.CancellationToken)
+            : await engine.UpdateAsync(new FlowRef(realm, execution.WorkflowId, ParseRunId(execution.RunId)), (m, now) => m.RequestDeletion(now),
+                context.CancellationToken);
+        return result.Status == FlowCallStatus.Ok ? new DeleteWorkflowExecutionResponse() : throw ExecutionFailure(result.Status);
+    }
+
+    /// <summary>
     /// Reset (Temporal: ResetWorkflowExecution): yeni run base'in geçmişinden turn sonu olayında çatallanır, güncel run
     /// çalışıyorsa sonlandırılır. Signal'lar yeniden uygulanır (ResetReapplyType None ya da Signal hariç tutulmadıkça);
     /// update'lerin yeniden uygulanması ve reset sonrası işlemler henüz yok.

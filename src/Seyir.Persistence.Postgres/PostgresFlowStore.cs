@@ -343,6 +343,63 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return (FlowWriteOutcome.Committed, flowIds.Count + nodes);
     }
 
+    public async ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        long? epoch, version;
+        await using (var check = new NpgsqlBatch(conn, tx))
+        {
+            AddEpochCheck(check, request.Cell);
+            var run = Add(check, "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE");
+            AddRunKey(run.Parameters, request.Cell, request.Flow);
+            await using var r = await check.ExecuteReaderAsync(ct);
+            epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+            await r.NextResultAsync(ct);
+            version = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+        }
+        if (epoch != request.Epoch.Value)
+        {
+            await RollbackAsync(tx);
+            return FlowWriteOutcome.LeaseLost;
+        }
+        if (version != request.ExpectedStateVersion)
+        {
+            await RollbackAsync(tx);
+            return FlowWriteOutcome.ConditionFailed;
+        }
+        await using var batch = new NpgsqlBatch(conn, tx);
+        foreach (string sql in DeleteRunSql)
+        {
+            AddRunKey(Add(batch, sql).Parameters, request.Cell, request.Flow);
+        }
+        AddInsertTasks(batch, request.Cell, request.Tasks);
+        await batch.ExecuteNonQueryAsync(ct);
+        await CommitAsync(tx, ct);
+        return FlowWriteOutcome.Committed;
+    }
+
+    private static readonly string[] DeleteRunSql =
+    [
+        "DELETE FROM flow_part WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4",
+        "DELETE FROM flow_inbox WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4",
+        "DELETE FROM flow_current WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4",
+        "DELETE FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4",
+    ];
+
+    public async ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var delete = db.CreateCommand(
+            "DELETE FROM journal_node WHERE ctid = ANY(ARRAY(SELECT ctid FROM journal_node WHERE cell_no = $1 AND tree_id = $2 " +
+            "AND NOT EXISTS (SELECT 1 FROM flow_run WHERE cell_no = $1 AND journal_tree_id = $2) LIMIT $3))");
+        delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = tree });
+        delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+        return await delete.ExecuteNonQueryAsync(ct);
+    }
+
     // ---------------------------------------------------------------- okuma yardımcıları
 
     private static void AddEpochCheck(NpgsqlBatch batch, CellId cell)

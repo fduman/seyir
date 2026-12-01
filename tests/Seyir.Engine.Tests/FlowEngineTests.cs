@@ -118,6 +118,59 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Closed_runs_are_deleted_when_their_retention_expires_and_their_journal_follows()
+    {
+        var engine = NewEngine(new FlowEngineOptions { MachineLimits = FlowMachineLimits.Default with { Retention = _ => TimeSpan.FromHours(1) } });
+        var handler = new FlowAlarmHandler(engine);
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var tree = new Guid((await engine.ReadAsync(flow, m => m.Info.JournalTreeId, Ct))!.Span);
+        var expiry = new AlarmRecord { RealmId = Realm.Value.ToString("N"), FlowId = "order-1", RunId = started.RunId.ToString(), Retention = new() };
+
+        Assert.True(await handler.HandleAsync(expiry, Ct)); // çalışan run'da bayat
+        Assert.NotNull(await _flows.GetAsync(Cell, flow, Ct));
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        var alarm = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
+        Assert.Equal((_time.GetUtcNow() + TimeSpan.FromHours(1)).UtcTicks, alarm.Key.FireAtTicks);
+
+        Assert.True(await handler.HandleAsync(alarm.Record, Ct));
+        Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
+        Assert.Null(await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct));
+        var catalog = await _queue.ReadAsync(Cell, CellQueueKind.Catalog, QueueKey.Min, QueueKey.Max, 100, Ct);
+        Assert.Contains(catalog.Tasks, t => FlowCodec.Decode(t.Payload, CatalogRecord.Parser) is { Deleted: true } r && Guid.Parse(r.RunId) == flow.RunId);
+
+        var cleanup = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.JournalCleanup);
+        Assert.NotEmpty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
+        Assert.True(await handler.HandleAsync(cleanup.Record, Ct));
+        Assert.Empty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
+        Assert.True(await handler.HandleAsync(alarm.Record, Ct)); // tekrar teslim: run yok
+    }
+
+    [Fact]
+    public async Task Deleting_a_running_run_terminates_it_and_deletes_it_at_once()
+    {
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RequestDeletion(now), Ct)).Status);
+        var terminated = (await HistoryAsync(engine, flow)).Last();
+        Assert.Equal(EventType.WorkflowExecutionTerminated, terminated.EventType);
+        Assert.Equal(("Delete workflow execution", "history-service"),
+            (terminated.WorkflowExecutionTerminatedEventAttributes.Reason, terminated.WorkflowExecutionTerminatedEventAttributes.Identity));
+
+        var alarm = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
+        Assert.True(alarm.Key.FireAtTicks <= _time.GetUtcNow().UtcTicks);
+        Assert.True(await new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct));
+        Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
+    }
+
+    private async Task<List<(QueueKey Key, AlarmRecord Record)>> AlarmsAsync() =>
+        [.. (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => (t.Key, FlowCodec.Decode(t.Payload, AlarmRecord.Parser)))];
+
+    [Fact]
     public async Task Start_writes_the_journal_the_run_and_the_first_dispatch()
     {
         var engine = NewEngine();

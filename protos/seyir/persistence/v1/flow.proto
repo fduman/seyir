@@ -233,6 +233,8 @@ message CatalogRecord {
   string realm_id = 1;
   string flow_id = 2;
   string run_id = 3;
+  // Run silindi: görünürlük kaydı da silinir (Temporal: DeleteExecutionVisibilityTask).
+  bool deleted = 4;
 }
 
 // Dispatch kuyruğu kaydı: matching'e verilecek iş.
@@ -275,7 +277,19 @@ message AlarmRecord {
     StepRetry step_retry = 15;
     FirstTurn first_turn = 16;
     RelayRetry relay_retry = 17;
+    RetentionExpiry retention = 18;
+    JournalCleanup journal_cleanup = 19;
   }
+}
+
+// Kapanmış run'ın saklama süresi doldu (Temporal: DeleteHistoryEventTask) ya da run silinmek istendi
+// (DeleteWorkflowExecution): run kalıcı olarak silinir. Çalışan run'da bayattır.
+message RetentionExpiry {
+}
+
+// Silinen run'ın journal ağacı: ağacı başka run (reset) kullanmıyorsa parça parça silinir (Temporal: history branch silme).
+message JournalCleanup {
+  bytes tree_id = 1;
 }
 
 // Hedefe ulaşılamayan relay işinin yeniden kuyruğa alınması (geri çekilme bitti).

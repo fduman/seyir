@@ -34,7 +34,24 @@ public interface IFlowStore
     /// sayısının toplamını döner (0: realm'in bu cell'de kaydı kalmadı).
     /// </summary>
     ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct);
+
+    /// <summary>
+    /// Tek bir run'ı kalıcı olarak siler (saklama süresi ya da DeleteWorkflowExecution; Temporal: DeleteWorkflowExecution):
+    /// durum, haritalar, gelen kutusu ve run'ı gösteriyorsa current işaretçisi; <see cref="DeleteRunRequest.Tasks"/> aynı
+    /// transaction'da yazılır (görünürlük ve journal temizliği). Koşul: cell epoch'u ve kayıttaki sürüm. Journal'a dokunmaz.
+    /// </summary>
+    ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct);
+
+    /// <summary>
+    /// Journal ağacının en fazla <paramref name="limit"/> düğümünü siler ve silinen sayıyı döner; cell'de ağacı kullanan bir run
+    /// varsa (reset run'ları tabanın ağacını paylaşır) hiçbir şey silmez ve 0 döner. Epoch koşulu yoktur: kullanılmayan ağaca
+    /// yeni run bağlanamaz (reset tabanın run'ını gerektirir), silme tekrarlanabilir.
+    /// </summary>
+    ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct);
 }
+
+/// <summary>Silinecek run: kayıttaki sürüm <see cref="ExpectedStateVersion"/> olmalı.</summary>
+public sealed record DeleteRunRequest(CellId Cell, Epoch Epoch, FlowRef Flow, long ExpectedStateVersion, IReadOnlyList<QueuedTask> Tasks);
 
 /// <summary>
 /// Silinecek realm'in bir cell'deki run'ları: bir transaction'da en fazla <see cref="Limit"/> run ve

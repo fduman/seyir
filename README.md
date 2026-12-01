@@ -198,7 +198,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   `[]`) alanı siler; NUL karakterli metin reddedilir. Boyut aşımı (değer ya da upsert'in birleşmiş hali) Temporal gibi
   workflow'u sonlandırır. Continue-as-new yeni run'a yalnızca komuttaki search attribute'ları, retry ve cron
   başlangıçtakileri taşır. `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun adlarını döner.
-- Henüz yok: eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
+- Henüz yok: eski `ListOpen/ListClosed` RPC'leri.
 
 ## Namespace'ler
 
@@ -206,7 +206,7 @@ Namespace kaydı Temporal gibi zorunludur (yerel namespace'ler; çoğaltma ve ar
 `DescribeNamespace` (ad ya da kimlikle), `ListNamespaces`, `UpdateNamespace` (açıklama, e-posta, veri birleştirme,
 saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`, `DeleteNamespace` (OperatorService). Kayıtsız namespace `NamespaceNotFound` alır; `default`
 küme açılışında kendiliğinden kaydedilir. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
-olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün; henüz uygulanmıyor). Kayıtlar `namespaces`
+olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün). Kayıtlar `namespaces`
 tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk görüşte tabloyu yeniden okur (başka düğümde
 yeni kaydedilen namespace hemen kullanılabilir). Child, dış signal ve dış iptal komutlarının hedef namespace'i de
 kayıttan çözülür.
@@ -342,7 +342,13 @@ kayıttan çözülür.
   contract adımı uygulanana kadar `FailedPrecondition` ile reddedilir. Alpha sürümler arasında yükseltme desteklenmez:
   sürüm değiştirirken veritabanı sıfırdan kurulmalı.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
-- **Diğer:** saklama süresi ve arşiv yok.
+- **Saklama süresi ve silme (Temporal gibi):** run kapanırken aynı yazıda `kapanış + namespace'in o anki saklama süresi`
+  zamanlı bir silme alarmı kurulur (sonradan değişen süre kapanmış run'ları etkilemez). `DeleteWorkflowExecution`
+  (run ID yoksa güncel run) çalışan run'ı önce sonlandırır (`Delete workflow execution`, `history-service`), sonra
+  hemen silme alarmı kurar; RPC beklemeden döner. Silme kapanış işleri (ebeveyne bildirim, child'lara kapanış
+  politikası) bitene kadar dakikada bir ertelenir; sonra durum, current işaretçisi ve görünürlük kaydı silinir. Journal
+  ağacı ayrıca, işi sınırlı transaction'larla silinir; reset run'ları tabanın ağacını paylaştığından ağaç onu kullanan son
+  run silinince gider. Sınırlar: arşiv yok; silinen run'ın bekleyen alarmları (ör. uzun timer) kuyrukta zamanları gelince atılır.
 
 ## Testler
 

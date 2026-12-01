@@ -250,6 +250,12 @@ public sealed record FlowMachineLimits
     /// <summary>Bir çalıştırmanın kabul ettiği en çok signal (Temporal: MaximumSignalsPerExecution 10000).</summary>
     public int MaxSignalsPerRun { get; init; } = 10_000;
 
+    /// <summary>
+    /// Realm'in saklama süresi (Temporal: namespace retention): run kapanırken kapanış zamanı + bu süreye silme alarmı kurulur.
+    /// Null ya da null dönerse kurulmaz (testler, gömülü kullanım).
+    /// </summary>
+    public Func<RealmId, TimeSpan?>? Retention { get; init; }
+
     /// <summary>Bir çalıştırmanın alabileceği en çok farklı update (reddedilenler hariç; Temporal: history.maxTotalUpdates).</summary>
     public int MaxUpdatesPerRun { get; init; } = 2_000;
 
@@ -1147,6 +1153,7 @@ public sealed partial class FlowMachine
         {
             _closedNow = false;
             AddCloseLink();
+            AddRetentionAlarm();
         }
         if (_catalogChanged)
         {
@@ -3572,6 +3579,36 @@ public sealed partial class FlowMachine
         var record = new AlarmRecord { RealmId = Info.RealmId, FlowId = Info.FlowId, RunId = Info.RunId };
         fill(record);
         return record;
+    }
+
+    /// <summary>Kapanan run'ın saklama süresi dolunca silinmesi (Temporal: kapanışta DeleteHistoryEventTask).</summary>
+    private void AddRetentionAlarm()
+    {
+        if (_limits.Retention?.Invoke(FlowCodec.RefOf(Info).Realm) is { } retention && Info.CloseTime is { } closed)
+        {
+            AddAlarmTask(closed.ToDateTimeOffset() + retention, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+        }
+    }
+
+    /// <summary>
+    /// Run silinmek istendi (Temporal: DeleteWorkflowExecution): çalışıyorsa önce sonlandırılır (neden ve kimlik Temporal'daki
+    /// gibi), sonra hemen ateşlenen bir silme alarmı kurulur; silme alarm işleyicisinde, kapanış işlerinden sonra yapılır.
+    /// </summary>
+    public FlowOpResult RequestDeletion(DateTimeOffset now)
+    {
+        if (IsRunning)
+        {
+            TerminateRun("Delete workflow execution", null, ServerIdentity, now, StartedTurnToForceClose(ServerIdentity, failure: null));
+        }
+        AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>Silme ertelendi (kapanış işleri sürüyor): <paramref name="at"/>'te yeniden denenir.</summary>
+    public FlowOpResult PostponeDeletion(DateTimeOffset at)
+    {
+        AddAlarmTask(at, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+        return FlowOpResult.Ok;
     }
 
     private void AddDispatchTask(DateTimeOffset now, DispatchRecord record) => _tasks.Add(new PendingTask(CellQueueKind.Dispatch, now, record));

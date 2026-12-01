@@ -84,6 +84,9 @@ public interface ICatalogStore
     /// <summary>Satırı ekler ya da (daha yeni ya da eşit sürümlüyse) günceller; eski sürüm sessizce yok sayılır.</summary>
     ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct);
 
+    /// <summary>Run'ın görünürlük kaydını siler (run silindi; Temporal: DeleteWorkflowExecution). Kayıt yoksa bir şey yapmaz.</summary>
+    ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct);
+
     ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct);
 
     ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct);

@@ -51,6 +51,7 @@ public sealed class NamespaceRegistryTests
         public ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) => throw new NotSupportedException();

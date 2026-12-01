@@ -73,6 +73,9 @@ CREATE TABLE IF NOT EXISTS flow_run (
   PRIMARY KEY (cell_no, realm_id, flow_id, run_id)
 ) STRICT, WITHOUT ROWID;
 
+-- Silinen run'ın journal ağacını başka run kullanıyor mu (reset run'ları tabanın ağacını paylaşır).
+CREATE INDEX IF NOT EXISTS flow_run_by_tree ON flow_run (cell_no, journal_tree_id);
+
 -- Çalıştırmanın haritaları tek tabloda (Temporal: activity/timer/child info map tabloları).
 -- part_kind: 1 = step (activity), 2 = alarm (timer), 3 = subflow (child).
 CREATE TABLE IF NOT EXISTS flow_part (

@@ -129,6 +129,8 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
     private static readonly StoreOp GetCurrentExecution = new("ExecutionStore", "GetCurrentExecution");
     private static readonly StoreOp ListConcreteExecutions = new("ExecutionStore", "ListConcreteExecutions");
     private static readonly StoreOp DeleteWorkflowExecution = new("ExecutionStore", "DeleteWorkflowExecution");
+    private static readonly StoreOp DeleteRealmExecutions = new("ExecutionStore", "SeyirDeleteRealmExecutions");
+    private static readonly StoreOp DeleteHistoryBranch = new("ExecutionStore", "DeleteHistoryBranch");
 
     public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, CreateWorkflowExecution.Begin(), inner.CreateAsync(request, ct));
@@ -146,7 +148,13 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
         MeteredStores.Track(metrics, SeyirMetrics.History, ListConcreteExecutions.Begin(), inner.ListRunsAsync(cell, after, limit, ct));
 
     public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, DeleteWorkflowExecution.Begin(), inner.DeleteRealmRunsAsync(request, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, DeleteRealmExecutions.Begin(), inner.DeleteRealmRunsAsync(request, ct));
+
+    public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, DeleteWorkflowExecution.Begin(), inner.DeleteRunAsync(request, ct));
+
+    public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, DeleteHistoryBranch.Begin(), inner.DeleteJournalTreeAsync(cell, tree, limit, ct));
 }
 
 public sealed class MeteredJournalStore(IJournalStore inner, SeyirMetrics metrics) : IJournalStore
@@ -269,6 +277,10 @@ public sealed class MeteredCellLeaseStore(ICellLeaseStore inner, SeyirMetrics me
 public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metrics) : ICatalogStore
 {
     private static readonly StoreOp UpsertWorkflowExecution = new("VisibilityStore", "UpsertWorkflowExecution", visibility: true);
+    private static readonly StoreOp DeleteVisibilityExecution = new("VisibilityStore", "DeleteWorkflowExecution", visibility: true);
+
+    public ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, DeleteVisibilityExecution.Begin(), inner.DeleteExecutionAsync(realm, runId, ct));
     private static readonly StoreOp ListWorkflowExecutions = new("VisibilityStore", "ListWorkflowExecutions", visibility: true);
     private static readonly StoreOp CountWorkflowExecutions = new("VisibilityStore", "CountWorkflowExecutions", visibility: true);
 

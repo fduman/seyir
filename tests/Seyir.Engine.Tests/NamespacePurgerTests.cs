@@ -125,6 +125,11 @@ public sealed class NamespacePurgerTests : IAsyncLifetime
         public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) =>
             inner.ListRunsAsync(cell, after, limit, ct);
 
+        public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct) => inner.DeleteRunAsync(request, ct);
+
+        public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
+            inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
+
         public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) =>
             Fail && request.Realm == failing && request.Cell == new CellId(1)
                 ? throw new InvalidOperationException("disk dolu")

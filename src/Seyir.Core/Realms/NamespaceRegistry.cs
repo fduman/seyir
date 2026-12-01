@@ -124,6 +124,13 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     }
 
     /// <summary>
+    /// Realm'in saklama süresi, bellekteki listeden (depoya gitmez: run kapanırken yazı yolunda çağrılır). Liste henüz
+    /// yüklenmediyse ya da realm bilinmiyorsa <see cref="DefaultRetention"/>.
+    /// </summary>
+    public TimeSpan RetentionOf(RealmId id) =>
+        (_snapshot ?? Volatile.Read(ref _lastLoaded))?.ById.GetValueOrDefault(id)?.Retention ?? DefaultRetention;
+
+    /// <summary>
     /// Adın kaydı; kayıtsızsa kurallara göre kendiliğinden kaydedilir ya da <see cref="NamespaceNotFoundException"/>.
     /// <paramref name="startsWork"/>: yeni iş başlatan istek (Temporal: Start ve SignalWithStart yalnızca Registered'da).
     /// </summary>

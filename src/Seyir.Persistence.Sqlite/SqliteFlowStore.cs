@@ -313,6 +313,55 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         }, ct);
     }
 
+    public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, token))
+            {
+                return FlowWriteOutcome.LeaseLost;
+            }
+            long? version = await ScalarAsync<long>(conn, tx,
+                "SELECT state_version FROM flow_run WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+                c => AddRunKey(c, request.Cell, request.Flow), token);
+            if (version != request.ExpectedStateVersion)
+            {
+                return FlowWriteOutcome.ConditionFailed;
+            }
+            foreach (string sql in DeleteRunSql)
+            {
+                await ExecAsync(conn, tx, sql, c => AddRunKey(c, request.Cell, request.Flow), token);
+            }
+            await InsertTasksAsync(conn, tx, request.Cell, request.Tasks, token);
+            return FlowWriteOutcome.Committed;
+        }, ct);
+    }
+
+    public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        byte[] id = tree.ToByteArray();
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            long? used = await ScalarAsync<long>(conn, tx, "SELECT 1 FROM flow_run WHERE cell_no = $cell AND journal_tree_id = $tree LIMIT 1;", c =>
+            {
+                c.Parameters.AddWithValue("$cell", cell.Value);
+                c.Parameters.AddWithValue("$tree", id);
+            }, token);
+            if (used is not null)
+            {
+                return 0;
+            }
+            return await ExecCountAsync(conn, tx, DeleteJournalNodesSql, c =>
+            {
+                c.Parameters.AddWithValue("$cell", cell.Value);
+                c.Parameters.AddWithValue("$tree", id);
+                c.Parameters.AddWithValue("$limit", limit);
+            }, token);
+        }, ct);
+    }
+
     internal static async ValueTask<bool> EpochMatchesAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
     {
         long? actual = await ScalarAsync<long>(conn, tx, "SELECT epoch FROM cell_lease WHERE cell_no = $cell;",

@@ -346,6 +346,8 @@ public sealed class AlarmProcessor
         AlarmRecord.WorkOneofCase.FirstTurn => "WorkflowBackoffTimer",
         AlarmRecord.WorkOneofCase.TurnRetry => "SeyirWorkflowTaskRetryTimer",
         AlarmRecord.WorkOneofCase.RelayRetry => "SeyirOutboundRetryTimer",
+        AlarmRecord.WorkOneofCase.Retention => "DeleteHistoryEvent",
+        AlarmRecord.WorkOneofCase.JournalCleanup => "SeyirDeleteHistoryBranch",
         _ => "SeyirUnknownTimer",
     };
 
@@ -536,6 +538,9 @@ public sealed class AlarmNotHandledException(string message) : Exception(message
 /// <summary>Alarmları motora iletir: kayıt kendi çalıştırmasını adresler.</summary>
 public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
 {
+    /// <summary>Kapanış işleri bitmemiş run'ın silinmesi bu kadar sonraya ertelenir.</summary>
+    public static readonly TimeSpan DeletionRetryDelay = TimeSpan.FromMinutes(1);
+
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -545,6 +550,17 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
             throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} has a kind this server does not know.");
         }
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+        switch (record.WorkCase)
+        {
+            case AlarmRecord.WorkOneofCase.Retention:
+                return await DeleteAsync(flow, ct);
+            case AlarmRecord.WorkOneofCase.JournalCleanup:
+                if (record.JournalCleanup.TreeId.Length == 16)
+                {
+                    await engine.PurgeJournalTreeAsync(new Guid(record.JournalCleanup.TreeId.Span), ct);
+                }
+                return true;
+        }
         var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
         return result.Status switch
         {
@@ -554,6 +570,29 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
             // Conflict, LimitExceeded vb.: silinirse timer ya da timeout kaybolur; aralık yeniden işlensin.
             _ => throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} was not handled: {result.Status}."),
         };
+    }
+
+    /// <summary>
+    /// Saklama süresi doldu ya da silme istendi. Çalışan run'da bayattır (silme isteği önce sonlandırır). Kapanış işleri
+    /// bitmediyse silme yeni bir alarmla ertelenir (alarm aralığı bekletilmez).
+    /// </summary>
+    private async ValueTask<bool> DeleteAsync(FlowRef flow, CancellationToken ct)
+    {
+        switch (await engine.DeleteRunAsync(flow, ct))
+        {
+            case FlowDeleteStatus.CellLost:
+                return false;
+            case FlowDeleteStatus.Busy:
+                var postponed = await engine.UpdateAsync(flow, (machine, now) => machine.PostponeDeletion(now + DeletionRetryDelay), ct);
+                return postponed.Status switch
+                {
+                    FlowCallStatus.Ok or FlowCallStatus.NotFound => true,
+                    FlowCallStatus.CellLost => false,
+                    _ => throw new AlarmNotHandledException($"Deletion of {flow.FlowId}/{flow.RunId} could not be postponed: {postponed.Status}."),
+                };
+            default:
+                return true;
+        }
     }
 }
 
@@ -809,6 +848,16 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
             return true; // bozuk kayıt: yeniden denemek düzeltmez
         }
         var flow = new FlowRef(new RealmId(realm), record.FlowId, run);
+        if (record.Deleted)
+        {
+            // Run silindi (silme ile aynı yazıda kuyruğa girdi): hâlâ okunabiliyorsa kayıt bu run'ın değil, dokunulmaz.
+            bool exists = await engine.ReadAsync(flow, static _ => true, ct); // yoksa varsayılan (false)
+            if (!exists)
+            {
+                await catalog.DeleteExecutionAsync(flow.Realm, run, ct);
+            }
+            return true;
+        }
         var schema = await searchAttributes.GetAsync(flow.Realm, ct);
         bool unknown = false;
         var entry = await engine.ReadAsync(flow, (m, version) =>

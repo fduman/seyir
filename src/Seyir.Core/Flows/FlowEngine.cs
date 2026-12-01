@@ -41,6 +41,24 @@ public sealed record FlowEngineOptions
     public Ports.IFlowObserver Observer { get; init; } = Ports.NullFlowObserver.Instance;
 }
 
+/// <summary><see cref="FlowEngine.DeleteRunAsync"/> sonucu.</summary>
+public enum FlowDeleteStatus : byte
+{
+    Deleted = 1,
+
+    /// <summary>Run yok (zaten silinmiş ya da realm'i kapalı).</summary>
+    NotFound = 2,
+
+    /// <summary>Run çalışıyor: silinmedi (önce sonlandırılmalı).</summary>
+    Running = 3,
+
+    /// <summary>Kapanış işleri (ebeveyne bildirim, kapanış politikası) bitmedi ya da yazı tekrar tekrar çakıştı: sonra yeniden.</summary>
+    Busy = 4,
+
+    /// <summary>Cell kaybedildi.</summary>
+    CellLost = 5,
+}
+
 public enum FlowCallStatus : byte
 {
     Ok = 1,
@@ -1169,6 +1187,133 @@ public sealed partial class FlowEngine
         FlowOpResult.LimitExceeded => FlowCallStatus.LimitExceeded,
         _ => FlowCallStatus.Invalid,
     };
+
+    // ------------------------------------------------------------------ run silme
+
+    /// <summary>
+    /// Kapanmış run'ı kalıcı olarak siler (saklama süresi ya da DeleteWorkflowExecution; Temporal: DeleteExecutionTask).
+    /// Aynı yazıda görünürlük kaydının silinmesi (catalog) ve journal ağacının temizliği (hemen ateşlenen alarm) kuyruğa
+    /// girer: ağaç büyük olabilir, parça parça ve kullanılmıyorsa silinir. Çalışan run silinmez; kapanış işleri (ebeveyne
+    /// bildirim, child'lara kapanış politikası) bitmediyse <see cref="FlowDeleteStatus.Busy"/>.
+    /// </summary>
+    public async ValueTask<FlowDeleteStatus> DeleteRunAsync(FlowRef flow, CancellationToken ct)
+    {
+        var entry = Acquire(flow);
+        try
+        {
+            await entry.Lock.WaitAsync(ct);
+            try
+            {
+                for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
+                {
+                    if (_cell.IsRealmClosed(flow.Realm))
+                    {
+                        entry.Forget();
+                        return FlowDeleteStatus.NotFound;
+                    }
+                    if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
+                    {
+                        return FlowDeleteStatus.NotFound;
+                    }
+                    var machine = entry.Machine!;
+                    if (machine.IsRunning)
+                    {
+                        return FlowDeleteStatus.Running;
+                    }
+                    if (machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close))
+                    {
+                        return FlowDeleteStatus.Busy;
+                    }
+                    var now = _options.Time.GetUtcNow();
+                    PendingTask[] tasks =
+                    [
+                        new(Queues.CellQueueKind.Catalog, default, new Protocol.Persistence.CatalogRecord
+                        {
+                            RealmId = machine.Info.RealmId,
+                            FlowId = machine.Info.FlowId,
+                            RunId = machine.Info.RunId,
+                            Deleted = true,
+                        }),
+                        new(Queues.CellQueueKind.Alarm, now, new Protocol.Persistence.AlarmRecord
+                        {
+                            RealmId = machine.Info.RealmId,
+                            FlowId = machine.Info.FlowId,
+                            RunId = machine.Info.RunId,
+                            JournalCleanup = new Protocol.Persistence.JournalCleanup { TreeId = machine.Info.JournalTreeId },
+                        }),
+                    ];
+                    var ticket = await _cell.BeginWriteAsync(tasks.Length, now, ct);
+                    if (ticket is not { } t)
+                    {
+                        entry.Forget();
+                        return FlowDeleteStatus.CellLost;
+                    }
+                    if (_cell.IsRealmClosed(flow.Realm))
+                    {
+                        await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+                        entry.Forget();
+                        return FlowDeleteStatus.NotFound;
+                    }
+                    FlowWriteOutcome outcome;
+                    bool outcomeKnown = false;
+                    try
+                    {
+                        using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
+                        outcome = await _flows.DeleteRunAsync(
+                            new DeleteRunRequest(_cell.Cell, t.Epoch, flow, entry.StateVersion, FlowCodec.AssignKeys(tasks, t, t.Start)), write.Token);
+                        outcomeKnown = true;
+                    }
+                    catch
+                    {
+                        entry.Forget();
+                        throw;
+                    }
+                    finally
+                    {
+                        await _cell.CompleteWriteAsync(t, outcomeKnown);
+                    }
+                    switch (outcome)
+                    {
+                        case FlowWriteOutcome.Committed:
+                            entry.Forget();
+                            _queries.Clear(flow);
+                            _updates.Clear(flow);
+                            AfterCommit?.Invoke();
+                            return FlowDeleteStatus.Deleted;
+                        case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
+                            entry.Forget();
+                            if (await _cell.MarkLostAsync(t))
+                            {
+                                return FlowDeleteStatus.CellLost;
+                            }
+                            continue;
+                        default:
+                            entry.Forget(); // bayat önbellek: yeniden yükle, tekrar dene
+                            continue;
+                    }
+                }
+                return FlowDeleteStatus.Busy;
+            }
+            finally
+            {
+                entry.Lock.Release();
+            }
+        }
+        finally
+        {
+            Release(flow, entry);
+        }
+    }
+
+    /// <summary>
+    /// Silinen run'ın journal ağacını, cell'de onu kullanan başka run (reset) yoksa işi sınırlı transaction'larla siler.
+    /// </summary>
+    public async ValueTask PurgeJournalTreeAsync(Guid tree, CancellationToken ct)
+    {
+        while (await _flows.DeleteJournalTreeAsync(_cell.Cell, tree, PurgeBatchJournalNodes, ct) > 0)
+        {
+        }
+    }
 
     // ------------------------------------------------------------------ namespace silme
 
