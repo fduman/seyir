@@ -77,13 +77,8 @@ var workerRun = worker?.ExecuteAsync(stopWorker.Token) ?? Task.CompletedTask;
 int exitCode = 0;
 if (options.Mode == "worker")
 {
-    try
-    {
-        await Task.Delay(Timeout.Infinite, stopLoad.Token);
-    }
-    catch (OperationCanceledException)
-    {
-    }
+    // Worker ölümcül hatayla durursa süreç asılı kalmasın: Ctrl+C ile ya da worker'ın kendisiyle biter.
+    await Task.WhenAny(workerRun, Task.Delay(Timeout.Infinite, stopLoad.Token));
 }
 else
 {
@@ -95,16 +90,39 @@ else
     for (int step = 0; step < options.RateSteps.Count && !stopLoad.IsCancellationRequested; step++)
     {
         current = new LoadRunner(options, options.RateSteps[step], iteration, recorder, outcomes);
-        reports.Add(await current.RunAsync(step, stopLoad.Token));
+        var run = current.RunAsync(step, stopLoad.Token);
+        if (await Task.WhenAny(run, workerRun) != run)
+        {
+            // Worker bitti (hata ya da beklenmedik çıkış): yükü worker'sız sürdürmek ölçümü anlamsızlaştırır.
+            await stopLoad.CancelAsync();
+            Console.Error.WriteLine($"Worker durdu: {workerRun.Exception?.GetBaseException().Message ?? "beklenmedik çıkış"}");
+            exitCode = 2;
+        }
+        var report = await run;
+        reports.Add(report);
+        if (report.Incomplete > 0 && step + 1 < options.RateSteps.Count)
+        {
+            // Doyma noktası bulundu. Bitmeyen işler sürerken sonraki basamak hem onların yüküyle hem de onların
+            // geç gelen örnekleriyle ölçülürdü.
+            Console.WriteLine($"{report.OfferedRate}/sn basamağında {report.Incomplete} iş bitmedi; tarama burada duruyor.");
+            break;
+        }
     }
 
-    var json = JsonSerializer.Serialize<object>(reports.Count == 1 ? reports[0] : reports, new JsonSerializerOptions { WriteIndented = true });
+    // Rapor her zaman basamak listesi (tek basamakta da).
+    var json = JsonSerializer.Serialize(reports, new JsonSerializerOptions { WriteIndented = true });
     Console.WriteLine(json);
     if (!string.IsNullOrEmpty(options.Output))
     {
         await File.WriteAllTextAsync(options.Output, json);
     }
-    exitCode = reports.Any(r => r.Failed > 0 || r.Incomplete > 0 || r.Skipped > 0) ? 1 : 0;
+    // Tek hız: herhangi bir sorun 1. Tarama: doyma (bitmeyen, atlanan) beklenen sonuçtur; yalnızca hata 1.
+    if (exitCode == 0)
+    {
+        exitCode = options.RateSteps.Count == 1
+            ? reports.Any(r => r.Failed > 0 || r.Incomplete > 0 || r.Skipped > 0) ? 1 : 0
+            : reports.Any(r => r.Failed > 0) ? 1 : 0;
+    }
 }
 
 await stopWorker.CancelAsync();
@@ -114,5 +132,12 @@ try
 }
 catch (OperationCanceledException)
 {
+}
+#pragma warning disable CA1031 // worker hatası bildirilir, rapor zaten yazıldı
+catch (Exception e)
+#pragma warning restore CA1031
+{
+    Console.Error.WriteLine($"Worker hatası: {e.GetBaseException().Message}");
+    exitCode = exitCode == 0 ? 2 : exitCode;
 }
 return exitCode;

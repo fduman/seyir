@@ -81,6 +81,7 @@ services:
   omes-worker:
     profiles: ["omes"]
     image: temporaliotest/omes:go-latest
+    cpus: ${OMES_CPUS:-2}
     command: ["--scenario", "${OMES_SCENARIO:-workflow_with_single_noop_activity}", "--run-id", "${OMES_RUN_ID:-seyir}",
               "--server-address", "${OMES_SERVER:-seyir:7233}"]
 

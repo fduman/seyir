@@ -43,9 +43,14 @@ public static class Scenarios
         {
             w.MaxConcurrentActivities = ma;
         }
-        // SDK heartbeat'leri zaman aşımının 0,8'i aralığıyla kısar; heartbeat senaryosu her heartbeat'in sunucuya gitmesini ister.
-        w.MaxHeartbeatThrottleInterval = o.HeartbeatInterval;
-        w.DefaultHeartbeatThrottleInterval = o.HeartbeatInterval;
+        // SDK heartbeat'leri zaman aşımının 0,8'i aralığıyla kısar; heartbeat senaryosu her heartbeat'in sunucuya gitmesini
+        // ister. Kısma aralığın yarısı: zamanlayıcı oynaması iki heartbeat'i birleştirmesin.
+        var throttle = o.HeartbeatInterval / 2;
+        if (throttle > TimeSpan.Zero)
+        {
+            w.MaxHeartbeatThrottleInterval = throttle;
+            w.DefaultHeartbeatThrottleInterval = throttle;
+        }
         return w;
     }
 

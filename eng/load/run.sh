@@ -19,13 +19,19 @@ case "$store" in
 esac
 if [ -z "${SEYIR_ADDR:-}" ]; then
   if [ "${FRESH:-}" = 1 ]; then
-    "${compose[@]}" --profile sqlite down -v
+    "${compose[@]}" --profile '*' down -v --remove-orphans
   fi
   "${compose[@]}" "${profile[@]}" up -d --build --wait
 fi
 mkdir -p "$root/eng/load/results"
+commit=$(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- src || echo "+kirli")
+if [ -n "${SEYIR_ADDR:-}" ]; then
+  label="dış sunucu $SEYIR_ADDR"
+else
+  label="$store seyir=$commit seyir_cpus=${SEYIR_CPUS:-4} pg_cpus=${PG_CPUS:-4}"
+fi
 run_id=$(date -u +%Y%m%d-%H%M%S)
 dotnet run -c Release --project "$root/bench/Seyir.LoadGen" -- \
   --Address="$addr" --OtlpEndpoint=http://localhost:4317 --RunId="$run_id" \
-  --Label="$store $(git -C "$root" rev-parse --short HEAD) cpus=${SEYIR_CPUS:-4}" \
+  --Label="$label" \
   --Output="$root/eng/load/results/$run_id-$store.json" "$@"

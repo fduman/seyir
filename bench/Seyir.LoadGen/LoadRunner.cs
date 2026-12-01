@@ -97,9 +97,10 @@ public sealed class LoadRunner
         }
         try
         {
-            await _drained.Task.WaitAsync(_o.Drain, ct);
+            // Ctrl+C ile durdurulsa da uçuştakiler drain süresince beklenir (ikinci Ctrl+C süreci sonlandırır).
+            await _drained.Task.WaitAsync(_o.Drain, CancellationToken.None);
         }
-        catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+        catch (TimeoutException)
         {
             // Bitmeyenler Incomplete olarak raporlanır.
         }
@@ -125,7 +126,8 @@ public sealed class LoadRunner
     {
         try
         {
-            _rec.Record("schedule_lag", Stopwatch.GetElapsedTime(scheduled), measured);
+            var lag = Stopwatch.GetElapsedTime(scheduled);
+            _rec.Record("schedule_lag", lag < TimeSpan.Zero ? TimeSpan.Zero : lag, measured);
             Interlocked.Increment(ref _started);
             await _iteration(id, measured);
             long now = Stopwatch.GetTimestamp();
