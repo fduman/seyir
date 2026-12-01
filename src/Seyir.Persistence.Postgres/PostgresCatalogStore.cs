@@ -177,6 +177,85 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         await delete.ExecuteNonQueryAsync(ct);
     }
 
+    private const string NamespaceColumns =
+        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at";
+
+    public async ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
+    {
+        await using var select = db.CreateCommand($"SELECT {NamespaceColumns} FROM namespaces");
+        var records = new List<NamespaceRecord>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            records.Add(new NamespaceRecord(
+                new RealmId(reader.GetGuid(0)),
+                reader.GetString(1),
+                (Temporalio.Api.Enums.V1.NamespaceState)reader.GetInt16(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                TimeSpan.FromMilliseconds(reader.GetInt64(5)),
+                Seyir.Core.Realms.NamespaceData.Decode(reader.GetString(6)),
+                reader.GetInt64(7),
+                reader.GetFieldValue<DateTimeOffset>(8),
+                reader.GetFieldValue<DateTimeOffset>(9),
+                reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11)));
+        }
+        return records;
+    }
+
+    public async ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        // Hedefsiz DO NOTHING: kimlik ya da ad çakışması satırı eklemez.
+        await using var insert = db.CreateCommand(
+            $"INSERT INTO namespaces ({NamespaceColumns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING");
+        AddNamespace(insert.Parameters, record);
+        return await insert.ExecuteNonQueryAsync(ct) == 1;
+    }
+
+    public async ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        await using var update = db.CreateCommand(
+            "UPDATE namespaces SET name = $2, state = $3, description = $4, owner_email = $5, retention_ms = $6, data = $7, version = $8, " +
+            "created_at = $9, updated_at = $10, former_name = $11, deleted_at = $12 WHERE id = $1 AND version = $13 " +
+            "AND NOT EXISTS (SELECT 1 FROM namespaces other WHERE other.name = $2 AND other.id != $1)");
+        AddNamespace(update.Parameters, record);
+        update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = expectedVersion });
+        try
+        {
+            return await update.ExecuteNonQueryAsync(ct) == 1;
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
+        {
+            return false; // ad eşzamanlı olarak başka kayda verildi
+        }
+    }
+
+    public async ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var select = db.CreateCommand("SELECT 1 FROM executions_visibility WHERE realm_id = $1 LIMIT 1");
+        select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        return await select.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static void AddNamespace(NpgsqlParameterCollection p, NamespaceRecord r)
+    {
+        p.Add(new NpgsqlParameter<Guid> { TypedValue = r.Id.Value });
+        p.Add(new NpgsqlParameter<string> { TypedValue = r.Name });
+        p.Add(new NpgsqlParameter<short> { TypedValue = (short)r.State });
+        p.Add(new NpgsqlParameter<string> { TypedValue = r.Description });
+        p.Add(new NpgsqlParameter<string> { TypedValue = r.OwnerEmail });
+        p.Add(new NpgsqlParameter<long> { TypedValue = (long)r.Retention.TotalMilliseconds });
+        p.Add(new NpgsqlParameter<string> { TypedValue = Seyir.Core.Realms.NamespaceData.Encode(r.Data) });
+        p.Add(new NpgsqlParameter<long> { TypedValue = r.Version });
+        p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = r.CreatedAt.ToUniversalTime() });
+        p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = r.UpdatedAt.ToUniversalTime() });
+        p.Add(Nullable(r.FormerName, NpgsqlDbType.Text));
+        p.Add(Nullable(r.DeletedAt?.ToUniversalTime(), NpgsqlDbType.TimestampTz));
+    }
+
     private static NpgsqlParameter Nullable(object? value, NpgsqlDbType type) =>
         new() { NpgsqlDbType = type, Value = value ?? DBNull.Value };
 }

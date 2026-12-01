@@ -55,6 +55,27 @@ public sealed record CatalogPage(IReadOnlyList<Blob> Executions, CatalogCursor? 
 /// </summary>
 public sealed record SearchAttributeAlias(string Name, string Column, CatalogValueType Type);
 
+/// <summary>
+/// Kayıtlı bir namespace (Temporal: namespace kaydı). <see cref="Id"/> ilk kayıtta addan türetilir
+/// (<see cref="RealmNames.IdOf"/>; kayıt zorunlu olmadan önce yazılmış veri buna bağlıdır), o kimlik daha önce
+/// kullanılmışsa rastgeledir. <see cref="Version"/> iyimser eşzamanlılık için her güncellemede artar.
+/// </summary>
+/// <param name="Data">Kullanıcı verisi (Temporal: NamespaceInfo.data).</param>
+/// <param name="FormerName">Silinen namespace'in eski adı (ad silmede boşaltılır).</param>
+public sealed record NamespaceRecord(
+    RealmId Id,
+    string Name,
+    Temporalio.Api.Enums.V1.NamespaceState State,
+    string Description,
+    string OwnerEmail,
+    TimeSpan Retention,
+    IReadOnlyDictionary<string, string> Data,
+    long Version,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset UpdatedAt,
+    string? FormerName = null,
+    DateTimeOffset? DeletedAt = null);
+
 /// <summary>Görünürlük deposu (Temporal: visibility store). Yazılar kuyruk işleyicisinden gelir, en az bir kez.</summary>
 public interface ICatalogStore
 {
@@ -81,4 +102,19 @@ public interface ICatalogStore
 
     /// <summary>Kayıtları siler (olmayanlar yok sayılır); sütundaki eski değerler kalır.</summary>
     ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct);
+
+    /// <summary>Bütün namespace kayıtları (silinmişler dahil; küçük tablo, düğümler bellekte tutar).</summary>
+    ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct);
+
+    /// <summary>Kaydı ekler; kimlik ya da ad zaten kullanılıyorsa eklemeden false döner.</summary>
+    ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct);
+
+    /// <summary>
+    /// Kaydı günceller (sürümü <paramref name="record"/>'unki olur); saklanan sürüm <paramref name="expectedVersion"/>
+    /// değilse ya da yeni ad başka kayıtta kullanılıyorsa değiştirmeden false döner.
+    /// </summary>
+    ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct);
+
+    /// <summary>Realm'in görünürlük kaydı var mı (kayıt zorunlu olmadan önce kullanılmış namespace).</summary>
+    ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct);
 }

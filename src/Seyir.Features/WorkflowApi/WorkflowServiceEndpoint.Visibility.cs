@@ -25,7 +25,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var query = await ParseQueryAsync(request.Query, realm, context.CancellationToken);
         if (query.GroupBy is not null)
         {
@@ -46,7 +46,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var query = await ParseQueryAsync(request.Query, realm, context.CancellationToken);
         var count = await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter, query.GroupBy), context.CancellationToken);
         var response = new CountWorkflowExecutionsResponse { Count = count.Count };

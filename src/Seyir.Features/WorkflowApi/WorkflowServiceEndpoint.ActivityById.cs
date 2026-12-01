@@ -87,7 +87,7 @@ public sealed partial class WorkflowServiceEndpoint
         RequireIdentity(identity);
         Require(!string.IsNullOrEmpty(workflowId), "WorkflowId is required.");
         Require(!string.IsNullOrEmpty(activityId), "ActivityId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(ns));
+        var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, workflowId, context);
         var flow = await ResolveRunAsync(engine, realm, new WorkflowExecution { WorkflowId = workflowId, RunId = runId ?? "" }, context);
         var result = await engine.UpdateAsync(flow, (m, now) =>

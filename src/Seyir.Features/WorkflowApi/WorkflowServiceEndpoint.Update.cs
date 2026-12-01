@@ -50,7 +50,7 @@ public sealed partial class WorkflowServiceEndpoint
         }
 
         string ns = NamespaceOf(request.Namespace);
-        var realm = RealmNames.IdOf(ns);
+        var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         if (meta.UpdateId.Length == 0)
         {
@@ -121,7 +121,7 @@ public sealed partial class WorkflowServiceEndpoint
         var reference = request.UpdateRef!;
         Require(!string.IsNullOrEmpty(reference.WorkflowExecution?.WorkflowId), "UpdateRef.WorkflowExecution.WorkflowId is required.");
         Require(!string.IsNullOrEmpty(reference.UpdateId), "UpdateRef.UpdateId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, reference.WorkflowExecution!.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, reference.WorkflowExecution, context);
         try

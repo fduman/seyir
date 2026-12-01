@@ -63,6 +63,7 @@ public sealed class MetricsTests
         using var recorder = new Recorder(server.Services.GetRequiredService<SeyirMetrics>().Meter);
         string ns = $"metrics-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        await Operator.RegisterNamespaceAsync(client, ns);
         var options = new WorkflowOptions($"metrics-{Guid.NewGuid():N}", "metrics-queue");
         var handle = await client.StartWorkflowAsync("Absent", [], options);
         await Assert.ThrowsAsync<WorkflowAlreadyStartedException>(() => client.StartWorkflowAsync("Absent", [], options));
@@ -91,6 +92,7 @@ public sealed class MetricsTests
         using var recorder = new Recorder(server.Services.GetRequiredService<SeyirMetrics>().Meter);
         string ns = $"flowmetrics-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        await Operator.RegisterNamespaceAsync(client, ns);
         const string queue = "flow-metrics";
         using var worker = new Temporalio.Worker.TemporalWorker(client, new Temporalio.Worker.TemporalWorkerOptions(queue)
             .AddWorkflow<ResumingWorkflow>().AddWorkflow<FailingActivityWorkflow>()

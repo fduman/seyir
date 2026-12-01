@@ -8,6 +8,7 @@ using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Core.Realms;
 using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
@@ -53,6 +54,9 @@ public sealed record SeyirNodeOptions
     public QueueProcessorOptions Queues { get; init; } = new() { IdleDelay = TimeSpan.FromSeconds(10) };
     public LaneOptions Lanes { get; init; } = new();
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>Kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; Temporal'da kayıt zorunlu).</summary>
+    public bool AutoRegisterNamespaces { get; init; }
 }
 
 /// <summary>Flow'un cell'i bu düğümde değil; <see cref="OwnerAddress"/> (biliniyorsa) sahibin adresidir.</summary>
@@ -95,6 +99,13 @@ public sealed class SeyirNode(
     private readonly CancellationTokenSource _draining = new();
 
     public SeyirNodeOptions Options => options;
+
+    /// <summary>
+    /// Kayıtlı namespace'ler. Kayıt küme Faz 4 biçimine ve namespace tablosuna geçince zorunludur (öncesinde Faz 3 düğümleri
+    /// her adı kabul eder); <see cref="SeyirNodeOptions.AutoRegisterNamespaces"/> geliştirme için örtük kaydı açık tutar.
+    /// </summary>
+    public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time,
+        format is { } f ? () => f.Supports(ClusterFormat.Faz4) && f.AppliedVersion >= ClusterFormat.NamespacesSchema : null, options.AutoRegisterNamespaces);
 
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
@@ -259,7 +270,7 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                format is null ? null : () => format.Supports(ClusterFormat.Faz4), SearchAttributes);
+                format is { } f ? () => f.Supports(ClusterFormat.Faz4) && f.AppliedVersion >= ClusterFormat.NamespacesSchema : null, SearchAttributes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

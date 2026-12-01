@@ -18,6 +18,8 @@ public sealed class VisibilityTests
         string ns = $"visibility-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
         var other = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns + "-other" });
+        await Operator.RegisterNamespaceAsync(client, ns);
+        await Operator.RegisterNamespaceAsync(client, ns + "-other");
         await Within(async () =>
         {
             var closed = await client.StartWorkflowAsync("Absent", [], new WorkflowOptions("vis-closed", "vis-queue"));
@@ -88,6 +90,7 @@ public sealed class VisibilityTests
             await using (var first = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: false))
             {
                 var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{first.Port}") { Namespace = ns });
+                await Operator.RegisterNamespaceAsync(client, ns);
                 var handle = await client.StartWorkflowAsync("Absent", [], new WorkflowOptions("old-run", "vis-queue"));
                 await handle.TerminateAsync("bitti");
                 await WaitForCountAsync(client, 1);
@@ -131,6 +134,7 @@ public sealed class VisibilityTests
         await using var server = await TestServer.StartAsync();
         string ns = $"attributes-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        await Operator.RegisterNamespaceAsync(client, ns);
         var customer = SearchAttributeKey.CreateKeyword("CustomerId");
         var amount = SearchAttributeKey.CreateLong("Amount");
         var tags = SearchAttributeKey.CreateKeywordList("Tags");
@@ -202,14 +206,23 @@ public sealed class VisibilityTests
 }
 
 /// <summary>
-/// OperatorService çağrıları (SDK'nın istemcisiyle). İstek ve yanıt tipleri yazılmaz: Temporalio.Api.* hem SDK'da hem
-/// Seyir.Protocol'de var (CS0433); istek JSON'dan kurulur, yanıt JSON olarak döner.
+/// SDK istemcisiyle ham RPC çağrıları (OperatorService, WorkflowService). İstek ve yanıt tipleri yazılmaz:
+/// Temporalio.Api.* hem SDK'da hem Seyir.Protocol'de var (CS0433); istek JSON'dan kurulur, yanıt JSON olarak döner.
 /// </summary>
 internal static class Operator
 {
-    public static async Task<string> CallAsync(TemporalClient client, string rpc, string json)
+    public static Task<string> CallAsync(TemporalClient client, string rpc, string json) =>
+        CallAsync(client.Connection.OperatorService, rpc, json);
+
+    public static Task<string> CallWorkflowServiceAsync(TemporalClient client, string rpc, string json) =>
+        CallAsync(client.Connection.WorkflowService, rpc, json);
+
+    /// <summary>Namespace'i kaydeder (Temporal'da kayıt zorunlu).</summary>
+    public static Task RegisterNamespaceAsync(TemporalClient client, string ns) =>
+        CallWorkflowServiceAsync(client, "RegisterNamespace", $$$"""{"namespace":"{{{ns}}}","workflowExecutionRetentionPeriod":"86400s"}""");
+
+    private static async Task<string> CallAsync(object service, string rpc, string json)
     {
-        var service = client.Connection.OperatorService;
         var method = service.GetType().GetMethod(rpc + "Async") ?? throw new InvalidOperationException(rpc);
         var parameters = method.GetParameters();
         var descriptor = (Google.Protobuf.Reflection.MessageDescriptor)parameters[0].ParameterType

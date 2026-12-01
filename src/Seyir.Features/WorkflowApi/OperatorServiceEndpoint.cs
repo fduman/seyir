@@ -36,7 +36,8 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
             }
             attributes[name] = IndexedTypes.From(type) ?? throw Invalid($"Unknown search attribute type: {type}.");
         }
-        await RunAsync(() => node.SearchAttributes.AddAsync(RealmOf(request.Namespace), attributes, context.CancellationToken));
+        var realm = await RealmAsync(request.Namespace, context);
+        await RunAsync(() => node.SearchAttributes.AddAsync(realm, attributes, context.CancellationToken));
         return new AddSearchAttributesResponse();
     }
 
@@ -48,7 +49,8 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
         {
             throw Invalid("SearchAttributes are not set on request.");
         }
-        await RunAsync(() => node.SearchAttributes.RemoveAsync(RealmOf(request.Namespace), [.. request.SearchAttributes], context.CancellationToken));
+        var realm = await RealmAsync(request.Namespace, context);
+        await RunAsync(() => node.SearchAttributes.RemoveAsync(realm, [.. request.SearchAttributes], context.CancellationToken));
         return new RemoveSearchAttributesResponse();
     }
 
@@ -56,7 +58,7 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var schema = await node.SearchAttributes.GetAsync(RealmOf(request.Namespace), context.CancellationToken);
+        var schema = await node.SearchAttributes.GetAsync(await RealmAsync(request.Namespace, context), context.CancellationToken);
         var response = new ListSearchAttributesResponse();
         foreach (var alias in schema.Aliases)
         {
@@ -72,9 +74,22 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
     /// <summary>Takma ad uzunluğu sınırı (Temporal SQL'de namespace kaydına yazılır; Seyir'de tabloya).</summary>
     private const int MaxNameLength = 255;
 
-    /// <summary>Temporal SQL: kayıt namespace'e bağlıdır, boş namespace reddedilir.</summary>
-    private static RealmId RealmOf(string ns) =>
-        string.IsNullOrEmpty(ns) ? throw Invalid("Namespace is not set on request.") : RealmNames.IdOf(ns);
+    /// <summary>Temporal SQL: kayıt namespace'e bağlıdır; boş ya da kayıtsız namespace reddedilir.</summary>
+    private async ValueTask<RealmId> RealmAsync(string ns, ServerCallContext context)
+    {
+        if (string.IsNullOrEmpty(ns))
+        {
+            throw Invalid("Namespace is not set on request.");
+        }
+        try
+        {
+            return (await node.Namespaces.ResolveAsync(ns, startsWork: false, context.CancellationToken)).Id;
+        }
+        catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
+        {
+            throw rpc;
+        }
+    }
 
     private static RpcException Invalid(string message) => new(new Status(StatusCode.InvalidArgument, message));
 

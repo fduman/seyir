@@ -137,6 +137,9 @@ public static class SeyirHost
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
+            // Geliştirme: kayıtsız namespace ilk kullanımda kaydedilir (Temporal'da kayıt zorunlu).
+            AutoRegisterNamespaces = config["Seyir:Namespaces:AutoRegister"] is { } autoValue && (bool.TryParse(autoValue, out bool auto)
+                ? auto : throw new InvalidOperationException($"Seyir:Namespaces:AutoRegister must be true or false, not '{autoValue}'.")),
         };
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
@@ -205,6 +208,7 @@ public static class SeyirHost
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
         var node = app.Services.GetRequiredService<SeyirNode>();
         app.Lifetime.ApplicationStopping.Register(node.BeginDrain);
+        await node.Namespaces.EnsureDefaultAsync(CancellationToken.None); // Temporal: "default" hazır
 
         // Temporal WorkflowService uyumlu uç noktalar (Faz 1 alt kümesi).
         app.MapGrpcService<WorkflowServiceEndpoint>();

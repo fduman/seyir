@@ -234,6 +234,49 @@ public abstract class CatalogStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Namespaces_are_inserted_once_and_updated_optimistically()
+    {
+        var created = T0;
+        var orders = new NamespaceRecord(RealmNames.IdOf("orders"), "orders", Temporalio.Api.Enums.V1.NamespaceState.Registered, "d", "o@x",
+            TimeSpan.FromDays(3), new Dictionary<string, string> { ["team"] = "pay", ["ç"] = "ğ" }, 1, created, created);
+        Assert.True(await Store.InsertNamespaceAsync(orders, Ct));
+        Assert.False(await Store.InsertNamespaceAsync(orders with { Id = new RealmId(Guid.NewGuid()) }, Ct)); // aynı ad
+        Assert.False(await Store.InsertNamespaceAsync(orders with { Name = "other" }, Ct)); // aynı kimlik
+        var billing = orders with { Id = new RealmId(Guid.NewGuid()), Name = "billing", Data = new Dictionary<string, string>() };
+        Assert.True(await Store.InsertNamespaceAsync(billing, Ct));
+
+        var listed = (await Store.ListNamespacesAsync(Ct)).OrderBy(r => r.Name, StringComparer.Ordinal).ToList();
+        Assert.Equal(["billing", "orders"], listed.Select(r => r.Name));
+        var read = listed[1];
+        Assert.Equal((orders.Id, "d", "o@x", TimeSpan.FromDays(3), 1L, created), (read.Id, read.Description, read.OwnerEmail, read.Retention, read.Version, read.CreatedAt));
+        Assert.Equal(orders.Data.OrderBy(d => d.Key), read.Data.OrderBy(d => d.Key));
+
+        // Sürüm koruması ve ad çakışması.
+        var deleted = read with
+        {
+            Name = "orders-deleted-x", FormerName = "orders", State = Temporalio.Api.Enums.V1.NamespaceState.Deleted, Version = 2,
+            UpdatedAt = T0.AddMinutes(1), DeletedAt = T0.AddMinutes(1),
+        };
+        Assert.False(await Store.UpdateNamespaceAsync(deleted, expectedVersion: 5, Ct));
+        Assert.False(await Store.UpdateNamespaceAsync(deleted with { Name = "billing" }, expectedVersion: 1, Ct));
+        Assert.True(await Store.UpdateNamespaceAsync(deleted, expectedVersion: 1, Ct));
+        var after = (await Store.ListNamespacesAsync(Ct)).Single(r => r.Id == orders.Id);
+        Assert.Equal(("orders-deleted-x", "orders", Temporalio.Api.Enums.V1.NamespaceState.Deleted, 2L, T0.AddMinutes(1)),
+            (after.Name, after.FormerName, after.State, after.Version, after.DeletedAt));
+        // Ad boşaldı: yeni kayıt alabilir.
+        Assert.True(await Store.InsertNamespaceAsync(orders with { Id = new RealmId(Guid.NewGuid()) }, Ct));
+    }
+
+    [Fact]
+    public async Task Existing_executions_are_detected_per_realm()
+    {
+        Assert.False(await Store.HasExecutionsAsync(Realm, Ct));
+        await Store.UpsertAsync(Row("w", Guid.NewGuid(), 1, "T", T0, null, null, 1), Ct);
+        Assert.True(await Store.HasExecutionsAsync(Realm, Ct));
+        Assert.False(await Store.HasExecutionsAsync(new RealmId(Guid.NewGuid()), Ct));
+    }
+
+    [Fact]
     public async Task Text_index_follows_updates()
     {
         var run = Guid.NewGuid();

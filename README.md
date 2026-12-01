@@ -110,8 +110,7 @@ update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca 
 belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
-- Seyir'de namespace kaydı yok; namespace adını istemci verir. Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000
-  ayrı namespace etiketlenir, sonrakiler `_unknown_`. `taskqueue`, `workflowType` ve `activityType` için de ayrı ayrı
+- Seri sayısı sınırlı kalsın diye düğüm başına ilk 1000 ayrı namespace etiketlenir, sonrakiler `_unknown_`. `taskqueue`, `workflowType` ve `activityType` için de ayrı ayrı
   1000 değer sınırı var. `taskqueue` Temporal'ın varsayılanı gibi gerçek adı taşır; `Seyir:Metrics:BreakdownByTaskQueue=false`
   ile `__omitted__` yazılır.
 - Etiketlerden `namespace_state` ve `versioning_behavior` yok.
@@ -204,6 +203,24 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
 - Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
   (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki
   ve yükseltme sırasında eski düğümlerde değişen run'lar dahil). Tarama bitene kadar liste eksik olabilir.
+
+## Namespace'ler
+
+Namespace kaydı Temporal gibi zorunludur (yerel namespace'ler; çoğaltma ve arşivleme yok): `RegisterNamespace`,
+`DescribeNamespace` (ad ya da kimlikle), `ListNamespaces`, `UpdateNamespace` (açıklama, e-posta, veri birleştirme,
+saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`. Kayıtsız namespace `NamespaceNotFound` alır; `default`
+küme açılışında kendiliğinden kaydedilir. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
+olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün; henüz uygulanmıyor). Kayıtlar `namespaces`
+tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk görüşte tabloyu yeniden okur (başka düğümde
+yeni kaydedilen namespace hemen kullanılabilir). Child, dış signal ve dış iptal komutlarının hedef namespace'i de
+kayıttan çözülür.
+
+- Kimlik: ilk kayıtta addan türetilir (önceki sürümlerin verisi bu kimliğe bağlıdır); o kimlik daha önce kullanılmışsa
+  (silinmiş bir namespace'in) rastgeledir.
+- Yükseltme: küme Faz 4 biçimine geçene kadar kayıtsız ad ilk kullanımda kaydedilir (Faz 3 düğümleri her adı kabul
+  eder). Sonrasında da görünürlük kaydı olan bir namespace (kayıt zorunlu olmadan önce kullanılmış) ilk kullanımda
+  kendiliğinden kaydedilir; yalnızca poller'ı olan, hiç run'ı olmayan namespace'ler elle kaydedilmelidir.
+  `Seyir:Namespaces:AutoRegister=true` geliştirme için örtük kaydı açık tutar.
 
 ## Bilinen eksikler
 
@@ -327,7 +344,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   tanımadıkları alarmları (activity yeniden deneme beklemesi dahil) siler: Faz 2'den Faz 3'e geçiş, bütün düğümler
   durdurularak yapılmalı. Faz 3 düğümleri tanımadıkları alarmı silmez, yeniden dener.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
-- **Diğer:** görünürlük (List/Count), namespace kaydı, saklama süresi ve arşiv yok.
+- **Diğer:** namespace silme, saklama süresi ve arşiv yok.
 
 ## Testler
 

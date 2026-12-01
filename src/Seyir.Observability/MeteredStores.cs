@@ -293,4 +293,22 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirRemoveSearchAttributes.Begin(), inner.RemoveSearchAttributesAsync(realm, names, ct));
+
+    // Temporal metadata store işlemleri.
+    private static readonly StoreOp ListNamespaces = new("MetadataStore", "ListNamespaces");
+    private static readonly StoreOp CreateNamespace = new("MetadataStore", "CreateNamespace");
+    private static readonly StoreOp UpdateNamespace = new("MetadataStore", "UpdateNamespace");
+    private static readonly StoreOp SeyirHasExecutions = new("VisibilityStore", "SeyirHasExecutions", visibility: true);
+
+    public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, ListNamespaces.Begin(), inner.ListNamespacesAsync(ct));
+
+    public ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, CreateNamespace.Begin(), inner.InsertNamespaceAsync(record, ct));
+
+    public ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, UpdateNamespace.Begin(), inner.UpdateNamespaceAsync(record, expectedVersion, ct));
+
+    public ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirHasExecutions.Begin(), inner.HasExecutionsAsync(realm, ct));
 }

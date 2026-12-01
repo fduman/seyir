@@ -212,6 +212,100 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         }, ct);
     }
 
+    private const string NamespaceColumns =
+        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at";
+
+    public async ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = $"SELECT {NamespaceColumns} FROM namespaces;";
+        var records = new List<NamespaceRecord>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            records.Add(new NamespaceRecord(
+                new RealmId(new Guid((byte[])reader[0])),
+                reader.GetString(1),
+                (Temporalio.Api.Enums.V1.NamespaceState)reader.GetInt32(2),
+                reader.GetString(3),
+                reader.GetString(4),
+                TimeSpan.FromMilliseconds(reader.GetInt64(5)),
+                Seyir.Core.Realms.NamespaceData.Decode(reader.GetString(6)),
+                reader.GetInt64(7),
+                FromMicros(reader.GetInt64(8)),
+                FromMicros(reader.GetInt64(9)),
+                reader.IsDBNull(10) ? null : reader.GetString(10),
+                reader.IsDBNull(11) ? null : FromMicros(reader.GetInt64(11))));
+        }
+        return records;
+    }
+
+    public async ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var insert = conn.CreateCommand();
+            insert.Transaction = tx;
+            // Hedefsiz DO NOTHING: kimlik ya da ad çakışması satırı eklemez.
+            insert.CommandText = $"INSERT INTO namespaces ({NamespaceColumns}) VALUES ($id, $name, $state, $description, $owner, $retention, " +
+                                 "$data, $version, $created, $updated, $former, $deleted) ON CONFLICT DO NOTHING;";
+            AddNamespace(insert.Parameters, record);
+            return await insert.ExecuteNonQueryAsync(token) == 1;
+        }, ct);
+    }
+
+    public async ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var taken = conn.CreateCommand();
+            taken.Transaction = tx;
+            taken.CommandText = "SELECT 1 FROM namespaces WHERE name = $name AND id != $id;";
+            taken.Parameters.AddWithValue("$name", record.Name);
+            taken.Parameters.AddWithValue("$id", record.Id.Value.ToByteArray());
+            if (await taken.ExecuteScalarAsync(token) is not null)
+            {
+                return false;
+            }
+            await using var update = conn.CreateCommand();
+            update.Transaction = tx;
+            update.CommandText = "UPDATE namespaces SET name = $name, state = $state, description = $description, owner_email = $owner, " +
+                                 "retention_ms = $retention, data = $data, version = $version, created_at = $created, updated_at = $updated, " +
+                                 "former_name = $former, deleted_at = $deleted WHERE id = $id AND version = $expected;";
+            AddNamespace(update.Parameters, record);
+            update.Parameters.AddWithValue("$expected", expectedVersion);
+            return await update.ExecuteNonQueryAsync(token) == 1;
+        }, ct);
+    }
+
+    public async ValueTask<bool> HasExecutionsAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = "SELECT 1 FROM executions_visibility WHERE realm_id = $realm LIMIT 1;";
+        select.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+        return await select.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static void AddNamespace(SqliteParameterCollection p, NamespaceRecord r)
+    {
+        p.AddWithValue("$id", r.Id.Value.ToByteArray());
+        p.AddWithValue("$name", r.Name);
+        p.AddWithValue("$state", (int)r.State);
+        p.AddWithValue("$description", r.Description);
+        p.AddWithValue("$owner", r.OwnerEmail);
+        p.AddWithValue("$retention", (long)r.Retention.TotalMilliseconds);
+        p.AddWithValue("$data", Seyir.Core.Realms.NamespaceData.Encode(r.Data));
+        p.AddWithValue("$version", r.Version);
+        p.AddWithValue("$created", Micros(r.CreatedAt));
+        p.AddWithValue("$updated", Micros(r.UpdatedAt));
+        p.AddWithValue("$former", (object?)r.FormerName ?? DBNull.Value);
+        p.AddWithValue("$deleted", r.DeletedAt is { } d ? Micros(d) : DBNull.Value);
+    }
+
     /// <summary>Kayıt çakıştı: transaction geri alınsın diye fırlatılır.</summary>
     private sealed class RegistrationConflictException : Exception;
 

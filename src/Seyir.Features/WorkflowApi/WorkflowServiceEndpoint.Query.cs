@@ -47,7 +47,7 @@ public sealed partial class WorkflowServiceEndpoint
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.Query?.QueryType), "Query.QueryType is required.");
         string ns = NamespaceOf(request.Namespace);
-        var realm = RealmNames.IdOf(ns);
+        var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, request.Execution!.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, request.Execution, context);
 

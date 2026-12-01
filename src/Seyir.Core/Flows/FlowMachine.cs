@@ -175,6 +175,12 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     /// düğümleri bunları yeni run'a aktarmaz (retry/cron ardılı, child başlatma), bu yüzden reddedilir.
     /// </summary>
     public bool NewRunSearchAttributes { get; init; } = true;
+
+    /// <summary>
+    /// Komutlardaki hedef namespace adlarının çözülmüş kimlikleri (child, dış signal ve dış iptal). Namespace kimliği
+    /// kayıttan gelir (addan türetilmemiş olabilir); yoksa addan türetilir (testler, kayıtsız kurulum).
+    /// </summary>
+    public IReadOnlyDictionary<string, RealmId>? TargetRealms { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -658,6 +664,7 @@ public sealed partial class FlowMachine
         LastUpdateOutcomes = [];
         _turnSchema = completion.SearchAttributeSchema;
         _turnAllowsNewRunAttributes = completion.NewRunSearchAttributes;
+        _turnTargets = completion.TargetRealms;
         var validation = ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
         _turnSchema = null; // makine önbellekte kalır; şema yalnızca bu doğrulama için
         if (validation is { } error)
@@ -1753,7 +1760,10 @@ public sealed partial class FlowMachine
 
     /// <summary>Hedef realm'in adı ve kimliği: komutta namespace yoksa bu çalıştırmanınki (Temporal ile aynı).</summary>
     private (string Name, string Id) TargetRealm(string ns) =>
-        string.IsNullOrEmpty(ns) ? (Info.RealmName, Info.RealmId) : (ns, RealmNames.IdOf(ns).ToString());
+        string.IsNullOrEmpty(ns) || ns == Info.RealmName ? (Info.RealmName, Info.RealmId)
+        : (ns, (_turnTargets is not null && _turnTargets.TryGetValue(ns, out var id) ? id : RealmNames.IdOf(ns)).ToString());
+
+    private IReadOnlyDictionary<string, RealmId>? _turnTargets;
 
     /// <summary>
     /// Bekleyen kaydı ve relay task'ını ekler. İstek kimliği çalıştırma + başlatan olaydan türetilir: aynı iş her

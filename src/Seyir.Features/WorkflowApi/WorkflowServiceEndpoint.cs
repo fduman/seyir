@@ -54,22 +54,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             },
         });
 
-    public override Task<DescribeNamespaceResponse> DescribeNamespace(DescribeNamespaceRequest request, ServerCallContext context)
-    {
-        ArgumentNullException.ThrowIfNull(request);
-        string name = string.IsNullOrEmpty(request.Namespace) ? RealmNames.Default : request.Namespace;
-        return Task.FromResult(new DescribeNamespaceResponse
-        {
-            NamespaceInfo = new NamespaceInfo
-            {
-                Name = name,
-                Id = RealmNames.IdOf(name).Value.ToString(),
-                State = NamespaceState.Registered,
-            },
-            Config = new NamespaceConfig { WorkflowExecutionRetentionTtl = Duration.FromTimeSpan(TimeSpan.FromDays(3)) },
-        });
-    }
-
     // ------------------------------------------------------------------ başlatma ve signal
 
     public override Task<StartWorkflowExecutionResponse> StartWorkflowExecution(StartWorkflowExecutionRequest request, ServerCallContext context)
@@ -167,7 +151,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
-        var realm = RealmNames.IdOf(NamespaceOf(f.Namespace));
+        var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
             // Faz 3 düğümleri başlangıçtaki search attribute'ları retry/cron ardılına aktarmaz.
@@ -257,7 +241,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
             m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now);
@@ -334,7 +318,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             throw new RpcException(new Status(StatusCode.Unimplemented, "PostResetOperations are not supported."));
         }
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var execution = request.WorkflowExecution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
 #pragma warning disable CS0612 // ResetReapplyType Temporal'da kullanımdan kalktı; eski istemciler yine gönderiyor
@@ -360,7 +344,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, request.Execution!.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, request.Execution, context);
         return await engine.ReadAsync(flow, FlowDescription.Of, context.CancellationToken)
@@ -375,7 +359,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
         Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(ns));
+        var realm = await RealmAsync(ns, context);
         var engine = await EngineAsync(realm, execution!.WorkflowId, context);
         Guid? first = string.IsNullOrEmpty(firstExecutionRunId) ? null : ParseRunId(firstExecutionRunId);
         // Temporal sırası: önce kapanış, sonra zincir denetimi.
@@ -478,6 +462,35 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return task;
     }
 
+    /// <summary>
+    /// Komutların hedef namespace'leri (child, dış signal, dış iptal) kayıttan çözülür; kayıtsız hedef turn'ü
+    /// NamespaceNotFound ile reddeder (Temporal: namespace registry hatası).
+    /// </summary>
+    private async ValueTask<IReadOnlyDictionary<string, RealmId>?> TargetRealmsAsync(IEnumerable<Temporalio.Api.Command.V1.Command> commands,
+        ServerCallContext context)
+    {
+        Dictionary<string, RealmId>? targets = null;
+        foreach (var c in commands)
+        {
+#pragma warning disable CS0612 // namespace alanları Temporal'da kullanımdan kalktı; SDK'lar hâlâ gönderir
+            string? ns = c.CommandType switch
+            {
+                CommandType.StartChildWorkflowExecution => c.StartChildWorkflowExecutionCommandAttributes?.Namespace,
+                CommandType.SignalExternalWorkflowExecution => c.SignalExternalWorkflowExecutionCommandAttributes?.Namespace,
+                CommandType.RequestCancelExternalWorkflowExecution => c.RequestCancelExternalWorkflowExecutionCommandAttributes?.Namespace,
+                _ => null,
+            };
+#pragma warning restore CS0612
+            if (string.IsNullOrEmpty(ns) || targets?.ContainsKey(ns) == true)
+            {
+                continue;
+            }
+            targets ??= new Dictionary<string, RealmId>(StringComparer.Ordinal);
+            targets[ns] = await RealmAsync(ns, context);
+        }
+        return targets;
+    }
+
     /// <summary>Turn'ün komutlarındaki search attribute adları (şema yalnızca varsa okunur).</summary>
     private static HashSet<string> SearchAttributeNames(IEnumerable<Temporalio.Api.Command.V1.Command> commands)
     {
@@ -527,6 +540,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken)
                 : null,
             NewRunSearchAttributes = format.Supports(ClusterFormat.Faz4),
+            TargetRealms = await TargetRealmsAsync(request.Commands, context),
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch
@@ -703,7 +717,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var realm = await RealmAsync(request.Namespace, context);
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, execution, context);
@@ -756,7 +770,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             return new ShutdownWorkerResponse();
         }
-        var key = new LaneKey(RealmNames.IdOf(NamespaceOf(request.Namespace)), request.StickyTaskQueue, LaneKind.StickyTurn);
+        if (await node.Namespaces.FindAsync(NamespaceOf(request.Namespace), context.CancellationToken) is not { } registered)
+        {
+            return new ShutdownWorkerResponse();
+        }
+        var key = new LaneKey(registered.Id, request.StickyTaskQueue, LaneKind.StickyTurn);
         try
         {
             var route = await RouteLaneAsync(key, context);
@@ -868,7 +886,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             return (new TResponse(), null); // kapanış: poll'lar hemen boş döner, düğüm beklemeden durabilsin
         }
         int partition = kind == LaneKind.StickyTurn ? 0 : peers.ForwardedPartition(context) ?? LanePartitions.Pick(); // sticky: bölümsüz
-        var key = LanePartitions.KeyOf(RealmNames.IdOf(ns), taskQueue, kind, partition);
+        var key = LanePartitions.KeyOf(await RealmAsync(ns, context), taskQueue, kind, partition);
         var route = await RouteLaneAsync(key, context);
         if (route.IsLocal)
         {
