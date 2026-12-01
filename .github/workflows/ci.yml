@@ -39,21 +39,27 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
-      # Karşılaştırma tabanı: main'deki son başarılı gece koşusunun sonuçları (yoksa karşılaştırma atlanır).
+      # Karşılaştırma tabanı: main'deki son gece koşusunun sonuçları, başarısız olsa bile (yoksa karşılaştırma atlanır).
+      # Başarılı koşu şartı yok: bir gerileme bir kez kırmızı yanar, sonraki gece yeni değer taban olur (kalıcı kırmızı
+      # olmaz); bütçe ise her gece zorlanır.
       - name: Önceki gece sonuçları
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          run_id=$(gh run list --workflow ci.yml --event schedule --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
-          if [ -n "$run_id" ]; then gh run download "$run_id" -n benchmarks -D baseline || echo "önceki sonuç indirilemedi"; fi
+          for run_id in $(gh run list --workflow ci.yml --event schedule --branch main -L 10 --json databaseId -q '.[].databaseId'); do
+            [ "$run_id" = "${{ github.run_id }}" ] && continue
+            rm -rf baseline
+            if gh run download "$run_id" -n benchmarks -D baseline 2>/dev/null; then echo "taban: koşu $run_id"; break; fi
+            rm -rf baseline
+          done
       # Core: saf CPU ve allocation. Store: SQLite ve PostgreSQL (Testcontainers, runner'daki Docker).
       - run: dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json
-      - run: eng/check-allocation-budget.sh BenchmarkDotNet.Artifacts/results
+      - run: bash eng/check-allocation-budget.sh BenchmarkDotNet.Artifacts/results
       - name: Önceki geceyle karşılaştırma
         if: success() || failure()
         run: |
           if [ -d baseline/results ]; then
-            eng/compare-benchmarks.sh baseline/results BenchmarkDotNet.Artifacts/results
+            bash eng/compare-benchmarks.sh baseline/results BenchmarkDotNet.Artifacts/results
           else
             echo "Karşılaştırılacak önceki sonuç yok."
           fi

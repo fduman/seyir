@@ -16,5 +16,7 @@
   "LaneMatchBenchmarks.SyncMatchAsync": 1100,
   "LaneMatchBenchmarks.BacklogMatchAsync": 1100,
   "MetricsBenchmarks.Rpc": 0,
-  "MetricsBenchmarks.Persistence": 0
+  "MetricsBenchmarks.Persistence": 0,
+  "FlowEngineBenchmarks.StartAsync": 10700,
+  "FlowEngineBenchmarks.LifecycleAsync": 46800
 }

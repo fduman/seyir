@@ -51,6 +51,7 @@ for key in sorted(new):
                  f"{fmt(b['mean'], 'ns')} -> {fmt(n['mean'], 'ns')}",
                  f"{fmt(b['alloc'], 'B')} -> {fmt(n['alloc'], 'B')}"))
 for key in sorted(set(base) - set(new)):
+    print(f"::warning::{key}: önceki gecede vardı, bu koşuda sonuç yok (kaldırıldı ya da koşmadı)")
     rows.append((key, "kaldırıldı", "", ""))
 
 table = ["| Benchmark | Durum | Süre | Allocation |", "|---|---|---|---|"]

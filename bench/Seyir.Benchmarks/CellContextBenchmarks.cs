@@ -27,17 +27,4 @@ public class CellContextBenchmarks
         var ticket = (await _ctx.BeginWriteAsync(2, default))!.Value;
         await _ctx.CompleteWriteAsync(ticket, outcomeKnown: true);
     }
-
-    /// <summary>Kira store'u ölçüme dahil olmasın diye her şeyi kabul eden sahte store.</summary>
-    private sealed class NoopLeaseStore : ICellLeaseStore
-    {
-        public ValueTask<CellLease> GetOrCreateAsync(CellId cell, Func<Blob> initialState, CancellationToken ct) =>
-            ValueTask.FromResult(new CellLease(cell, new Epoch(0), Guid.Empty, initialState()));
-
-        public ValueTask<LeaseResult> UpdateAsync(CellId cell, Epoch expected, Epoch next, Guid owner, Blob state, CancellationToken ct) =>
-            ValueTask.FromResult(LeaseResult.Held(next));
-
-        public ValueTask<LeaseResult> AssertLeaseAsync(CellId cell, Epoch expected, Guid owner, CancellationToken ct) =>
-            ValueTask.FromResult(LeaseResult.Held(expected));
-    }
 }

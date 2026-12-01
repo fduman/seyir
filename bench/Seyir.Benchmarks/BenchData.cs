@@ -73,6 +73,40 @@ internal static class BenchData
     }
 
     /// <summary>
+    /// Tek activity'li workflow'un motordan geçen bütün yazıları (7 yazı): başlatma, turn başlangıcı, activity planlama,
+    /// activity başlangıcı ve sonucu, ikinci turn, kapanış. Poll ve dispatch hariç.
+    /// </summary>
+    public static async Task<FlowRef> EngineLifecycleAsync(FlowEngine engine, string id, Payloads result)
+    {
+        var started = await engine.StartAsync(Request(id), default);
+        Ok(started);
+        var flow = new FlowRef(Realm, id, started.RunId);
+
+        long scheduled = await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, default);
+        Ok(await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, "poll-1", "worker", now), default));
+        long turn = await engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, default);
+        Ok(await engine.CompleteTurnAsync(flow, turn, new TurnCompletion([ScheduleActivity("a1")], "worker"), null, default));
+
+        long step = await engine.ReadAsync(flow, m => m.Steps.Keys.First(), default);
+        Ok(await engine.UpdateAsync(flow, (m, now) => m.RecordStepStarted(step, "poll-2", "worker", now), default));
+        Ok(await engine.UpdateAsync(flow, (m, now) => m.CompleteStep(step, result, "worker", now), default));
+
+        scheduled = await engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, default);
+        Ok(await engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, "poll-3", "worker", now), default));
+        turn = await engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, default);
+        Ok(await engine.CompleteTurnAsync(flow, turn, new TurnCompletion([CompleteWorkflow()], "worker"), null, default));
+        return flow;
+    }
+
+    public static void Ok(FlowCallResult result)
+    {
+        if (!result.IsOk)
+        {
+            throw new InvalidOperationException($"unexpected {result.Status}");
+        }
+    }
+
+    /// <summary>
     /// Motorun bir yazıda yaptığı saf işi taklit eder: olayları journal düğümlerine böler, task anahtarlarını verir ve
     /// durum kaydını (ilk yazıda tam, sonra delta) kodlar. Kira ve store dışarıda kalır.
     /// </summary>

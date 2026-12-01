@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# BenchmarkDotNet JSON sonuçlarını eng/allocation-budget.json ile karşılaştırır.
+# BenchmarkDotNet JSON sonuçlarını eng/allocation-budget.json ile karşılaştırır. Bütçesi olmayan Core benchmark'ı da hatadır.
 set -euo pipefail
 RESULTS="${1:?kullanım: eng/check-allocation-budget.sh <BenchmarkDotNet results klasörü>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,7 +14,14 @@ for path in glob.glob(f"{results}/*-report-full-compressed.json") + glob.glob(f"
         # Önce parametreli anahtar ("Tip.Metot(A=1&B=2)"), yoksa bütün parametreler için tek bütçe ("Tip.Metot").
         plain = f'{b["Type"]}.{b["Method"]}'
         key = f'{plain}({b["Parameters"]})' if b.get("Parameters") and f'{plain}({b["Parameters"]})' in budget else plain
-        if key not in budget or ": Dry" in b.get("DisplayInfo", ""):
+        if ": Dry" in b.get("DisplayInfo", ""):
+            continue
+        if key not in budget:
+            # Store benchmark'larının bütçesi yok (sürücü allocation'ı oynar); yeni bir Core benchmark'ı ya da Params
+            # değeri bütçesiz geçmesin.
+            if not b.get("Namespace", "").endswith(".Store"):
+                print(f"BÜTÇE YOK: {plain} {b.get('Parameters', '')} (eng/allocation-budget.json'a ekle)")
+                failed = True
             continue
         seen.add(key)
         memory = b.get("Memory")
