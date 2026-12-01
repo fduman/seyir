@@ -718,7 +718,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var engine = NewEngine();
         var sink = new RecordingSink();
         var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20) });
-        engine.AfterCommit = dispatch.Notify;
+        engine.AfterWrite = dispatch.Notify;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = dispatch.RunAsync(stop.Token);
 
@@ -746,7 +746,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var queue = new CountingQueueStore(_queue);
         var options = new QueueProcessorOptions { IdleDelay = TimeSpan.FromMinutes(1) }; // süre dolumu okuması olmasın
         var dispatch = new DispatchProcessor(_cell, queue, sink, options);
-        engine.AfterCommit = dispatch.Notify;
+        engine.AfterWrite = dispatch.Notify;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
 

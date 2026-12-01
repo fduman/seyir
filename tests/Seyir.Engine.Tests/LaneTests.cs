@@ -51,7 +51,7 @@ public sealed class LaneTests : IAsyncLifetime
 
         var dispatch = new DispatchProcessor(_cell, _queue, new LaneDispatchSink(_lanes),
             new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.FromMilliseconds(20) });
-        _engine.AfterCommit = dispatch.Notify;
+        _engine.AfterWrite = dispatch.Notify;
         _stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         _dispatchLoop = dispatch.RunAsync(_stop.Token);
     }

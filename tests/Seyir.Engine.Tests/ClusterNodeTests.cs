@@ -84,8 +84,27 @@ public sealed class ClusterNodeTests : IAsyncLifetime
         // Her flow cell'ine sahip düğümde başlar; diğer düğüm "sahip değilim" der (uç nokta isteği iletir).
         string flowId = Enumerable.Range(0, 100).Select(i => $"order-{i}")
             .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
-        var engine = await b.EngineForAsync(Realm, flowId, Ct);
-        var run = await engine.StartAsync(Request(flowId), Ct);
+        // Bölünme denetleyicinin kararıdır; kira bir an bayat görünümlü diğer düğümde olabilir (epoch fence korur, yazı
+        // CellLost döner). İstemcinin yaptığı gibi yeniden denenir.
+        var run = default(FlowCallResult);
+        var deadline = DateTime.UtcNow.AddSeconds(20);
+        while (true)
+        {
+            try
+            {
+                var engine = await b.EngineForAsync(Realm, flowId, Ct);
+                run = await engine.StartAsync(Request(flowId), Ct);
+            }
+            catch (Exception ex) when (ex is CellNotOwnedException or CellLostException)
+            {
+                run = new FlowCallResult(FlowCallStatus.CellLost);
+            }
+            if (run.Status == FlowCallStatus.Ok || DateTime.UtcNow > deadline)
+            {
+                break;
+            }
+            await Task.Delay(50, Ct);
+        }
         Assert.True(run.Status == FlowCallStatus.Ok, $"start {run.Status} cell {new Core.Cells.CellRouter(Cells).Route(Realm, flowId)}: {DiagText}");
         await Assert.ThrowsAsync<CellNotOwnedException>(() => a.EngineForAsync(Realm, flowId, Ct).AsTask());
 

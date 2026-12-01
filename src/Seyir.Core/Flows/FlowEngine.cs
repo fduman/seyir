@@ -222,7 +222,7 @@ public sealed partial class FlowEngine
     /// uyandırmak için. Commit olmayan bir yazı da okuma sınırını tutuyor olabilir; bitince arkasındaki task'lar okunabilir.
     /// Hızlı ve atmayan olmalı.
     /// </summary>
-    public Action? AfterCommit { get; set; }
+    public Action? AfterWrite { get; set; }
 
     private readonly Lock _closeLock = new();
     private readonly Dictionary<FlowRef, CloseSignal> _closeSignals = [];
@@ -416,6 +416,7 @@ public sealed partial class FlowEngine
         if (_cell.IsRealmClosed(request.Realm)) // biletten sonra: kapanıştan önce başlamış yazılar bitti
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+            AfterWrite?.Invoke(); // bilet okuma sınırını tutuyordu
             return new CreateResult(CreateStatus.RealmClosed);
         }
 
@@ -446,7 +447,7 @@ public sealed partial class FlowEngine
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown);
             _cell.NoteQueued(queued);
-            AfterCommit?.Invoke();
+            AfterWrite?.Invoke();
         }
 
         switch (created.Outcome)
@@ -1202,6 +1203,7 @@ public sealed partial class FlowEngine
         if (_cell.IsRealmClosed(entry.Flow.Realm)) // biletten sonra: kapanıştan önce başlamış yazılar bitti
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+            AfterWrite?.Invoke(); // bilet okuma sınırını tutuyordu
             entry.Forget();
             return WriteResult.RealmClosed;
         }
@@ -1249,7 +1251,7 @@ public sealed partial class FlowEngine
             await _cell.CompleteWriteAsync(t, outcomeKnown);
             _cell.NoteQueued(queued);
             _cell.NoteQueued(nextQueued);
-            AfterCommit?.Invoke();
+            AfterWrite?.Invoke();
         }
 
         switch (outcome)
@@ -1372,6 +1374,7 @@ public sealed partial class FlowEngine
                     if (_cell.IsRealmClosed(flow.Realm))
                     {
                         await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+                        AfterWrite?.Invoke(); // bilet okuma sınırını tutuyordu
                         entry.Forget();
                         return new FlowDeleteResult(FlowDeleteStatus.NotFound);
                     }
@@ -1394,7 +1397,7 @@ public sealed partial class FlowEngine
                     {
                         await _cell.CompleteWriteAsync(t, outcomeKnown);
                         _cell.NoteQueued(queued);
-                        AfterCommit?.Invoke();
+                        AfterWrite?.Invoke();
                     }
                     switch (outcome)
                     {

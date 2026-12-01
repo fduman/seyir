@@ -141,6 +141,12 @@ public sealed class CellHost : IAsyncDisposable
         await _services.AcquireGate.WaitAsync(stop);
         try
         {
+            // Kapıda beklerken üyelik görünümü değişmiş olabilir: bayat kararla başka düğümün yeni aldığı cell'i devralma
+            // (epoch fence onu korur ama sahibinin yazılarını boşuna reddettirir).
+            if (!_services.ShouldOwn(Cell))
+            {
+                return null;
+            }
             return await CellContext.AcquireAsync(Cell, _services.Leases, () => FlowCodec.Encode(new CellState()),
                 new CellContextOptions { Time = _services.Time, Events = _services.Events }, stop);
         }
@@ -167,7 +173,7 @@ public sealed class CellHost : IAsyncDisposable
             var catalog = new CatalogProcessor(cell, _services.Queue,
                 _services.Catalog is { } store ? new FlowCatalogHandler(engine, store, SearchAttributeRegistryOf(store)) : DiscardCatalogHandler.Instance, queues);
             engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
-            engine.AfterCommit = () =>
+            engine.AfterWrite = () =>
             {
                 dispatch.Notify();
                 alarms.Notify();
