@@ -84,6 +84,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 // Başarısız activity'nin son heartbeat ayrıntıları saklanır, sonraki denemeye verilir.
                 ActivityFailureIncludeHeartbeat = true,
                 UpsertMemo = true, // ModifyWorkflowProperties
+                EagerWorkflowStart = true, // ilk workflow task başlatma yanıtında (request_eager_execution)
+                CountGroupByExecutionStatus = true, // CountWorkflowExecutions ... GROUP BY ExecutionStatus
             },
         });
 
@@ -113,8 +115,13 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
             request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority };
         var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
+        bool eager = request.RequestEagerExecution && start.FirstTurnDelay is null && start.CronSchedule is null;
+        if (eager)
+        {
+            start = start with { EagerTurn = new FlowEagerTurn(request.Identity, Guid.NewGuid().ToString()) };
+        }
         var result = await engine.StartAsync(start, context.CancellationToken);
-        return result.Status switch
+        var response = result.Status switch
         {
             FlowCallStatus.Ok => new StartWorkflowExecutionResponse
             {
@@ -127,6 +134,47 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
             _ => throw Failure(result.Status),
         };
+        if (eager && result.Started)
+        {
+            response.EagerWorkflowTask = await EagerTurnAsync(engine, new FlowRef(start.Realm, start.FlowId, result.RunId), start.EagerTurn!,
+                NamespaceOf(request.Namespace), context);
+        }
+        return response;
+    }
+
+    /// <summary>
+    /// Eager başlatma (Temporal: request_eager_execution): yeni run'ın ilk workflow task'ı başlatma yazısında bu isteğe
+    /// başlatılmıştır ve başlatan istemcinin worker'ına yanıtta verilir; kuyruktaki dağıtım kaydı bayat bulunup atılır.
+    /// Task kurulamazsa (cell el değiştirdi) null: worker almazsa turn zaman aşımıyla yeniden dağıtılır (Temporal gibi).
+    /// </summary>
+    private static async Task<PollWorkflowTaskQueueResponse?> EagerTurnAsync(FlowEngine engine, FlowRef flow, FlowEagerTurn eager, string ns,
+        ServerCallContext context)
+    {
+        try
+        {
+            // Turn başlatma yazısında bu poll'a başlatıldı; aynı poll kimliğiyle başlatma tekrarı onun task'ını kurar.
+            var record = await engine.ReadAsync(flow, m => m.Info.Turn is { } turn && turn.RequestId == eager.RequestId
+                ? new Seyir.Protocol.Persistence.DispatchRecord
+                {
+                    RealmId = m.Info.RealmId,
+                    FlowId = m.Info.FlowId,
+                    RunId = m.Info.RunId,
+                    TaskQueue = turn.TaskQueue,
+                    NormalTaskQueue = m.Info.TaskQueue,
+                    Turn = new Seyir.Protocol.Persistence.TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+                }
+                : null, context.CancellationToken);
+            if (record is null)
+            {
+                return null;
+            }
+            var started = await FlowTaskStarter.StartAsync(engine, record, new PollRequest(eager.Identity, eager.RequestId), context.CancellationToken);
+            return started is StartedTurn turn ? TurnTask(ns, turn, record.TaskQueue) : null;
+        }
+        catch (Exception ex) when (ex is CellLostException or TaskStartUnavailableException)
+        {
+            return null;
+        }
     }
 
     /// <summary>

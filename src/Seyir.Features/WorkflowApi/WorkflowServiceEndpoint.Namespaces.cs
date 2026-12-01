@@ -121,6 +121,8 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        // Değiştiren çağrılarda namespace açıkça verilmeli (Temporal: errNamespaceNotSet); boş istek varsayılanı değiştirmesin.
+        Require(!string.IsNullOrEmpty(request.Namespace), "Namespace not set on request.");
         Require(!request.PromoteNamespace, "Cannot promote a local namespace: global namespaces are not supported.");
         Require(request.Config is not { CustomSearchAttributeAliases.Count: > 0 },
             "Custom search attribute aliases are managed with OperatorService.AddSearchAttributes.");
@@ -168,6 +170,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
+        Require(!string.IsNullOrEmpty(request.Namespace), "Namespace not set on request.");
         try
         {
             await node.Namespaces.UpdateAsync(NamespaceOf(request.Namespace), current =>
@@ -192,7 +195,8 @@ public sealed partial class WorkflowServiceEndpoint
             State = record.State,
             Description = record.Description,
             OwnerEmail = record.OwnerEmail,
-            Capabilities = new NamespaceInfo.Types.Capabilities { SyncUpdate = true },
+            // Seyir'in desteklediği ad alanı yetenekleri (SDK'lar buna göre özellik açar: eager başlatma, update aşamaları).
+            Capabilities = new NamespaceInfo.Types.Capabilities { SyncUpdate = true, AsyncUpdate = true, EagerWorkflowStart = true },
         };
         foreach (var (key, value) in record.Data)
         {

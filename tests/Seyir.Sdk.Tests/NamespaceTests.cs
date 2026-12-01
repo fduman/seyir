@@ -60,6 +60,26 @@ public sealed class NamespaceTests
     }
 
     [Fact]
+    public async Task Changing_calls_need_an_explicit_namespace_and_capabilities_are_reported()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        await Within(async () =>
+        {
+            // Boş namespace'li bir istek varsayılanı kullanımdan kaldırmamalı (Python SDK'nın bütün RPC'leri boş istekle denemesi).
+            foreach (string rpc in new[] { "DeprecateNamespace", "UpdateNamespace" })
+            {
+                var empty = await Assert.ThrowsAsync<RpcException>(() => Operator.CallWorkflowServiceAsync(client, rpc, "{}"));
+                Assert.Equal((RpcException.StatusCode.InvalidArgument, "Namespace not set on request."), (empty.Code, empty.Message));
+            }
+            string described = await Operator.CallWorkflowServiceAsync(client, "DescribeNamespace", """{"namespace":"default"}""");
+            Assert.Contains("NAMESPACE_STATE_REGISTERED", described, StringComparison.Ordinal);
+            Assert.Contains("\"eagerWorkflowStart\": true", described, StringComparison.Ordinal);
+            Assert.Contains("\"asyncUpdate\": true", described, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task Deleted_namespaces_are_renamed_refused_and_purged_and_the_name_can_be_registered_again()
     {
         string db = TestServer.NewDatabasePath();

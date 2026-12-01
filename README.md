@@ -388,6 +388,12 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   1000) olay; tek bir düğüm daha büyükse o düğüm bütün döner. Jeton run'a ve journal zincirine bağlıdır: başarısız
   yazıların sahipsiz düğümleri sayfalara karışmaz. `GetWorkflowExecutionHistoryReverse`
   aynı kuralla en yeni olaydan geriye okur.
+- **Başlatma ayrıntıları:** run kimlikleri Temporal gibi UUIDv7. Başlatma yanıtları ve "zaten başlamış" hatası zincirin
+  ilk run'ını (`first_execution_run_id`) taşır. Başlatmadaki özet/ayrıntı (`user_metadata`) ve öncelik başlangıç olayına
+  ve Describe'a yazılır, öncelik zincir boyunca devralınır; komutların özeti ve olay grupları (`event_group_markers`)
+  yazdıkları olaya geçer; child'ın başlangıç olayı kök çalıştırmayı taşır. Eager başlatmada (`request_eager_execution`)
+  ilk workflow task başlatma yazısında başlatılır ve yanıtta döner. `WaitNewEvent` ile tam history okuması sonda yeni
+  olayı bekler.
 - **Task queue gözlemi:** `DescribeTaskQueue` istenen türün (workflow, activity ya da bir worker'ın sticky kuyruğu) son
   5 dakikada poll eden worker'larını verir. `ReportStats` ile backlog (en çok 100.000'e kadar sayılır) ve son 30 saniyenin
   eklenen ve verilen iş hızları da gelir. Her bölüm sahibine iletilip sonuçlar birleştirilir. Eski "enhanced" kip
@@ -395,9 +401,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `GetClusterInfo` küme adını (`Seyir:ClusterName`, varsayılan `active`), kalıcı küme kimliğini ve history shard sayısı
   olarak cell sayısını verir.
 - **Eksik özellikler:** Nexus; schedule'lar; standalone activity; worker deployment ve versioning; batch işlemleri;
-  workflow rule'ları; pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz denenmedi. Turn tamamlamadaki
-  `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` ile başlatmadaki `UserMetadata`
-  yok sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
+  workflow rule'ları; pause/unpause; worker heartbeat; gRPC health servisi. Temporal'ın kendi arayüzüyle bağlantı henüz
+  denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+  sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
@@ -456,6 +462,11 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   çalışması, yönetim servisi.
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
+- `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
+  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 623 test geçiyor. Dışarıda kalanlar
+  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule, standalone activity, activity
+  pause/reset, worker deployment/versioning, Nexus endpoint'leri, worker heartbeat), zamanlamaya ya da ortama bağlı birkaç
+  test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz.
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
   yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi
   ve FlowState kodlaması, flow'un kayıttan kurulması, görünürlük sorgu çevirisi, lane eşleşmesi (bekleyen poll'a ve backlog'dan), dinleyici
@@ -505,4 +516,5 @@ dotnet run --project src/Seyir.Server -- --Seyir:Bind=any   # konteynerden ya da
 dotnet run --project src/Seyir.Server -- --Seyir:Store=postgres --Seyir:Postgres:ConnectionString="Host=..."
 dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Core   # Store: Docker gerekir
 eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir
+eng/python-sdk/run.sh                           # uv + git; SDK'yı ve testlerini kendisi indirir
 ```

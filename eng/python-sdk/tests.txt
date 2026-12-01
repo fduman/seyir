@@ -1,0 +1,24 @@
+# Seyir'e karşı koşulan Python SDK test dosyaları (temporalio/sdk-python 1.37.0, tests/).
+# Dışarıda kalan dosyalar: test_activity.py (standalone activity), test_activity_operator_commands.py (activity
+# pause/güncelleme), nexus/, contrib/ (yapay zekâ entegrasyonları), testing/ (zaman atlatmalı test sunucusu), api/, bridge/,
+# test_cloud.py, test_type_errors.py (pyright), test_gen_docs.py, test_prepare_release.py.
+tests/test_client.py
+tests/test_workflow.py
+tests/test_service.py
+tests/test_serialization_context.py
+tests/test_plugins.py
+tests/test_converter.py
+tests/test_common.py
+tests/test_runtime.py
+tests/test_envconfig.py
+tests/worker/test_workflow.py
+tests/worker/test_activity.py
+tests/worker/test_update_with_start.py
+tests/worker/test_interceptor.py
+tests/worker/test_replayer.py
+tests/worker/test_worker.py
+tests/worker/test_worker_exit.py
+tests/worker/test_workflow_flags.py
+tests/worker/test_event_groups.py
+tests/worker/test_extstore.py
+tests/worker/workflow_sandbox

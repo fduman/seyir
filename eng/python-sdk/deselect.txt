@@ -1,0 +1,46 @@
+# Seyir'de bilerek olmayan özellikleri ya da yalnızca gömülü dev sunucuyla koşulabilenleri isteyen testler.
+# Biçim: <test kimliği>  # neden
+# schedule'lar (Faz 5)
+tests/test_client.py::test_schedule_backfill
+tests/test_client.py::test_schedule_basics
+tests/test_client.py::test_schedule_calendar_spec_defaults
+tests/test_client.py::test_schedule_last_completion_result
+tests/test_client.py::test_schedule_search_attribute_update
+tests/test_client.py::test_schedule_trigger_immediately
+tests/test_client.py::test_schedule_workflow_search_attribute_update
+tests/worker/test_workflow.py::test_workflow_headers_with_codec
+tests/worker/test_extstore.py::test_store_metadata_schedule_action
+# standalone activity
+tests/worker/test_extstore.py::test_store_metadata_standalone_activity
+# activity pause / unpause / reset (ResetActivity, PauseActivity)
+tests/worker/test_activity.py::test_activity_async_heartbeat_reset
+tests/worker/test_activity.py::test_activity_reset_catch
+tests/worker/test_activity.py::test_activity_reset_history
+tests/worker/test_workflow.py::test_activity_pause_cancellation_details
+tests/worker/test_workflow.py::test_activity_pause_unpause
+tests/worker/test_workflow.py::test_external_activity_cancellation_details
+# worker deployment ve versioning
+tests/worker/test_worker.py::test_child_workflows_can_use_versioning_override
+tests/worker/test_worker.py::test_continue_as_new_with_ramping_version
+tests/worker/test_worker.py::test_continue_as_new_with_version_upgrade
+tests/worker/test_worker.py::test_worker_deployment_config_without_versioning
+tests/worker/test_worker.py::test_worker_deployment_dynamic_workflow_with_auto_upgrade_versioning
+tests/worker/test_worker.py::test_worker_deployment_dynamic_workflow_with_pinned_versioning
+tests/worker/test_worker.py::test_worker_deployment_ramp
+tests/worker/test_worker.py::test_worker_with_worker_deployment_config
+tests/worker/test_worker.py::test_workflows_can_use_default_versioning_behavior
+tests/worker/test_worker.py::test_workflows_can_use_versioning_override
+tests/worker/test_workflow.py::test_workflow_current_build_id_appropriately_set
+# Nexus endpoint'i (OperatorService.CreateNexusEndpoint)
+tests/worker/test_worker.py::test_custom_slot_supplier
+tests/worker/test_interceptor.py::test_worker_interceptor
+# worker heartbeat (RecordWorkerHeartbeat, ListWorkers)
+tests/worker/test_workflow.py::test_workflow_buffered_metrics_worker_heartbeat
+# Zamanlamaya bağlı: SDK'nın yerel zaman aşımı iptali (StartToClose + 5 sn) testin 5 sn'lik bekleyişiyle yarışıyor;
+# sunucu zaman aşımını Temporal'dan erken bildirdiği için Seyir'de bekleyiş iptalden önce bitiyor.
+tests/worker/test_activity.py::test_sync_activity_cancel_after_return_does_not_kill_thread_pool_worker
+# Ortama bağlı: kaynak pyproject.toml'u ve ağ davranışı
+tests/test_service.py::test_version
+tests/test_service.py::test_connect_timeout_bounds_tcp_connection
+# gRPC health servisi (grpc.health.v1) yok
+tests/test_service.py::test_check_health

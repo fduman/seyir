@@ -71,7 +71,16 @@ public sealed record FlowStartRequest(
 
     /// <summary>Öncelik (Temporal: priority); başlangıç olayına yazılır, zincir boyunca devralınır.</summary>
     public Priority? Priority { get; init; }
+
+    /// <summary>
+    /// Eager başlatma (Temporal: request_eager_execution): ilk workflow task başlatma yazısında bu poll'a başlatılmış
+    /// yazılır; başlatan istemcinin worker'ı onu yanıtta alır. Gecikmeli ya da cron'lu başlatmada yok sayılır.
+    /// </summary>
+    public FlowEagerTurn? EagerTurn { get; init; }
 }
+
+/// <summary>Eager başlatmada ilk turn'ü alacak worker (poll kimliği ve istek kimliği).</summary>
+public sealed record FlowEagerTurn(string Identity, string RequestId);
 
 /// <summary>Bir child'ın ebeveyni: realm, çalıştırma ve child'ı başlatan olay.</summary>
 /// <param name="RootFlowId">Ebeveynin kökü (Temporal: root execution); null ise ebeveyn kendi köküdür.</param>
@@ -542,6 +551,11 @@ public sealed partial class FlowMachine
         else
         {
             machine.ScheduleTurn(now, attempt: 1);
+            if (request.EagerTurn is { } eager && machine.Info.Turn is { } first)
+            {
+                // Aynı yazıda başlatılır (Temporal gibi): kuyruktaki dağıtım bayat bulunur, başka poller'a gitmez.
+                machine.RecordTurnStarted(first.ScheduledEventId, eager.RequestId, eager.Identity, now);
+            }
         }
         machine.UpdateWaitReasons(now);
         machine._catalogChanged = true;

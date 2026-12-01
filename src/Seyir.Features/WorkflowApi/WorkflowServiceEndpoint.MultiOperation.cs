@@ -166,7 +166,7 @@ public sealed partial class WorkflowServiceEndpoint
         }
         if (start.RequestEagerExecution)
         {
-            return InvalidArgument("RequestEagerExecution is not supported.");
+            return InvalidArgument("RequestEagerExecution is not supported."); // Temporal da update-with-start'ta reddeder
         }
         if (start.WorkflowStartDelay is { } delay && delay.ToTimeSpan() > TimeSpan.Zero)
         {

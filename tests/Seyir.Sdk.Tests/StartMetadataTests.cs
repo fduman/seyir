@@ -84,6 +84,35 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task Eager_start_returns_the_first_workflow_task_in_the_response()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"eager-{Guid.NewGuid():N}";
+            var request = Start(id);
+            request.RequestEagerExecution = true;
+            request.Identity = "eager-worker";
+            var started = await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct);
+            var task = started.EagerWorkflowTask;
+            Assert.NotNull(task);
+            Assert.False(task.TaskToken.IsEmpty);
+            Assert.Equal(started.RunId, task.WorkflowExecution.RunId);
+            Assert.Equal([EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted],
+                task.History.Events.Select(e => e.EventType));
+            Assert.Equal("eager-worker", task.History.Events[2].WorkflowTaskStartedEventAttributes.Identity);
+
+            // Başlatma gecikmesiyle eager yok (Temporal gibi).
+            var delayed = Start($"{id}-delayed");
+            delayed.RequestEagerExecution = true;
+            delayed.WorkflowStartDelay = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(1));
+            Assert.Null((await workflows.StartWorkflowExecutionAsync(delayed, cancellationToken: Ct)).EagerWorkflowTask);
+        });
+    }
+
+    [Fact]
     public async Task Waiting_history_reads_return_new_events_as_they_are_written()
     {
         await using var server = await TestServer.StartAsync();
