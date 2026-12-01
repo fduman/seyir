@@ -5,6 +5,8 @@
 #   eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00
 #   eng/load/run.sh sqlite --Scenario=timer --Rate=100
 # Ortam: SEYIR_ADDR verilirse ortam kaldırılmaz, o adrese yük verilir (ör. Temporal sunucusu).
+#        FRESH=1 önce ortamı verisiyle kaldırır (önceki koşuların workflow'ları ölçümü etkilemesin).
+# Doyma taraması: --Rates=50,100,200,400 (her basamak --Duration kadar; rapor basamak listesi).
 # Canlı izleme: http://localhost:18888 (Aspire Dashboard; sunucu ve yük üreticisinin metrikleri).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -16,10 +18,14 @@ case "$store" in
   *) echo "depo postgres ya da sqlite olmalı: $store" >&2; exit 2 ;;
 esac
 if [ -z "${SEYIR_ADDR:-}" ]; then
+  if [ "${FRESH:-}" = 1 ]; then
+    "${compose[@]}" --profile sqlite down -v
+  fi
   "${compose[@]}" "${profile[@]}" up -d --build --wait
 fi
 mkdir -p "$root/eng/load/results"
 run_id=$(date -u +%Y%m%d-%H%M%S)
 dotnet run -c Release --project "$root/bench/Seyir.LoadGen" -- \
   --Address="$addr" --OtlpEndpoint=http://localhost:4317 --RunId="$run_id" \
+  --Label="$store $(git -C "$root" rev-parse --short HEAD) cpus=${SEYIR_CPUS:-4}" \
   --Output="$root/eng/load/results/$run_id-$store.json" "$@"

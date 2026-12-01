@@ -7,6 +7,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using Seyir.LoadGen;
 using Temporalio.Client;
+using Temporalio.Runtime;
 using Temporalio.Worker;
 
 // Seyir (ya da Temporal) sunucusuna açık döngü yük. Ayarlar: --Anahtar=değer ya da LOADGEN_Anahtar ortam değişkeni
@@ -15,60 +16,103 @@ var config = new ConfigurationBuilder().AddEnvironmentVariables("LOADGEN_").AddC
 var options = config.Get<LoadOptions>() ?? new LoadOptions();
 options.Validate();
 
-using var cts = new CancellationTokenSource();
+// İlk Ctrl+C yükü durdurur (uçuştakiler drain süresince beklenir, rapor yazılır); ikincisi hemen çıkar.
+using var stopLoad = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
+    if (stopLoad.IsCancellationRequested)
+    {
+        return; // ikinci Ctrl+C: süreç sonlanır
+    }
     e.Cancel = true;
-    cts.Cancel();
+    stopLoad.Cancel();
+    Console.WriteLine("Yük durduruluyor; uçuştakiler bekleniyor (hemen çıkmak için yeniden Ctrl+C).");
 };
 
 using var meter = new Meter("Seyir.LoadGen");
-using var meters = string.IsNullOrEmpty(options.OtlpEndpoint)
+string? otlp = string.IsNullOrEmpty(options.OtlpEndpoint) ? null : options.OtlpEndpoint;
+using var meters = otlp is null
     ? null
     : Sdk.CreateMeterProviderBuilder()
         .ConfigureResource(r => r.AddService("seyir-loadgen"))
         .AddMeter(meter.Name)
+        // Varsayılan kovalar 10 sn'de biter; doygunlukta uçtan uca süre dakikalara çıkar.
+        .AddView("seyir_loadgen.latency", new ExplicitBucketHistogramConfiguration
+        {
+            Boundaries = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 20_000, 60_000, 120_000, 300_000],
+        })
         .AddOtlpExporter((exporter, reader) =>
         {
-            exporter.Endpoint = new Uri(options.OtlpEndpoint);
+            exporter.Endpoint = new Uri(otlp);
             reader.PeriodicExportingMetricReaderOptions.ExportIntervalMilliseconds = 5_000;
         })
         .Build();
 
-var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions(options.Address) { Namespace = options.Namespace });
+// SDK'nın kendi metrikleri (workflow/activity task schedule-to-start, poll, sticky önbelleği) aynı OTLP adresine,
+// SDK'nın yerleşik dışa aktarıcısıyla.
+var connect = new TemporalClientConnectOptions(options.Address) { Namespace = options.Namespace };
+if (otlp is not null)
+{
+    connect.Runtime = new TemporalRuntime(new TemporalRuntimeOptions
+    {
+        Telemetry = new TelemetryOptions
+        {
+            Metrics = new MetricsOptions(new OpenTelemetryOptions(new Uri(otlp)) { MetricsExportInterval = TimeSpan.FromSeconds(5) }),
+        },
+    });
+}
+var client = await TemporalClient.ConnectAsync(connect);
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-    $"{options.Address} / {options.Namespace} / {options.EffectiveTaskQueue}: {options.Scenario}, mod {options.Mode}, {options.Rate}/sn, {options.Duration} (ısınma {options.Warmup})"));
+    $"{options.Address} / {options.Namespace} / {options.EffectiveTaskQueue}: {options.Scenario}, mod {options.Mode}, hız {string.Join(",", options.RateSteps)}/sn, basamak {options.Duration} (ısınma {options.Warmup})"));
 
+var recorder = new LatencyRecorder(meter, options.Scenario);
+using var stopWorker = new CancellationTokenSource();
+using var worker = options.Mode == "load" ? null : new TemporalWorker(client, Scenarios.WorkerOptions(options));
+if (worker is not null)
+{
+    LoadActivities.Recorder = recorder;
+}
+var workerRun = worker?.ExecuteAsync(stopWorker.Token) ?? Task.CompletedTask;
+
+int exitCode = 0;
 if (options.Mode == "worker")
 {
-    using var worker = new TemporalWorker(client, Scenarios.WorkerOptions(options));
     try
     {
-        await worker.ExecuteAsync(cts.Token);
+        await Task.Delay(Timeout.Infinite, stopLoad.Token);
     }
     catch (OperationCanceledException)
     {
     }
-    return 0;
-}
-
-var recorder = new LatencyRecorder(meter, options.Scenario);
-var runner = new LoadRunner(options, Scenarios.Iteration(client, options, recorder), recorder, meter);
-LoadReport report;
-if (options.Mode == "both")
-{
-    using var worker = new TemporalWorker(client, Scenarios.WorkerOptions(options));
-    report = await worker.ExecuteAsync(() => runner.RunAsync(cts.Token), cts.Token);
 }
 else
 {
-    report = await runner.RunAsync(cts.Token);
+    var outcomes = meter.CreateCounter<long>("seyir_loadgen.workflows", null, "Sonuçlanan workflow iterasyonları (outcome, scenario)");
+    LoadRunner? current = null;
+    meter.CreateObservableGauge("seyir_loadgen.in_flight", () => current?.InFlight ?? 0, null, "Bitmesi beklenen workflow'lar");
+    var iteration = Scenarios.Iteration(client, options, recorder);
+    var reports = new List<LoadReport>();
+    for (int step = 0; step < options.RateSteps.Count && !stopLoad.IsCancellationRequested; step++)
+    {
+        current = new LoadRunner(options, options.RateSteps[step], iteration, recorder, outcomes);
+        reports.Add(await current.RunAsync(step, stopLoad.Token));
+    }
+
+    var json = JsonSerializer.Serialize<object>(reports.Count == 1 ? reports[0] : reports, new JsonSerializerOptions { WriteIndented = true });
+    Console.WriteLine(json);
+    if (!string.IsNullOrEmpty(options.Output))
+    {
+        await File.WriteAllTextAsync(options.Output, json);
+    }
+    exitCode = reports.Any(r => r.Failed > 0 || r.Incomplete > 0 || r.Skipped > 0) ? 1 : 0;
 }
 
-var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
-Console.WriteLine(json);
-if (!string.IsNullOrEmpty(options.Output))
+await stopWorker.CancelAsync();
+try
 {
-    await File.WriteAllTextAsync(options.Output, json);
+    await workerRun;
 }
-return report.Failed > 0 || report.Incomplete > 0 ? 1 : 0;
+catch (OperationCanceledException)
+{
+}
+return exitCode;

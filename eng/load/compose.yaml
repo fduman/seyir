@@ -1,8 +1,11 @@
 # Yük testi ortamı (performans çalışması P2): PostgreSQL + Seyir (tek düğüm) + Aspire Dashboard.
 # Yük üreticisi host'ta koşar: eng/load/run.sh. Arayüz: http://localhost:18888
+# PostgreSQL verisi konteynerin içindedir; SQLite'lınki seyir-sqlite biriminde. Temiz başlangıç: FRESH=1 eng/load/run.sh
+# Aspire ve omes imajları "latest": raporlarda sürümleri değil, Seyir commit'ini karşılaştırın.
 #   docker compose -f eng/load/compose.yaml up -d --build --wait            # PostgreSQL'li Seyir, 7233
 #   docker compose -f eng/load/compose.yaml --profile sqlite up -d --wait   # SQLite'lı Seyir de, 7243
 # Kaynak sınırları ortam değişkenleriyle: SEYIR_CPUS (varsayılan 4), SEYIR_MEMORY (4g), PG_CPUS (4), PG_MEMORY (4g).
+# Temporal'ın yük aracı omes: eng/load/omes.sh (omes ve omes-worker servisleri).
 name: seyir-load
 
 services:
@@ -23,7 +26,7 @@ services:
       - "55432:5432" # inceleme için (psql -h localhost -p 55432 -U postgres seyir)
 
   seyir:
-    build:
+    build: &seyir-build
       context: ../..
       dockerfile: eng/load/Dockerfile
     image: seyir-server:load
@@ -47,6 +50,7 @@ services:
 
   seyir-sqlite:
     profiles: ["sqlite"]
+    build: *seyir-build
     image: seyir-server:load
     environment:
       Seyir__Store: sqlite
@@ -72,6 +76,20 @@ services:
     ports:
       - "18888:18888" # arayüz
       - "4317:18889"  # OTLP/gRPC (yük üreticisi host'tan buraya gönderir)
+
+  # omes (Temporal'ın resmî yük aracı) Go worker'ı; senaryo ve run kimliğini eng/load/omes.sh verir.
+  omes-worker:
+    profiles: ["omes"]
+    image: temporaliotest/omes:go-latest
+    command: ["--scenario", "${OMES_SCENARIO:-workflow_with_single_noop_activity}", "--run-id", "${OMES_RUN_ID:-seyir}",
+              "--server-address", "${OMES_SERVER:-seyir:7233}"]
+
+  # omes CLI: yalnızca "docker compose run" ile (eng/load/omes.sh); sonuç dosyası eng/load/results altına.
+  omes:
+    profiles: ["omes-cli"]
+    image: temporaliotest/omes:cli-latest
+    volumes:
+      - ./results:/results
 
 volumes:
   seyir-sqlite:

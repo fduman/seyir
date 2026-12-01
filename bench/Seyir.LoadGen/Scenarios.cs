@@ -43,60 +43,66 @@ public static class Scenarios
         {
             w.MaxConcurrentActivities = ma;
         }
+        // SDK heartbeat'leri zaman aşımının 0,8'i aralığıyla kısar; heartbeat senaryosu her heartbeat'in sunucuya gitmesini ister.
+        w.MaxHeartbeatThrottleInterval = o.HeartbeatInterval;
+        w.DefaultHeartbeatThrottleInterval = o.HeartbeatInterval;
         return w;
     }
 
-    /// <summary>Senaryonun tek iterasyonu: workflow <paramref name="id"/> ile başlar ve bitmesi beklenir.</summary>
-    public static Func<string, Task> Iteration(ITemporalClient client, LoadOptions o, LatencyRecorder rec)
+    /// <summary>
+    /// Senaryonun tek iterasyonu: workflow verilen ID ile başlar ve bitmesi beklenir. İkinci argüman: iterasyon ölçüm
+    /// penceresinde planlandı mı (ısınmada planlananların işlemleri rapora girmez).
+    /// </summary>
+    public static Func<string, bool, Task> Iteration(ITemporalClient client, LoadOptions o, LatencyRecorder rec)
     {
         var payload = new byte[o.PayloadBytes];
         var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue);
         return o.Scenario switch
         {
-            "activity" => async id =>
+            "activity" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
                 await h.GetResultAsync();
             },
-            "timer" => async id =>
+            "timer" => async (id, m) =>
             {
                 var input = new LoadInput(payload, Interval: o.Timer);
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
                 await h.GetResultAsync();
             },
-            "signal" => async id =>
+            "signal" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Signals)), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Signals)), options(id)));
                 for (int i = 0; i < o.Signals; i++)
                 {
-                    await Timed(rec, "signal", () => h.SignalAsync(wf => wf.ApproveAsync(payload)));
+                    await Timed(rec, "signal", m, () => h.SignalAsync(wf => wf.ApproveAsync(payload)));
                 }
                 await h.GetResultAsync();
             },
-            "child" => async id =>
+            "child" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Children)), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Children)), options(id)));
                 await h.GetResultAsync();
             },
-            "history" => async id =>
+            "history" => async (id, m) =>
             {
                 var input = new LoadInput(payload, o.Activities, o.ContinueAsNewEvery);
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
                 await h.GetResultAsync(followRuns: true);
             },
-            "heartbeat" => async id =>
+            "heartbeat" => async (id, m) =>
             {
                 var input = new LoadInput(payload, o.Heartbeats, Interval: o.HeartbeatInterval);
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((HeartbeatWorkflow wf) => wf.RunAsync(input), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((HeartbeatWorkflow wf) => wf.RunAsync(input), options(id)));
                 await h.GetResultAsync();
             },
-            "update" => async id =>
+            "update" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", () => client.StartWorkflowAsync((UpdateWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((UpdateWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
                 for (int i = 0; i < o.Updates; i++)
                 {
-                    await Timed(rec, "query", () => h.QueryAsync(wf => wf.Updates));
-                    await Timed(rec, "update", () => h.ExecuteUpdateAsync(wf => wf.IncrementAsync(payload)));
+                    await Timed(rec, "query", m, () => h.QueryAsync(wf => wf.Updates));
+                    await Timed(rec, "update", m, () => h.ExecuteUpdateAsync(wf => wf.IncrementAsync(payload)));
                 }
                 await h.SignalAsync(wf => wf.FinishAsync());
                 await h.GetResultAsync();
@@ -105,18 +111,18 @@ public static class Scenarios
         };
     }
 
-    private static async Task<T> Timed<T>(LatencyRecorder rec, string op, Func<Task<T>> call)
+    private static async Task<T> Timed<T>(LatencyRecorder rec, string op, bool measured, Func<Task<T>> call)
     {
         long start = Stopwatch.GetTimestamp();
         var result = await call();
-        rec.Record(op, Stopwatch.GetElapsedTime(start));
+        rec.Record(op, Stopwatch.GetElapsedTime(start), measured);
         return result;
     }
 
-    private static async Task Timed(LatencyRecorder rec, string op, Func<Task> call)
+    private static async Task Timed(LatencyRecorder rec, string op, bool measured, Func<Task> call)
     {
         long start = Stopwatch.GetTimestamp();
         await call();
-        rec.Record(op, Stopwatch.GetElapsedTime(start));
+        rec.Record(op, Stopwatch.GetElapsedTime(start), measured);
     }
 }

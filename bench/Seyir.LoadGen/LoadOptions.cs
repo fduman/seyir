@@ -20,6 +20,12 @@ public sealed class LoadOptions
     /// <summary>Saniyede başlatılan workflow (açık döngü: worker'ın yetişmesi beklenmez).</summary>
     public double Rate { get; set; } = 50;
 
+    /// <summary>
+    /// Doyma taraması: virgülle ayrılmış hızlar (ör. <c>50,100,200,400</c>). Verilirse <see cref="Rate"/> yerine her hız
+    /// sırayla bir basamak olarak koşar (her basamak <see cref="Duration"/>, ısınma ve drain dahil); rapor basamak listesidir.
+    /// </summary>
+    public string? Rates { get; set; }
+
     /// <summary>Yük süresi (ısınma dahil).</summary>
     public TimeSpan Duration { get; set; } = TimeSpan.FromSeconds(60);
 
@@ -73,8 +79,17 @@ public sealed class LoadOptions
     /// <summary>İstemci metrikleri için OTLP adresi (ör. Aspire Dashboard http://localhost:4317); boşsa kapalı.</summary>
     public string? OtlpEndpoint { get; set; }
 
-    /// <summary>Koşu kimliği: workflow ID öneki ve metrik etiketi.</summary>
-    public string RunId { get; set; } = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+    /// <summary>Koşu kimliği: workflow ID öneki ve rapor alanı.</summary>
+    public string RunId { get; set; } = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>Rapora yazılan serbest etiket (ör. depo türü, commit, CPU sınırı).</summary>
+    public string? Label { get; set; }
+
+    /// <summary>Koşulacak hızlar: <see cref="Rates"/> verilmişse onlar, yoksa yalnızca <see cref="Rate"/>.</summary>
+    public IReadOnlyList<double> RateSteps => string.IsNullOrWhiteSpace(Rates)
+        ? [Rate]
+        : [.. Rates.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Select(r => double.Parse(r, System.Globalization.CultureInfo.InvariantCulture))];
 
     public string EffectiveTaskQueue => string.IsNullOrEmpty(TaskQueue) ? $"loadgen-{Scenario}" : TaskQueue;
 
@@ -88,7 +103,7 @@ public sealed class LoadOptions
         {
             throw new ArgumentException($"Mode must be both, worker or load, not '{Mode}'.");
         }
-        if (Rate <= 0 || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
+        if (RateSteps.Any(r => r <= 0) || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
         {
             throw new ArgumentException("Rate, Duration and MaxInFlight must be positive and Warmup shorter than Duration.");
         }

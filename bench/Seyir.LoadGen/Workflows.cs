@@ -10,14 +10,32 @@ public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int
 
 public static class LoadActivities
 {
+    /// <summary>Worker aynı süreçteyse activity'lerin schedule-to-start gecikmesi buraya yazılır.</summary>
+    public static LatencyRecorder? Recorder { get; set; }
+
     /// <summary>Girdiyi geri döner (iş yükü sıfır: ölçülen sunucunun yoludur).</summary>
     [Activity]
-    public static byte[] Echo(byte[] payload) => payload;
+    public static byte[] Echo(byte[] payload)
+    {
+        RecordScheduleToStart();
+        return payload;
+    }
+
+    /// <summary>
+    /// Bu denemenin planlanmasından worker'a verilmesine kadar geçen süre (ikisi de sunucu saati): sunucunun eşleştirme
+    /// ve dispatch gecikmesi artı worker'ın poll beklemesi.
+    /// </summary>
+    private static void RecordScheduleToStart()
+    {
+        var info = ActivityExecutionContext.Current.Info;
+        Recorder?.Record("activity_schedule_to_start", info.StartedTime - info.CurrentAttemptScheduledTime);
+    }
 
     /// <summary><paramref name="count"/> kez, aralarında <paramref name="interval"/> bekleyerek heartbeat atar.</summary>
     [Activity]
     public static async Task<int> HeartbeatAsync(byte[] payload, int count, TimeSpan interval)
     {
+        RecordScheduleToStart();
         var ctx = ActivityExecutionContext.Current;
         for (int i = 0; i < count; i++)
         {

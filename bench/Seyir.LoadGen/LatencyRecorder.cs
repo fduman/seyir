@@ -27,8 +27,19 @@ public sealed class LatencyRecorder(Meter meter, string scenario)
         }
     }
 
-    public IReadOnlyDictionary<string, LatencySummary> Summaries() =>
-        _samples.OrderBy(kv => kv.Key, StringComparer.Ordinal).ToDictionary(kv => kv.Key, kv => LatencySummary.Of(kv.Value), StringComparer.Ordinal);
+    /// <summary>Biriken örneklerin özeti; örnekler silinir (sonraki basamak boş başlar).</summary>
+    public IReadOnlyDictionary<string, LatencySummary> TakeSummaries()
+    {
+        var result = new SortedDictionary<string, LatencySummary>(StringComparer.Ordinal);
+        foreach (var op in _samples.Keys)
+        {
+            if (_samples.TryRemove(op, out var bag))
+            {
+                result[op] = LatencySummary.Of(bag);
+            }
+        }
+        return result;
+    }
 }
 
 /// <summary>Milisaniye cinsinden.</summary>

@@ -454,7 +454,11 @@ Senaryolar (`--Scenario`): `activity` (tek activity), `timer` (`--Timer`), `sign
 (`--Children` paralel child), `history` (`--Activities` sıralı activity, `--ContinueAsNewEvery`), `heartbeat`
 (`--Heartbeats`, `--HeartbeatInterval`), `update` (`--Updates` kez query + update). Rapor: başlatılan, biten, hata,
 atlanan, bitmeyen; pencere içindeki tamamlanma hızı; işlem başına (`start`, `signal`, `query`, `update`, uçtan uca
-`workflow`) p50/p90/p95/p99/p99.9/max. Worker aynı süreçte (`--Mode=both`) ya da ayrı (`worker`, `load`) koşar.
+`workflow`) p50/p90/p95/p99/p99.9/max; `schedule_lag` yük üreticisinin kendi gecikmesi (büyürse üretici yetişmiyordur),
+`activity_schedule_to_start` sunucu saatiyle activity'nin planlanmasından worker'a verilmesine. Bitmeyen, atlanan ya da
+hata veren iş varsa yüzdelikler alt sınırdır (`LatencyIsLowerBound`). `--Rates=50,100,200` doyma taraması yapar (her hız
+bir basamak). Worker aynı süreçte (`--Mode=both`) ya da ayrı (`worker`, `load`) koşar; doyma ölçümünde ayrı süreç
+önerilir. Aspire'a yük üreticisinin metrikleri ve SDK'nın kendi metrikleri (task schedule-to-start, poll) gider.
 
 `eng/load/compose.yaml`: PostgreSQL + Seyir (tek düğüm, 7233; `--profile sqlite` ile SQLite'lı ikinci sunucu, 7243) +
 Aspire Dashboard (http://localhost:18888; sunucu ve yük üreticisinin metrikleri OTLP ile). Kaynak sınırları
@@ -465,7 +469,11 @@ eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00   # 
 eng/load/run.sh sqlite --Scenario=timer --Rate=100
 SEYIR_ADDR=localhost:7233 eng/load/run.sh postgres --Scenario=signal          # ortamı kaldırmadan, verilen adrese
 docker compose -f eng/load/compose.yaml --profile sqlite down -v              # ortamı ve verisini kaldır
+eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
 ```
+
+`eng/load/omes.sh` aynı yükü Temporal'ın resmî aracı [omes](https://github.com/temporalio/omes) ile verir (Go worker'ı,
+compose ağında; `OMES_SERVER` ile başka sunucuya, ör. aynı makinedeki Temporal'a). Senaryo karşılıkları betiğin başında.
 
 ## Çalıştırma
 
