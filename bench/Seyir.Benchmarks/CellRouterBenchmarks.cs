@@ -6,6 +6,7 @@ namespace Seyir.Benchmarks;
 
 /// <summary>Bütçe: 0 B (eng/allocation-budget.json).</summary>
 [MemoryDiagnoser]
+[BenchmarkCategory("Core")]
 [InProcess] // BenchmarkDotNet'in ürettiği ara proje kökteki derleme kurallarını devralıp kırılmasın
 public class CellRouterBenchmarks
 {

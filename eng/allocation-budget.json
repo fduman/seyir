@@ -1,4 +1,16 @@
 {
-  "_comment": "Sıcak yol allocation bütçeleri (bayt/işlem). Bütçeyi aşan ya da sonuçlarda bulunmayan benchmark gece CI'ını kırar. CellContextBenchmarks.BeginAndCompleteWrite ilk ölçümden sonra eklenecek.",
-  "CellRouterBenchmarks.Route": 0
+  "_comment": "Core benchmark'larının allocation bütçeleri (bayt/işlem). Anahtar 'Tip.Metot' (bütün parametreler) ya da 'Tip.Metot(Parametreler)'. Değerler 1 Aralık 2026 ölçümünün yaklaşık %10 üstü; bütçeyi aşan ya da sonuçlarda bulunmayan benchmark gece CI'ını kırar. Küçük artışları eng/compare-benchmarks.sh yakalar. Store benchmark'larının bütçesi yok (sürücü allocation'ı oynar).",
+  "CellRouterBenchmarks.Route": 0,
+  "CellContextBenchmarks.BeginAndCompleteWrite": 320,
+  "FlowLifecycleBenchmarks.Lifecycle": 38500,
+  "FlowStateBenchmarks.Load(PendingSteps=1)": 5300,
+  "FlowStateBenchmarks.Load(PendingSteps=100)": 212000,
+  "JournalCodecBenchmarks.Encode(EventCount=4&PayloadBytes=256)": 2000,
+  "JournalCodecBenchmarks.Encode(EventCount=100&PayloadBytes=256)": 43500,
+  "JournalCodecBenchmarks.Decode(EventCount=4&PayloadBytes=256)": 6300,
+  "JournalCodecBenchmarks.Decode(EventCount=100&PayloadBytes=256)": 154000,
+  "JournalCodecBenchmarks.Split(EventCount=4&PayloadBytes=256)": 2200,
+  "JournalCodecBenchmarks.Split(EventCount=100&PayloadBytes=256)": 45000,
+  "VisibilityQueryBenchmarks.Parse(Shape=Simple)": 1800,
+  "VisibilityQueryBenchmarks.Parse(Shape=Complex)": 8100
 }

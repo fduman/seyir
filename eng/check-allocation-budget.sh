@@ -11,8 +11,10 @@ failed = False
 seen = set()
 for path in glob.glob(f"{results}/*-report-full-compressed.json") + glob.glob(f"{results}/*-report-full.json"):
     for b in json.load(open(path)).get("Benchmarks", []):
-        key = f'{b["Type"]}.{b["Method"]}'
-        if key not in budget:
+        # Önce parametreli anahtar ("Tip.Metot(A=1&B=2)"), yoksa bütün parametreler için tek bütçe ("Tip.Metot").
+        plain = f'{b["Type"]}.{b["Method"]}'
+        key = f'{plain}({b["Parameters"]})' if b.get("Parameters") and f'{plain}({b["Parameters"]})' in budget else plain
+        if key not in budget or ": Dry" in b.get("DisplayInfo", ""):
             continue
         seen.add(key)
         memory = b.get("Memory")

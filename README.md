@@ -435,7 +435,13 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   çalışması, yönetim servisi.
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
-- `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser.
+- `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
+  yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi
+  ve FlowState kodlaması, flow'un kayıttan kurulması, görünürlük sorgu çevirisi). `Store`: motor + gerçek veritabanı
+  (SQLite geçici dosya ve WAL; PostgreSQL Testcontainers ile, Docker gerekir): başlatma yazısı, tek activity'li
+  workflow'un bütün yazıları, geçmiş okuma, dispatch sayfası okuma. Gece CI'ı `eng/allocation-budget.json` bütçelerini
+  (Core) zorlar ve sonuçları önceki geceyle karşılaştırır (`eng/compare-benchmarks.sh`): Core'da allocation artışı
+  build'i kırar, süre artışı ve Store'daki değişimler uyarıdır.
 
 ## Çalıştırma
 
@@ -444,6 +450,6 @@ dotnet test --solution Seyir.slnx              # SQLite ile, kurulum gerekmez
 dotnet run --project src/Seyir.Server          # 7233 yalnızca bu makinede, Seyir:Store=sqlite varsayılan
 dotnet run --project src/Seyir.Server -- --Seyir:Bind=any   # konteynerden ya da başka makineden de bağlanılacaksa
 dotnet run --project src/Seyir.Server -- --Seyir:Store=postgres --Seyir:Postgres:ConnectionString="Host=..."
-dotnet run -c Release --project bench/Seyir.Benchmarks
+dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Core   # Store: Docker gerekir
 eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir
 ```

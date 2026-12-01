@@ -6,6 +6,7 @@ on:
   pull_request:
   schedule:
     - cron: "17 2 * * *"   # gece: benchmark'lar
+  workflow_dispatch:       # benchmark'ları elle koşturmak için
 
 jobs:
   build-test:
@@ -27,16 +28,37 @@ jobs:
           path: TestResults
 
   benchmarks:
-    if: github.event_name == 'schedule'
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read # önceki gecenin sonuçlarını indirmek için
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+      # Karşılaştırma tabanı: main'deki son başarılı gece koşusunun sonuçları (yoksa karşılaştırma atlanır).
+      - name: Önceki gece sonuçları
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          run_id=$(gh run list --workflow ci.yml --event schedule --branch main --status success -L 1 --json databaseId -q '.[0].databaseId')
+          if [ -n "$run_id" ]; then gh run download "$run_id" -n benchmarks -D baseline || echo "önceki sonuç indirilemedi"; fi
+      # Core: saf CPU ve allocation. Store: SQLite ve PostgreSQL (Testcontainers, runner'daki Docker).
       - run: dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json
       - run: eng/check-allocation-budget.sh BenchmarkDotNet.Artifacts/results
+      - name: Önceki geceyle karşılaştırma
+        if: success() || failure()
+        run: |
+          if [ -d baseline/results ]; then
+            eng/compare-benchmarks.sh baseline/results BenchmarkDotNet.Artifacts/results
+          else
+            echo "Karşılaştırılacak önceki sonuç yok."
+          fi
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: benchmarks
           path: BenchmarkDotNet.Artifacts

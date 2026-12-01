@@ -11,6 +11,7 @@ namespace Seyir.Benchmarks;
 /// </summary>
 [MemoryDiagnoser]
 [InProcess]
+[BenchmarkCategory("Core")]
 public class CellContextBenchmarks
 {
     private static readonly Blob Empty = new(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 1));
