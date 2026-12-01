@@ -6,6 +6,7 @@ using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 using Seyir.Features.Node;
 using Seyir.Protocol.Wire;
 using Temporalio.Api.Common.V1;
@@ -166,9 +167,14 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
+        var realm = RealmNames.IdOf(NamespaceOf(f.Namespace));
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
-            throw new RpcException(new Status(StatusCode.Unimplemented, "SearchAttributes is not supported by this Seyir server yet."));
+            var schema = await node.SearchAttributes.GetAsync(realm, context.CancellationToken);
+            if (schema.Validate(f.SearchAttributes, SearchAttributeLimits.Default) is { } badAttributes)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, badAttributes));
+            }
         }
         int maxPayload = node.Options.Engine.MachineLimits.MaxPayloadBytes;
         Require((f.Input?.CalculateSize() ?? 0) <= maxPayload, "Input exceeds size limit.");
@@ -213,7 +219,6 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!(reuse == WorkflowIdReusePolicy.RejectDuplicate && conflict == WorkflowIdConflictPolicy.TerminateExisting),
             "WorkflowIdReusePolicy RejectDuplicate cannot be combined with WorkflowIdConflictPolicy TerminateExisting.");
 
-        var realm = RealmNames.IdOf(NamespaceOf(f.Namespace));
         var engine = await EngineAsync(realm, f.WorkflowId, context);
         var start = new FlowStartRequest(
             realm,
@@ -230,6 +235,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             ExecutionTimeout = PositiveOrNull(f.ExecutionTimeout),
             FirstTurnDelay = PositiveOrNull(f.StartDelay),
             Memo = f.Memo is { Fields.Count: > 0 } ? f.Memo : null,
+            SearchAttributes = f.SearchAttributes is { IndexedFields.Count: > 0 } ? f.SearchAttributes : null,
             RetryPolicy = f.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(f.CronSchedule) ? null : f.CronSchedule,
             ReusePolicy = reuse,
@@ -470,6 +476,16 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return task;
     }
 
+    /// <summary>Turn'ün komutları search attribute taşıyor mu (şema yalnızca o zaman okunur).</summary>
+    private static bool HasSearchAttributes(IEnumerable<Temporalio.Api.Command.V1.Command> commands) =>
+        commands.Any(c => c.CommandType switch
+        {
+            CommandType.UpsertWorkflowSearchAttributes => true,
+            CommandType.StartChildWorkflowExecution => c.StartChildWorkflowExecutionCommandAttributes?.SearchAttributes is { IndexedFields.Count: > 0 },
+            CommandType.ContinueAsNewWorkflowExecution => c.ContinueAsNewWorkflowExecutionCommandAttributes?.SearchAttributes is { IndexedFields.Count: > 0 },
+            _ => false,
+        });
+
     public override Task<RespondWorkflowTaskCompletedResponse> RespondWorkflowTaskCompleted(RespondWorkflowTaskCompletedRequest request, ServerCallContext context) =>
         RoutedAsync(context, () => RespondWorkflowTaskCompletedLocalAsync(request, context), (client, options) => client.RespondWorkflowTaskCompletedAsync(request, options));
 
@@ -494,6 +510,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             ReturnNewTurn = request.ReturnNewWorkflowTask,
             StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
+            SearchAttributeSchema = HasSearchAttributes(request.Commands)
+                ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, context.CancellationToken)
+                : null,
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch

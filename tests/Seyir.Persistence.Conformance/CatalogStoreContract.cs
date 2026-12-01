@@ -210,6 +210,30 @@ public abstract class CatalogStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Search_attribute_aliases_are_registered_atomically_per_realm()
+    {
+        var other = new RealmId(Guid.NewGuid());
+        Assert.Empty(await Store.ListSearchAttributesAsync(Realm, Ct));
+        Assert.True(await Store.AddSearchAttributesAsync(Realm,
+            [new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword), new SearchAttributeAlias("Amount", "Int01", CatalogValueType.Int)], Ct));
+        Assert.True(await Store.AddSearchAttributesAsync(other, [new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword)], Ct));
+
+        // Ad ya da sütun çakışırsa hiçbiri eklenmez.
+        Assert.False(await Store.AddSearchAttributesAsync(Realm,
+            [new SearchAttributeAlias("Region", "Keyword02", CatalogValueType.Keyword), new SearchAttributeAlias("Customer", "Keyword01", CatalogValueType.Keyword)], Ct));
+        Assert.False(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("Amount", "Int02", CatalogValueType.Int)], Ct));
+        Assert.Equal(
+            [new SearchAttributeAlias("Amount", "Int01", CatalogValueType.Int), new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword)],
+            await Store.ListSearchAttributesAsync(Realm, Ct));
+
+        // Silinen adın sütunu yeniden verilebilir; öbür realm etkilenmez.
+        await Store.RemoveSearchAttributesAsync(Realm, ["Amount", "Missing"], Ct);
+        Assert.True(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("Quantity", "Int01", CatalogValueType.Int)], Ct));
+        Assert.Equal(["CustomerId", "Quantity"], (await Store.ListSearchAttributesAsync(Realm, Ct)).Select(a => a.Name));
+        Assert.Equal([new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword)], await Store.ListSearchAttributesAsync(other, Ct));
+    }
+
+    [Fact]
     public async Task Text_index_follows_updates()
     {
         var run = Guid.NewGuid();

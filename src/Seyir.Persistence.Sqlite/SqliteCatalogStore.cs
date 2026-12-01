@@ -147,6 +147,74 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             return true;
         }, ct);
 
+    public async ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = "SELECT name, column_name, value_type FROM search_attributes WHERE realm_id = $realm ORDER BY name;";
+        select.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+        var aliases = new List<SearchAttributeAlias>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            aliases.Add(new SearchAttributeAlias(reader.GetString(0), reader.GetString(1), (CatalogValueType)reader.GetInt32(2)));
+        }
+        return aliases;
+    }
+
+    public async ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(aliases);
+        try
+        {
+            return await db.WriteAsync(async (conn, tx, token) =>
+            {
+                foreach (var alias in aliases)
+                {
+                    await using var insert = conn.CreateCommand();
+                    insert.Transaction = tx;
+                    // Hedefsiz DO NOTHING: ad ya da sütun çakışması (eşzamanlı kayıt) satırı eklemez, hepsi geri alınır.
+                    insert.CommandText = "INSERT INTO search_attributes (realm_id, name, column_name, value_type) " +
+                                         "VALUES ($realm, $name, $column, $type) ON CONFLICT DO NOTHING;";
+                    insert.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                    insert.Parameters.AddWithValue("$name", alias.Name);
+                    insert.Parameters.AddWithValue("$column", alias.Column);
+                    insert.Parameters.AddWithValue("$type", (int)alias.Type);
+                    if (await insert.ExecuteNonQueryAsync(token) == 0)
+                    {
+                        throw new RegistrationConflictException();
+                    }
+                }
+                return true;
+            }, ct);
+        }
+        catch (RegistrationConflictException)
+        {
+            return false;
+        }
+    }
+
+    public async ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            foreach (string name in names)
+            {
+                await using var delete = conn.CreateCommand();
+                delete.Transaction = tx;
+                delete.CommandText = "DELETE FROM search_attributes WHERE realm_id = $realm AND name = $name;";
+                delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                delete.Parameters.AddWithValue("$name", name);
+                await delete.ExecuteNonQueryAsync(token);
+            }
+            return true;
+        }, ct);
+    }
+
+    /// <summary>Kayıt çakıştı: transaction geri alınsın diye fırlatılır.</summary>
+    private sealed class RegistrationConflictException : Exception;
+
     /// <summary>Unix mikrosaniye (DateTimeOffset'in 100 ns'lik tik'i kırpılır).</summary>
     internal static long Micros(DateTimeOffset t) => (t.UtcTicks - DateTimeOffset.UnixEpoch.UtcTicks) / 10;
 

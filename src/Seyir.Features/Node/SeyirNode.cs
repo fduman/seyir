@@ -8,6 +8,7 @@ using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 
@@ -94,6 +95,9 @@ public sealed class SeyirNode(
     private readonly CancellationTokenSource _draining = new();
 
     public SeyirNodeOptions Options => options;
+
+    /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
+    public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
 
     /// <summary>Çalışan düğüm bileşenleri.</summary>
     private sealed record Runtime(CellRouter Router, LaneRegistry Lanes, CellController Cells, MembershipAgent Membership);
@@ -255,7 +259,7 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 options.Engine, options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                format is null ? null : () => format.Supports(ClusterFormat.Faz4));
+                format is null ? null : () => format.Supports(ClusterFormat.Faz4), SearchAttributes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

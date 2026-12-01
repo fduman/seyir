@@ -1,5 +1,6 @@
 using Seyir.Persistence.Sqlite;
 using Temporalio.Client;
+using Temporalio.Common;
 using Temporalio.Exceptions;
 
 namespace Seyir.Sdk.Tests;
@@ -120,6 +121,71 @@ public sealed class VisibilityTests
         }
     }
 
+    /// <summary>
+    /// Özel search attribute'lar OperatorService ile kaydedilir; başlatmada ve workflow'un upsert'inde doğrulanır,
+    /// görünürlüğe ayrılmış sütunlarına yazılır ve sorguda takma adla kullanılır.
+    /// </summary>
+    [Fact]
+    public async Task Registered_search_attributes_are_validated_written_and_queried()
+    {
+        await using var server = await TestServer.StartAsync();
+        string ns = $"attributes-{Guid.NewGuid():N}";
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        var customer = SearchAttributeKey.CreateKeyword("CustomerId");
+        var amount = SearchAttributeKey.CreateLong("Amount");
+        var tags = SearchAttributeKey.CreateKeywordList("Tags");
+        var due = SearchAttributeKey.CreateDateTimeOffset("DueAt");
+        await Within(async () =>
+        {
+            string add = $$$"""
+                {"namespace":"{{{ns}}}","searchAttributes":{"CustomerId":"INDEXED_VALUE_TYPE_KEYWORD","Amount":"INDEXED_VALUE_TYPE_INT",
+                 "Tags":"INDEXED_VALUE_TYPE_KEYWORD_LIST","DueAt":"INDEXED_VALUE_TYPE_DATETIME"}}
+                """;
+            await Operator.CallAsync(client, "AddSearchAttributes", add);
+            await Operator.CallAsync(client, "AddSearchAttributes", add); // zaten kayıtlı: atlanır
+            string listed = await Operator.CallAsync(client, "ListSearchAttributes", $$$"""{"namespace":"{{{ns}}}"}""");
+            Assert.Contains("\"CustomerId\": \"INDEXED_VALUE_TYPE_KEYWORD\"", listed, StringComparison.Ordinal);
+            Assert.Contains("\"WorkflowId\": \"INDEXED_VALUE_TYPE_KEYWORD\"", listed, StringComparison.Ordinal);
+
+            var reserved = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "AddSearchAttributes",
+                $$$"""{"namespace":"{{{ns}}}","searchAttributes":{"WorkflowId":"INDEXED_VALUE_TYPE_KEYWORD"}}"""));
+            Assert.Equal(("Search attribute WorkflowId is reserved by system.", RpcException.StatusCode.InvalidArgument), (reserved.Message, reserved.Code));
+            var missing = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "RemoveSearchAttributes",
+                $$$"""{"namespace":"{{{ns}}}","searchAttributes":["Nope"]}"""));
+            Assert.Equal("Search attribute Nope doesn't exist.", missing.Message);
+
+            var options = new WorkflowOptions("sa-1", "vis-queue")
+            {
+                TypedSearchAttributes = new SearchAttributeCollection.Builder()
+                    .Set(customer, "c-1").Set(amount, 42).Set(tags, ["a", "b"]).Set(due, new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero))
+                    .ToSearchAttributeCollection(),
+            };
+            var handle = await client.StartWorkflowAsync("Absent", [], options);
+            var undefined = await Assert.ThrowsAsync<RpcException>(() => client.StartWorkflowAsync("Absent", [], new WorkflowOptions("sa-2", "vis-queue")
+            {
+                TypedSearchAttributes = new SearchAttributeCollection.Builder().Set(SearchAttributeKey.CreateKeyword("Nope"), "x").ToSearchAttributeCollection(),
+            }));
+            Assert.Equal(("search attribute Nope is not defined", RpcException.StatusCode.InvalidArgument), (undefined.Message, undefined.Code));
+
+            foreach (string query in new[]
+                     {
+                         "CustomerId = 'c-1'", "Amount > 40 AND Amount < 50", "Tags = 'b'", "DueAt >= '2026-12-01T09:00:00Z'", "CustomerId STARTS_WITH 'c'",
+                     })
+            {
+                var deadline = DateTime.UtcNow.AddSeconds(30);
+                while ((await client.CountWorkflowsAsync(query)).Count != 1)
+                {
+                    Assert.True(DateTime.UtcNow < deadline, $"no match for {query}");
+                    await Task.Delay(50, Ct);
+                }
+            }
+            Assert.Equal(0, (await client.CountWorkflowsAsync("CustomerId = 'c-2'")).Count);
+            var described = await handle.DescribeAsync();
+            Assert.Equal("c-1", described.TypedSearchAttributes.Get(customer));
+            await handle.TerminateAsync("bitti");
+        });
+    }
+
     private static async Task WaitForCountAsync(TemporalClient client, long count)
     {
         var deadline = DateTime.UtcNow.AddSeconds(30);
@@ -128,5 +194,27 @@ public sealed class VisibilityTests
             Assert.True(DateTime.UtcNow < deadline, $"visibility count did not reach {count}");
             await Task.Delay(50, Ct);
         }
+    }
+}
+
+/// <summary>
+/// OperatorService çağrıları (SDK'nın istemcisiyle). İstek ve yanıt tipleri yazılmaz: Temporalio.Api.* hem SDK'da hem
+/// Seyir.Protocol'de var (CS0433); istek JSON'dan kurulur, yanıt JSON olarak döner.
+/// </summary>
+internal static class Operator
+{
+    public static async Task<string> CallAsync(TemporalClient client, string rpc, string json)
+    {
+        var service = client.Connection.OperatorService;
+        var method = service.GetType().GetMethod(rpc + "Async") ?? throw new InvalidOperationException(rpc);
+        var parameters = method.GetParameters();
+        var descriptor = (Google.Protobuf.Reflection.MessageDescriptor)parameters[0].ParameterType
+            .GetProperty("Descriptor", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)!.GetValue(null)!;
+        var args = new object?[parameters.Length];
+        args[0] = Google.Protobuf.JsonParser.Default.Parse(json, descriptor);
+        var task = (Task)method.Invoke(service, args)!;
+        await task;
+        var response = (Google.Protobuf.IMessage)task.GetType().GetProperty("Result")!.GetValue(task)!;
+        return Google.Protobuf.JsonFormatter.Default.Format(response);
     }
 }

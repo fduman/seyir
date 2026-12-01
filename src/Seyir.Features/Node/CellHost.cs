@@ -3,6 +3,7 @@ using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Core.Visibility;
 using Seyir.Protocol.Persistence;
 
 namespace Seyir.Features.Node;
@@ -15,6 +16,7 @@ namespace Seyir.Features.Node;
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
 /// <param name="Catalog">Görünürlük deposu; yoksa catalog görevleri yazılmadan silinir (kuyruk büyümesin).</param>
 /// <param name="CatalogBackfillReady">Cell'lerin görünürlüğe taranabileceği an (küme biçimi); yoksa hemen.</param>
+/// <param name="SearchAttributes">Search attribute şemaları (görünürlük kaydının sütunları); yoksa depodan okunur.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
     IFlowStore Flows,
@@ -30,7 +32,8 @@ public sealed record CellHostServices(
     TimeSpan RetryDelay,
     TimeProvider Time,
     ICatalogStore? Catalog = null,
-    Func<bool>? CatalogBackfillReady = null);
+    Func<bool>? CatalogBackfillReady = null,
+    SearchAttributeRegistry? SearchAttributes = null);
 
 /// <summary>
 /// Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Cell'i devralır;
@@ -58,6 +61,11 @@ public sealed class CellHost : IAsyncDisposable
     }
 
     public CellId Cell { get; }
+
+    private SearchAttributeRegistry? _searchAttributes;
+
+    private SearchAttributeRegistry SearchAttributeRegistryOf(ICatalogStore store) =>
+        _searchAttributes ??= _services.SearchAttributes ?? new SearchAttributeRegistry(store, _services.Time);
 
     /// <summary>Cell şu an bu düğümde devralınmış ve çalışıyor mu.</summary>
     public bool IsRunning => _context is { IsOwned: true } && _engine is not null;
@@ -156,7 +164,7 @@ public sealed class CellHost : IAsyncDisposable
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             var catalog = new CatalogProcessor(cell, _services.Queue,
-                _services.Catalog is { } store ? new FlowCatalogHandler(engine, store) : DiscardCatalogHandler.Instance, queues);
+                _services.Catalog is { } store ? new FlowCatalogHandler(engine, store, SearchAttributeRegistryOf(store)) : DiscardCatalogHandler.Instance, queues);
             engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
             engine.AfterCommit = () =>
             {
@@ -177,7 +185,8 @@ public sealed class CellHost : IAsyncDisposable
                 var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token),
                     catalog.RunAsync(owned.Token),
                     _services.Catalog is { } visibility
-                        ? new CatalogBackfill(cell, _services.Flows, visibility, _services.CatalogBackfillReady ?? (static () => true), queues).RunAsync(owned.Token)
+                        ? new CatalogBackfill(cell, _services.Flows, visibility, SearchAttributeRegistryOf(visibility),
+                            _services.CatalogBackfillReady ?? (static () => true), queues).RunAsync(owned.Token)
                         : Task.CompletedTask);
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin

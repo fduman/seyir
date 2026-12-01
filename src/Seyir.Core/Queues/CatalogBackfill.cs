@@ -2,6 +2,7 @@ using Google.Protobuf;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 
 namespace Seyir.Core.Queues;
 
@@ -12,7 +13,8 @@ namespace Seyir.Core.Queues;
 /// görevini taşır. Kayıt kalıcı durumdan okunur (makine yüklenmez); sürüm koruması eşzamanlı yazıların yenisini korur.
 /// Tarama biten cell işaretlenir; yarıda kalan tarama yeni sahipte baştan yapılır (yazılar idempotent).
 /// </summary>
-public sealed class CatalogBackfill(CellContext cell, IFlowStore flows, ICatalogStore catalog, Func<bool> ready, QueueProcessorOptions options)
+public sealed class CatalogBackfill(CellContext cell, IFlowStore flows, ICatalogStore catalog, SearchAttributeRegistry searchAttributes,
+    Func<bool> ready, QueueProcessorOptions options)
 {
     public const int PageSize = 200;
 
@@ -43,12 +45,20 @@ public sealed class CatalogBackfill(CellContext cell, IFlowStore flows, ICatalog
                 while (cell.IsOwned)
                 {
                     var page = await flows.ListRunsAsync(cell.Cell, after, PageSize, ct);
+                    var schemas = new Dictionary<RealmId, SearchAttributeSchema>();
+                    foreach (var run in page)
+                    {
+                        if (!schemas.ContainsKey(run.Flow.Realm))
+                        {
+                            schemas[run.Flow.Realm] = await searchAttributes.GetAsync(run.Flow.Realm, ct);
+                        }
+                    }
                     foreach (var run in page)
                     {
                         CatalogEntry entry;
                         try
                         {
-                            entry = CatalogEntries.Of(run);
+                            entry = CatalogEntries.Of(run, r => schemas.TryGetValue(r, out var s) ? s : SearchAttributeSchema.Empty);
                         }
                         catch (Exception ex) when (ex is InvalidProtocolBufferException or FormatException)
                         {

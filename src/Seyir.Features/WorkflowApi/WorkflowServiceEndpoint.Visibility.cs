@@ -25,13 +25,13 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var query = ParseQuery(request.Query);
+        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var query = await ParseQueryAsync(request.Query, realm, context.CancellationToken);
         if (query.GroupBy is not null)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: operation is not supported: 'GROUP BY' clause is only supported by CountWorkflowExecutions"));
         }
         int pageSize = request.PageSize <= 0 || request.PageSize > MaxVisibilityPageSize ? MaxVisibilityPageSize : request.PageSize;
-        var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
         var page = await catalog.ListAsync(new CatalogListRequest(realm, pageSize, ReadPageToken(request.NextPageToken), query.Filter),
             context.CancellationToken);
         var response = new ListWorkflowExecutionsResponse { NextPageToken = WritePageToken(page.Next) };
@@ -46,8 +46,8 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var query = ParseQuery(request.Query);
         var realm = RealmNames.IdOf(NamespaceOf(request.Namespace));
+        var query = await ParseQueryAsync(request.Query, realm, context.CancellationToken);
         var count = await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter, query.GroupBy), context.CancellationToken);
         var response = new CountWorkflowExecutionsResponse { Count = count.Count };
         foreach (var group in count.Groups)
@@ -95,17 +95,39 @@ public sealed partial class WorkflowServiceEndpoint
         };
     }
 
-    /// <summary>Sorguyu çevirir; hatalar Temporal gibi <c>InvalidArgument</c> ve "invalid query: " önekiyle.</summary>
-    private static VisibilityQuery ParseQuery(string query)
+    /// <summary>
+    /// Sorguyu realm'in özel search attribute'larıyla çevirir; hatalar Temporal gibi <c>InvalidArgument</c> ve
+    /// "invalid query: " önekiyle.
+    /// </summary>
+    private async ValueTask<VisibilityQuery> ParseQueryAsync(string query, RealmId realm, CancellationToken ct)
     {
+        var schema = await node.SearchAttributes.GetAsync(realm, ct);
         try
         {
-            return VisibilityQueries.Parse(query ?? "", customAttributes: null, DateTimeOffset.UtcNow);
+            return VisibilityQueries.Parse(query ?? "", schema.Custom, node.Options.Time.GetUtcNow());
         }
         catch (VisibilityQueryException ex)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "invalid query: " + ex.Message));
         }
+    }
+
+    /// <summary>
+    /// Temporal: GetSearchAttributes (kullanımdan kalkıyor); namespace almaz, SQL'de sistem, önceden tanımlı ve
+    /// ayrılmış sütun adlarını döner. Takma adlar OperatorService.ListSearchAttributes'ta.
+    /// </summary>
+    public override Task<GetSearchAttributesResponse> GetSearchAttributes(GetSearchAttributesRequest request, ServerCallContext context)
+    {
+        var response = new GetSearchAttributesResponse();
+        foreach (var (name, type) in SearchAttributeSchema.SystemAttributes())
+        {
+            response.Keys[name] = IndexedTypes.Of(type);
+        }
+        foreach (var (name, column) in VisibilityQueries.PreallocatedColumns)
+        {
+            response.Keys[name] = IndexedTypes.Of(column.Type);
+        }
+        return Task.FromResult(response);
     }
 
     private const byte PageTokenVersion = 1;

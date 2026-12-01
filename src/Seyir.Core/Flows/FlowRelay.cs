@@ -123,6 +123,7 @@ public static class RelayTarget
         {
             ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
             Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,
+            SearchAttributes = a.SearchAttributes is { IndexedFields.Count: > 0 } ? a.SearchAttributes : null,
             RetryPolicy = a.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? null : a.CronSchedule,
             ReusePolicy = reuse,

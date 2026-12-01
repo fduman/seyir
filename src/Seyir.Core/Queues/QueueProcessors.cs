@@ -1,6 +1,7 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Enums.V1;
@@ -792,8 +793,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 /// <summary>
 /// Run'ın görünürlük kaydını o anki durumundan yazar (Temporal: visibility task executor mutable state'i okur).
 /// Kayıt sürümlüdür: aynı run'ın geç işlenen eski görevi yeni kaydı ezmez. Run artık yoksa görev atlanır.
+/// Search attribute'lar realm'in şemasıyla sütunlara çevrilir.
 /// </summary>
-public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog) : ICatalogHandler
+public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog, SearchAttributeRegistry searchAttributes) : ICatalogHandler
 {
     public async ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct)
     {
@@ -803,7 +805,8 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog)
             return true; // bozuk kayıt: yeniden denemek düzeltmez
         }
         var flow = new FlowRef(new RealmId(realm), record.FlowId, run);
-        var entry = await engine.ReadAsync(flow, static (m, version) => CatalogEntries.Of(m, version), ct);
+        var schema = await searchAttributes.GetAsync(flow.Realm, ct);
+        var entry = await engine.ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, schema), ct);
         if (entry is not null)
         {
             await catalog.UpsertAsync(entry, ct);

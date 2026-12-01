@@ -133,8 +133,10 @@ public sealed class FlowMachineContinueAsNewTests
 
         var o = Running();
         var withSearch = ContinueAsNew(a => a.SearchAttributes = new SearchAttributes { IndexedFields = { ["k"] = new Payload() } });
-        Assert.Equal(FlowOpResult.Rejected, o.CompleteTurn(o.Info.Turn.StartedEventId, new TurnCompletion([withSearch], "w"), T0));
-        Assert.Equal(WorkflowTaskFailedCause.FeatureDisabled, o.LastRejection!.Value.Cause);
+        var completion = new TurnCompletion([withSearch], "w") { SearchAttributeSchema = Seyir.Core.Visibility.SearchAttributeSchema.Empty };
+        Assert.Equal(FlowOpResult.Rejected, o.CompleteTurn(o.Info.Turn.StartedEventId, completion, T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadSearchAttributes, o.LastRejection!.Value.Cause);
+        Assert.Equal("search attribute k is not defined", o.LastRejection!.Value.Message);
     }
 
     [Fact]

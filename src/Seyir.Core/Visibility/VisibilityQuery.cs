@@ -60,6 +60,12 @@ public static partial class VisibilityQueries
         [NamespaceDivision] = new("TemporalNamespaceDivision", CatalogValueType.Keyword, false),
     };
 
+    /// <summary>Run alanı adı mı (Temporal: sadefs.system; search attribute olarak yazılamaz).</summary>
+    internal static bool IsSystemName(string name) => SystemColumns.ContainsKey(name);
+
+    /// <summary>Önceden tanımlı, yazılabilir search attribute'ların sütunları.</summary>
+    internal static IReadOnlyDictionary<string, CatalogColumn> PredefinedAttributes => PredefinedColumns;
+
     /// <summary>Sorgu bölüme değinmediğinde eklenen koşul (Temporal: converter'ın varsayılan namespace division filtresi).</summary>
     public static readonly CatalogFilter DefaultNamespaceDivision = new CatalogIsNull(PredefinedColumns[NamespaceDivision], false);
 

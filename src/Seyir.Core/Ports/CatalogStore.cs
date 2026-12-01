@@ -49,6 +49,12 @@ public sealed record CatalogCount(long Count, IReadOnlyList<CatalogGroup> Groups
 /// <summary><see cref="Next"/> null ise sonraki sayfa yok.</summary>
 public sealed record CatalogPage(IReadOnlyList<Blob> Executions, CatalogCursor? Next);
 
+/// <summary>
+/// Bir realm'e kayıtlı özel search attribute: takma ad, önceden ayrılmış sütun (ör. <c>Keyword01</c>) ve tip
+/// (Temporal SQL: namespace'in CustomSearchAttributeAliases eşlemesi).
+/// </summary>
+public sealed record SearchAttributeAlias(string Name, string Column, CatalogValueType Type);
+
 /// <summary>Görünürlük deposu (Temporal: visibility store). Yazılar kuyruk işleyicisinden gelir, en az bir kez.</summary>
 public interface ICatalogStore
 {
@@ -63,4 +69,16 @@ public interface ICatalogStore
     ValueTask<bool> IsBackfilledAsync(CellId cell, CancellationToken ct);
 
     ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct);
+
+    /// <summary>Realm'e kayıtlı özel search attribute'lar (Temporal: namespace'in takma ad eşlemesi).</summary>
+    ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct);
+
+    /// <summary>
+    /// Kayıtları hep birlikte ekler; bir ad ya da sütun realm'de zaten kullanılıyorsa (eşzamanlı kayıt) hiçbirini
+    /// eklemeden false döner.
+    /// </summary>
+    ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct);
+
+    /// <summary>Kayıtları siler (olmayanlar yok sayılır); sütundaki eski değerler kalır.</summary>
+    ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct);
 }

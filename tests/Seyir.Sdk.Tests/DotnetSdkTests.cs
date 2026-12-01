@@ -571,9 +571,11 @@ public sealed class DotnetSdkTests
     [Fact]
     public async Task Patched_workflow_upserts_memo_and_search_attributes()
     {
-        // Workflow.Patched marker'la birlikte TemporalChangeVersion search attribute'unu upsert eder.
+        // Workflow.Patched marker'la birlikte TemporalChangeVersion search attribute'unu upsert eder; özel attribute kayıtlı olmalı.
         await using var server = await TestServer.StartAsync();
         var client = await server.ConnectAsync();
+        await Operator.CallAsync(client, "AddSearchAttributes",
+            """{"namespace":"default","searchAttributes":{"SeyirTestKeyword":"INDEXED_VALUE_TYPE_KEYWORD"}}""");
         using var worker = NewWorker(client);
 
         string? result = null;

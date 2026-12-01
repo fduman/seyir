@@ -279,4 +279,18 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask MarkBackfilledAsync(CellId cell, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, SeyirMarkCatalogBackfill.Begin(), inner.MarkBackfilledAsync(cell, ct));
+
+    // Takma ad eşlemesi Temporal'da namespace kaydındadır (metadata store); Seyir'de görünürlük deposunun tablosunda.
+    private static readonly StoreOp SeyirListSearchAttributes = new("MetadataStore", "SeyirListSearchAttributes");
+    private static readonly StoreOp SeyirAddSearchAttributes = new("MetadataStore", "SeyirAddSearchAttributes");
+    private static readonly StoreOp SeyirRemoveSearchAttributes = new("MetadataStore", "SeyirRemoveSearchAttributes");
+
+    public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirListSearchAttributes.Begin(), inner.ListSearchAttributesAsync(realm, ct));
+
+    public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirAddSearchAttributes.Begin(), inner.AddSearchAttributesAsync(realm, aliases, ct));
+
+    public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Frontend, SeyirRemoveSearchAttributes.Begin(), inner.RemoveSearchAttributesAsync(realm, names, ct));
 }

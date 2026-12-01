@@ -48,7 +48,7 @@ public sealed partial class FlowMachine
         var info = baseInfo.Clone();
         // Memo ve arama öznitelikleri R'deki hallerine: başlangıçtakinden, olaylar fold edilirken birleşir.
         info.Memo = nodes.Count > 0 && nodes[0].Events.Count > 0 ? nodes[0].Events[0].WorkflowExecutionStartedEventAttributes?.Memo?.Clone() : null;
-        info.SearchAttributes = null;
+        info.SearchAttributes = nodes.Count > 0 && nodes[0].Events.Count > 0 ? nodes[0].Events[0].WorkflowExecutionStartedEventAttributes?.SearchAttributes?.Clone() : null;
         info.RunId = newRunId.ToString();
         info.CreateRequestId = requestId;
         info.Status = (int)WorkflowExecutionStatus.Running;

@@ -131,6 +131,52 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         await insert.ExecuteNonQueryAsync(ct);
     }
 
+    public async ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var select = db.CreateCommand("SELECT name, column_name, value_type FROM search_attributes WHERE realm_id = $1 ORDER BY name");
+        select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        var aliases = new List<SearchAttributeAlias>();
+        await using var reader = await select.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            aliases.Add(new SearchAttributeAlias(reader.GetString(0), reader.GetString(1), (CatalogValueType)reader.GetInt16(2)));
+        }
+        return aliases;
+    }
+
+    public async ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(aliases);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        foreach (var alias in aliases)
+        {
+            // Hedefsiz DO NOTHING: ad ya da sütun çakışması (eşzamanlı kayıt) satırı eklemez, hepsi geri alınır.
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO search_attributes (realm_id, name, column_name, value_type) VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING", conn, tx);
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = alias.Name });
+            insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = alias.Column });
+            insert.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)alias.Type });
+            if (await insert.ExecuteNonQueryAsync(ct) == 0)
+            {
+                await tx.RollbackAsync(ct);
+                return false;
+            }
+        }
+        await tx.CommitAsync(ct);
+        return true;
+    }
+
+    public async ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        await using var delete = db.CreateCommand("DELETE FROM search_attributes WHERE realm_id = $1 AND name = ANY($2)");
+        delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. names] });
+        await delete.ExecuteNonQueryAsync(ct);
+    }
+
     private static NpgsqlParameter Nullable(object? value, NpgsqlDbType type) =>
         new() { NpgsqlDbType = type, Value = value ?? DBNull.Value };
 }

@@ -1,5 +1,6 @@
 using Seyir.Core.Flows;
 using Seyir.Core.Queues;
+using Seyir.Core.Visibility;
 using Seyir.Protocol.Persistence;
 
 namespace Seyir.Core.Tests;
@@ -30,7 +31,7 @@ public sealed class CatalogEntriesTests
         var record = (CatalogRecord)started.Tasks.Single(t => t.Kind == CellQueueKind.Catalog).Record;
         Assert.Equal(m.Info.RunId, record.RunId);
 
-        var running = CatalogEntries.Of(m, 1);
+        var running = CatalogEntries.Of(m, 1, SearchAttributeSchema.Empty);
         Assert.Null(running.CloseTime);
         Assert.Null(running.HistoryLength);
         Assert.Null(running.ExecutionDurationNanos);
@@ -39,7 +40,7 @@ public sealed class CatalogEntriesTests
 
         Assert.Equal(FlowOpResult.Ok, m.Terminate("bitti", null, "client", T0.AddSeconds(3)));
         Assert.Equal(1, CatalogTasks(m.TakeChanges()));
-        var closed = CatalogEntries.Of(m, 2);
+        var closed = CatalogEntries.Of(m, 2, SearchAttributeSchema.Empty);
         Assert.Equal(T0.AddSeconds(3), closed.CloseTime);
         Assert.True(closed.HistoryLength > 0);
         Assert.Equal(3_000_000_000L, closed.ExecutionDurationNanos);
@@ -50,11 +51,11 @@ public sealed class CatalogEntriesTests
     {
         var parentRun = Guid.NewGuid().ToString();
         var child = Start("child", new FlowParent(Realm.ToString(), "default", "parent", parentRun, 5));
-        Assert.Equal(("parent", parentRun), (CatalogEntries.Of(child, 1).RootFlowId, CatalogEntries.Of(child, 1).RootRunId));
+        Assert.Equal(("parent", parentRun), (CatalogEntries.Of(child, 1, SearchAttributeSchema.Empty).RootFlowId, CatalogEntries.Of(child, 1, SearchAttributeSchema.Empty).RootRunId));
 
         var rootRun = Guid.NewGuid().ToString();
         var grandchild = Start("grandchild", new FlowParent(Realm.ToString(), "default", "child", child.Info.RunId, 7, "root", rootRun));
-        var entry = CatalogEntries.Of(grandchild, 1);
+        var entry = CatalogEntries.Of(grandchild, 1, SearchAttributeSchema.Empty);
         Assert.Equal(("root", rootRun), (entry.RootFlowId, entry.RootRunId));
         Assert.Equal("child", entry.ParentFlowId);
         // Ebeveyn bilgisi (kök dahil) zincirde taşınır: continue-as-new ve cron ardılları aynı kökü alır.

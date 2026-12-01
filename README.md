@@ -34,7 +34,8 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 dahil), `CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`,
 `SignalExternalWorkflowExecution`, `RequestCancelExternalWorkflowExecution`, `StartChildWorkflowExecution`,
 `ProtocolMessage` (update), `UpsertWorkflowSearchAttributes` ve `ModifyWorkflowProperties` (memo; `Workflow.Patched`
-bunları kullanır). Search attribute'lar run'da saklanır ve Describe'da döner; görünürlük (List/Count) yok.
+bunları kullanır). Search attribute'lar kayda göre doğrulanır (bkz. Görünürlük), run'da saklanır, Describe'da döner
+ve görünürlüğe yazılır.
 Diğer komutlar (Nexus) turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
 
@@ -180,8 +181,18 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   `STARTS_WITH` WorkflowId, WorkflowType ve (SQLite'ta) diğer indeksli Keyword sütunlarında indeks kullanır;
   PostgreSQL'de Keyword attribute'larında tarama. SQLite'ta `VACUUM` sonrası metin dizini yeniden kurulmalı
   (`INSERT INTO executions_visibility_fts_text (executions_visibility_fts_text) VALUES ('rebuild')`).
-- Henüz yok: özel search attribute kaydı ve sütun eşlemesi (sorgu yalnızca sistem, önceden tanımlı ve ayrılmış sütun
-  adlarını tanır), eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
+- Özel search attribute'lar (Temporal SQL kuralları): `OperatorService` `AddSearchAttributes`,
+  `RemoveSearchAttributes`, `ListSearchAttributes`. Her takma ad namespace'te tipinin ilk boş ayrılmış sütununa
+  eşlenir (Keyword 10, KeywordList, Text, Int, Double, Bool, Datetime 3'er); eşleme `search_attributes` tablosunda,
+  düğümler 10 sn önbellekte tutar (kaydı yapan düğüm hemen, öbürleri en çok 10 sn sonra görür). Başlatma
+  (signal-with-start dahil), workflow upsert'i, child ve continue-as-new değerleri kayda göre doğrulanır: kayıtsız
+  ad, yanlış tip, değer başına 2 KB, toplam 40 KB, 100 anahtar (mesajlar Temporal'ınki; upsert'te
+  `BadSearchAttributes`). Değerler olayda ve durumda takma adla durur, görünürlük satırına o anki eşlemeyle sütun adıyla
+  yazılır; sorgu takma adı tanır. Silinen attribute'un sütunu hemen yeniden verilebilir ve eski run'ların o sütundaki
+  değerleri yeni attribute'un sorgularında görünebilir (Temporal SQL'de de böyle). Liste değerleri yalnızca
+  KeywordList'te (tek elemanlı liste değerin kendisi); `GetSearchAttributes` sistem, önceden tanımlı ve ayrılmış sütun
+  adlarını döner.
+- Henüz yok: eski `ListOpen/ListClosed` RPC'leri, saklama süresi ve silme.
 - Kademeli yükseltme: Faz 3 düğümleri catalog görevi üretmez. Bütün düğümler yükselince küme Faz 4 biçimine geçer
   (contract adımı 7) ve her cell'in run'ları kalıcı durumdan bir kez taranıp görünürlüğe yazılır (yükseltmeden önceki
   ve yükseltme sırasında eski düğümlerde değişen run'lar dahil). Tarama bitene kadar liste eksik olabilir.
@@ -213,8 +224,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
 - **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule`, ayrı
   `WorkflowExecutionTimeout` (zincir boyu), `WorkflowIdReusePolicy` (AllowDuplicate, AllowDuplicateFailedOnly,
   RejectDuplicate, eski TerminateIfRunning) ve `WorkflowIdConflictPolicy` (Fail, UseExisting, TerminateExisting;
-  sonlandırma ve yeni run tek transaction'da) desteklenir. Başlatmada `SearchAttributes` `Unimplemented` ile reddedilir
-  (workflow içinden upsert desteklenir).
+  sonlandırma ve yeni run tek transaction'da) ve kayıtlı `SearchAttributes` desteklenir.
 - **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
   başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. `UserMetadata`, `Priority`, `VersioningOverride`

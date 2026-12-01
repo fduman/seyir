@@ -2,6 +2,7 @@ using System.Globalization;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Queues;
+using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
@@ -34,6 +35,9 @@ public sealed record FlowStartRequest(
     public TimeSpan? FirstTurnDelay { get; init; }
 
     public Memo? Memo { get; init; }
+
+    /// <summary>Search attribute'lar (takma adla; doğrulanmış).</summary>
+    public SearchAttributes? SearchAttributes { get; init; }
 
     /// <summary>Workflow retry politikası (Temporal: run başarısız ya da zaman aşımına uğrarsa yeni deneme).</summary>
     public RetryPolicy? RetryPolicy { get; init; }
@@ -159,6 +163,12 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     /// kimlikleriyle yeniden açılmış spekülatif turn'e eski worker'ın geç tamamlaması uygulanmasın.
     /// </summary>
     public DateTimeOffset? StartedTime { get; init; }
+
+    /// <summary>
+    /// Realm'in search attribute şeması: upsert, child ve continue-as-new komutlarının değerleri buna göre doğrulanır.
+    /// Yoksa yalnızca boyut denetlenir.
+    /// </summary>
+    public SearchAttributeSchema? SearchAttributeSchema { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -424,6 +434,7 @@ public sealed partial class FlowMachine
             FirstRunId = (continuation?.FirstRunId ?? runId).ToString(),
             Attempt = continuation?.Attempt ?? 1,
             Memo = request.Memo,
+            SearchAttributes = request.SearchAttributes is { IndexedFields.Count: > 0 } ? request.SearchAttributes.Clone() : null,
             RunTimeout = ToDuration(runTimeout),
             ExecutionTimeout = ToDuration(executionTimeout),
             ExecutionExpirationTime = expiration is { } e ? Timestamp.FromDateTimeOffset(e) : null,
@@ -463,6 +474,7 @@ public sealed partial class FlowMachine
             WorkflowId = request.FlowId,
             Header = request.Header,
             Memo = request.Memo,
+            SearchAttributes = info.SearchAttributes,
             RetryPolicy = info.RetryPolicy,
             CronSchedule = cronSchedule,
         };
@@ -638,6 +650,7 @@ public sealed partial class FlowMachine
 
         var commands = completion.Commands;
         LastUpdateOutcomes = [];
+        _turnSchema = completion.SearchAttributeSchema;
         if ((ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion)) is { } error)
         {
             if (error.Terminates)
@@ -1568,6 +1581,7 @@ public sealed partial class FlowMachine
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
             FirstTurnDelay = backoff > TimeSpan.Zero ? backoff : null,
             Memo = Info.Memo,
+            SearchAttributes = Info.SearchAttributes,
             RetryPolicy = Info.RetryPolicy,
             CronSchedule = Info.CronSchedule,
             RealmName = Info.RealmName,
@@ -1813,9 +1827,9 @@ public sealed partial class FlowMachine
         {
             return new(bad, $"invalid CronSchedule on StartChildWorkflowExecutionCommand: {cronError}");
         }
-        if (a.SearchAttributes is { IndexedFields.Count: > 0 })
+        if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: ns.Length == 0 || TargetRealm(ns).Id == Info.RealmId) is { } badChildAttributes)
         {
-            return new(WorkflowTaskFailedCause.FeatureDisabled, "Search attributes are not supported by this Seyir server yet.");
+            return new(WorkflowTaskFailedCause.BadSearchAttributes, badChildAttributes);
         }
         if (TooLarge(a.Input) || TooLarge(a.Header) || TooLarge(a.Memo))
         {
@@ -1868,6 +1882,7 @@ public sealed partial class FlowMachine
             CronSchedule = a.CronSchedule,
             Header = a.Header,
             Memo = a.Memo,
+            SearchAttributes = a.SearchAttributes,
             Priority = a.Priority,
         };
         Append(initiated);
@@ -2735,14 +2750,14 @@ public sealed partial class FlowMachine
                     : null; // mesajın varlığı ve içeriği ValidateMessages'ta
 
             case CommandType.UpsertWorkflowSearchAttributes:
-                // Dizinleme yok: öznitelikler olaya ve kayda yazılır (SDK sürümlemesi TemporalChangeVersion'ı böyle tutar).
+                // Öznitelikler olaya ve kayda takma adla yazılır; görünürlük sütunlarına çeviri catalog görevinde.
                 var sa = command.UpsertWorkflowSearchAttributesCommandAttributes?.SearchAttributes;
                 if (sa is null || sa.IndexedFields.Count == 0)
                 {
                     return new(WorkflowTaskFailedCause.BadSearchAttributes, "IndexedFields is empty on command.");
                 }
-                return sa.CalculateSize() > _limits.MaxPayloadBytes
-                    ? new(WorkflowTaskFailedCause.BadSearchAttributes, "SearchAttributes exceeds size limit.")
+                return InvalidSearchAttributes(sa, sameRealm: true) is { } badUpsert
+                    ? new(WorkflowTaskFailedCause.BadSearchAttributes, badUpsert)
                     : null;
 
             case CommandType.ModifyWorkflowProperties:
@@ -2760,6 +2775,28 @@ public sealed partial class FlowMachine
                 // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez.
                 return new(WorkflowTaskFailedCause.FeatureDisabled, $"Command {command.CommandType} is not supported by this Seyir server yet.");
         }
+    }
+
+    private SearchAttributeSchema? _turnSchema;
+
+    /// <summary>
+    /// Komuttaki search attribute'lar (Temporal: searchattribute.Validator). Başka realm'e giden child'ınkiler ve şema
+    /// verilmemişse yalnızca boyut denetlenir.
+    /// </summary>
+    private string? InvalidSearchAttributes(SearchAttributes? attributes, bool sameRealm)
+    {
+        if (attributes is null || attributes.IndexedFields.Count == 0)
+        {
+            return null;
+        }
+        if (sameRealm && _turnSchema is { } schema)
+        {
+            return schema.Validate(attributes, SearchAttributeLimits.Default);
+        }
+        int total = attributes.CalculateSize();
+        return total > SearchAttributeLimits.Default.MaxTotalBytes
+            ? $"total size of search attributes {total} exceeds size limit {SearchAttributeLimits.Default.MaxTotalBytes}"
+            : null;
     }
 
     /// <summary>Arama özniteliklerini birleştirir (Temporal: boş değer alanı siler).</summary>
@@ -2978,9 +3015,9 @@ public sealed partial class FlowMachine
         {
             return new(bad, cronError);
         }
-        if (a.SearchAttributes is { IndexedFields.Count: > 0 })
+        if (InvalidSearchAttributes(a.SearchAttributes, sameRealm: true) is { } badAttributes)
         {
-            return new(WorkflowTaskFailedCause.FeatureDisabled, "Search attributes are not supported by this Seyir server yet.");
+            return new(WorkflowTaskFailedCause.BadSearchAttributes, badAttributes);
         }
         // Alanlar tek tek ve toplamda sınırlı: ContinuedAsNew ve ardılın Started olayı bunların hepsini taşır, tek
         // journal düğümüne sığmalı (aksi halde turn ne tamamlanır ne reddedilir).
@@ -3004,6 +3041,8 @@ public sealed partial class FlowMachine
         var turnTimeout = Positive(a.WorkflowTaskTimeout) is { } turn ? Duration.FromTimeSpan(turn) : Info.TurnTimeout;
         var backoff = Positive(a.BackoffStartInterval);
         var memo = a.Memo ?? Info.Memo;
+        // Temporal: komut search attribute vermezse run'ınkiler sürer.
+        var searchAttributes = a.SearchAttributes is { IndexedFields.Count: > 0 } ? a.SearchAttributes : Info.SearchAttributes;
 
         var continued = NewEvent(EventType.WorkflowExecutionContinuedAsNew, now);
         continued.WorkflowExecutionContinuedAsNewEventAttributes = new WorkflowExecutionContinuedAsNewEventAttributes
@@ -3020,6 +3059,7 @@ public sealed partial class FlowMachine
             LastCompletionResult = a.LastCompletionResult,
             Header = a.Header,
             Memo = memo,
+            SearchAttributes = searchAttributes,
         };
         Append(continued);
         Close(WorkflowExecutionStatus.ContinuedAsNew, now);
@@ -3031,6 +3071,7 @@ public sealed partial class FlowMachine
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
             FirstTurnDelay = backoff,
             Memo = memo,
+            SearchAttributes = searchAttributes,
             // Temporal SDK'ları bunları komuta koyar; boşsa zincirinkiler sürer (cron'lu workflow'un continue-as-new'i cron'u kaybetmesin).
             RetryPolicy = a.RetryPolicy ?? Info.RetryPolicy,
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
