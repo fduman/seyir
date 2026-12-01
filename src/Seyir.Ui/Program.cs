@@ -8,7 +8,8 @@ using Temporalio.Api.WorkflowService.V1;
 // Seyir arayüzü: Seyir sunucusuna (Temporal gRPC API, varsayılan localhost:7233) bağlanan ayrı Blazor uygulaması.
 var builder = WebApplication.CreateBuilder(args);
 string endpoint = builder.Configuration["Seyir:Ui:Endpoint"] ?? "http://localhost:7233";
-builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(endpoint));
+// Büyük geçmiş sayfaları ve payload'lar (Temporal'ın payload sınırı 2 MB) varsayılan 4 MB'a sığmayabilir.
+builder.Services.AddSingleton(_ => GrpcChannel.ForAddress(endpoint, new GrpcChannelOptions { MaxReceiveMessageSize = 64 * 1024 * 1024 }));
 builder.Services.AddSingleton(sp => new WorkflowService.WorkflowServiceClient(sp.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton(sp => new OperatorService.OperatorServiceClient(sp.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton(sp => new SeyirApi(

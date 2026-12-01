@@ -1,18 +1,27 @@
+using System.Globalization;
 using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Google.Protobuf;
-using Google.Protobuf.Reflection;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.History.V1;
 
 namespace Seyir.Ui.Services;
 
 /// <summary>
-/// Payload'ların ve olay ayrıntılarının okunur metni. Arayüz veri dönüştürücüsü (codec) bilmez: <c>json/plain</c> metin olarak,
-/// <c>binary/null</c> "null" olarak, diğerleri kodlama adı ve boyutuyla gösterilir (şifreli ya da sıkıştırılmış veri okunmaz).
+/// Payload'ların ve olay ayrıntılarının okunur metni. Arayüz veri dönüştürücüsü (codec) bilmez: <c>json/plain</c> ve
+/// <c>json/protobuf</c> JSON olarak, <c>binary/null</c> "null" olarak, küçük <c>binary/plain</c> base64 olarak, diğerleri
+/// kodlama adı ve boyutuyla gösterilir (şifreli ya da sıkıştırılmış veri okunmaz).
 /// </summary>
 public static class PayloadText
 {
+    /// <summary>Base64 olarak gösterilen en büyük <c>binary/plain</c> payload.</summary>
+    private const int MaxInlineBinary = 64;
+
     private static readonly JsonFormatter Json = new(JsonFormatter.Settings.Default.WithIndentation());
+
+    /// <summary>JSON metni; sayfa zaten HTML olarak kodlandığından tırnak ve Türkçe karakterler kaçırılmaz.</summary>
+    private static readonly JsonSerializerOptions Relaxed = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
 
     public static string Of(Payload? payload)
     {
@@ -20,18 +29,23 @@ public static class PayloadText
         {
             return "";
         }
-        string encoding = payload.Metadata.TryGetValue("encoding", out var e) ? e.ToStringUtf8() : "";
+        string encoding = EncodingOf(payload);
         return encoding switch
         {
-            "json/plain" => payload.Data.ToStringUtf8(),
+            "json/plain" or "json/protobuf" => payload.Data.ToStringUtf8(),
             "binary/null" => "null",
+            "binary/plain" when payload.Data.Length <= MaxInlineBinary => payload.Data.ToBase64(),
             _ => $"<{(encoding.Length == 0 ? "kodlamasız" : encoding)}, {payload.Data.Length} bayt>",
         };
     }
 
+    /// <summary>Birden çok payload, satır satır.</summary>
+    public static string Of(Payloads? payloads) =>
+        payloads is null || payloads.Payloads_.Count == 0 ? "" : string.Join(Environment.NewLine, payloads.Payloads_.Select(Of));
+
     /// <summary>
     /// Kullanıcının yazdığı JSON tek bir <c>json/plain</c> payload olarak (SDK'ların varsayılan dönüştürücüsünün biçimi); boşsa
-    /// payload yok. Geçersiz JSON <see cref="System.Text.Json.JsonException"/> fırlatır.
+    /// payload yok. Geçersiz JSON <see cref="JsonException"/> fırlatır.
     /// </summary>
     public static Payloads? JsonPayloads(string? json)
     {
@@ -39,7 +53,7 @@ public static class PayloadText
         {
             return null;
         }
-        using (System.Text.Json.JsonDocument.Parse(json))
+        using (JsonDocument.Parse(json))
         {
         }
         return new Payloads
@@ -51,11 +65,11 @@ public static class PayloadText
         };
     }
 
-    /// <summary>Birden çok payload, satır satır.</summary>
-    public static string Of(Payloads? payloads) =>
-        payloads is null || payloads.Payloads_.Count == 0 ? "" : string.Join(Environment.NewLine, payloads.Payloads_.Select(Of));
-
-    /// <summary>Olayın öznitelikleri JSON olarak; payload'lar okunur metne çevrilir.</summary>
+    /// <summary>
+    /// Olayın öznitelikleri JSON olarak. Payload verisi ve metadata değerleri okunur hale getirilir: kopyada her biri benzersiz
+    /// bir yer tutucuyla değiştirilir, JSON'a çevrilir, yer tutucular okunur metinle değiştirilir (başka alanlardaki aynı metne
+    /// dokunulmaz). JSON payload'lar ham JSON olarak gömülür.
+    /// </summary>
     public static string AttributesOf(HistoryEvent e)
     {
         ArgumentNullException.ThrowIfNull(e);
@@ -65,57 +79,79 @@ public static class PayloadText
             return "";
         }
         var copy = attributes.Descriptor.Parser.ParseFrom(attributes.ToByteString());
-        var readable = new StringBuilder(Json.Format(copy));
-        ReplacePayloads(copy, readable);
-        return readable.ToString();
+        var renderings = new List<string>();
+        MarkPayloads(copy, renderings);
+        var json = new StringBuilder(Json.Format(copy));
+        for (int i = 0; i < renderings.Count; i++)
+        {
+            json.Replace($"\"{ByteString.CopyFromUtf8(Marker(i)).ToBase64()}\"", renderings[i]);
+        }
+        return json.ToString();
     }
 
-    /// <summary>JSON'daki base64 payload verisini okunur metinle değiştirir (alt mesajlar, listeler ve haritalar dahil).</summary>
-    private static void ReplacePayloads(object? value, StringBuilder json)
+    private static string Marker(int index) => string.Create(CultureInfo.InvariantCulture, $"\u0001seyir-payload-{index}\u0001");
+
+    /// <summary>Kopyadaki payload verisini ve metadata değerlerini yer tutucularla değiştirir, okunur metinlerini sırayla toplar.</summary>
+    private static void MarkPayloads(object? value, List<string> renderings)
     {
         switch (value)
         {
             case Payload p:
-                Replace(p, json);
+                // Veri kodlamaya göre çizilir; metadata yer tutucuyla değişmeden önce.
+                string data = RenderData(p);
+                foreach (string key in p.Metadata.Keys.ToList())
+                {
+                    renderings.Add(JsonSerializer.Serialize(p.Metadata[key].ToStringUtf8(), Relaxed));
+                    p.Metadata[key] = ByteString.CopyFromUtf8(Marker(renderings.Count - 1));
+                }
+                renderings.Add(data);
+                p.Data = ByteString.CopyFromUtf8(Marker(renderings.Count - 1));
                 break;
             case System.Collections.IDictionary map:
                 foreach (object? item in map.Values)
                 {
-                    ReplacePayloads(item, json);
+                    MarkPayloads(item, renderings);
                 }
                 break;
             case IMessage message:
                 foreach (var field in message.Descriptor.Fields.InFieldNumberOrder())
                 {
-                    if (field.FieldType == FieldType.Message)
+                    if (field.FieldType == Google.Protobuf.Reflection.FieldType.Message)
                     {
-                        ReplacePayloads(field.Accessor.GetValue(message), json);
+                        MarkPayloads(field.Accessor.GetValue(message), renderings);
                     }
                 }
                 break;
             case System.Collections.IEnumerable items and not string:
                 foreach (object? item in items)
                 {
-                    ReplacePayloads(item, json);
+                    MarkPayloads(item, renderings);
                 }
                 break;
         }
     }
 
-    private static void Replace(Payload payload, StringBuilder json)
+    /// <summary>Payload verisinin JSON'daki yeri: geçerli JSON ise ham, değilse metin.</summary>
+    private static string RenderData(Payload p)
     {
-        if (payload.Data.IsEmpty)
+        string encoding = EncodingOf(p);
+        if (encoding is "json/plain" or "json/protobuf")
         {
-            return;
+            string text = p.Data.ToStringUtf8();
+            try
+            {
+                using (JsonDocument.Parse(text))
+                {
+                }
+                return text;
+            }
+            catch (JsonException)
+            {
+            }
         }
-        string base64 = $"\"{payload.Data.ToBase64()}\"";
-        string text = Of(payload);
-        json.Replace(base64, JsonEncodedString(text));
+        return encoding == "binary/null" ? "null" : JsonSerializer.Serialize(Of(p), Relaxed);
     }
 
-    /// <summary>JSON metni; sayfa zaten HTML olarak kodlandığından tırnak ve Türkçe karakterler kaçırılmaz.</summary>
-    private static readonly System.Text.Json.JsonSerializerOptions Relaxed =
-        new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-
-    private static string JsonEncodedString(string text) => System.Text.Json.JsonSerializer.Serialize(text, Relaxed);
+    private static string EncodingOf(Payload payload) =>
+        payload.Metadata.TryGetValue("encoding", out var e) ? e.ToStringUtf8() : "";
 }

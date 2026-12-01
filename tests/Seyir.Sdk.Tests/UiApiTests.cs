@@ -1,6 +1,7 @@
 extern alias protocol;
 using Grpc.Net.Client;
 using protocol::Temporalio.Api.Enums.V1;
+using protocol::Temporalio.Api.WorkflowService.V1;
 using OperatorServiceClient = protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient;
 using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 using Seyir.Ui.Services;
@@ -67,7 +68,7 @@ public sealed class UiApiTests
             Assert.Equal(EventType.WorkflowExecutionStarted, events[0].EventType);
             Assert.Equal("\"merhaba\"", PayloadText.Of(events[0].WorkflowExecutionStartedEventAttributes.Input));
             string started = PayloadText.AttributesOf(events[0]);
-            Assert.Contains("\"\\\"merhaba\\\"\"", started, StringComparison.Ordinal); // payload okunur metin, base64 değil
+            Assert.Contains("\"data\": \"merhaba\"", started, StringComparison.Ordinal); // payload ham JSON, base64 değil
             Assert.Contains("UiDetail", started, StringComparison.Ordinal);
             Assert.Equal(EventType.WorkflowExecutionTerminated, events[^1].EventType);
             Assert.Single(await api.HistoryAsync("default", id, handle.ResultRunId!, 1, Ct));
@@ -114,6 +115,97 @@ public sealed class UiApiTests
                 }
             }
         });
+    }
+
+    [Fact]
+    public async Task History_pages_follow_the_requested_size_and_bad_tokens_are_refused()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        var api = new SeyirApi(workflows, new OperatorServiceClient(channel));
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}"));
+        await Within(async () =>
+        {
+            string id = $"ui-pages-{Guid.NewGuid():N}";
+            var handle = await client.StartWorkflowAsync("UiPages", [], new WorkflowOptions(id, "ui-queue"));
+            for (int i = 0; i < 4; i++)
+            {
+                await api.SignalAsync("default", id, handle.ResultRunId!, $"s{i}", null, Ct);
+            }
+            await api.TerminateAsync("default", id, handle.ResultRunId!, "bitti", Ct);
+
+            var whole = await api.HistoryAsync("default", id, handle.ResultRunId!, 1000, Ct);
+            var paged = await api.HistoryAsync("default", id, handle.ResultRunId!, 1000, Ct, pageSize: 2);
+            Assert.Equal(whole.Select(e => e.EventId), paged.Select(e => e.EventId));
+            Assert.Equal(Enumerable.Range(1, whole.Count).Select(i => (long)i), whole.Select(e => e.EventId));
+            Assert.Equal(3, (await api.HistoryAsync("default", id, handle.ResultRunId!, 3, Ct, pageSize: 2)).Count);
+            var close = await api.CloseEventAsync("default", id, handle.ResultRunId!, Ct);
+            Assert.Equal(EventType.WorkflowExecutionTerminated, close!.EventType);
+
+            var bad = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.GetWorkflowExecutionHistoryAsync(
+                new GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = "default",
+                    Execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = id },
+                    MaximumPageSize = 2,
+                    NextPageToken = Google.Protobuf.ByteString.CopyFromUtf8("bozuk"),
+                }, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, bad.StatusCode);
+        });
+    }
+
+    [Fact]
+    public void Payloads_in_event_details_are_readable_and_other_fields_are_left_alone()
+    {
+        static protocol::Temporalio.Api.Common.V1.Payload Json(string encoding, string data) => new()
+        {
+            Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8(encoding) },
+            Data = Google.Protobuf.ByteString.CopyFromUtf8(data),
+        };
+        var e = new protocol::Temporalio.Api.History.V1.HistoryEvent
+        {
+            EventId = 5,
+            EventType = EventType.WorkflowExecutionSignaled,
+            WorkflowExecutionSignaledEventAttributes = new()
+            {
+                SignalName = "fiyat",
+                Identity = "MTIz", // "123"ün base64'ü: payload sanılıp değiştirilmemeli
+                Input = new() { Payloads_ = { Json("json/plain", "123"), Json("json/protobuf", """{"a": "ş"}"""), Json("binary/null", "") } },
+            },
+        };
+        string json = PayloadText.AttributesOf(e);
+        Assert.Contains("\"identity\": \"MTIz\"", json, StringComparison.Ordinal);
+        Assert.Contains("\"data\": 123", json, StringComparison.Ordinal);
+        Assert.Contains("\"data\": {\"a\": \"ş\"}", json, StringComparison.Ordinal);
+        Assert.Contains("\"data\": null", json, StringComparison.Ordinal);
+        Assert.Contains("\"encoding\": \"json/protobuf\"", json, StringComparison.Ordinal);
+        Assert.Equal("<custom/x, 3 bayt>", PayloadText.Of(Json("custom/x", "abc")));
+        Assert.Equal("YWJj", PayloadText.Of(Json("binary/plain", "abc")));
+    }
+
+    [Fact]
+    public void Outcomes_show_the_failure_chain_and_the_next_run()
+    {
+        var failed = new protocol::Temporalio.Api.History.V1.HistoryEvent
+        {
+            EventType = EventType.WorkflowExecutionFailed,
+            WorkflowExecutionFailedEventAttributes = new()
+            {
+                NewExecutionRunId = "next-run",
+                Failure = new()
+                {
+                    Message = "Activity task failed",
+                    ActivityFailureInfo = new(),
+                    Cause = new() { Message = "kart reddedildi", ApplicationFailureInfo = new() { Type = "PaymentError" }, StackTrace = "at Pay()" },
+                },
+            },
+        };
+        var outcome = WorkflowOutcome.Of(failed);
+        Assert.Equal(("Hata", "next-run"), (outcome.Label, outcome.NextRunId));
+        Assert.Contains("[PaymentError] kart reddedildi", outcome.Text, StringComparison.Ordinal);
+        Assert.Contains("at Pay()", outcome.Text, StringComparison.Ordinal);
+        Assert.Same(WorkflowOutcome.None, WorkflowOutcome.Of(null));
     }
 
     [Theory]

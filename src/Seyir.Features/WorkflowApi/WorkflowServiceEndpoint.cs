@@ -716,7 +716,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     // ------------------------------------------------------------------ history
 
     /// <summary>
-    /// Bütün history tek sayfada (Faz 1). <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
+    /// <c>MaximumPageSize</c> verilirse history o kadar olaylık sayfalarla, olay kimliği taşıyan bir jetonla döner; verilmezse
+    /// tek sayfada. <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
     /// çalıştırma kapanana ya da süre dolana kadar bekler; süre dolarsa boş sayfa ve aynı isteği tekrarlatan bir sayfa
     /// jetonu döner.
     /// </summary>
@@ -752,8 +753,21 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             }
         }
 
-        var events = await engine.ReadHistoryAsync(flow, 1, context.CancellationToken)
+        bool paged = !closeOnly && request.MaximumPageSize > 0;
+        long from = paged ? HistoryPageStart(request.NextPageToken) : 1;
+        var events = (paged
+                ? await engine.ReadHistoryAsync(flow, from, from + request.MaximumPageSize, context.CancellationToken)
+                : await engine.ReadHistoryAsync(flow, 1, context.CancellationToken))
             ?? throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found."));
+        if (paged)
+        {
+            var page = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { events } } };
+            if (events.Count == request.MaximumPageSize)
+            {
+                page.NextPageToken = ByteString.CopyFromUtf8(string.Create(CultureInfo.InvariantCulture, $"{HistoryPagePrefix}{events[^1].EventId + 1}"));
+            }
+            return page;
+        }
         var history = new History();
         if (closeOnly)
         {
@@ -767,6 +781,22 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             history.Events.AddRange(events);
         }
         return new GetWorkflowExecutionHistoryResponse { History = history };
+    }
+
+    private const string HistoryPagePrefix = "seyir-history:";
+
+    /// <summary>Sayfa jetonundaki ilk olay kimliği (boş jeton: baştan).</summary>
+    private static long HistoryPageStart(ByteString token)
+    {
+        if (token.IsEmpty)
+        {
+            return 1;
+        }
+        string text = token.ToStringUtf8();
+        return text.StartsWith(HistoryPagePrefix, StringComparison.Ordinal)
+               && long.TryParse(text.AsSpan(HistoryPagePrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out long from) && from >= 1
+            ? from
+            : throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
     }
 
     /// <summary>

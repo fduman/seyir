@@ -75,9 +75,14 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
         }, deadline: Deadline, cancellationToken: ct);
 
-    /// <summary>Çalıştırmanın bütün geçmişi, sayfa sayfa okunarak (en çok <paramref name="maxEvents"/> olay).</summary>
-    public async Task<IReadOnlyList<HistoryEvent>> HistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct)
+    /// <summary>
+    /// Çalıştırmanın geçmişi, sayfa sayfa (en çok <paramref name="maxEvents"/> olay; fazlası istenmez). Bütün okumanın tek
+    /// süre sınırı vardır.
+    /// </summary>
+    public async Task<IReadOnlyList<HistoryEvent>> HistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct,
+        int pageSize = 1000)
     {
+        var deadline = Deadline;
         var events = new List<HistoryEvent>();
         var token = ByteString.Empty;
         do
@@ -86,14 +91,30 @@ public sealed class SeyirApi(WorkflowService.WorkflowServiceClient workflows, Op
             {
                 Namespace = ns,
                 Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
-                MaximumPageSize = 1000,
+                MaximumPageSize = Math.Min(pageSize, maxEvents - events.Count),
                 NextPageToken = token,
-            }, deadline: Deadline, cancellationToken: ct);
+            }, deadline: deadline, cancellationToken: ct);
+            if (page.History.Events.Count == 0)
+            {
+                break;
+            }
             events.AddRange(page.History.Events);
             token = page.NextPageToken;
         }
         while (!token.IsEmpty && events.Count < maxEvents);
         return events.Count > maxEvents ? events[..maxEvents] : events;
+    }
+
+    /// <summary>Kapanmış çalıştırmanın kapanış olayı (geçmişin yalnızca bir kısmı okunduğunda sonuç için); yoksa null.</summary>
+    public async Task<HistoryEvent?> CloseEventAsync(string ns, string workflowId, string runId, CancellationToken ct)
+    {
+        var page = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+        {
+            Namespace = ns,
+            Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            HistoryEventFilterType = HistoryEventFilterType.CloseEvent,
+        }, deadline: Deadline, cancellationToken: ct);
+        return page.History.Events.Count > 0 ? page.History.Events[^1] : null;
     }
 
     /// <summary>İşlemlerde sunucuya bildirilen kimlik (geçmişteki olaylarda görünür).</summary>

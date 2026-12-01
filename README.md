@@ -239,9 +239,11 @@ dotnet run --project src/Seyir.Ui -- --Seyir:Ui:Endpoint=http://localhost:7233
 ```
 
 Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
-workflow ayrıntısı (özet, girdi ve sonuç, olay geçmişi ve olay ayrıntıları, bekleyen activity ve child'lar). Arayüz veri
-dönüştürücüsü bilmez: `json/plain` payload'lar metin, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC
-gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
+workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
+bağlantıları, olay geçmişi özet sütunu ve seçilen olayın ayrıntısı, bekleyen activity ve child'lar). Geçmiş 1000 olaylık
+sayfalarla okunur (`GetWorkflowExecutionHistory` `MaximumPageSize` verilince sayfalar; verilmezse tek sayfa), en çok 10 000
+olay gösterilir. Arayüz veri dönüştürücüsü bilmez: `json/plain` ve `json/protobuf` payload'lar JSON, küçük `binary/plain`
+base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (signal, iptal isteği, sonlandırma, reset, silme) ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde

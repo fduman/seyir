@@ -18,10 +18,13 @@
 {
     var info = d.WorkflowExecutionInfo;
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
-        <MudText Typo="Typo.h5" Class="seyir-mono">@WorkflowId</MudText>
+        <MudText Typo="Typo.h5" HtmlTag="h1" Class="seyir-mono">@WorkflowId</MudText>
         <StatusChip Status="info.Status" />
+        <MudTooltip Text="Yenile">
+            <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loadingHistory" Size="Size.Small" />
+        </MudTooltip>
         <MudSpacer />
-        <WorkflowActions Namespace="@Namespace" WorkflowId="@WorkflowId" RunId="@info.Execution.RunId"
+        <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
                          Running="info.Status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints" Changed="LoadAsync" />
     </MudStack>
 
@@ -35,13 +38,21 @@
                     <tr><th>Başlangıç (UTC)</th><td>@Times.Format(info.StartTime?.ToDateTimeOffset())</td></tr>
                     <tr><th>Bitiş (UTC)</th><td>@Times.Format(info.CloseTime?.ToDateTimeOffset())</td></tr>
                     <tr><th>Geçmiş</th><td>@info.HistoryLength olay</td></tr>
+                    @if (_previousRun is { } previous)
+                    {
+                        <tr><th>Önceki run</th><td><MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, previous)" Class="seyir-mono">@previous</MudLink></td></tr>
+                    }
                     @if (!string.IsNullOrEmpty(info.FirstRunId) && info.FirstRunId != info.Execution.RunId)
                     {
-                        <tr><th>Zincirin ilk run'ı</th><td><MudLink Href="@RunLink(WorkflowId, info.FirstRunId)" Class="seyir-mono">@info.FirstRunId</MudLink></td></tr>
+                        <tr><th>Zincirin ilk run'ı</th><td><MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, info.FirstRunId)" Class="seyir-mono">@info.FirstRunId</MudLink></td></tr>
                     }
                     @if (info.ParentExecution is { } parent)
                     {
-                        <tr><th>Ebeveyn</th><td><MudLink Href="@RunLink(parent.WorkflowId, parent.RunId)" Class="seyir-mono">@parent.WorkflowId</MudLink></td></tr>
+                        <tr>
+                            <th>Ebeveyn</th>
+                            <td><MudLink Href="@Links.Workflow(_parentNamespace ?? Namespace, parent.WorkflowId, parent.RunId)" Class="seyir-mono">@parent.WorkflowId</MudLink>
+                                @if (_parentNamespace is { } pns && pns != Namespace) { <span> (@pns)</span> }</td>
+                        </tr>
                     }
                 </tbody>
             </MudSimpleTable>
@@ -52,40 +63,55 @@
                     <pre class="seyir-payload">@_input</pre>
                 </MudItem>
                 <MudItem xs="12" md="6">
-                    <MudText Typo="Typo.subtitle2">@_outcomeLabel</MudText>
-                    <pre class="seyir-payload">@_outcome</pre>
-                    @if (_continuedRun is { } next)
+                    <MudText Typo="Typo.subtitle2">@_outcome.Label</MudText>
+                    <pre class="seyir-payload">@_outcome.Text</pre>
+                    @if (_outcome.NextRunId is { } next)
                     {
-                        <MudLink Href="@RunLink(WorkflowId, next)">Sonraki run: <span class="seyir-mono">@next</span></MudLink>
+                        <MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, next)">Sonraki run: <span class="seyir-mono">@next</span></MudLink>
                     }
                 </MudItem>
             </MudGrid>
         </MudTabPanel>
 
         <MudTabPanel Text="@($"Geçmiş ({_events.Count})")">
+            @if (_historyError is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">Geçmiş okunamadı: @_historyError</MudAlert>
+            }
             @if (_truncated)
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">İlk @MaxEvents olay gösteriliyor.</MudAlert>
             }
-            <MudTable T="HistoryEvent" Items="_events" Dense="true" Hover="true" Virtualize="true" FixedHeader="true" Height="70vh"
-                      OnRowClick="ToggleEvent" RowClassFunc="@((_, _) => "cursor-pointer")">
-                <HeaderContent>
-                    <MudTh Style="width: 5rem">ID</MudTh>
-                    <MudTh Style="width: 12rem">Zaman (UTC)</MudTh>
-                    <MudTh>Olay</MudTh>
-                </HeaderContent>
-                <RowTemplate>
-                    <MudTd>@context.EventId</MudTd>
-                    <MudTd>@Times.Format(context.EventTime?.ToDateTimeOffset())</MudTd>
-                    <MudTd>
-                        <span>@context.EventType</span>
-                        @if (_expanded.Contains(context.EventId))
-                        {
-                            <pre class="seyir-payload mt-2">@PayloadText.AttributesOf(context)</pre>
-                        }
-                    </MudTd>
-                </RowTemplate>
-            </MudTable>
+            <MudGrid>
+                <MudItem xs="12" md="@(_selected is null ? 12 : 7)">
+                    <MudTable T="HistoryEvent" Items="_events" Dense="true" Hover="true" Virtualize="true" FixedHeader="true" Height="70vh"
+                              Loading="_loadingHistory" OnRowClick="SelectEvent" RowClassFunc="RowClass">
+                        <HeaderContent>
+                            <MudTh Style="width: 5rem">ID</MudTh>
+                            <MudTh Style="width: 12rem">Zaman (UTC)</MudTh>
+                            <MudTh>Olay</MudTh>
+                            <MudTh>Özet</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd>@context.EventId</MudTd>
+                            <MudTd>@Times.Format(context.EventTime?.ToDateTimeOffset())</MudTd>
+                            <MudTd>@context.EventType</MudTd>
+                            <MudTd Class="seyir-mono">@EventSummary.Of(context)</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </MudItem>
+                @if (_selected is { } selected)
+                {
+                    <MudItem xs="12" md="5">
+                        <MudStack Row="true" AlignItems="AlignItems.Center">
+                            <MudText Typo="Typo.subtitle2">#@selected.EventId · @selected.EventType</MudText>
+                            <MudSpacer />
+                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _selected = null)" />
+                        </MudStack>
+                        <pre class="seyir-payload seyir-event">@_selectedJson</pre>
+                    </MudItem>
+                }
+            </MudGrid>
         </MudTabPanel>
 
         <MudTabPanel Text="@($"Bekleyenler ({d.PendingActivities.Count + d.PendingChildren.Count})")">
@@ -96,13 +122,17 @@
                     <MudTh>Tip</MudTh>
                     <MudTh>Durum</MudTh>
                     <MudTh>Deneme</MudTh>
+                    <MudTh>Son başlama (UTC)</MudTh>
+                    <MudTh>Sonraki deneme (UTC)</MudTh>
                     <MudTh>Son hata</MudTh>
                 </HeaderContent>
                 <RowTemplate>
                     <MudTd Class="seyir-mono">@context.ActivityId</MudTd>
                     <MudTd>@context.ActivityType?.Name</MudTd>
                     <MudTd>@context.State</MudTd>
-                    <MudTd>@context.Attempt</MudTd>
+                    <MudTd>@context.Attempt@(context.MaximumAttempts > 0 ? $" / {context.MaximumAttempts}" : "")</MudTd>
+                    <MudTd>@Times.Format(context.LastStartedTime?.ToDateTimeOffset())</MudTd>
+                    <MudTd>@Times.Format(context.NextAttemptScheduleTime?.ToDateTimeOffset())</MudTd>
                     <MudTd>@context.LastFailure?.Message</MudTd>
                 </RowTemplate>
                 <NoRecordsContent><MudText Typo="Typo.body2">Bekleyen activity yok.</MudText></NoRecordsContent>
@@ -112,10 +142,13 @@
                 <HeaderContent>
                     <MudTh>Workflow ID</MudTh>
                     <MudTh>Tip</MudTh>
+                    <MudTh>Namespace</MudTh>
                 </HeaderContent>
                 <RowTemplate>
-                    <MudTd><MudLink Href="@RunLink(context.WorkflowId, context.RunId)" Class="seyir-mono">@context.WorkflowId</MudLink></MudTd>
+                    @{ string childNamespace = _childNamespaces.GetValueOrDefault(context.InitiatedId) ?? Namespace; }
+                    <MudTd><MudLink Href="@Links.Workflow(childNamespace, context.WorkflowId, context.RunId)" Class="seyir-mono">@context.WorkflowId</MudLink></MudTd>
                     <MudTd>@context.WorkflowTypeName</MudTd>
+                    <MudTd>@childNamespace</MudTd>
                 </RowTemplate>
                 <NoRecordsContent><MudText Typo="Typo.body2">Bekleyen child workflow yok.</MudText></NoRecordsContent>
             </MudTable>
@@ -134,7 +167,7 @@ else if (_error is null)
     [Parameter] public string Namespace { get; set; } = "default";
 
     /// <summary>Workflow ID'si sorgu dizgisinde (<c>/</c> içerebilir).</summary>
-    [SupplyParameterFromQuery(Name = "id")] public string WorkflowId { get; set; } = "";
+    [SupplyParameterFromQuery(Name = "id")] public string? WorkflowId { get; set; }
 
     /// <summary>Boşsa güncel run.</summary>
     [SupplyParameterFromQuery(Name = "run")] public string? RunId { get; set; }
@@ -145,13 +178,17 @@ else if (_error is null)
     private DescribeWorkflowExecutionResponse? _describe;
     private IReadOnlyList<HistoryEvent> _events = [];
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
-    private readonly HashSet<long> _expanded = [];
+    private Dictionary<long, string> _childNamespaces = [];
+    private HistoryEvent? _selected;
+    private string _selectedJson = "";
     private bool _truncated;
+    private bool _loadingHistory;
     private string _input = "";
-    private string _outcome = "";
-    private string _outcomeLabel = "Sonuç";
-    private string? _continuedRun;
+    private WorkflowOutcome _outcome = WorkflowOutcome.None;
+    private string? _previousRun;
+    private string? _parentNamespace;
     private string? _error;
+    private string? _historyError;
     private List<BreadcrumbItem> _crumbs = [];
 
     protected override async Task OnParametersSetAsync()
@@ -159,91 +196,110 @@ else if (_error is null)
         _crumbs =
         [
             new BreadcrumbItem(Namespace, Links.Workflows(Namespace)),
-            new BreadcrumbItem(WorkflowId, null, disabled: true),
+            new BreadcrumbItem(WorkflowId ?? "", null, disabled: true),
         ];
         _describe = null;
         await LoadAsync();
     }
 
-    /// <summary>Ayrıntı ve geçmiş (sayfa açılınca ve bir işlemden sonra).</summary>
+    /// <summary>
+    /// Ayrıntı, sonra geçmiş (sayfa açılınca, yenilemede ve bir işlemden sonra). Ayrıntı geçmiş beklenmeden gösterilir; geçmiş
+    /// okunamazsa yalnızca geçmiş sekmesi hata gösterir.
+    /// </summary>
     private async Task LoadAsync()
     {
-        _error = null;
-        _expanded.Clear();
-        _events = [];
         _load?.Cancel();
         _load?.Dispose();
         _load = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
         int generation = ++_generation;
         var ct = _load.Token;
+        (_error, _historyError, _selected) = (null, null, null);
+        if (string.IsNullOrEmpty(WorkflowId))
+        {
+            _error = "Workflow ID gerekli (bağlantıda id=...).";
+            return;
+        }
         try
         {
             var describe = await Api.DescribeAsync(Namespace, WorkflowId, RunId ?? "", ct);
-            // Geçmiş, ayrıntıdaki run'ınki (run verilmediyse o anki güncel run).
-            var events = await Api.HistoryAsync(Namespace, WorkflowId, describe.WorkflowExecutionInfo.Execution.RunId, MaxEvents + 1, ct);
             if (generation != _generation)
             {
                 return;
             }
             _describe = describe;
-            _truncated = events.Count > MaxEvents;
-            _events = _truncated ? events.Take(MaxEvents).ToList() : events;
-            _resetPoints = [.. events.Where(e => e.EventType == EventType.WorkflowTaskCompleted)
-                .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Times.Format(e.EventTime?.ToDateTimeOffset())}"))];
-            Summarize(events);
+            _loadingHistory = true;
+            StateHasChanged();
+
+            // Geçmiş, ayrıntıdaki run'ınki (run verilmediyse o anki güncel run).
+            string run = describe.WorkflowExecutionInfo.Execution.RunId;
+            var events = await Api.HistoryAsync(Namespace, WorkflowId, run, MaxEvents + 1, ct);
+            bool truncated = events.Count > MaxEvents;
+            var shown = truncated ? events.Take(MaxEvents).ToList() : events;
+            var close = shown.Count > 0 && IsClose(shown[^1].EventType) ? shown[^1]
+                : truncated && describe.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running ? await Api.CloseEventAsync(Namespace, WorkflowId, run, ct)
+                : null;
+            if (generation != _generation)
+            {
+                return;
+            }
+            (_events, _truncated) = (shown, truncated);
+            Summarize(shown, close);
         }
-        catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)
+        catch (RpcException) when (ct.IsCancellationRequested)
         {
         }
         catch (RpcException e) when (generation == _generation)
         {
-            _error = e.StatusCode == StatusCode.NotFound ? "Workflow bulunamadı (silinmiş ya da saklama süresi dolmuş olabilir)." : UiErrors.Of(e);
+            string message = e.StatusCode == StatusCode.NotFound ? "Workflow bulunamadı (silinmiş ya da saklama süresi dolmuş olabilir)." : UiErrors.Of(e);
+            if (_describe is null)
+            {
+                _error = message;
+            }
+            else
+            {
+                _historyError = message;
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
-    }
-
-    /// <summary>Girdi başlangıç olayından, sonuç kapanış olayından.</summary>
-    private void Summarize(IReadOnlyList<HistoryEvent> events)
-    {
-        _input = PayloadText.Of(events.FirstOrDefault()?.WorkflowExecutionStartedEventAttributes?.Input);
-        (_outcomeLabel, _outcome, _continuedRun) = ("Sonuç", "", null);
-        var last = events.Count > 0 ? events[^1] : null;
-        switch (last?.EventType)
+        finally
         {
-            case EventType.WorkflowExecutionCompleted:
-                _outcome = PayloadText.Of(last.WorkflowExecutionCompletedEventAttributes.Result);
-                break;
-            case EventType.WorkflowExecutionFailed:
-                (_outcomeLabel, _outcome) = ("Hata", last.WorkflowExecutionFailedEventAttributes.Failure?.Message ?? "");
-                break;
-            case EventType.WorkflowExecutionTerminated:
-                (_outcomeLabel, _outcome) = ("Sonlandırma nedeni", last.WorkflowExecutionTerminatedEventAttributes.Reason);
-                break;
-            case EventType.WorkflowExecutionCanceled:
-                (_outcomeLabel, _outcome) = ("İptal ayrıntısı", PayloadText.Of(last.WorkflowExecutionCanceledEventAttributes.Details));
-                break;
-            case EventType.WorkflowExecutionTimedOut:
-                (_outcomeLabel, _outcome) = ("Zaman aşımı", "Workflow zaman aşımına uğradı.");
-                break;
-            case EventType.WorkflowExecutionContinuedAsNew:
-                (_outcomeLabel, _outcome) = ("Continue-as-new", PayloadText.Of(last.WorkflowExecutionContinuedAsNewEventAttributes.Input));
-                _continuedRun = last.WorkflowExecutionContinuedAsNewEventAttributes.NewExecutionRunId;
-                break;
+            if (generation == _generation)
+            {
+                _loadingHistory = false;
+            }
         }
     }
 
-    private void ToggleEvent(TableRowClickEventArgs<HistoryEvent> e)
+    private void Summarize(IReadOnlyList<HistoryEvent> events, HistoryEvent? close)
     {
-        if (e.Item is { } item && !_expanded.Remove(item.EventId))
+        var started = events.FirstOrDefault()?.WorkflowExecutionStartedEventAttributes;
+        _input = PayloadText.Of(started?.Input);
+        _previousRun = started?.ContinuedExecutionRunId is { Length: > 0 } previous ? previous : null;
+        _parentNamespace = started?.ParentWorkflowNamespace is { Length: > 0 } pns ? pns : null;
+        _outcome = WorkflowOutcome.Of(close);
+        _resetPoints = [.. events.Where(e => e.EventType == EventType.WorkflowTaskCompleted)
+            .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Times.Format(e.EventTime?.ToDateTimeOffset())}"))];
+        _childNamespaces = events.Where(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated)
+            .ToDictionary(e => e.EventId, e => e.StartChildWorkflowExecutionInitiatedEventAttributes.Namespace is { Length: > 0 } ns ? ns : Namespace);
+    }
+
+    private static bool IsClose(EventType type) => type is EventType.WorkflowExecutionCompleted or EventType.WorkflowExecutionFailed
+        or EventType.WorkflowExecutionTimedOut or EventType.WorkflowExecutionTerminated or EventType.WorkflowExecutionCanceled
+        or EventType.WorkflowExecutionContinuedAsNew;
+
+    /// <summary>Seçilen olayın ayrıntısı yan panelde; JSON yalnızca seçimde bir kez üretilir.</summary>
+    private void SelectEvent(TableRowClickEventArgs<HistoryEvent> e)
+    {
+        if (e.Item is { } item)
         {
-            _expanded.Add(item.EventId);
+            _selected = item;
+            _selectedJson = PayloadText.AttributesOf(item);
         }
     }
 
-    /// <summary>Bu namespace'teki bir run'ın sayfası (başka namespace'teki ebeveyn henüz adıyla çözülmüyor).</summary>
-    private string RunLink(string workflowId, string runId) => Links.Workflow(Namespace, workflowId, runId);
+    private string RowClass(HistoryEvent e, int _) => ReferenceEquals(e, _selected) ? "cursor-pointer mud-selected-item" : "cursor-pointer";
 
     public void Dispose()
     {
