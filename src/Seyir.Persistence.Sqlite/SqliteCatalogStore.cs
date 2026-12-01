@@ -257,7 +257,20 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
                                  "former_name = $former, deleted_at = $deleted, purged_at = $purged WHERE id = $id AND version = $expected;";
             AddNamespace(update.Parameters, record);
             update.Parameters.AddWithValue("$expected", expectedVersion);
-            return await update.ExecuteNonQueryAsync(token) == 1;
+            if (await update.ExecuteNonQueryAsync(token) != 1)
+            {
+                return false;
+            }
+            if (record.PurgedAt is not null)
+            {
+                // Temizlik bitti: cell ilerleme kayıtları artık gereksiz.
+                await using var progress = conn.CreateCommand();
+                progress.Transaction = tx;
+                progress.CommandText = "DELETE FROM namespace_purge WHERE namespace_id = $id;";
+                progress.Parameters.AddWithValue("$id", record.Id.Value.ToByteArray());
+                await progress.ExecuteNonQueryAsync(token);
+            }
+            return true;
         }, ct);
     }
 

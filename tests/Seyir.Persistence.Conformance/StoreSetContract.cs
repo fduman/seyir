@@ -187,10 +187,23 @@ public abstract class StoreSetContract : IAsyncLifetime
             await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, new Epoch(Epoch.Value - 1), Realm, 10), Ct));
         Assert.NotNull(await Stores.Flows.GetAsync(Cell, a.Flow, Ct));
 
-        // Parça parça: önce bir run, sonra kalan, sonra hiç.
-        Assert.Equal((FlowWriteOutcome.Committed, 1), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 1), Ct));
-        Assert.Equal((FlowWriteOutcome.Committed, 1), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 10), Ct));
-        Assert.Equal((FlowWriteOutcome.Committed, 0), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 10), Ct));
+        // Parça parça: bir çağrı en fazla bir journal düğümü siler; run satırı ağacı bitince silinir. 3 düğüm + 2 run.
+        Assert.Equal((FlowWriteOutcome.Committed, 1),
+            await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 1, JournalNodeLimit: 1), Ct));
+        Assert.Equal(2, (await Stores.Flows.ListRunsAsync(Cell, null, 10, Ct)).Count(r => r.Flow.Realm == Realm));
+        int total = 1, calls = 1;
+        while (true)
+        {
+            var (outcome, deleted) = await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 10, JournalNodeLimit: 1), Ct);
+            Assert.Equal(FlowWriteOutcome.Committed, outcome);
+            if (deleted == 0)
+            {
+                break;
+            }
+            Assert.True(++calls < 10);
+            total += deleted;
+        }
+        Assert.Equal(5, total);
 
         Assert.Null(await Stores.Flows.GetAsync(Cell, a.Flow, Ct));
         Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "doomed-a", Ct));

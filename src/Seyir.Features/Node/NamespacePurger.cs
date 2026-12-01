@@ -2,6 +2,7 @@ using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Core.Queues;
 using Seyir.Core.Realms;
 
 namespace Seyir.Features.Node;
@@ -31,29 +32,18 @@ internal sealed class NamespacePurger(
     public const int VisibilityBatch = 2000;
 
     private readonly HashSet<(RealmId Realm, CellId Cell)> _done = [];
-    private TaskCompletionSource _wake = NewSignal();
+    private readonly WakeSignal _wake = new();
 
-    /// <summary>Bir namespace silindi: sonraki tur beklemeden başlasın.</summary>
-    public void Wake() => Interlocked.Exchange(ref _wake, NewSignal()).TrySetResult();
-
-    private static TaskCompletionSource NewSignal() => new(TaskCreationOptions.RunContinuationsAsynchronously);
+    /// <summary>Bir namespace silindi: sonraki tur beklemeden başlasın (tur sürerken gelirse tur bitince yeniden).</summary>
+    public void Wake() => _wake.Set();
 
     public async Task RunAsync(CancellationToken ct)
     {
         while (!ct.IsCancellationRequested)
         {
-            var wake = Volatile.Read(ref _wake).Task;
-            using (var delay = CancellationTokenSource.CreateLinkedTokenSource(ct))
-            {
-                await Task.WhenAny(wake, Task.Delay(interval, time, delay.Token));
-                await delay.CancelAsync();
-            }
-            if (ct.IsCancellationRequested)
-            {
-                return;
-            }
             try
             {
+                await _wake.WaitAsync(interval, time, ct);
                 await TickAsync(ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -67,36 +57,59 @@ internal sealed class NamespacePurger(
         }
     }
 
-    /// <summary>Bir tur (testler doğrudan çağırabilir).</summary>
+    /// <summary>
+    /// Bir tur (testler doğrudan çağırabilir). Bir namespace'in ya da cell'in hatası diğerlerini durdurmaz: olay olarak
+    /// bildirilir, sonraki turda yeniden denenir.
+    /// </summary>
     public async Task TickAsync(CancellationToken ct)
     {
         var pending = await registry.PendingDeletionsAsync(ct);
+        _done.RemoveWhere(d => !pending.Any(ns => ns.Id == d.Realm)); // başka düğümün bitirdiği namespace'ler
         foreach (var ns in pending)
         {
-            lanes.RemoveRealm(ns.Id);
-            foreach (var engine in ownedEngines())
+            try
             {
-                if (_done.Contains((ns.Id, engine.Cell)))
-                {
-                    continue;
-                }
+                await PurgeAsync(ns, ct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+            {
+                events.NamespacePurgeFailed(nodeId, ex);
+            }
+        }
+    }
+
+    private async Task PurgeAsync(NamespaceRecord ns, CancellationToken ct)
+    {
+        lanes.RemoveRealm(ns.Id);
+        foreach (var engine in ownedEngines())
+        {
+            if (_done.Contains((ns.Id, engine.Cell)))
+            {
+                continue;
+            }
+            try
+            {
                 if (await engine.CloseRealmAsync(ns.Id, ct) && await engine.PurgeRealmAsync(ns.Id, ct))
                 {
                     await catalog.MarkCellPurgedAsync(ns.Id, engine.Cell, ct);
                     _done.Add((ns.Id, engine.Cell));
                 }
             }
-            if (!registry.DeleteGraceElapsed(ns) || await catalog.CountPurgedCellsAsync(ns.Id, ct) < cellCount)
+            catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
             {
-                continue;
+                events.NamespacePurgeFailed(nodeId, ex);
             }
-            while (await catalog.DeleteRealmVisibilityAsync(ns.Id, VisibilityBatch, ct) >= VisibilityBatch)
-            {
-            }
-            await laneStore.DeleteRealmAsync(ns.Id, ct);
-            await registry.MarkPurgedAsync(ns.Id, ct);
-            _done.RemoveWhere(d => d.Realm == ns.Id);
-            events.NamespacePurged(ns.Name);
         }
+        if (!registry.DeleteGraceElapsed(ns) || await catalog.CountPurgedCellsAsync(ns.Id, ct) < cellCount)
+        {
+            return;
+        }
+        while (await catalog.DeleteRealmVisibilityAsync(ns.Id, VisibilityBatch, ct) >= VisibilityBatch)
+        {
+        }
+        await laneStore.DeleteRealmAsync(ns.Id, ct);
+        await registry.MarkPurgedAsync(ns.Id, ct); // cell ilerleme kayıtları da silinir
+        _done.RemoveWhere(d => d.Realm == ns.Id);
+        events.NamespacePurged(ns.Name);
     }
 }

@@ -1172,8 +1172,13 @@ public sealed partial class FlowEngine
 
     // ------------------------------------------------------------------ namespace silme
 
-    /// <summary>Bir turda silinen en fazla run sayısı (tek transaction).</summary>
+    /// <summary>Bir transaction'da silinen en fazla run sayısı.</summary>
     public const int PurgeBatchRuns = 100;
+
+    /// <summary>
+    /// Bir transaction'da silinen en fazla journal düğümü: silme kira yenilemesini (cell satırı kilidi) uzun süre bekletmesin.
+    /// </summary>
+    public const int PurgeBatchJournalNodes = 1000;
 
     /// <summary>
     /// Realm'i bu cell'de kalıcı olarak kapatır (silinen namespace): uçuştaki yazılar biter, sonraki her yazı, başlatma
@@ -1207,8 +1212,8 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>
-    /// Kapatılmış realm'in run'larını bu cell'den siler (durum, current, journal ağaçları), <see cref="PurgeBatchRuns"/>'lık
-    /// transaction'larla. Hepsi silinince true; cell kaybedilirse false (yeni sahip baştan devam eder).
+    /// Kapatılmış realm'in run'larını bu cell'den siler (durum, current, journal ağaçları), işi sınırlı
+    /// (<see cref="PurgeBatchRuns"/>, <see cref="PurgeBatchJournalNodes"/>) transaction'larla. Hepsi silinince true; cell kaybedilirse false (yeni sahip baştan devam eder).
     /// </summary>
     public async ValueTask<bool> PurgeRealmAsync(RealmId realm, CancellationToken ct)
     {
@@ -1223,7 +1228,7 @@ public sealed partial class FlowEngine
             {
                 return false;
             }
-            var (outcome, deleted) = await _flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(_cell.Cell, epoch, realm, PurgeBatchRuns), ct);
+            var (outcome, deleted) = await _flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(_cell.Cell, epoch, realm, PurgeBatchRuns, PurgeBatchJournalNodes), ct);
             if (outcome == FlowWriteOutcome.LeaseLost)
             {
                 if (await _cell.MarkLostAsync(epoch))

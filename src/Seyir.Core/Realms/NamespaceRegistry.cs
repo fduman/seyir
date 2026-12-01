@@ -82,6 +82,12 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
     /// </summary>
     public static readonly TimeSpan DefaultDeleteGrace = TimeSpan.FromSeconds(90);
 
+    /// <summary>
+    /// Yapılandırılabilen en kısa bekleme: <see cref="StaleLimit"/> + <see cref="LoadTimeout"/> + saat farkı payı. Daha
+    /// kısası, eski listeli bir düğümün silinmiş adı temizlikten sonra eski kimliğe çevirip kayıt bırakmasına yol açar.
+    /// </summary>
+    public static readonly TimeSpan MinimumDeleteGrace = StaleLimit + LoadTimeout + TimeSpan.FromSeconds(5);
+
     /// <summary>Silmenin her düğüme yayılma süresi (bkz. <see cref="DefaultDeleteGrace"/>).</summary>
     public TimeSpan DeleteGrace { get; } = deleteGrace ?? DefaultDeleteGrace;
 

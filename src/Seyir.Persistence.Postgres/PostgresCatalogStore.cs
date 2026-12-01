@@ -204,15 +204,29 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
     public async ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
-        await using var update = db.CreateCommand(
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        await using var update = new NpgsqlCommand(
             "UPDATE namespaces SET name = $2, state = $3, description = $4, owner_email = $5, retention_ms = $6, data = $7, version = $8, " +
             "created_at = $9, updated_at = $10, former_name = $11, deleted_at = $12, purged_at = $13 WHERE id = $1 AND version = $14 " +
-            "AND NOT EXISTS (SELECT 1 FROM namespaces other WHERE other.name = $2 AND other.id != $1)");
+            "AND NOT EXISTS (SELECT 1 FROM namespaces other WHERE other.name = $2 AND other.id != $1)", conn, tx);
         AddNamespace(update.Parameters, record);
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = expectedVersion });
         try
         {
-            return await update.ExecuteNonQueryAsync(ct) == 1;
+            if (await update.ExecuteNonQueryAsync(ct) != 1)
+            {
+                return false;
+            }
+            if (record.PurgedAt is not null)
+            {
+                // Temizlik bitti: cell ilerleme kayıtları artık gereksiz.
+                await using var progress = new NpgsqlCommand("DELETE FROM namespace_purge WHERE namespace_id = $1", conn, tx);
+                progress.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = record.Id.Value });
+                await progress.ExecuteNonQueryAsync(ct);
+            }
+            await tx.CommitAsync(ct);
+            return true;
         }
         catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.UniqueViolation)
         {

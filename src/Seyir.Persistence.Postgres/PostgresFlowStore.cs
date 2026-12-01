@@ -280,6 +280,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.JournalNodeLimit, 1);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         long? epoch;
@@ -313,6 +314,21 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             await RollbackAsync(tx);
             return (FlowWriteOutcome.Committed, 0);
         }
+        int nodes;
+        await using (var journal = new NpgsqlCommand(
+            "DELETE FROM journal_node WHERE ctid = ANY(ARRAY(SELECT ctid FROM journal_node WHERE cell_no = $1 AND tree_id = ANY($2) LIMIT $3))",
+            conn, tx))
+        {
+            journal.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Cell.Value });
+            journal.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. trees] });
+            journal.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.JournalNodeLimit });
+            nodes = await journal.ExecuteNonQueryAsync(ct);
+        }
+        if (nodes >= request.JournalNodeLimit)
+        {
+            await CommitAsync(tx, ct); // ağaçlarda düğüm kalmış olabilir: run'lar sonraki çağrıda
+            return (FlowWriteOutcome.Committed, nodes);
+        }
         await using var batch = new NpgsqlBatch(conn, tx);
         foreach (string sql in DeleteRunsSql)
         {
@@ -322,12 +338,9 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. flowIds] });
             delete.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. runIds] });
         }
-        var journal = Add(batch, "DELETE FROM journal_node WHERE cell_no = $1 AND tree_id = ANY($2)");
-        journal.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Cell.Value });
-        journal.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. trees] });
         await batch.ExecuteNonQueryAsync(ct);
         await CommitAsync(tx, ct);
-        return (FlowWriteOutcome.Committed, flowIds.Count);
+        return (FlowWriteOutcome.Committed, flowIds.Count + nodes);
     }
 
     // ---------------------------------------------------------------- okuma yardımcıları

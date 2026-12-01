@@ -290,6 +290,8 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.True(await Store.InsertNamespaceAsync(ns, Ct));
         Assert.True(await Store.UpdateNamespaceAsync(ns with { Version = 2, PurgedAt = T0.AddMinutes(2) }, 1, Ct));
         Assert.Equal(T0.AddMinutes(2), (await Store.ListNamespacesAsync(Ct)).Single(r => r.Id == Realm).PurgedAt);
+        Assert.Equal(0, await Store.CountPurgedCellsAsync(Realm, Ct)); // ilerleme kayıtları temizlendi işaretiyle silinir
+        Assert.Equal(1, await Store.CountPurgedCellsAsync(other, Ct));
     }
 
     [Fact]

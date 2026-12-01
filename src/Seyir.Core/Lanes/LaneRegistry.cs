@@ -73,12 +73,14 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         }
         foreach (var key in keys)
         {
-            Remove(key); // sticky lane'lerin bellekteki işleri de (normal kuyruğa aktarılır, orada atılır)
+            Remove(key, handOff: false); // sticky lane'lerin bellekteki işleri atılır (realm kapalı)
         }
     }
 
     /// <summary>Lane'i kapatıp çıkarır; yeniden istenirse store'dan baştan yüklenir.</summary>
-    public void Remove(LaneKey key)
+    public void Remove(LaneKey key) => Remove(key, handOff: true);
+
+    private void Remove(LaneKey key, bool handOff)
     {
         Lane? removed;
         lock (_lock)
@@ -88,7 +90,11 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         removed?.Dispose();
         if (key.Kind == LaneKind.StickyTurn)
         {
-            _ = HandOffAsync(_sticky.Forget(key));
+            var backlog = _sticky.Forget(key);
+            if (handOff)
+            {
+                _ = HandOffAsync(backlog);
+            }
         }
     }
 

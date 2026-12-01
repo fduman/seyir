@@ -149,9 +149,12 @@ public static class SeyirHost
             // Temporal: worker.protectedNamespaces (virgülle ayrılmış; varsayılan boş).
             ProtectedNamespaces = (config["Seyir:Namespaces:Protected"] ?? "")
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
-            NamespaceDeleteGrace = config["Seyir:Namespaces:DeleteGrace"] is { } grace
-                ? IntervalOf("Seyir:Namespaces:DeleteGrace", grace, TimeSpan.FromMilliseconds(100), TimeSpan.FromHours(1))
-                : null,
+            // Testler alt sınırı Seyir:Testing:NamespaceDeleteGrace ile aşar (tek düğüm; üretimde kullanılmaz).
+            NamespaceDeleteGrace = config["Seyir:Testing:NamespaceDeleteGrace"] is { } testGrace
+                ? IntervalOf("Seyir:Testing:NamespaceDeleteGrace", testGrace, TimeSpan.FromMilliseconds(100), TimeSpan.FromHours(1))
+                : config["Seyir:Namespaces:DeleteGrace"] is { } grace
+                    ? IntervalOf("Seyir:Namespaces:DeleteGrace", grace, Seyir.Core.Realms.NamespaceRegistry.MinimumDeleteGrace, TimeSpan.FromHours(1))
+                    : null,
             NamespacePurgeInterval = config["Seyir:Namespaces:PurgeInterval"] is { } purge
                 ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
                 : TimeSpan.FromSeconds(5),

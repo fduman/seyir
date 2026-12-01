@@ -256,10 +256,15 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         "DELETE FROM flow_current WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
     ];
 
+    private const string DeleteJournalNodesSql =
+        "DELETE FROM journal_node WHERE (cell_no, tree_id, branch_id, node_no, txn_no) IN " +
+        "(SELECT cell_no, tree_id, branch_id, node_no, txn_no FROM journal_node WHERE cell_no = $cell AND tree_id = $tree LIMIT $limit);";
+
     public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.JournalNodeLimit, 1);
         return db.WriteAsync<(FlowWriteOutcome, int)>(async (conn, tx, token) =>
         {
             if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, token))
@@ -279,6 +284,24 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                     runs.Add((new FlowRef(request.Realm, r.GetString(0), new Guid(r.GetFieldValue<byte[]>(1))), r.GetFieldValue<byte[]>(2)));
                 }
             }
+            if (runs.Count == 0)
+            {
+                return (FlowWriteOutcome.Committed, 0);
+            }
+            int nodes = 0;
+            foreach (var tree in runs.Select(r => r.Tree).DistinctBy(Convert.ToHexString))
+            {
+                nodes += await ExecCountAsync(conn, tx, DeleteJournalNodesSql, c =>
+                {
+                    c.Parameters.AddWithValue("$cell", request.Cell.Value);
+                    c.Parameters.AddWithValue("$tree", tree);
+                    c.Parameters.AddWithValue("$limit", request.JournalNodeLimit - nodes);
+                }, token);
+                if (nodes >= request.JournalNodeLimit)
+                {
+                    return (FlowWriteOutcome.Committed, nodes); // ağaçlarda düğüm kalmış olabilir: run'lar sonraki çağrıda
+                }
+            }
             foreach (var (flow, _) in runs)
             {
                 foreach (string sql in DeleteRunSql)
@@ -286,15 +309,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                     await ExecAsync(conn, tx, sql, c => AddRunKey(c, request.Cell, flow), token);
                 }
             }
-            foreach (var tree in runs.Select(r => r.Tree).DistinctBy(Convert.ToHexString))
-            {
-                await ExecAsync(conn, tx, "DELETE FROM journal_node WHERE cell_no = $cell AND tree_id = $tree;", c =>
-                {
-                    c.Parameters.AddWithValue("$cell", request.Cell.Value);
-                    c.Parameters.AddWithValue("$tree", tree);
-                }, token);
-            }
-            return (FlowWriteOutcome.Committed, runs.Count);
+            return (FlowWriteOutcome.Committed, runs.Count + nodes);
         }, ct);
     }
 
@@ -434,6 +449,13 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         await using var c = Command(conn, tx, sql);
         bind(c);
         await c.ExecuteNonQueryAsync(ct);
+    }
+
+    private static async ValueTask<int> ExecCountAsync(SqliteConnection conn, SqliteTransaction tx, string sql, Action<SqliteCommand> bind, CancellationToken ct)
+    {
+        await using var c = Command(conn, tx, sql);
+        bind(c);
+        return await c.ExecuteNonQueryAsync(ct);
     }
 
     private static async ValueTask<T?> ScalarAsync<T>(SqliteConnection conn, SqliteTransaction tx, string sql, Action<SqliteCommand> bind, CancellationToken ct)

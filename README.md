@@ -82,7 +82,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`; varsayılan boş). |
-| `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn). Kısaltmak, eski listeli bir düğümün silinmiş adı kullanmasına yol açabilir. |
+| `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
 | `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin temizlik turu aralığı (varsayılan 5 sn). |
 
 ## Metrikler
@@ -225,7 +225,9 @@ kayıttan çözülür.
   kullanımda yeni kimlikle açılır. `Seyir:Namespaces:Protected` (virgülle ayrılmış; varsayılan boş) silinemeyen
   namespace'leri verir (Temporal: `worker.protectedNamespaces`). Sınırlar: zamanı uzak alarm görevleri (ör. uzun
   workflow zaman aşımı) kuyrukta zamanları gelince atılır; başarısız yazılardan kalan sahipsiz journal düğümleri silinmez;
-  silinen namespace'teki ebeveynin başka namespace'lerdeki child'larına kapanış politikası uygulanmaz.
+  run'lar sonlandırılmadan silinir: silinen namespace'teki ebeveynin başka namespace'lerdeki child'larına kapanış politikası
+  uygulanmaz, başka namespace'teki ebeveyn silinen child'ın kapanışını duymaz (kendi zaman aşımına kadar bekler);
+  kapalı realm listesi cell kira durumunda kalır (namespace başına 16 bayt).
 
 ## Bilinen eksikler
 

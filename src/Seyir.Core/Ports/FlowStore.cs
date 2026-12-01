@@ -25,16 +25,22 @@ public interface IFlowStore
     ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct);
 
     /// <summary>
-    /// Realm'in bu cell'deki en fazla <see cref="DeleteRealmRunsRequest.Limit"/> run'ını kalıcı olarak siler (namespace
-    /// silme; Temporal: DeleteWorkflowExecution + history ağacı): durum, haritalar, gelen kutusu, current işaretçileri ve
-    /// run'ların journal ağaçları, tek transaction'da. Cell epoch'u koşuldur. Kuyrukta bu run'lara ait task'lar kalır;
-    /// işleyiciler bulunamayan run'ın task'ını atar. Silinen run sayısını döner (0: realm'in run'ı kalmadı).
+    /// Realm'in bu cell'deki run'larını parça parça kalıcı olarak siler (namespace silme; Temporal: DeleteWorkflowExecution +
+    /// history ağacı). Bir çağrı tek transaction'dır ve işi sınırlıdır: en fazla <see cref="DeleteRealmRunsRequest.Limit"/>
+    /// run seçilir, önce journal ağaçlarından en fazla <see cref="DeleteRealmRunsRequest.JournalNodeLimit"/> düğüm silinir;
+    /// sınır dolarsa run'lar sonraki çağrıya kalır (run satırı ağacından sonra silinir, böylece yarıda kalan iş tekrarlanabilir).
+    /// Ağaçları biten run'ların durumu, haritaları, gelen kutusu ve current işaretçileri silinir. Cell epoch'u koşuldur.
+    /// Kuyrukta bu run'lara ait task'lar kalır; işleyiciler kapalı realm'in task'ını atar. Silinen run ve journal düğümü
+    /// sayısının toplamını döner (0: realm'in bu cell'de kaydı kalmadı).
     /// </summary>
     ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct);
 }
 
-/// <summary>Silinecek realm'in bir cell'deki run'ları (bir transaction'da en fazla <see cref="Limit"/> tane).</summary>
-public sealed record DeleteRealmRunsRequest(CellId Cell, Epoch Epoch, RealmId Realm, int Limit);
+/// <summary>
+/// Silinecek realm'in bir cell'deki run'ları: bir transaction'da en fazla <see cref="Limit"/> run ve
+/// <see cref="JournalNodeLimit"/> journal düğümü (uzun geçmişli run'lar kira yenilemesini bekletmesin).
+/// </summary>
+public sealed record DeleteRealmRunsRequest(CellId Cell, Epoch Epoch, RealmId Realm, int Limit, int JournalNodeLimit = 1000);
 
 /// <summary>Taramada dönen run özeti: kimlik, kalıcı durum sürümü, sonraki olay kimliği ve kodlanmış FlowInfo.</summary>
 public sealed record FlowRunSummary(FlowRef Flow, long StateVersion, long NextEntryId, Blob Info);

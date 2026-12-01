@@ -64,7 +64,7 @@ public sealed class NamespaceTests
     {
         string db = TestServer.NewDatabasePath();
         await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
-            "--Seyir:Namespaces:DeleteGrace=1", "--Seyir:Namespaces:PurgeInterval=0.2");
+            "--Seyir:Testing:NamespaceDeleteGrace=1", "--Seyir:Namespaces:PurgeInterval=0.2");
         string ns = $"doomed-{Guid.NewGuid():N}";
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
         await Within(async () =>
