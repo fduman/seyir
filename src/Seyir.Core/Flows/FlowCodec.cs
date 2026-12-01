@@ -192,7 +192,10 @@ public static class FlowCodec
             machine.Steps.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
             machine.Alarms.ToDictionary(kv => kv.Key, kv => Encode(kv.Value), StringComparer.Ordinal),
             machine.Links.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
-            tasks);
+            tasks)
+        {
+            JournalTreeId = new Guid(info.JournalTreeId.Span),
+        };
     }
 
     /// <summary>

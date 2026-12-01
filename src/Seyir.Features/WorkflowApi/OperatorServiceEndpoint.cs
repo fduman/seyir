@@ -1,6 +1,7 @@
 using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Realms;
 using Seyir.Core.Visibility;
 using Seyir.Features.Node;
 using Temporalio.Api.OperatorService.V1;
@@ -69,6 +70,42 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
             response.SystemAttributes[name] = IndexedTypes.Of(type);
         }
         return response;
+    }
+
+    /// <summary>
+    /// Temporal: DeleteNamespace. Namespace Deleted olur ve <c>&lt;ad&gt;-deleted-&lt;kimlik öneki&gt;</c> adını alır; run'lar,
+    /// görünürlük kayıtları ve lane'ler arka planda temizlenir. <c>namespace_delete_delay</c> yok sayılır: silinen
+    /// namespace'in satırı kalıcıdır (kimliği bir daha verilmez).
+    /// </summary>
+    public override async Task<DeleteNamespaceResponse> DeleteNamespace(DeleteNamespaceRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        if (!node.CanPurgeNamespaces)
+        {
+            throw new RpcException(new Status(StatusCode.FailedPrecondition, "Namespace deletion requires a visibility store."));
+        }
+        if (!string.IsNullOrEmpty(request.Namespace) && !string.IsNullOrEmpty(request.NamespaceId))
+        {
+            throw Invalid("only one of namespace or namespace ID must be set");
+        }
+        RealmId? id = null;
+        if (!string.IsNullOrEmpty(request.NamespaceId))
+        {
+            id = Guid.TryParse(request.NamespaceId, System.Globalization.CultureInfo.InvariantCulture, out var parsed)
+                ? new RealmId(parsed)
+                : throw Invalid($"namespace {request.NamespaceId} is not found");
+        }
+        try
+        {
+            var deleted = await node.Namespaces.DeleteAsync(request.Namespace, id, context.CancellationToken);
+            node.WakeNamespacePurger();
+            return new DeleteNamespaceResponse { DeletedNamespace = deleted.Name };
+        }
+        catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
+        {
+            throw rpc;
+        }
     }
 
     /// <summary>Takma ad uzunluğu sınırı (Temporal SQL'de namespace kaydına yazılır; Seyir'de tabloya).</summary>

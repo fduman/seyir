@@ -132,6 +132,8 @@ public sealed class LaneRoutingTests
     /// <summary>Boş, sayan lane store'u: kaç kez epoch alındığı ve okunduğu.</summary>
     private sealed class CountingLaneStore : ILaneStore
     {
+        public ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct) => ValueTask.CompletedTask;
+
         private readonly Dictionary<LaneKey, (int Acquires, int Reads)> _counts = [];
         private readonly Lock _lock = new();
 

@@ -195,6 +195,10 @@ public sealed partial class FlowEngine
     public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (_cell.IsRealmClosed(request.Realm))
+        {
+            return new FlowCallResult(FlowCallStatus.NotFound); // silinen namespace
+        }
         var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
 
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
@@ -254,6 +258,8 @@ public sealed partial class FlowEngine
                     return new FlowCallResult(FlowCallStatus.CellLost);
                 case CreateStatus.LimitExceeded:
                     return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                case CreateStatus.RealmClosed:
+                    return new FlowCallResult(FlowCallStatus.NotFound);
                 case CreateStatus.Retry:
                     continue; // kendi kira yenilememiz fence'ledi: aynı kararla yeni epoch'ta tekrar
                 default:
@@ -279,6 +285,7 @@ public sealed partial class FlowEngine
         ConditionFailed,
         CellLost,
         LimitExceeded,
+        RealmClosed,
     }
 
     private readonly record struct CreateResult(CreateStatus Status, Guid RunId = default, CurrentRun? Existing = null);
@@ -296,6 +303,11 @@ public sealed partial class FlowEngine
         if (ticket is not { } t)
         {
             return new CreateResult(CreateStatus.CellLost);
+        }
+        if (_cell.IsRealmClosed(request.Realm)) // biletten sonra: kapanıştan önce başlamış yazılar bitti
+        {
+            await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+            return new CreateResult(CreateStatus.RealmClosed);
         }
 
         CreateFlowResult created;
@@ -368,6 +380,11 @@ public sealed partial class FlowEngine
             {
                 for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)
                 {
+                    if (_cell.IsRealmClosed(flow.Realm))
+                    {
+                        entry.Forget(); // silinen namespace: önbellekteki durum da atılır
+                        return new FlowCallResult(FlowCallStatus.NotFound);
+                    }
                     if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
                     {
                         return new FlowCallResult(FlowCallStatus.NotFound);
@@ -467,6 +484,8 @@ public sealed partial class FlowEngine
                                 return new FlowCallResult(FlowCallStatus.CellLost);
                             case WriteResult.LimitExceeded:
                                 return new FlowCallResult(FlowCallStatus.LimitExceeded);
+                            case WriteResult.RealmClosed:
+                                return new FlowCallResult(FlowCallStatus.NotFound);
                             default:
                                 entry.Forget(); // bayat önbellek ya da kendi kira yenilememiz: yeniden yükle, tekrar dene
                                 continue;
@@ -1006,6 +1025,11 @@ public sealed partial class FlowEngine
             {
                 // Bırakılmış bir cell'in önbelleği bayattır (yeni sahip yazıyor olabilir): okuma reddedilir.
                 ThrowIfLost();
+                if (_cell.IsRealmClosed(flow.Realm))
+                {
+                    entry.Forget(); // silinen namespace: kayıtları siliniyor olabilir
+                    return default;
+                }
                 if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
                 {
                     ThrowIfLost();
@@ -1034,6 +1058,7 @@ public sealed partial class FlowEngine
         Retry,
         CellLost,
         LimitExceeded,
+        RealmClosed,
     }
 
     /// <summary>
@@ -1058,6 +1083,12 @@ public sealed partial class FlowEngine
         {
             entry.Forget();
             return WriteResult.CellLost;
+        }
+        if (_cell.IsRealmClosed(entry.Flow.Realm)) // biletten sonra: kapanıştan önce başlamış yazılar bitti
+        {
+            await _cell.CompleteWriteAsync(t, outcomeKnown: true);
+            entry.Forget();
+            return WriteResult.RealmClosed;
         }
 
         FlowWriteOutcome outcome;
@@ -1138,6 +1169,75 @@ public sealed partial class FlowEngine
         FlowOpResult.LimitExceeded => FlowCallStatus.LimitExceeded,
         _ => FlowCallStatus.Invalid,
     };
+
+    // ------------------------------------------------------------------ namespace silme
+
+    /// <summary>Bir turda silinen en fazla run sayısı (tek transaction).</summary>
+    public const int PurgeBatchRuns = 100;
+
+    /// <summary>
+    /// Realm'i bu cell'de kalıcı olarak kapatır (silinen namespace): uçuştaki yazılar biter, sonraki her yazı, başlatma
+    /// ve okuma NotFound alır; önbellekteki run'lar, bekleyen query ve update'ler bırakılır. Cell kaybedildiyse false.
+    /// </summary>
+    public async ValueTask<bool> CloseRealmAsync(RealmId realm, CancellationToken ct)
+    {
+        if (!await _cell.CloseRealmAsync(realm, ct))
+        {
+            return false;
+        }
+        List<FlowRef> flows;
+        lock (_entriesLock)
+        {
+            flows = [.. _entries.Keys.Where(f => f.Realm == realm)];
+            foreach (var flow in flows)
+            {
+                if (_entries.TryGetValue(flow, out var entry) && entry.Users == 0)
+                {
+                    _entries.Remove(flow);
+                    entry.Dispose();
+                }
+            }
+        }
+        foreach (var flow in flows)
+        {
+            _queries.Clear(flow);
+            _updates.Clear(flow);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Kapatılmış realm'in run'larını bu cell'den siler (durum, current, journal ağaçları), <see cref="PurgeBatchRuns"/>'lık
+    /// transaction'larla. Hepsi silinince true; cell kaybedilirse false (yeni sahip baştan devam eder).
+    /// </summary>
+    public async ValueTask<bool> PurgeRealmAsync(RealmId realm, CancellationToken ct)
+    {
+        if (!_cell.IsRealmClosed(realm))
+        {
+            throw new InvalidOperationException($"Realm {realm} must be closed in cell {_cell.Cell.Value} before it is purged.");
+        }
+        while (true)
+        {
+            var epoch = _cell.Epoch;
+            if (!_cell.IsOwned)
+            {
+                return false;
+            }
+            var (outcome, deleted) = await _flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(_cell.Cell, epoch, realm, PurgeBatchRuns), ct);
+            if (outcome == FlowWriteOutcome.LeaseLost)
+            {
+                if (await _cell.MarkLostAsync(epoch))
+                {
+                    return false;
+                }
+                continue; // kendi kira yenilememiz araya girdi
+            }
+            if (deleted == 0)
+            {
+                return true;
+            }
+        }
+    }
 
     // ------------------------------------------------------------------ önbellek
 
@@ -1241,6 +1341,7 @@ public sealed partial class FlowEngine
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>
     private sealed class Entry(FlowRef flow, Action<FlowRef, string> speculativeLost) : IDisposable
     {
+        public FlowRef Flow => flow;
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public FlowMachine? Machine { get; set; }
         public long StateVersion { get; set; }

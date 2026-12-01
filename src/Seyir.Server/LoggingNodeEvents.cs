@@ -75,6 +75,10 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         LogMembershipFailed(error, nodeId);
     }
 
+    public void NamespacePurgeFailed(string nodeId, Exception error) => LogNamespacePurgeFailed(error, nodeId);
+
+    public void NamespacePurged(string name) => LogNamespacePurged(name);
+
     /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
     private static string TaskCategory(CellQueueKind kind) => kind switch
     {
@@ -116,6 +120,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1101, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue processing failed ({Failures} in a row); retrying.")]
     private partial void LogProcessorFailed(Exception error, int cell, string queue, int failures);
+
+    [LoggerMessage(EventId = 1301, Level = LogLevel.Warning, Message = "Node {NodeId} could not purge a deleted namespace; retrying.")]
+    private partial void LogNamespacePurgeFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1302, Level = LogLevel.Information, Message = "Deleted namespace {Namespace} purged.")]
+    private partial void LogNamespacePurged(string @namespace);
 
     [LoggerMessage(EventId = 1102, Level = LogLevel.Error, Message = "Cell {Cell} {Queue} task ({FireAtTicks}, {TaskId}) parked after repeated failures; needs inspection.")]
     private partial void LogTaskParked(Exception error, int cell, string queue, long fireAtTicks, long taskId);

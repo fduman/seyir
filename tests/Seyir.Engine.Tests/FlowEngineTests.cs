@@ -91,6 +91,33 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Closed_realms_refuse_starts_writes_and_reads_and_are_purged_with_their_journals()
+    {
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var tree = new Guid((await engine.ReadAsync(flow, m => m.Info.JournalTreeId, Ct))!.Span);
+        var other = Request("other") with { Realm = new RealmId(Guid.NewGuid()) };
+        var kept = await engine.StartAsync(other, Ct);
+        await Assert.ThrowsAsync<InvalidOperationException>(async () => await engine.PurgeRealmAsync(Realm, Ct)); // önce kapatılmalı
+
+        Assert.True(await engine.CloseRealmAsync(Realm, Ct));
+        Assert.Equal(FlowCallStatus.NotFound, (await engine.StartAsync(Request("order-2", "req-2"), Ct)).Status);
+        Assert.Equal(FlowCallStatus.NotFound, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        Assert.Equal(0, await engine.ReadAsync(flow, m => m.NextEventId, Ct));
+
+        Assert.True(await engine.PurgeRealmAsync(Realm, Ct));
+        Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
+        Assert.Empty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
+        Assert.NotNull(await _flows.GetAsync(Cell, new FlowRef(other.Realm, "other", kept.RunId), Ct)); // başka realm etkilenmez
+
+        // Cell'in sonraki sahibi de kapanışı görür.
+        await _cell.DisposeAsync();
+        _cell = (await CellContext.AcquireAsync(Cell, _leases, () => FlowCodec.Encode(new CellState()), null, Ct))!;
+        Assert.Equal(FlowCallStatus.NotFound, (await NewEngine().StartAsync(Request("order-3", "req-3"), Ct)).Status);
+    }
+
+    [Fact]
     public async Task Start_writes_the_journal_the_run_and_the_first_dispatch()
     {
         var engine = NewEngine();

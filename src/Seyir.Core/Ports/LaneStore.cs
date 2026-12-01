@@ -37,4 +37,10 @@ public interface ILaneStore
 
     /// <summary>Teslim edilen (ya da bayat) işi siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
     ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct);
+
+    /// <summary>
+    /// Realm'in bütün lane'lerini ve işlerini siler (namespace silme). Sahiplerin sonraki yazıları epoch'u bulamayıp
+    /// reddedilir. Realm kimliği bir daha verilmediği için lane yeniden açılmaz.
+    /// </summary>
+    ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct);
 }

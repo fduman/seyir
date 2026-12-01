@@ -23,7 +23,18 @@ public interface IFlowStore
     /// <paramref name="limit"/> tane (cell taraması; ör. silinen namespace'in run'larını bulmak).
     /// </summary>
     ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// Realm'in bu cell'deki en fazla <see cref="DeleteRealmRunsRequest.Limit"/> run'ını kalıcı olarak siler (namespace
+    /// silme; Temporal: DeleteWorkflowExecution + history ağacı): durum, haritalar, gelen kutusu, current işaretçileri ve
+    /// run'ların journal ağaçları, tek transaction'da. Cell epoch'u koşuldur. Kuyrukta bu run'lara ait task'lar kalır;
+    /// işleyiciler bulunamayan run'ın task'ını atar. Silinen run sayısını döner (0: realm'in run'ı kalmadı).
+    /// </summary>
+    ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct);
 }
+
+/// <summary>Silinecek realm'in bir cell'deki run'ları (bir transaction'da en fazla <see cref="Limit"/> tane).</summary>
+public sealed record DeleteRealmRunsRequest(CellId Cell, Epoch Epoch, RealmId Realm, int Limit);
 
 /// <summary>Taramada dönen run özeti: kimlik, kalıcı durum sürümü, sonraki olay kimliği ve kodlanmış FlowInfo.</summary>
 public sealed record FlowRunSummary(FlowRef Flow, long StateVersion, long NextEntryId, Blob Info);
@@ -110,7 +121,10 @@ public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode 
     }
 }
 
-/// <summary>Bir flow çalıştırmasının tam durumu (Temporal: WorkflowSnapshot). Yeni run'ın sürümü 1'dir.</summary>
+/// <summary>
+/// Bir flow çalıştırmasının tam durumu (Temporal: WorkflowSnapshot). Yeni run'ın sürümü 1'dir. <see cref="JournalTreeId"/>:
+/// run'ın journal ağacı (silmede ağacı bulmak için run kaydında saklanır).
+/// </summary>
 public sealed record FlowSnapshot(
     FlowRef Flow,
     string CreateRequestId,
@@ -124,7 +138,10 @@ public sealed record FlowSnapshot(
     IReadOnlyDictionary<long, Blob> Steps,
     IReadOnlyDictionary<string, Blob> Alarms,
     IReadOnlyDictionary<long, Blob> Links,
-    IReadOnlyList<QueuedTask> Tasks);
+    IReadOnlyList<QueuedTask> Tasks)
+{
+    public Guid JournalTreeId { get; init; }
+}
 
 /// <summary>
 /// Delta güncelleme (Temporal: WorkflowMutation). Haritalar upsert + delete kümeleri olarak yazılır.

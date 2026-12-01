@@ -6,6 +6,7 @@ using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Core.Realms;
 using Seyir.Core.Visibility;
 using Seyir.Features.Node;
 using Seyir.Protocol.Wire;
@@ -509,7 +510,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = ReadToken(request.TaskToken, TurnToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, context);
         string? stickyQueue = node.Options.StickyExecution ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
         Require(string.IsNullOrEmpty(stickyQueue) || IsValidStickyName(stickyQueue), "Invalid sticky task queue name.");
         var engine = await EngineAsync(FlowOf(token), context);
@@ -574,7 +575,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = ReadToken(request.TaskToken, TurnToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, context);
         var engine = await EngineAsync(FlowOf(token), context);
         var result = await engine.UpdateAsync(FlowOf(token),
             (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now, StartedTimeOf(token)),
@@ -633,7 +634,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = ReadToken(request.TaskToken, StepToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
         await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCompletedResponse();
     }
@@ -646,7 +647,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = ReadToken(request.TaskToken, StepToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
         await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId,
             request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now, token.Attempt, request.LastHeartbeatDetails), context);
         return new RespondActivityTaskFailedResponse();
@@ -660,7 +661,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = ReadToken(request.TaskToken, StepToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
         await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCanceledResponse();
     }
@@ -676,7 +677,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = ReadToken(request.TaskToken, StepToken);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
         var engine = await EngineAsync(FlowOf(token), context);
         bool cancelRequested = false;
         var result = await engine.UpdateAsync(FlowOf(token),
@@ -970,6 +971,31 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// <summary>Jetondaki turn başlatma zamanı (eski jetonda yok).</summary>
     private static DateTimeOffset? StartedTimeOf(TaskToken token) =>
         token.StartedTimeTicks > 0 ? new DateTimeOffset(token.StartedTimeTicks, TimeSpan.Zero) : null;
+
+    /// <summary>
+    /// Jetonu okur ve namespace'inin silinmediğini doğrular (Temporal: jetonlu RPC'lerde namespace durumu denetlenir;
+    /// silinmiş namespace NamespaceInvalidState).
+    /// </summary>
+    private async ValueTask<TaskToken> ReadLiveTokenAsync(ByteString bytes, int kind, ServerCallContext context)
+    {
+        var token = ReadToken(bytes, kind);
+        var realm = new RealmId(Guid.ParseExact(token.RealmId, "N"));
+        NamespaceRecord? record;
+        try
+        {
+            record = await node.Namespaces.FindAsync(realm, context.CancellationToken);
+        }
+        catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
+        {
+            throw rpc;
+        }
+        if (record is { State: NamespaceState.Deleted })
+        {
+            throw NamespaceErrors.ToRpc(new NamespaceInvalidStateException(record.Name, record.State,
+                [NamespaceState.Registered, NamespaceState.Deprecated]))!;
+        }
+        return token;
+    }
 
     private static TaskToken ReadToken(ByteString bytes, int kind)
     {

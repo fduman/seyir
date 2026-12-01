@@ -52,6 +52,9 @@ public sealed class SearchAttributeRegistryTests
 
         public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct) => throw new NotSupportedException();

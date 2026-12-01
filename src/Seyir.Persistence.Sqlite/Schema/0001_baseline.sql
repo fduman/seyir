@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS flow_run (
   info               BLOB    NOT NULL,
   info_codec         INTEGER NOT NULL,
   info_ver           INTEGER NOT NULL,
+  journal_tree_id    BLOB    NOT NULL,  -- run'ın journal ağacı (silmede)
   PRIMARY KEY (cell_no, realm_id, flow_id, run_id)
 ) STRICT, WITHOUT ROWID;
 
@@ -313,5 +314,14 @@ CREATE TABLE IF NOT EXISTS namespaces (
   created_at   INTEGER NOT NULL,
   updated_at   INTEGER NOT NULL,
   former_name  TEXT    NULL,
-  deleted_at   INTEGER NULL
+  deleted_at   INTEGER NULL,
+  purged_at    INTEGER NULL  -- silinen namespace'in bütün kayıtları temizlendi
+) STRICT, WITHOUT ROWID;
+
+-- Silinen namespace'lerin temizlenmiş cell'leri: hepsi temizlenince görünürlük ve lane kayıtları silinir.
+CREATE TABLE IF NOT EXISTS namespace_purge (
+  namespace_id BLOB    NOT NULL,
+  cell_no      INTEGER NOT NULL,
+  done_at      INTEGER NOT NULL,  -- Unix mikrosaniye
+  PRIMARY KEY (namespace_id, cell_no)
 ) STRICT, WITHOUT ROWID;

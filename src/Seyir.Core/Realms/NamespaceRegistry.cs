@@ -30,6 +30,19 @@ public sealed class NamespaceRequestException(string message) : Exception(messag
 /// <summary>Namespace kayıtları depodan okunamıyor ve eski liste de yok (Unavailable).</summary>
 public sealed class NamespaceRegistryUnavailableException(string message, Exception inner) : Exception(message, inner);
 
+/// <summary>Namespace kısa süre önce silindi; aynı adla yeniden kayıt bekleme süresinden sonra (Unavailable).</summary>
+public sealed class NamespaceRecentlyDeletedException(string name)
+    : Exception($"Namespace {name} was deleted recently; it can be registered again shortly.")
+{
+    public string Namespace { get; } = name;
+}
+
+/// <summary>Namespace silinemez (Temporal: korunan namespace, FailedPrecondition).</summary>
+public sealed class NamespaceProtectedException(string name) : Exception($"namespace {name} is protected from deletion")
+{
+    public string Namespace { get; } = name;
+}
+
 /// <summary>Namespace kaydı eşzamanlı bir değişiklikle çakıştı ve yeniden denemeler tükendi (Unavailable).</summary>
 public sealed class NamespaceConflictException(string message) : Exception(message);
 
@@ -43,8 +56,16 @@ public sealed class NamespaceConflictException(string message) : Exception(messa
 /// (geliştirme) bilinmeyen her ad ilk kullanımda kaydedilir. Görünürlük deposu yoksa (gömülü düğüm, testler) kayıtlar
 /// bellekte tutulur ve her ad kabul edilir.
 /// </para>
+/// <para>
+/// Silme (Temporal: DeleteNamespace): kayıt <c>&lt;ad&gt;-deleted-&lt;kimlik öneki&gt;</c> adını ve Deleted durumunu alır,
+/// satır kalıcı durur (kimlik bir daha verilmez). Her düğümün listesi <see cref="DeleteGrace"/> içinde silmeyi görür; o
+/// süre dolana kadar aynı ad yeniden kaydedilemez. Silinen "default" süre dolunca ilk kullanımda yeni kimlikle kaydedilir.
+/// </para>
 /// </summary>
-public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time = null, bool autoRegister = false)
+/// <param name="protectedNames">Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces).</param>
+/// <param name="deleteGrace">Silmenin her düğüme yayılma süresi; verilmezse <see cref="DefaultDeleteGrace"/>.</param>
+public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time = null, bool autoRegister = false,
+    IReadOnlyCollection<string>? protectedNames = null, TimeSpan? deleteGrace = null)
 {
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(10);
 
@@ -54,6 +75,17 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
 
     /// <summary>Tek bir depo okumasının süre sınırı: takılan veritabanı istekleri sınırsız bekletmez.</summary>
     public static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Silmenin her düğüme yayılma süresi: bir düğümün listesi en çok <see cref="StaleLimit"/> (+ okuma süresi) eski
+    /// kalabilir; saat farkı için pay.
+    /// </summary>
+    public static readonly TimeSpan DefaultDeleteGrace = TimeSpan.FromSeconds(90);
+
+    /// <summary>Silmenin her düğüme yayılma süresi (bkz. <see cref="DefaultDeleteGrace"/>).</summary>
+    public TimeSpan DeleteGrace { get; } = deleteGrace ?? DefaultDeleteGrace;
+
+    private readonly HashSet<string> _protected = new(protectedNames ?? [], StringComparer.Ordinal);
 
     /// <summary>Temporal: system.namespaceMinRetentionLocal.</summary>
     public static readonly TimeSpan MinRetention = TimeSpan.FromHours(1);
@@ -96,9 +128,8 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         var allowed = startsWork ? RegisteredOnly : Usable;
         if (!allowed.Contains(record.State))
         {
-            throw record.State == NamespaceState.Deleted
-                ? new NamespaceNotFoundException(name)
-                : new NamespaceInvalidStateException(name, record.State, allowed);
+            // Temporal: silinmiş namespace (yeni adıyla) InvalidState; eski adı artık bulunmaz.
+            throw new NamespaceInvalidStateException(name, record.State, allowed);
         }
         return record;
     }
@@ -149,6 +180,10 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             {
                 throw new NamespaceAlreadyExistsException(name);
             }
+            if (RecentlyDeleted(snapshot, name))
+            {
+                throw new NamespaceRecentlyDeletedException(name); // eski listeli düğümler adı hâlâ eski kimliğe çevirebilir
+            }
             var id = RealmNames.IdOf(name);
             if (snapshot.ById.ContainsKey(id))
             {
@@ -192,6 +227,116 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             }
         }
         throw new NamespaceConflictException("Namespace update conflicted with a concurrent change; retry.");
+    }
+
+    /// <summary>
+    /// Siler (Temporal: DeleteNamespace): kayıt Deleted olur ve <c>&lt;ad&gt;-deleted-&lt;kimliğin ilk 5 karakteri&gt;</c>
+    /// adını alır (ad çakışırsa önek uzar); eski ad <see cref="NamespaceRecord.FormerName"/>'de kalır. Run'lar ve diğer
+    /// kayıtlar arka planda temizlenir. Zaten silinmişse kaydı değiştirmeden döner. Tam olarak ad ya da kimlik verilmeli.
+    /// </summary>
+    public async ValueTask<NamespaceRecord> DeleteAsync(string? name, RealmId? id, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(name) == (id is null))
+        {
+            throw new NamespaceRequestException(id is null ? "namespace or namespace ID is required" : "only one of namespace or namespace ID must be set");
+        }
+        for (int attempt = 0; attempt < WriteAttempts; attempt++)
+        {
+            var snapshot = await SnapshotAsync(ct, force: attempt > 0);
+            var current = id is { } byId ? snapshot.ById.GetValueOrDefault(byId) : snapshot.ByName.GetValueOrDefault(name!);
+            if (current is null && attempt == 0 && store is not null)
+            {
+                snapshot = await SnapshotAsync(ct, missRefresh: true);
+                current = id is { } again ? snapshot.ById.GetValueOrDefault(again) : snapshot.ByName.GetValueOrDefault(name!);
+            }
+            if (current is null)
+            {
+                throw new NamespaceRequestException($"namespace {name ?? id!.Value.Value.ToString()} is not found");
+            }
+            if (current.State == NamespaceState.Deleted)
+            {
+                return current;
+            }
+            if (_protected.Contains(current.Name))
+            {
+                throw new NamespaceProtectedException(current.Name);
+            }
+            string idText = current.Id.Value.ToString();
+            string? newName = null;
+            for (int length = 5; length <= idText.Length; length++)
+            {
+                string candidate = $"{current.Name}-deleted-{idText[..length]}";
+                if (!snapshot.ByName.ContainsKey(candidate))
+                {
+                    newName = candidate;
+                    break;
+                }
+            }
+            var now = _time.GetUtcNow();
+            var deleted = current with
+            {
+                Name = newName ?? $"{current.Name}-deleted-{Guid.NewGuid():N}",
+                State = NamespaceState.Deleted,
+                FormerName = current.Name,
+                DeletedAt = now,
+                Version = current.Version + 1,
+                UpdatedAt = now,
+            };
+            if (await WriteAsync(snapshot, deleted, current.Version, ct))
+            {
+                return deleted;
+            }
+        }
+        throw new NamespaceConflictException("Namespace deletion conflicted with a concurrent change; retry.");
+    }
+
+    /// <summary>Silinmiş ama kayıtları henüz temizlenmemiş namespace'ler (bellekteki listeden; depoya gitmez).</summary>
+    public async ValueTask<IReadOnlyList<NamespaceRecord>> PendingDeletionsAsync(CancellationToken ct) =>
+        [.. (await SnapshotAsync(ct)).All.Where(r => r.State == NamespaceState.Deleted && r.PurgedAt is null)];
+
+    /// <summary>Silinen namespace'in bütün kayıtları temizlendi.</summary>
+    public async ValueTask MarkPurgedAsync(RealmId id, CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < WriteAttempts; attempt++)
+        {
+            var snapshot = await SnapshotAsync(ct, force: attempt > 0);
+            if (!snapshot.ById.TryGetValue(id, out var current) || current.PurgedAt is not null)
+            {
+                return;
+            }
+            var now = _time.GetUtcNow();
+            if (await WriteAsync(snapshot, current with { PurgedAt = now, Version = current.Version + 1, UpdatedAt = now }, current.Version, ct))
+            {
+                return;
+            }
+        }
+        throw new NamespaceConflictException("Namespace update conflicted with a concurrent change; retry.");
+    }
+
+    /// <summary>Silme bekleme süresi doldu mu (temizliğin son adımı ve aynı adın yeniden kaydı için).</summary>
+    public bool DeleteGraceElapsed(NamespaceRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return record.DeletedAt is { } at && _time.GetUtcNow() >= at + DeleteGrace;
+    }
+
+    private bool RecentlyDeleted(Snapshot snapshot, string name) =>
+        snapshot.All.Any(r => r.State == NamespaceState.Deleted && r.FormerName == name && !DeleteGraceElapsed(r));
+
+    /// <summary>İyimser yazı: depo yoksa bellekte değiştirir.</summary>
+    private async ValueTask<bool> WriteAsync(Snapshot snapshot, NamespaceRecord updated, long expectedVersion, CancellationToken ct)
+    {
+        if (store is not { } db)
+        {
+            Replace(snapshot, updated);
+            return true;
+        }
+        if (!await db.UpdateNamespaceAsync(updated, expectedVersion, ct))
+        {
+            return false;
+        }
+        Invalidate();
+        return true;
     }
 
     /// <summary>Temporal: geçerli durum geçişleri (validateStateUpdate; silme yalnızca DeleteNamespace ile).</summary>
@@ -244,6 +389,10 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             {
                 // başka düğüm aynı anda kaydetti
             }
+            catch (NamespaceRecentlyDeletedException)
+            {
+                // kısa süre önce silindi: bekleme süresinden sonra ilk kullanımda kaydedilir
+            }
         }
     }
 
@@ -259,7 +408,20 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
         var snapshot = await SnapshotAsync(ct);
         if (snapshot.ById.ContainsKey(id))
         {
-            return null; // kimlik silinmiş bir namespace'in: kendiliğinden yeniden kaydedilmez
+            // Kimlik silinmiş bir namespace'in. "default" bekleme süresinden sonra yeni kimlikle yeniden açılır (Temporal'da
+            // silinebilir; Seyir onu her zaman hazır tutar); diğer adlar kendiliğinden yeniden kaydedilmez.
+            if (name != RealmNames.Default || RecentlyDeleted(snapshot, name))
+            {
+                return null;
+            }
+            try
+            {
+                return await RegisterAsync(name, "", "", null, new Dictionary<string, string>(), ct);
+            }
+            catch (NamespaceAlreadyExistsException)
+            {
+                return await FindAsync(name, ct);
+            }
         }
         var now = _time.GetUtcNow();
         var record = new NamespaceRecord(id, name, NamespaceState.Registered, "", "", DefaultRetention, new Dictionary<string, string>(), 1, now, now);

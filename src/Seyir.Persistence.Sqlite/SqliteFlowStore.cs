@@ -248,6 +248,56 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         return await ReadCurrentAsync(conn, null, cell, realm, flowId, ct);
     }
 
+    private static readonly string[] DeleteRunSql =
+    [
+        "DELETE FROM flow_part WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+        "DELETE FROM flow_inbox WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+        "DELETE FROM flow_run WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+        "DELETE FROM flow_current WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;",
+    ];
+
+    public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
+        return db.WriteAsync<(FlowWriteOutcome, int)>(async (conn, tx, token) =>
+        {
+            if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, token))
+            {
+                return (FlowWriteOutcome.LeaseLost, 0);
+            }
+            var runs = new List<(FlowRef Flow, byte[] Tree)>();
+            await using (var select = Command(conn, tx,
+                "SELECT flow_id, run_id, journal_tree_id FROM flow_run WHERE cell_no = $cell AND realm_id = $realm LIMIT $limit;"))
+            {
+                select.Parameters.AddWithValue("$cell", request.Cell.Value);
+                select.Parameters.AddWithValue("$realm", request.Realm.Value.ToByteArray());
+                select.Parameters.AddWithValue("$limit", request.Limit);
+                await using var r = await select.ExecuteReaderAsync(token);
+                while (await r.ReadAsync(token))
+                {
+                    runs.Add((new FlowRef(request.Realm, r.GetString(0), new Guid(r.GetFieldValue<byte[]>(1))), r.GetFieldValue<byte[]>(2)));
+                }
+            }
+            foreach (var (flow, _) in runs)
+            {
+                foreach (string sql in DeleteRunSql)
+                {
+                    await ExecAsync(conn, tx, sql, c => AddRunKey(c, request.Cell, flow), token);
+                }
+            }
+            foreach (var tree in runs.Select(r => r.Tree).DistinctBy(Convert.ToHexString))
+            {
+                await ExecAsync(conn, tx, "DELETE FROM journal_node WHERE cell_no = $cell AND tree_id = $tree;", c =>
+                {
+                    c.Parameters.AddWithValue("$cell", request.Cell.Value);
+                    c.Parameters.AddWithValue("$tree", tree);
+                }, token);
+            }
+            return (FlowWriteOutcome.Committed, runs.Count);
+        }, ct);
+    }
+
     internal static async ValueTask<bool> EpochMatchesAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
     {
         long? actual = await ScalarAsync<long>(conn, tx, "SELECT epoch FROM cell_lease WHERE cell_no = $cell;",
@@ -304,8 +354,8 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
     private static async ValueTask InsertRunAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, FlowSnapshot s, CancellationToken ct)
     {
         await ExecAsync(conn, tx,
-            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
-            "VALUES ($cell, $realm, $flow, $run, $req, $status, $exec, $start, $version, $next, $lwv, $data, $codec, $ver);",
+            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver, journal_tree_id) " +
+            "VALUES ($cell, $realm, $flow, $run, $req, $status, $exec, $start, $version, $next, $lwv, $data, $codec, $ver, $tree);",
             c =>
             {
                 AddRunKey(c, cell, s.Flow);
@@ -316,6 +366,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                 c.Parameters.AddWithValue("$version", s.StateVersion);
                 c.Parameters.AddWithValue("$next", s.NextEntryId);
                 c.Parameters.AddWithValue("$lwv", s.LastWriteVersion);
+                c.Parameters.AddWithValue("$tree", s.JournalTreeId.ToByteArray());
                 SqliteBlobs.Add(c, s.Info);
             }, ct);
         foreach (var (kind, key, data) in FlowParts.All(s))

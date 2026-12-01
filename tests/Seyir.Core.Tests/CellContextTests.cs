@@ -37,6 +37,33 @@ public sealed class CellContextTests
     }
 
     [Fact]
+    public async Task Closing_a_realm_waits_for_writes_bumps_the_epoch_and_is_inherited_by_the_next_owner()
+    {
+        var store = new InMemoryCellLeaseStore();
+        var realm = new RealmId(Guid.NewGuid());
+        var ctx = await AcquireAsync(store, TinyBlocks);
+        var inFlight = (await ctx.BeginWriteAsync(1, Ct))!.Value;
+        var epoch = ctx.Epoch;
+
+        // Kapatma uçuştaki yazıyı bekler (yenileme gibi).
+        var closing = ctx.CloseRealmAsync(realm, Ct).AsTask();
+        await Task.Delay(50, Ct);
+        Assert.False(closing.IsCompleted);
+        Assert.False(ctx.IsRealmClosed(realm));
+        await ctx.CompleteWriteAsync(inFlight, outcomeKnown: true);
+        Assert.True(await closing.WaitAsync(Timeout, Ct));
+        Assert.True(ctx.IsRealmClosed(realm));
+        Assert.True(ctx.Epoch > epoch); // kapanıştan önceki epoch'la yapılan yazılar reddedilir
+        Assert.False(ctx.IsRealmClosed(new RealmId(Guid.NewGuid())));
+        Assert.True(await ctx.CloseRealmAsync(realm, Ct)); // tekrar: değişiklik yok
+
+        // Sonraki sahip kapanışı kira durumundan devralır.
+        await ctx.DisposeAsync();
+        await using var next = await AcquireAsync(store);
+        Assert.True(next.IsRealmClosed(realm));
+    }
+
+    [Fact]
     public async Task Unknown_outcome_bumps_epoch_before_releasing_reader()
     {
         await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());

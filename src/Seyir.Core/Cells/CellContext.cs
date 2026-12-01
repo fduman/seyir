@@ -1,3 +1,4 @@
+using Seyir.Core.Flows;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 
@@ -49,7 +50,8 @@ public sealed class CellContext : IAsyncDisposable
     private long _alarmFloorTicks;
     private TaskCompletionSource _changed = NewSignal();
     private TaskIdBlock _taskIds;
-    private readonly Blob _state;
+    private Blob _state;
+    private volatile HashSet<RealmId> _closedRealms;
     private int _ambiguousCount;
     private bool _renewing;
     private long _dispatchLimit;
@@ -62,6 +64,7 @@ public sealed class CellContext : IAsyncDisposable
         Epoch = epoch;
         Owner = owner;
         _state = state;
+        _closedRealms = ClosedRealmsOf(state);
         _taskIds = new TaskIdBlock(epoch, options.TaskIdBlockBits);
         PublishDispatchLimit();
     }
@@ -90,6 +93,54 @@ public sealed class CellContext : IAsyncDisposable
     /// kilitsiz okur. Cell bırakıldıysa sınır donar, bir daha ilerlemez.
     /// </summary>
     public QueueKey DispatchReadLimit => new(0, Volatile.Read(ref _dispatchLimit));
+
+    /// <summary>
+    /// Realm bu cell'de kapatıldı mı (silinen namespace). Kapalı realm'e yazılmaz ve okunmaz. Bir yazı biletini aldıktan
+    /// sonra bakan, kapanıştan önce başlamış yazıların bittiğinden ve sonrakilerin kapanışı gördüğünden emin olur:
+    /// kapatma kira yenilemesidir (uçuştaki yazıları bekler, epoch'u artırır) ve bu sırada bilet verilmez.
+    /// </summary>
+    public bool IsRealmClosed(RealmId realm) => _closedRealms.Contains(realm);
+
+    /// <summary>
+    /// Realm'i bu cell'de kalıcı olarak kapatır: kira durumuna yazılır, sonraki her sahip devralır. Zaten kapalıysa bir
+    /// şey yapmaz. Cell bırakıldıysa (ya da yenileme başarısızsa) false.
+    /// </summary>
+    public async ValueTask<bool> CloseRealmAsync(RealmId realm, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            while (true)
+            {
+                if (!IsOwned)
+                {
+                    return false;
+                }
+                if (_closedRealms.Contains(realm))
+                {
+                    return true;
+                }
+                if (_renewing)
+                {
+                    await WaitForChangeAsync(ct);
+                    continue;
+                }
+                var state = DecodeState(_state);
+                state.ClosedRealms.Add(Google.Protobuf.ByteString.CopyFrom(realm.Value.ToByteArray()));
+                return await RenewLockedAsync(ct, FlowCodec.Encode(state));
+            }
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    private static Protocol.Persistence.CellState DecodeState(Blob state) =>
+        state.Data.Length == 0 ? new Protocol.Persistence.CellState() : FlowCodec.Decode(state, Protocol.Persistence.CellState.Parser);
+
+    private static HashSet<RealmId> ClosedRealmsOf(Blob state) =>
+        state.Data.Length == 0 ? [] : [.. DecodeState(state).ClosedRealms.Select(b => new RealmId(new Guid(b.Span)))];
 
     /// <summary>
     /// Cell'i devralır: kayıttaki epoch'u okur ve bir artırır. Kayıttaki değeri beklenen olarak kullanan TEK yer
@@ -251,8 +302,11 @@ public sealed class CellContext : IAsyncDisposable
         }
     }
 
-    /// <summary>Gate tutulurken çağrılır; dönüşte gate yine tutulur.</summary>
-    private async ValueTask<bool> RenewLockedAsync(CancellationToken ct)
+    /// <summary>
+    /// Gate tutulurken çağrılır; dönüşte gate yine tutulur. <paramref name="newState"/>: kira durumu bu yenilemeyle
+    /// değişir (verilmezse aynı kalır).
+    /// </summary>
+    private async ValueTask<bool> RenewLockedAsync(CancellationToken ct, Blob? newState = null)
     {
         _renewing = true;
         try
@@ -280,7 +334,7 @@ public sealed class CellContext : IAsyncDisposable
             try
             {
                 // Çağıranın iptali buraya taşınmaz (bkz. LeaseWriteTimeout).
-                result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, _state);
+                result = await UpdateResolvingUnknownAsync(_leases, _options, Cell, Epoch, next, owner, newState ?? _state);
             }
             catch (Exception ex)
             {
@@ -298,6 +352,11 @@ public sealed class CellContext : IAsyncDisposable
             }
             Epoch = next;
             Owner = owner;
+            if (newState is { } changed)
+            {
+                _state = changed;
+                _closedRealms = ClosedRealmsOf(changed);
+            }
             _taskIds = new TaskIdBlock(next, _options.TaskIdBlockBits);
             PublishDispatchLimit();
             return true;

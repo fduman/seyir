@@ -268,6 +268,68 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return await ReadCurrentAsync(conn, null, cell, realm, flowId, forUpdate: false, ct);
     }
 
+    private static readonly string[] DeleteRunsSql =
+    [
+        "DELETE FROM flow_part WHERE cell_no = $1 AND realm_id = $2 AND (flow_id, run_id) IN (SELECT * FROM unnest($3::text[], $4::uuid[]))",
+        "DELETE FROM flow_inbox WHERE cell_no = $1 AND realm_id = $2 AND (flow_id, run_id) IN (SELECT * FROM unnest($3::text[], $4::uuid[]))",
+        "DELETE FROM flow_current WHERE cell_no = $1 AND realm_id = $2 AND (flow_id, run_id) IN (SELECT * FROM unnest($3::text[], $4::uuid[]))",
+        "DELETE FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND (flow_id, run_id) IN (SELECT * FROM unnest($3::text[], $4::uuid[]))",
+    ];
+
+    public async ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        long? epoch;
+        var flowIds = new List<string>();
+        var runIds = new List<Guid>();
+        var trees = new HashSet<Guid>();
+        await using (var check = new NpgsqlBatch(conn, tx))
+        {
+            AddEpochCheck(check, request.Cell);
+            var select = Add(check, "SELECT flow_id, run_id, journal_tree_id FROM flow_run WHERE cell_no = $1 AND realm_id = $2 LIMIT $3 FOR UPDATE");
+            select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Cell.Value });
+            select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
+            select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Limit });
+            await using var r = await check.ExecuteReaderAsync(ct);
+            epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+            await r.NextResultAsync(ct);
+            while (await r.ReadAsync(ct))
+            {
+                flowIds.Add(r.GetString(0));
+                runIds.Add(r.GetGuid(1));
+                trees.Add(r.GetGuid(2));
+            }
+        }
+        if (epoch != request.Epoch.Value)
+        {
+            await RollbackAsync(tx);
+            return (FlowWriteOutcome.LeaseLost, 0);
+        }
+        if (flowIds.Count == 0)
+        {
+            await RollbackAsync(tx);
+            return (FlowWriteOutcome.Committed, 0);
+        }
+        await using var batch = new NpgsqlBatch(conn, tx);
+        foreach (string sql in DeleteRunsSql)
+        {
+            var delete = Add(batch, sql);
+            delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Cell.Value });
+            delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = request.Realm.Value });
+            delete.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. flowIds] });
+            delete.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. runIds] });
+        }
+        var journal = Add(batch, "DELETE FROM journal_node WHERE cell_no = $1 AND tree_id = ANY($2)");
+        journal.Parameters.Add(new NpgsqlParameter<int> { TypedValue = request.Cell.Value });
+        journal.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. trees] });
+        await batch.ExecuteNonQueryAsync(ct);
+        await CommitAsync(tx, ct);
+        return (FlowWriteOutcome.Committed, flowIds.Count);
+    }
+
     // ---------------------------------------------------------------- okuma yardımcıları
 
     private static void AddEpochCheck(NpgsqlBatch batch, CellId cell)
@@ -346,8 +408,8 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     private static void AddInsertRun(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
     {
         var c = Add(batch,
-            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)");
+            "INSERT INTO flow_run (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver, journal_tree_id) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)");
         AddRunKey(c.Parameters, cell, s.Flow);
         c.Parameters.Add(new NpgsqlParameter<string> { TypedValue = s.CreateRequestId });
         c.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)s.Status });
@@ -357,6 +419,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.NextEntryId });
         c.Parameters.Add(new NpgsqlParameter<long> { TypedValue = s.LastWriteVersion });
         AddBlob(c.Parameters, s.Info);
+        c.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = s.JournalTreeId });
         foreach (var (kind, key, data) in FlowParts.All(s))
         {
             AddUpsertPart(batch, cell, s.Flow, kind, key, data);

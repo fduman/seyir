@@ -28,6 +28,22 @@ public abstract class LaneStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Deleting_a_realm_removes_its_lanes_and_fences_their_owners()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(1)], Ct));
+        var other = new LaneKey(new RealmId(Guid.NewGuid()), "orders", LaneKind.Turn);
+        var otherEpoch = await Store.AcquireAsync(other, Ct);
+        Assert.True(await Store.AppendAsync(other, otherEpoch, [T(1)], Ct));
+
+        await Store.DeleteRealmAsync(Realm, Ct);
+        Assert.Empty(await Store.ReadAsync(Lane, 0, 10, Ct));
+        Assert.False(await Store.AppendAsync(Lane, epoch, [T(2)], Ct)); // eski sahip yazamaz
+        Assert.Single(await Store.ReadAsync(other, 0, 10, Ct));
+        await Store.DeleteRealmAsync(Realm, Ct); // tekrar zararsız
+    }
+
+    [Fact]
     public async Task Tasks_are_read_in_order_after_a_position()
     {
         var epoch = await Store.AcquireAsync(Lane, Ct);

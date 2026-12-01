@@ -192,7 +192,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
     }
 
     private const string NamespaceColumns =
-        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at";
+        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at, purged_at";
 
     public async ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
     {
@@ -215,7 +215,8 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
                 FromMicros(reader.GetInt64(8)),
                 FromMicros(reader.GetInt64(9)),
                 reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : FromMicros(reader.GetInt64(11))));
+                reader.IsDBNull(11) ? null : FromMicros(reader.GetInt64(11)),
+                reader.IsDBNull(12) ? null : FromMicros(reader.GetInt64(12))));
         }
         return records;
     }
@@ -229,7 +230,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             insert.Transaction = tx;
             // Hedefsiz DO NOTHING: kimlik ya da ad çakışması satırı eklemez.
             insert.CommandText = $"INSERT INTO namespaces ({NamespaceColumns}) VALUES ($id, $name, $state, $description, $owner, $retention, " +
-                                 "$data, $version, $created, $updated, $former, $deleted) ON CONFLICT DO NOTHING;";
+                                 "$data, $version, $created, $updated, $former, $deleted, $purged) ON CONFLICT DO NOTHING;";
             AddNamespace(insert.Parameters, record);
             return await insert.ExecuteNonQueryAsync(token) == 1;
         }, ct);
@@ -253,7 +254,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             update.Transaction = tx;
             update.CommandText = "UPDATE namespaces SET name = $name, state = $state, description = $description, owner_email = $owner, " +
                                  "retention_ms = $retention, data = $data, version = $version, created_at = $created, updated_at = $updated, " +
-                                 "former_name = $former, deleted_at = $deleted WHERE id = $id AND version = $expected;";
+                                 "former_name = $former, deleted_at = $deleted, purged_at = $purged WHERE id = $id AND version = $expected;";
             AddNamespace(update.Parameters, record);
             update.Parameters.AddWithValue("$expected", expectedVersion);
             return await update.ExecuteNonQueryAsync(token) == 1;
@@ -274,6 +275,53 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         p.AddWithValue("$updated", Micros(r.UpdatedAt));
         p.AddWithValue("$former", (object?)r.FormerName ?? DBNull.Value);
         p.AddWithValue("$deleted", r.DeletedAt is { } d ? Micros(d) : DBNull.Value);
+        p.AddWithValue("$purged", r.PurgedAt is { } purged ? Micros(purged) : DBNull.Value);
+    }
+
+    public async ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct) =>
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var insert = conn.CreateCommand();
+            insert.Transaction = tx;
+            insert.CommandText = "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) VALUES ($id, $cell, $at) ON CONFLICT DO NOTHING;";
+            insert.Parameters.AddWithValue("$id", realm.Value.ToByteArray());
+            insert.Parameters.AddWithValue("$cell", cell.Value);
+            insert.Parameters.AddWithValue("$at", Micros(DateTimeOffset.UtcNow));
+            await insert.ExecuteNonQueryAsync(token);
+            return true;
+        }, ct);
+
+    public async ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = conn.CreateCommand();
+        select.CommandText = "SELECT COUNT(*) FROM namespace_purge WHERE namespace_id = $id;";
+        select.Parameters.AddWithValue("$id", realm.Value.ToByteArray());
+        return Convert.ToInt32(await select.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            await using var delete = conn.CreateCommand();
+            delete.Transaction = tx;
+            delete.CommandText = "DELETE FROM executions_visibility WHERE rowid IN " +
+                                 "(SELECT rowid FROM executions_visibility WHERE realm_id = $realm LIMIT $limit);";
+            delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+            delete.Parameters.AddWithValue("$limit", limit);
+            int deleted = await delete.ExecuteNonQueryAsync(token);
+            if (deleted < limit)
+            {
+                await using var aliases = conn.CreateCommand();
+                aliases.Transaction = tx;
+                aliases.CommandText = "DELETE FROM search_attributes WHERE realm_id = $realm;";
+                aliases.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                await aliases.ExecuteNonQueryAsync(token);
+            }
+            return deleted;
+        }, ct);
     }
 
     /// <summary>Kayıt çakıştı: transaction geri alınsın diye fırlatılır.</summary>

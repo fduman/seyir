@@ -165,6 +165,62 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Deleting_a_realms_runs_removes_state_current_and_journal_trees_in_batches_and_is_fenced()
+    {
+        var (treeA, treeB, other) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var a = Snapshot("doomed-a", steps: new() { [1] = B(1) }) with { JournalTreeId = treeA };
+        var b = Snapshot("doomed-b") with { JournalTreeId = treeB };
+        var foreignRealm = new RealmId(Guid.Parse("99999999-2222-3333-4444-555555555555"));
+        var keep = Snapshot("kept") with { Flow = new FlowRef(foreignRealm, "kept", Guid.NewGuid()), JournalTreeId = other };
+        foreach (var run in new[] { a, b, keep })
+        {
+            await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, run), Ct);
+        }
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(a.Flow, 1, appendInbox: B(1))), Ct);
+        await Append(treeA, treeA, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(treeA, Guid.NewGuid(), node: 1, txn: 11, prev: 0, b: 2); // aynı ağacın başka dalı (reset çatalı)
+        await Append(treeB, treeB, node: 1, txn: 12, prev: 0, b: 3);
+        await Append(other, other, node: 1, txn: 13, prev: 0, b: 4);
+
+        // Eski sahip silemez.
+        Assert.Equal((FlowWriteOutcome.LeaseLost, 0),
+            await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, new Epoch(Epoch.Value - 1), Realm, 10), Ct));
+        Assert.NotNull(await Stores.Flows.GetAsync(Cell, a.Flow, Ct));
+
+        // Parça parça: önce bir run, sonra kalan, sonra hiç.
+        Assert.Equal((FlowWriteOutcome.Committed, 1), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 1), Ct));
+        Assert.Equal((FlowWriteOutcome.Committed, 1), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 10), Ct));
+        Assert.Equal((FlowWriteOutcome.Committed, 0), await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, Epoch, Realm, 10), Ct));
+
+        Assert.Null(await Stores.Flows.GetAsync(Cell, a.Flow, Ct));
+        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "doomed-a", Ct));
+        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "doomed-b", Ct));
+        Assert.Empty((await Stores.Journal.ReadAsync(new JournalRead(Cell, treeA, treeA, 1, 100, PageSize: 10), Ct)).Nodes);
+        Assert.Empty((await Stores.Journal.ReadAsync(new JournalRead(Cell, treeB, treeB, 1, 100, PageSize: 10), Ct)).Nodes);
+        Assert.Single((await Stores.Journal.ReadAsync(new JournalRead(Cell, other, other, 1, 100, PageSize: 10), Ct)).Nodes);
+        Assert.Equal([keep.Flow], (await Stores.Flows.ListRunsAsync(Cell, null, 10, Ct)).Select(r => r.Flow));
+    }
+
+    [Fact]
+    public async Task Run_listing_pages_in_key_order_and_can_start_at_a_realm()
+    {
+        var other = new RealmId(Guid.Parse("99999999-2222-3333-4444-555555555555"));
+        var runs = new[] { Snapshot("a"), Snapshot("b"), Snapshot("c") };
+        foreach (var run in runs)
+        {
+            await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, run), Ct);
+        }
+        var foreign = Snapshot("z") with { Flow = new FlowRef(other, "z", Guid.NewGuid()) };
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, foreign), Ct);
+
+        var first = await Stores.Flows.ListRunsAsync(Cell, new FlowRef(Realm, "", Guid.Empty), 2, Ct);
+        Assert.Equal(["a", "b"], first.Select(r => r.Flow.FlowId));
+        var rest = await Stores.Flows.ListRunsAsync(Cell, first[^1].Flow, 10, Ct);
+        Assert.Contains(rest, r => r.Flow.FlowId == "c" && r.Flow.Realm == Realm);
+        Assert.DoesNotContain(rest, r => r.Flow.Realm == Realm && r.Flow.FlowId is "a" or "b");
+    }
+
+    [Fact]
     public async Task Parts_are_written_as_deltas()
     {
         var snap = Snapshot("parts", steps: new() { [1] = B(1), [2] = B(2) });

@@ -48,6 +48,9 @@ public sealed class NamespaceRegistryTests
 
         public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
+        public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) => throw new NotSupportedException();
         public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) => throw new NotSupportedException();
@@ -68,7 +71,7 @@ public sealed class NamespaceRegistryTests
 
         // Silinmiş namespace'in kimliği kullanılmış sayılır (satır kalır, ad boşalır): aynı ad yeni, rastgele kimlik alır.
         int i = store.Rows.FindIndex(r => r.Name == "orders");
-        store.Rows[i] = store.Rows[i] with { Name = "orders-deleted-abcde", FormerName = "orders", State = NamespaceState.Deleted, Version = 2 };
+        store.Rows[i] = store.Rows[i] with { Name = "orders-deleted-abcde", FormerName = "orders", State = NamespaceState.Deleted, DeletedAt = store.Rows[i].UpdatedAt - NamespaceRegistry.DefaultDeleteGrace, Version = 2 };
         var again = await new NamespaceRegistry(store, new FakeTimeProvider()).RegisterAsync("orders", "", "", null, NoData, Ct);
         Assert.NotEqual(RealmNames.IdOf("orders"), again.Id);
         Assert.Equal(NamespaceRegistry.DefaultRetention, again.Retention);
@@ -180,6 +183,79 @@ public sealed class NamespaceRegistryTests
         // Kayıt olunca hemen görülür.
         await registry.RegisterAsync("typo", "", "", null, NoData, Ct);
         Assert.Equal("typo", (await registry.ResolveAsync("typo", startsWork: false, Ct)).Name);
+    }
+
+    [Fact]
+    public async Task Deleting_renames_tombstones_and_blocks_reregistration_until_the_grace_ends()
+    {
+        var store = new FakeStore();
+        var time = new FakeTimeProvider();
+        var registry = new NamespaceRegistry(store, time, deleteGrace: TimeSpan.FromSeconds(30));
+        var orders = await registry.RegisterAsync("orders", "", "", null, NoData, Ct);
+        string prefix = orders.Id.Value.ToString()[..5];
+
+        var deleted = await registry.DeleteAsync("orders", null, Ct);
+        Assert.Equal(($"orders-deleted-{prefix}", NamespaceState.Deleted, "orders", orders.Id),
+            (deleted.Name, deleted.State, deleted.FormerName, deleted.Id));
+        Assert.Equal([deleted.Name], (await registry.PendingDeletionsAsync(Ct)).Select(r => r.Name));
+        // Tekrar (eski ad bulunmaz; yeni adla ya da kimlikle aynı kayıt döner).
+        Assert.Equal(deleted.Name, (await registry.DeleteAsync(null, orders.Id, Ct)).Name);
+        Assert.Equal(deleted.Name, (await registry.DeleteAsync(deleted.Name, null, Ct)).Name);
+        Assert.Equal("namespace orders is not found",
+            (await Assert.ThrowsAsync<NamespaceRequestException>(async () => await registry.DeleteAsync("orders", null, Ct))).Message);
+
+        // Eski ad bulunmaz; yeni adı InvalidState (Temporal).
+        await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync("orders", startsWork: false, Ct));
+        var invalid = await Assert.ThrowsAsync<NamespaceInvalidStateException>(async () => await registry.ResolveAsync(deleted.Name, startsWork: false, Ct));
+        Assert.Equal(NamespaceState.Deleted, invalid.State);
+
+        // Bekleme süresi içinde aynı ad kaydedilemez; sonra yeni (rastgele) kimlikle.
+        await Assert.ThrowsAsync<NamespaceRecentlyDeletedException>(async () => await registry.RegisterAsync("orders", "", "", null, NoData, Ct));
+        Assert.False(registry.DeleteGraceElapsed(deleted));
+        time.Advance(TimeSpan.FromSeconds(30));
+        Assert.True(registry.DeleteGraceElapsed(deleted));
+        var again = await registry.RegisterAsync("orders", "", "", null, NoData, Ct);
+        Assert.NotEqual(orders.Id, again.Id);
+
+        await registry.MarkPurgedAsync(orders.Id, Ct);
+        Assert.Empty(await registry.PendingDeletionsAsync(Ct));
+        Assert.NotNull(store.Rows.Single(r => r.Id == orders.Id).PurgedAt);
+    }
+
+    [Fact]
+    public async Task Deletion_validates_its_request_honours_protection_and_lengthens_colliding_names()
+    {
+        var store = new FakeStore();
+        var registry = new NamespaceRegistry(store, new FakeTimeProvider(), protectedNames: ["critical"]);
+        await registry.RegisterAsync("critical", "", "", null, NoData, Ct);
+        Assert.Equal("namespace critical is protected from deletion",
+            (await Assert.ThrowsAsync<NamespaceProtectedException>(async () => await registry.DeleteAsync("critical", null, Ct))).Message);
+        Assert.Equal("namespace or namespace ID is required",
+            (await Assert.ThrowsAsync<NamespaceRequestException>(async () => await registry.DeleteAsync(null, null, Ct))).Message);
+        Assert.Equal("only one of namespace or namespace ID must be set",
+            (await Assert.ThrowsAsync<NamespaceRequestException>(async () => await registry.DeleteAsync("x", new RealmId(Guid.NewGuid()), Ct))).Message);
+
+        var a = await registry.RegisterAsync("a", "", "", null, NoData, Ct);
+        string id = a.Id.Value.ToString();
+        await registry.RegisterAsync($"a-deleted-{id[..5]}", "", "", null, NoData, Ct); // aynı adı taşıyan başka namespace
+        Assert.Equal($"a-deleted-{id[..6]}", (await registry.DeleteAsync("a", null, Ct)).Name);
+    }
+
+    [Fact]
+    public async Task A_deleted_default_namespace_reopens_with_a_new_id_after_the_grace()
+    {
+        var store = new FakeStore();
+        var time = new FakeTimeProvider();
+        var registry = new NamespaceRegistry(store, time, deleteGrace: TimeSpan.FromSeconds(10));
+        await registry.EnsureDefaultAsync(Ct);
+        var first = await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct);
+        await registry.DeleteAsync(RealmNames.Default, null, Ct);
+
+        await Assert.ThrowsAsync<NamespaceNotFoundException>(async () => await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct));
+        await registry.EnsureDefaultAsync(Ct); // bekleme süresinde: hata değil, kayıt da yok
+        time.Advance(TimeSpan.FromSeconds(10));
+        var reopened = await registry.ResolveAsync(RealmNames.Default, startsWork: true, Ct);
+        Assert.NotEqual(first.Id, reopened.Id);
     }
 
     [Fact]

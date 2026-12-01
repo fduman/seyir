@@ -68,6 +68,18 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
+    public ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            foreach (var key in _lanes.Keys.Where(k => k.Realm == realm).ToList())
+            {
+                _lanes.Remove(key);
+            }
+        }
+        return ValueTask.CompletedTask;
+    }
+
     /// <summary>Lane kaldırıldı: backlog'u silinir ve döner (çağıran normal kuyruğa aktarır).</summary>
     public IReadOnlyList<LaneTask> Forget(LaneKey lane)
     {

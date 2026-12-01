@@ -110,6 +110,10 @@ public sealed class DispatchProcessor
         _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Dispatch, options, (task, ct) =>
         {
             var record = FlowCodec.Decode(task.Payload, DispatchRecord.Parser);
+            if (Guid.TryParseExact(record.RealmId, "N", out var realm) && cell.IsRealmClosed(new RealmId(realm)))
+            {
+                return ValueTask.FromResult(true); // silinen namespace: lane'e yazılmaz
+            }
             return SeyirTracing.Source.HasListeners()
                 ? SeyirTracing.TraceQueueTaskAsync(record.WorkCase == DispatchRecord.WorkOneofCase.Step ? "TransferActivityTask" : "TransferWorkflowTask",
                     record.FlowId, record.RunId, task.Key, (sink, record, ct), static s => DispatchAsync(s.sink, s.record, s.ct))

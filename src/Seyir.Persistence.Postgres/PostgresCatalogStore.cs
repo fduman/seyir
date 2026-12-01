@@ -164,7 +164,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
     }
 
     private const string NamespaceColumns =
-        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at";
+        "id, name, state, description, owner_email, retention_ms, data, version, created_at, updated_at, former_name, deleted_at, purged_at";
 
     public async ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct)
     {
@@ -185,7 +185,8 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
                 reader.GetFieldValue<DateTimeOffset>(8),
                 reader.GetFieldValue<DateTimeOffset>(9),
                 reader.IsDBNull(10) ? null : reader.GetString(10),
-                reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11)));
+                reader.IsDBNull(11) ? null : reader.GetFieldValue<DateTimeOffset>(11),
+                reader.IsDBNull(12) ? null : reader.GetFieldValue<DateTimeOffset>(12)));
         }
         return records;
     }
@@ -195,7 +196,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         ArgumentNullException.ThrowIfNull(record);
         // Hedefsiz DO NOTHING: kimlik ya da ad çakışması satırı eklemez.
         await using var insert = db.CreateCommand(
-            $"INSERT INTO namespaces ({NamespaceColumns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) ON CONFLICT DO NOTHING");
+            $"INSERT INTO namespaces ({NamespaceColumns}) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) ON CONFLICT DO NOTHING");
         AddNamespace(insert.Parameters, record);
         return await insert.ExecuteNonQueryAsync(ct) == 1;
     }
@@ -205,7 +206,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         ArgumentNullException.ThrowIfNull(record);
         await using var update = db.CreateCommand(
             "UPDATE namespaces SET name = $2, state = $3, description = $4, owner_email = $5, retention_ms = $6, data = $7, version = $8, " +
-            "created_at = $9, updated_at = $10, former_name = $11, deleted_at = $12 WHERE id = $1 AND version = $13 " +
+            "created_at = $9, updated_at = $10, former_name = $11, deleted_at = $12, purged_at = $13 WHERE id = $1 AND version = $14 " +
             "AND NOT EXISTS (SELECT 1 FROM namespaces other WHERE other.name = $2 AND other.id != $1)");
         AddNamespace(update.Parameters, record);
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = expectedVersion });
@@ -233,6 +234,47 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = r.UpdatedAt.ToUniversalTime() });
         p.Add(Nullable(r.FormerName, NpgsqlDbType.Text));
         p.Add(Nullable(r.DeletedAt?.ToUniversalTime(), NpgsqlDbType.TimestampTz));
+        p.Add(Nullable(r.PurgedAt?.ToUniversalTime(), NpgsqlDbType.TimestampTz));
+    }
+
+    public async ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct)
+    {
+        await using var insert = db.CreateCommand(
+            "INSERT INTO namespace_purge (namespace_id, cell_no, done_at) VALUES ($1, $2, now()) ON CONFLICT DO NOTHING");
+        insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        await insert.ExecuteNonQueryAsync(ct);
+    }
+
+    public async ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var select = db.CreateCommand("SELECT COUNT(*) FROM namespace_purge WHERE namespace_id = $1");
+        select.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+        return Convert.ToInt32(await select.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    public async ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        int deleted;
+        await using (var delete = new NpgsqlCommand(
+            "DELETE FROM executions_visibility WHERE (realm_id, run_id) IN " +
+            "(SELECT realm_id, run_id FROM executions_visibility WHERE realm_id = $1 LIMIT $2)", conn, tx))
+        {
+            delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            delete.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
+            deleted = await delete.ExecuteNonQueryAsync(ct);
+        }
+        if (deleted < limit)
+        {
+            await using var aliases = new NpgsqlCommand("DELETE FROM search_attributes WHERE realm_id = $1", conn, tx);
+            aliases.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            await aliases.ExecuteNonQueryAsync(ct);
+        }
+        await tx.CommitAsync(ct);
+        return deleted;
     }
 
     private static NpgsqlParameter Nullable(object? value, NpgsqlDbType type) =>

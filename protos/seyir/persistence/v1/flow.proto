@@ -333,9 +333,12 @@ message InboxEntry {
   repeated temporal.api.history.v1.HistoryEvent events = 1;
 }
 
-// Cell kirasının durumu (cell_lease.state_blob): kuyrukların işlenmiş seviyeleri.
+// Cell kirasının durumu (cell_lease.state_blob): kuyrukların işlenmiş seviyeleri ve kapatılmış realm'ler.
 message CellState {
   int64 dispatch_ack_task_id = 1;
   google.protobuf.Timestamp alarm_ack_time = 2;
   int64 alarm_ack_task_id = 3;
+  // Silinen namespace'lerin realm kimlikleri (16 bayt): bu cell'de bu realm'lere bir daha yazılmaz ve okunmaz. Kira
+  // yenilemesiyle (epoch artarak) yazılır; sonraki her sahip devralır.
+  repeated bytes closed_realms = 4;
 }

@@ -88,6 +88,19 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return true;
     }
 
+    public async ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct)
+    {
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var batch = new NpgsqlBatch(conn);
+        foreach (string sql in (string[])["DELETE FROM lane_task WHERE realm_id = $1", "DELETE FROM lane_state WHERE realm_id = $1"])
+        {
+            var delete = new NpgsqlBatchCommand(sql);
+            delete.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
+            batch.BatchCommands.Add(delete);
+        }
+        await batch.ExecuteNonQueryAsync(ct); // batch tek transaction'da çalışır
+    }
+
     private static async ValueTask<bool> HoldsAsync(NpgsqlConnection conn, NpgsqlTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)
     {
         await using var check = new NpgsqlCommand(

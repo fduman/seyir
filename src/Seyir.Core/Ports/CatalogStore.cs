@@ -62,6 +62,7 @@ public sealed record SearchAttributeAlias(string Name, string Column, CatalogVal
 /// </summary>
 /// <param name="Data">Kullanıcı verisi (Temporal: NamespaceInfo.data).</param>
 /// <param name="FormerName">Silinen namespace'in eski adı (ad silmede boşaltılır).</param>
+/// <param name="PurgedAt">Silinen namespace'in bütün kayıtları (run'lar, görünürlük, lane'ler) temizlendi.</param>
 public sealed record NamespaceRecord(
     RealmId Id,
     string Name,
@@ -74,7 +75,8 @@ public sealed record NamespaceRecord(
     DateTimeOffset CreatedAt,
     DateTimeOffset UpdatedAt,
     string? FormerName = null,
-    DateTimeOffset? DeletedAt = null);
+    DateTimeOffset? DeletedAt = null,
+    DateTimeOffset? PurgedAt = null);
 
 /// <summary>Görünürlük deposu (Temporal: visibility store). Yazılar kuyruk işleyicisinden gelir, en az bir kez.</summary>
 public interface ICatalogStore
@@ -109,4 +111,16 @@ public interface ICatalogStore
     /// değilse ya da yeni ad başka kayıtta kullanılıyorsa değiştirmeden false döner.
     /// </summary>
     ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct);
+
+    /// <summary>Silinen namespace'in bir cell'deki run'ları temizlendi (idempotent).</summary>
+    ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct);
+
+    /// <summary>Silinen namespace'in run'ları temizlenmiş cell sayısı.</summary>
+    ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct);
+
+    /// <summary>
+    /// Realm'in en fazla <paramref name="limit"/> görünürlük kaydını siler ve silinen sayıyı döner; kayıt kalmadıysa
+    /// realm'in search attribute eşlemesini de siler (namespace silme; büyük realm'ler parça parça).
+    /// </summary>
+    ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct);
 }

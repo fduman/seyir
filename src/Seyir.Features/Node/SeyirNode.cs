@@ -56,6 +56,15 @@ public sealed record SeyirNodeOptions
 
     /// <summary>Kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; Temporal'da kayıt zorunlu).</summary>
     public bool AutoRegisterNamespaces { get; init; }
+
+    /// <summary>Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces; varsayılan boş).</summary>
+    public IReadOnlyList<string> ProtectedNamespaces { get; init; } = [];
+
+    /// <summary>Silmenin her düğüme yayılma süresi; verilmezse <see cref="NamespaceRegistry.DefaultDeleteGrace"/> (testler kısaltır).</summary>
+    public TimeSpan? NamespaceDeleteGrace { get; init; }
+
+    /// <summary>Silinen namespace'lerin temizlik turları arasındaki süre.</summary>
+    public TimeSpan NamespacePurgeInterval { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>Flow'un cell'i bu düğümde değil; <see cref="OwnerAddress"/> (biliniyorsa) sahibin adresidir.</summary>
@@ -101,7 +110,16 @@ public sealed class SeyirNode(
     /// Kayıtlı namespace'ler (kayıt zorunlu); <see cref="SeyirNodeOptions.AutoRegisterNamespaces"/> geliştirme için örtük
     /// kaydı açar.
     /// </summary>
-    public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time, options.AutoRegisterNamespaces);
+    public NamespaceRegistry Namespaces { get; } = new(catalog, options.Time, options.AutoRegisterNamespaces,
+        options.ProtectedNamespaces, options.NamespaceDeleteGrace);
+
+    /// <summary>Namespace silinebilir mi: temizlik görünürlük deposundaki ilerleme tablosunu kullanır.</summary>
+    public bool CanPurgeNamespaces => catalog is not null;
+
+    private volatile NamespacePurger? _purger;
+
+    /// <summary>Bir namespace silindi: temizlik turu beklemeden başlasın.</summary>
+    public void WakeNamespacePurger() => _purger?.Wake();
 
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
@@ -273,6 +291,12 @@ public sealed class SeyirNode(
             var runtime = new Runtime(router, lanes, cells, agent);
             _runtime = runtime;
             _ready.TrySetResult(runtime);
+            IReadOnlyList<FlowEngine> OwnedEngines() =>
+                [.. cells.HostedCells().Select(c => cells.HostOf(c)?.EngineIfRunning).OfType<FlowEngine>()];
+            _purger = catalog is null ? null : new NamespacePurger(options.NodeId, Namespaces, catalog, laneStore, lanes, OwnedEngines,
+                cellCount, options.NamespacePurgeInterval, options.Time, _events);
+            using var purgeStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            var purge = _purger?.RunAsync(purgeStop.Token) ?? Task.CompletedTask;
             try
             {
                 var heartbeat = agent.RunAsync(stoppingToken);
@@ -293,6 +317,8 @@ public sealed class SeyirNode(
             }
             finally
             {
+                await purgeStop.CancelAsync(); // temizlik lane'ler ve cell'ler kapanmadan durur
+                await purge;
                 _stopped = true;
                 _runtime = null;
                 await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin

@@ -222,6 +222,8 @@ internal static class NamespaceErrors
         NamespaceRequestException request => new RpcException(new Status(StatusCode.InvalidArgument, request.Message)),
         NamespaceConflictException conflict => new RpcException(new Status(StatusCode.Unavailable, conflict.Message)),
         NamespaceRegistryUnavailableException registry => new RpcException(new Status(StatusCode.Unavailable, registry.Message)),
+        NamespaceRecentlyDeletedException recent => new RpcException(new Status(StatusCode.Unavailable, recent.Message)),
+        NamespaceProtectedException protectedNs => new RpcException(new Status(StatusCode.FailedPrecondition, protectedNs.Message)),
         _ => null,
     };
 

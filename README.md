@@ -80,6 +80,10 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). |
+| `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
+| `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`; varsayılan boş). |
+| `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn). Kısaltmak, eski listeli bir düğümün silinmiş adı kullanmasına yol açabilir. |
+| `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin temizlik turu aralığı (varsayılan 5 sn). |
 
 ## Metrikler
 
@@ -200,7 +204,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
 
 Namespace kaydı Temporal gibi zorunludur (yerel namespace'ler; çoğaltma ve arşivleme yok): `RegisterNamespace`,
 `DescribeNamespace` (ad ya da kimlikle), `ListNamespaces`, `UpdateNamespace` (açıklama, e-posta, veri birleştirme,
-saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`. Kayıtsız namespace `NamespaceNotFound` alır; `default`
+saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`, `DeleteNamespace` (OperatorService). Kayıtsız namespace `NamespaceNotFound` alır; `default`
 küme açılışında kendiliğinden kaydedilir. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
 olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün; henüz uygulanmıyor). Kayıtlar `namespaces`
 tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk görüşte tabloyu yeniden okur (başka düğümde
@@ -210,6 +214,18 @@ kayıttan çözülür.
 - Kimlik: ilk kayıtta addan türetilir; o kimlik daha önce kullanılmışsa (silinmiş bir namespace'in) rastgeledir.
 - `default` açılışta kaydedilemezse ilk kullanımda kaydedilir. `Seyir:Namespaces:AutoRegister=true` geliştirme için
   örtük kaydı açar (bilinmeyen her ad ilk kullanımda kaydedilir).
+- Silme (Temporal gibi): namespace `Deleted` olur ve `<ad>-deleted-<kimliğin ilk 5 karakteri>` adını alır (yanıtta
+  döner); eski ad `NamespaceNotFound`, yeni adı `NamespaceInvalidState` alır (görev jetonlu çağrılar da). Satır kalıcıdır:
+  kimlik bir daha verilmez, `ListNamespaces` silinenleri yalnızca `include_deleted` ile gösterir, `namespace_delete_delay`
+  yok sayılır. Her düğüm bir temizlik döngüsü çalıştırır: kendi cell'lerinde realm'i kalıcı olarak kapatır (cell kira
+  durumuna, epoch artırılarak yazılır; sonraki sahipler devralır, kapalı realm'e başlatma, yazı, okuma ve child/signal/
+  iptal teslimi yapılmaz) ve run'larını journal ağaçlarıyla siler. Bütün cell'ler bitince ve bekleme süresi (90 sn: her
+  düğümün namespace listesi silmeyi görür) dolunca görünürlük kayıtları, search attribute eşlemesi ve lane'ler silinir.
+  Aynı ad bekleme süresi dolana kadar yeniden kaydedilemez (`Unavailable`); silinen `default` süre dolunca ilk
+  kullanımda yeni kimlikle açılır. `Seyir:Namespaces:Protected` (virgülle ayrılmış; varsayılan boş) silinemeyen
+  namespace'leri verir (Temporal: `worker.protectedNamespaces`). Sınırlar: zamanı uzak alarm görevleri (ör. uzun
+  workflow zaman aşımı) kuyrukta zamanları gelince atılır; başarısız yazılardan kalan sahipsiz journal düğümleri silinmez;
+  silinen namespace'teki ebeveynin başka namespace'lerdeki child'larına kapanış politikası uygulanmaz.
 
 ## Bilinen eksikler
 
@@ -324,7 +340,7 @@ kayıttan çözülür.
   contract adımı uygulanana kadar `FailedPrecondition` ile reddedilir. Alpha sürümler arasında yükseltme desteklenmez:
   sürüm değiştirirken veritabanı sıfırdan kurulmalı.
 - **Signal tekilleştirme:** aynı request ID ile yinelenen signal bir kez kaydedilir (çalıştırma başına kimlik kümesi).
-- **Diğer:** namespace silme, saklama süresi ve arşiv yok.
+- **Diğer:** saklama süresi ve arşiv yok.
 
 ## Testler
 

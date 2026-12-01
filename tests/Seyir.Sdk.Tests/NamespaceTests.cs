@@ -1,3 +1,4 @@
+using Seyir.Persistence.Sqlite;
 using Temporalio.Client;
 using Temporalio.Exceptions;
 
@@ -55,6 +56,68 @@ public sealed class NamespaceTests
             var revive = await Assert.ThrowsAsync<RpcException>(() => Operator.CallWorkflowServiceAsync(client, "UpdateNamespace",
                 $$$"""{"namespace":"{{{ns}}}","updateInfo":{"state":"NAMESPACE_STATE_REGISTERED"}}"""));
             Assert.Equal("Invalid namespace state update.", revive.Message);
+        });
+    }
+
+    [Fact]
+    public async Task Deleted_namespaces_are_renamed_refused_and_purged_and_the_name_can_be_registered_again()
+    {
+        string db = TestServer.NewDatabasePath();
+        await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true,
+            "--Seyir:Namespaces:DeleteGrace=1", "--Seyir:Namespaces:PurgeInterval=0.2");
+        string ns = $"doomed-{Guid.NewGuid():N}";
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = ns });
+        await Within(async () =>
+        {
+            await Operator.RegisterNamespaceAsync(client, ns);
+            var handle = await client.StartWorkflowAsync("Absent", [], new WorkflowOptions("doomed-1", "doomed-queue"));
+            string described = await Operator.CallWorkflowServiceAsync(client, "DescribeNamespace", $$$"""{"namespace":"{{{ns}}}"}""");
+            string id = described.Split("\"id\": \"")[1].Split('"')[0];
+
+            // Temporal'ın doğrulamaları.
+            var both = await Assert.ThrowsAsync<RpcException>(() => Operator.CallAsync(client, "DeleteNamespace",
+                $$$"""{"namespace":"{{{ns}}}","namespaceId":"{{{id}}}"}"""));
+            Assert.Equal((RpcException.StatusCode.InvalidArgument, "only one of namespace or namespace ID must be set"), (both.Code, both.Message));
+
+            string deleted = await Operator.CallAsync(client, "DeleteNamespace", $$$"""{"namespace":"{{{ns}}}"}""");
+            string newName = $"{ns}-deleted-{id[..5]}";
+            Assert.Contains($"\"deletedNamespace\": \"{newName}\"", deleted, StringComparison.Ordinal);
+
+            // Eski ad bulunmaz, yeni adı silinmiş görünür; listede ancak istenirse.
+            var missing = await Assert.ThrowsAsync<RpcException>(() => client.StartWorkflowAsync("Absent", [], new WorkflowOptions("doomed-2", "doomed-queue")));
+            Assert.Equal(RpcException.StatusCode.NotFound, missing.Code);
+            string tomb = await Operator.CallWorkflowServiceAsync(client, "DescribeNamespace", $$$"""{"namespace":"{{{newName}}}"}""");
+            Assert.Contains("\"state\": \"NAMESPACE_STATE_DELETED\"", tomb, StringComparison.Ordinal);
+            Assert.DoesNotContain(newName, await Operator.CallWorkflowServiceAsync(client, "ListNamespaces", "{}"), StringComparison.Ordinal);
+            Assert.Contains(newName, await Operator.CallWorkflowServiceAsync(client, "ListNamespaces", """{"namespaceFilter":{"includeDeleted":true}}"""),
+                StringComparison.Ordinal);
+            // Eski adla istek: NotFound (yeni adla InvalidState olurdu).
+            var gone = await Assert.ThrowsAsync<RpcException>(() => handle.DescribeAsync());
+            Assert.Equal(RpcException.StatusCode.NotFound, gone.Code);
+
+            // Temizlik: run'lar, görünürlük ve kayıt işaretlenir; sonra ad yeniden kaydedilebilir.
+            var deadline = DateTime.UtcNow.AddSeconds(60);
+            while (true)
+            {
+                Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+                await using var sqlite = new SqliteDatabase($"Data Source={db}");
+                await using var conn = await sqlite.OpenAsync(Ct);
+                await using var check = conn.CreateCommand();
+                check.CommandText = "SELECT (SELECT purged_at FROM namespaces WHERE former_name = $ns), " +
+                                    "(SELECT COUNT(*) FROM flow_run), (SELECT COUNT(*) FROM executions_visibility)";
+                check.Parameters.AddWithValue("$ns", ns);
+                await using var r = await check.ExecuteReaderAsync(Ct);
+                await r.ReadAsync(Ct);
+                if (!r.IsDBNull(0))
+                {
+                    Assert.Equal((0L, 0L), (r.GetInt64(1), r.GetInt64(2)));
+                    break;
+                }
+                Assert.True(DateTime.UtcNow < deadline, "the deleted namespace was not purged");
+                await Task.Delay(200, Ct);
+            }
+            await Operator.RegisterNamespaceAsync(client, ns);
+            await client.StartWorkflowAsync("Absent", [], new WorkflowOptions("doomed-1", "doomed-queue"));
         });
     }
 }

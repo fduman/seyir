@@ -146,6 +146,15 @@ public static class SeyirHost
             // Geliştirme: kayıtsız namespace ilk kullanımda kaydedilir (Temporal'da kayıt zorunlu).
             AutoRegisterNamespaces = config["Seyir:Namespaces:AutoRegister"] is { } autoValue && (bool.TryParse(autoValue, out bool auto)
                 ? auto : throw new InvalidOperationException($"Seyir:Namespaces:AutoRegister must be true or false, not '{autoValue}'.")),
+            // Temporal: worker.protectedNamespaces (virgülle ayrılmış; varsayılan boş).
+            ProtectedNamespaces = (config["Seyir:Namespaces:Protected"] ?? "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            NamespaceDeleteGrace = config["Seyir:Namespaces:DeleteGrace"] is { } grace
+                ? IntervalOf("Seyir:Namespaces:DeleteGrace", grace, TimeSpan.FromMilliseconds(100), TimeSpan.FromHours(1))
+                : null,
+            NamespacePurgeInterval = config["Seyir:Namespaces:PurgeInterval"] is { } purge
+                ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
+                : TimeSpan.FromSeconds(5),
         };
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
@@ -256,6 +265,18 @@ public static class SeyirHost
     /// ayrıldıktan sonra izleyicide (<see cref="WatchSchemaAsync"/>) ya da sonraki açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
     /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
     /// </summary>
+    /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
+    internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)
+    {
+        var interval = double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds)
+            ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed
+            : throw new InvalidOperationException($"{key} must be seconds or hh:mm:ss, not '{value}'.");
+        return interval < min || interval > max
+            ? throw new InvalidOperationException($"{key} must be between {min} and {max}, not {interval}.")
+            : interval;
+    }
+
     /// <summary>İzleyici aralığı: saniye ("30") ya da <c>hh:mm:ss</c>; 100 ms ile 1 sa arası, yoksa 30 sn.</summary>
     internal static TimeSpan WatchIntervalOf(string? value)
     {

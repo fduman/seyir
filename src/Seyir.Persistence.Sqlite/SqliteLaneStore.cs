@@ -70,6 +70,20 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             return true;
         }, ct);
 
+    public async ValueTask DeleteRealmAsync(RealmId realm, CancellationToken ct) =>
+        await db.WriteAsync(async (conn, tx, token) =>
+        {
+            foreach (string sql in (string[])["DELETE FROM lane_task WHERE realm_id = $realm;", "DELETE FROM lane_state WHERE realm_id = $realm;"])
+            {
+                await using var delete = conn.CreateCommand();
+                delete.Transaction = tx;
+                delete.CommandText = sql;
+                delete.Parameters.AddWithValue("$realm", realm.Value.ToByteArray());
+                await delete.ExecuteNonQueryAsync(token);
+            }
+            return true;
+        }, ct);
+
     private static async ValueTask<bool> HoldsAsync(SqliteConnection conn, SqliteTransaction tx, LaneKey lane, Epoch epoch, CancellationToken ct)
     {
         await using var check = Command(conn, tx, lane,

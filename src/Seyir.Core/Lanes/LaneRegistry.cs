@@ -63,6 +63,20 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         }
     }
 
+    /// <summary>Silinen namespace: realm'in bu düğümdeki bütün lane'leri kapatılır (bekleyen poller'lar boş döner).</summary>
+    public void RemoveRealm(RealmId realm)
+    {
+        List<LaneKey> keys;
+        lock (_lock)
+        {
+            keys = [.. _lanes.Keys.Where(k => k.Realm == realm)];
+        }
+        foreach (var key in keys)
+        {
+            Remove(key); // sticky lane'lerin bellekteki işleri de (normal kuyruğa aktarılır, orada atılır)
+        }
+    }
+
     /// <summary>Lane'i kapatıp çıkarır; yeniden istenirse store'dan baştan yüklenir.</summary>
     public void Remove(LaneKey key)
     {

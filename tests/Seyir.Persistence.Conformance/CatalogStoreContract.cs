@@ -258,6 +258,41 @@ public abstract class CatalogStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Deleted_realms_are_purged_in_batches_with_progress_per_cell()
+    {
+        var other = new RealmId(Guid.NewGuid());
+        for (int i = 0; i < 5; i++)
+        {
+            await Store.UpsertAsync(Entry($"w{i}", Guid.NewGuid(), 1, T0), Ct);
+        }
+        await Store.UpsertAsync(Entry("keep", Guid.NewGuid(), 1, T0, realm: other), Ct);
+        Assert.True(await Store.AddSearchAttributesAsync(Realm, [new SearchAttributeAlias("CustomerId", "Keyword01", CatalogValueType.Keyword)], Ct));
+
+        // Parça dolu: eşleme henüz silinmez; son parça (eksik) eşlemeyi de siler.
+        Assert.Equal(3, await Store.DeleteRealmVisibilityAsync(Realm, 3, Ct));
+        Assert.Single(await Store.ListSearchAttributesAsync(Realm, Ct));
+        Assert.Equal(2, await Store.DeleteRealmVisibilityAsync(Realm, 3, Ct));
+        Assert.Empty(await Store.ListSearchAttributesAsync(Realm, Ct));
+        Assert.Equal(0, await Store.DeleteRealmVisibilityAsync(Realm, 3, Ct));
+        Assert.Empty((await Store.ListAsync(new CatalogListRequest(Realm, 10, null), Ct)).Executions);
+        Assert.Single((await Store.ListAsync(new CatalogListRequest(other, 10, null), Ct)).Executions);
+
+        Assert.Equal(0, await Store.CountPurgedCellsAsync(Realm, Ct));
+        await Store.MarkCellPurgedAsync(Realm, new CellId(1), Ct);
+        await Store.MarkCellPurgedAsync(Realm, new CellId(1), Ct); // tekrar zararsız
+        await Store.MarkCellPurgedAsync(Realm, new CellId(2), Ct);
+        await Store.MarkCellPurgedAsync(other, new CellId(1), Ct);
+        Assert.Equal(2, await Store.CountPurgedCellsAsync(Realm, Ct));
+
+        // Temizlenme zamanı namespace kaydında.
+        var ns = new NamespaceRecord(Realm, "purged", Temporalio.Api.Enums.V1.NamespaceState.Deleted, "", "", TimeSpan.FromDays(1),
+            new Dictionary<string, string>(), 1, T0, T0, "former", T0);
+        Assert.True(await Store.InsertNamespaceAsync(ns, Ct));
+        Assert.True(await Store.UpdateNamespaceAsync(ns with { Version = 2, PurgedAt = T0.AddMinutes(2) }, 1, Ct));
+        Assert.Equal(T0.AddMinutes(2), (await Store.ListNamespacesAsync(Ct)).Single(r => r.Id == Realm).PurgedAt);
+    }
+
+    [Fact]
     public async Task Text_index_follows_updates()
     {
         var run = Guid.NewGuid();
