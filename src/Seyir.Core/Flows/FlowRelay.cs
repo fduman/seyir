@@ -30,8 +30,8 @@ public sealed class RelayUnavailableException(string message, Exception? inner =
 /// - child_workflow_only: hedef gönderenin child'ı değilse "bulunamadı"; first_run_id doluysa hedef o zincirin run'ı olmalı.
 /// - Child başlatma: aynı ID'yle çalışan (ya da politika gereği yeniden kullanılamayan) workflow varsa "zaten başladı".
 /// - Child kapanışı: ebeveyn kapanmışsa ya da child'ı artık beklemiyorsa "bulunamadı" (bildirim atılır).
-/// Run ID'siz teslim güncel run'a gider; hedef arada continue-as-new yaptıysa tekrar eden teslim yeni run'a da yazılabilir
-/// (tekilleştirme run başınadır; Temporal ile aynı).
+/// Run ID'siz teslim güncel run'a gider. Hedef başlatan olaydan sonra continue-as-new yaptıysa signal'ın tekilleştirmesi
+/// önceki run'ların kimliklerine de bakar (Temporal'da tekilleştirme run başınadır, tekrar yeni run'a yazılabilir).
 /// </summary>
 public static class RelayTarget
 {
@@ -62,11 +62,24 @@ public static class RelayTarget
             return refused == FlowOpResult.Ok;
         }
 
+        // Güncel run başlatan olaydan sonra başladıysa (hedef arada continue-as-new yaptı) signal önceki run'a teslim
+        // edilmiş olabilir: kimlik orada aranır. Yalnızca o durumda; aksi halde ek okuma yok.
+        // Tarama güncel run'dan (lookFrom) geriye yapılır; doğrulanan run'da tekrar taranmaz. Tarama ile yazı arasında hedef
+        // yeniden continue-as-new yaparsa yeni güncel run için tarama tekrarlanır.
+        string? lookBack = null;
+        string? lookFrom = null;
+        string? verified = null;
         FlowOpResult Op(FlowMachine m, DateTimeOffset now)
         {
             if (delivery.WorkCase == Delivery.WorkOneofCase.Signal && m.IsSignalAccepted(delivery.RequestId))
             {
                 return FlowOpResult.Ok; // teslim edilmiş signal'ın tekrarı
+            }
+            if (string.IsNullOrEmpty(delivery.RunId) && m.Info.RunId != verified && StartedAfterSource(m.Info, delivery))
+            {
+                lookBack = m.Info.PreviousRunId;
+                lookFrom = m.Info.RunId;
+                return FlowOpResult.Stale; // yazı yok; önceki run'lara bakılıp yeniden denenir
             }
             if (!Guard(m, out var refused))
             {
@@ -96,6 +109,21 @@ public static class RelayTarget
         var result = string.IsNullOrEmpty(delivery.RunId)
             ? await engine.UpdateCurrentAsync(realm, delivery.FlowId, Op, ct)
             : await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), Op, ct);
+        for (int attempt = 0; lookBack is { } previous; attempt++)
+        {
+            if (attempt == MaxLookBackAttempts)
+            {
+                // Hedef her taramada yeniden continue-as-new yaptı: geçici, teslim geri çekilip yeniden denenir.
+                throw new RelayUnavailableException($"Delivery to {delivery.FlowId} is not possible yet: its run keeps changing.");
+            }
+            lookBack = null;
+            if (await AcceptedByEarlierRunAsync(engine, realm, delivery, previous, ct))
+            {
+                return new DeliverResponse { Outcome = DeliverOutcome.Delivered };
+            }
+            verified = lookFrom;
+            result = await engine.UpdateCurrentAsync(realm, delivery.FlowId, Op, ct);
+        }
         if (delivery.WorkCase == Delivery.WorkOneofCase.ChildClosed && result.Status is FlowCallStatus.Closed or FlowCallStatus.NotFound
             && delivery.ChildClosed.ParentOriginalRunId is { Length: > 0 } lineage && !string.IsNullOrEmpty(delivery.RunId))
         {
@@ -185,6 +213,44 @@ public static class RelayTarget
             // Kalıcı hata (geçersiz istek, ad alanı yok): başlatma atlanır, schedule'ın çalışanlar listesi tıkanmaz.
             _ => new DeliverResponse { Outcome = DeliverOutcome.NotFound },
         };
+    }
+
+    /// <summary>Signal'ın başlatan olayıyla run'ın başlangıcı arasında bu kadar saat kayması varsayılır.</summary>
+    internal static readonly TimeSpan ClockSkew = TimeSpan.FromSeconds(10);
+
+    /// <summary>Geç signal için en fazla bu kadar önceki run'a bakılır.</summary>
+    internal const int MaxLookBackRuns = 8;
+
+    /// <summary>Tarama sırasında güncel run değişirse en fazla bu kadar yeniden taranır.</summary>
+    private const int MaxLookBackAttempts = 3;
+
+    private static bool StartedAfterSource(FlowInfo info, Delivery delivery) =>
+        delivery.WorkCase == Delivery.WorkOneofCase.Signal && delivery.SourceEventTime is { } sent && info.PreviousRunId.Length > 0
+        && info.StartTime is { } start && start.ToDateTimeOffset() > sent.ToDateTimeOffset() - ClockSkew;
+
+    /// <summary>
+    /// Kimliği zincirin önceki run'larında arar: başlatan olaydan (kayma payıyla) önce başlamış ilk run'a kadar, o dahil.
+    /// Teslim, başlatan olaydan sonra o an güncel olan bir run'a yapılmıştır; o run ya bu aralıktadır ya da olaydan önce
+    /// başlamış son run'dır.
+    /// </summary>
+    private static async ValueTask<bool> AcceptedByEarlierRunAsync(FlowEngine engine, RealmId realm, Delivery delivery, string runId,
+        CancellationToken ct)
+    {
+        for (int hop = 0; hop < MaxLookBackRuns && Guid.TryParse(runId, CultureInfo.InvariantCulture, out var id); hop++)
+        {
+            var state = await engine.ReadAsync(new FlowRef(realm, delivery.FlowId, id),
+                m => (Accepted: m.IsSignalAccepted(delivery.RequestId), Earlier: StartedAfterSource(m.Info, delivery), m.Info.PreviousRunId), ct);
+            if (state.Accepted)
+            {
+                return true;
+            }
+            if (!state.Earlier)
+            {
+                return false;
+            }
+            runId = state.PreviousRunId;
+        }
+        return false;
     }
 
     /// <summary>

@@ -1025,6 +1025,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         {
             delivery.ChildWorkflowOnly = signal.ChildWorkflowOnly;
             delivery.Signal = new DeliverSignal { Name = signal.SignalName, Input = signal.Input, Header = signal.Header };
+            delivery.SourceEventTime = initiated.EventTime;
         }
         else if (initiated.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes is { } cancel)
         {

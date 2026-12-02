@@ -139,6 +139,9 @@ message FlowInfo {
   int64 reset_point_event_id = 60;
   // Bu run'ı reset'in sonlandırdığı ve yerine gelen run (Temporal: reset_run_id; Describe için, yalnızca bilgi).
   string reset_run_id = 61;
+  // Zincirde bir önceki run (continue-as-new, retry, cron; Temporal: continued_execution_run_id). Geç gelen RunId'siz
+  // signal'ın tekilleştirmesi önceki run'ların kimliklerine de bakar.
+  string previous_run_id = 62;
 }
 
 message JournalAncestor {

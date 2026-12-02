@@ -167,6 +167,83 @@ public sealed class FlowRelayTests : IAsyncLifetime
         Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
     }
 
+    [Fact]
+    public async Task A_late_delivery_after_the_target_continued_as_new_is_deduplicated_against_the_earlier_run()
+    {
+        // RunId'siz signal ilk run'a teslim edildi; hedef continue-as-new yaptı; geç teslim (eski sahip ya da yanıtı
+        // kaybolan deneme) güncel run'a gider. Kimlik önceki run'da bulunur: yeni run'a signal yazılmaz.
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var record = (await RelayQueueAsync()).Single();
+        var transport = new CapturingTransport(_engine);
+        Assert.True(await new FlowRelayHandler(_engine, transport).HandleAsync(record, Ct));
+        var late = Assert.Single(transport.Sent);
+        Assert.NotNull(late.SourceEventTime);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var cont = new Command { CommandType = CommandType.ContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecutionCommandAttributes = new() };
+        await CompleteTurnAsync(receiver, cont);
+        var successor = receiver with { RunId = (await _engine.GetCurrentAsync(Realm, "receiver", Ct))!.RunId };
+        Assert.NotEqual(receiver.RunId, successor.RunId);
+        Assert.Equal(receiver.RunId.ToString(), await _engine.ReadAsync(successor, m => m.Info.PreviousRunId, Ct));
+
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, late, Ct)).Outcome);
+        Assert.DoesNotContain(await HistoryAsync(successor), e => e.EventType == EventType.WorkflowExecutionSignaled);
+
+        // Başka bir signal (yeni kimlik) yeni run'a yazılır.
+        var fresh = late.Clone();
+        fresh.RequestId += "-yeni";
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, fresh, Ct)).Outcome);
+        Assert.Single(await HistoryAsync(successor), e => e.EventType == EventType.WorkflowExecutionSignaled);
+    }
+
+    [Fact]
+    public async Task A_late_delivery_is_deduplicated_several_runs_back_and_when_the_current_run_is_closed()
+    {
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var transport = new CapturingTransport(_engine);
+        Assert.True(await new FlowRelayHandler(_engine, transport).HandleAsync((await RelayQueueAsync()).Single(), Ct));
+        var late = Assert.Single(transport.Sent);
+
+        // İki continue-as-new: kimlik iki run geride.
+        var cont = new Command { CommandType = CommandType.ContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecutionCommandAttributes = new() };
+        var run = receiver;
+        for (int i = 0; i < 2; i++)
+        {
+            await CompleteTurnAsync(run, cont);
+            run = run with { RunId = (await _engine.GetCurrentAsync(Realm, "receiver", Ct))!.RunId };
+            await StartFirstTurnAsync(run);
+        }
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, late, Ct)).Outcome);
+        Assert.DoesNotContain(await HistoryAsync(run), e => e.EventType == EventType.WorkflowExecutionSignaled);
+
+        // Güncel run kapalı: yine teslim edildi sayılır ("bulunamadı" değil), olay yazılmaz.
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(run, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, late, Ct)).Outcome);
+    }
+
+    /// <summary>Ardılın ilk turn'ü ertelendiyse (sıkı döngü gecikmesi) saati ilerletip ilk turn alarmını çalıştırır.</summary>
+    private async Task StartFirstTurnAsync(FlowRef run)
+    {
+        if (await _engine.ReadAsync(run, m => m.Info.Turn?.ScheduledEventId ?? 0, Ct) != 0)
+        {
+            return;
+        }
+        _time.Advance(TimeSpan.FromSeconds(2));
+        var alarms = (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser)).Where(a => a.FirstTurn is not null && a.RunId == run.RunId.ToString());
+        foreach (var alarm in alarms)
+        {
+            Assert.True(await new FlowAlarmHandler(_engine).HandleAsync(alarm, Ct));
+        }
+        Assert.NotEqual(0, await _engine.ReadAsync(run, m => m.Info.Turn?.ScheduledEventId ?? 0, Ct));
+    }
+
     private sealed class CapturingTransport(FlowEngine engine) : IRelayTransport
     {
         public List<Delivery> Sent { get; } = [];

@@ -504,6 +504,7 @@ public sealed partial class FlowMachine
             JournalTreeId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
             JournalBranchId = ByteString.CopyFrom(journalTreeId.ToByteArray()),
             FirstRunId = (continuation?.FirstRunId ?? runId).ToString(),
+            PreviousRunId = continuation?.PreviousRunId.ToString() ?? "",
             Attempt = continuation?.Attempt ?? 1,
             Memo = request.Memo,
             SearchAttributes = WithoutEmpty(request.SearchAttributes),

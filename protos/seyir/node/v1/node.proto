@@ -122,6 +122,9 @@ message Delivery {
   string source_root_run_id = 17;
   // Gönderenin soyu (original_run_id): reset run'ı, base'in başlattığı child'ın ebeveyni sayılır.
   string source_original_run_id = 20;
+  // Başlatan olayın zamanı (signal): RunId'siz teslimde hedef bu andan sonra continue-as-new yaptıysa tekilleştirme
+  // önceki run'lara da bakar.
+  google.protobuf.Timestamp source_event_time = 23;
   oneof work {
     DeliverSignal signal = 10;
     DeliverCancel cancel = 11;
