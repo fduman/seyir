@@ -132,12 +132,50 @@ public sealed class FlowRelayTests : IAsyncLifetime
 
         // Kuyruk aynı kaydı yeniden işlerse (silinmeden önce cell el değiştirdi) hiçbir şey ikinci kez yazılmaz.
         Assert.True(await handler.HandleAsync(record, Ct));
-        Assert.Equal(2, transport.Deliveries); // signal ve teslimden sonra kimliğin silinmesi
+        Assert.Equal(1, transport.Deliveries); // yalnızca signal; tekilleştirme kimliği silinmez
         Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
-        // Teslim yazıldıktan sonra hedefteki tekilleştirme kaydı silindi (Temporal: RemoveSignalMutableState).
-        // Kalıcı: kayıt store'dan yeniden yüklenince de yok.
+        // Kimlik hedefte kalır (kalıcı: kayıt store'dan yeniden yüklenince de var).
         var fresh = new FlowEngine(_cell, _flows, _journal, new FlowEngineOptions { Time = _time });
-        Assert.Empty((await fresh.ReadAsync(receiver, m => m.Info.SignalRequestIds.ToList(), Ct))!);
+        Assert.Single((await fresh.ReadAsync(receiver, m => m.Info.SignalRequestIds.ToList(), Ct))!);
+    }
+
+    [Fact]
+    public async Task A_late_delivery_from_a_stale_owner_after_the_outcome_is_recorded_is_deduplicated()
+    {
+        // Eski sahip kaydı bayat önbellekten okuyup teslim eder; yeni sahip aynı kaydı teslim etmiş ve sonucu yazmıştır.
+        // Eski sahibin teslimi sonradan ulaşır: hedefteki kimlik silinmediği için signal ikinci kez yazılmaz.
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var record = (await RelayQueueAsync()).Single();
+        var transport = new CapturingTransport(_engine);
+        Assert.True(await new FlowRelayHandler(_engine, transport).HandleAsync(record, Ct));
+        Assert.Empty((await _engine.ReadAsync(sender, m => m.Links, Ct))!); // sonuç yazıldı
+
+        var late = Assert.Single(transport.Sent);
+        var response = await RelayTarget.ApplyAsync(_engine, late, Ct);
+        Assert.Equal(DeliverOutcome.Delivered, response.Outcome); // tekrar zararsız: başarı döner, olay yazılmaz
+        Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+
+        // Eski sürüm göndericinin kimlik silme isteği yok sayılır: kimlik kalır, sonraki geç teslim de tekilleşir.
+        var forget = late.Clone();
+        forget.ForgetSignal = new DeliverForgetSignal();
+        Assert.Equal(DeliverOutcome.Delivered, (await RelayTarget.ApplyAsync(_engine, forget, Ct)).Outcome);
+        Assert.Single((await _engine.ReadAsync(receiver, m => m.Info.SignalRequestIds.ToList(), Ct))!);
+        await RelayTarget.ApplyAsync(_engine, late, Ct);
+        Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+    }
+
+    private sealed class CapturingTransport(FlowEngine engine) : IRelayTransport
+    {
+        public List<Delivery> Sent { get; } = [];
+
+        public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct)
+        {
+            Sent.Add(delivery.Clone());
+            return RelayTarget.ApplyAsync(engine, delivery, ct);
+        }
     }
 
     [Fact]
@@ -262,7 +300,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
         await loop;
 
         Assert.Empty(await RelayQueueAsync()); // işlendi ve silindi
-        Assert.Equal(2, transport.Attempts); // signal ve teslimden sonra kimliğin silinmesi
+        Assert.Equal(1, transport.Attempts); // yalnızca signal (tekilleştirme kimliği silinmez)
         Assert.Contains(await HistoryAsync(sender), e => e.EventType == EventType.ExternalWorkflowExecutionSignaled);
     }
 

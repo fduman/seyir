@@ -816,22 +816,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             LinkKind.Child when response.Outcome == DeliverOutcome.Delivered => m.RecordChildStarted(id, response.RunId, header, now),
             _ => m.RecordLinkOutcome(id, response.Outcome, now),
         }, ct), record);
-        if (recorded && link.Kind == LinkKind.Signal && response.Outcome == DeliverOutcome.Delivered)
-        {
-            // Teslim yazıldı, tekrar teslim olmayacak: hedefteki tekilleştirme kaydı silinir (Temporal: RemoveSignalMutableState;
-            // tek deneme, her hata yok sayılır, kimlik kalır; Temporal'da da). Temporal'daki açık burada da var: ağda gecikmiş
-            // ilk teslim silmeden sonra ulaşırsa signal ikinci kez yazılır.
-            try
-            {
-                var forget = DeliveryOf(source, work, link, initiated);
-                forget.ForgetSignal = new DeliverForgetSignal();
-                await transport.DeliverAsync(forget, ct);
-            }
-            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
-            {
-                // Sonuç yazıldı; kimliğin silinememesi yalnızca yer kaplar.
-            }
-        }
+        // Temporal teslim yazıldıktan sonra hedefteki tekilleştirme kimliğini siler (RemoveSignalMutableState). Seyir silmez:
+        // kira kaybını henüz fark etmemiş eski sahip aynı kaydı bayat önbellekten okuyup sonradan teslim edebilir; kimlik
+        // silinmiş olsaydı signal ikinci kez yazılırdı. Kimlikler run başına signal sınırıyla sınırlı, run'la birlikte gider.
         return recorded;
     }
 

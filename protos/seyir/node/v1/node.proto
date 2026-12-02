@@ -151,7 +151,7 @@ message DeliverWatchedClosed {
 }
 
 // Teslim edilmiş signal'ın istek kimliği hedeften silinir (Temporal: RemoveSignalMutableState); kimlik request_id'dedir.
-// Gönderen sonucu yazdıktan sonra: tekrar teslim artık olmayacağı için tekilleştirme kaydı gerekmez.
+// Artık gönderilmez; hedef yok sayar (kimlik run boyunca tekilleştirmeye yarar, geç teslimler de tekilleşir).
 message DeliverForgetSignal {
 }
 

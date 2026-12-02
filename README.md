@@ -376,8 +376,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ayrı bir relay kuyruğuyla hedefe teslim edilir (hedef başka düğümdeyse iç `Deliver` çağrısıyla). Sonuç olayları
   (`ExternalWorkflowExecutionSignaled`, `...CancelRequested`, `...Failed`) Temporal ile aynıdır: kendine gönderilen,
   kapanmış ya da olmayan workflow'a signal "bulunamadı", kapanmış workflow'a iptal isteği başarılıdır; gönderen
-  kapandıysa iş atılır. Teslim istek kimliğiyle tekilleştirilir; gönderen teslimi yazdıktan sonra kimlik hedeften silinir
-  (Temporal: `RemoveSignalMutableState`, tek deneme). Yeni kuyruk türü (`Relay`) eski
+  kapandıysa iş atılır. Teslim istek kimliğiyle tekilleştirilir; kimlik hedef run boyunca kalır (Temporal teslimden sonra siler,
+  `RemoveSignalMutableState`; Seyir silmez, kira kaybını geç fark eden eski sahibin geç teslimi de tekilleşir). Yeni kuyruk türü (`Relay`) eski
   sürüm düğümlerce işlenmez: karışık sürümlü kümede kullanılmamalı. Hedefe ulaşılamazsa iş geri çekilmeyle (1 sn'den
   1 dk'ya) yeniden kuyruğa alınır; cell'in öbür teslimleri beklemez. Başka realm'i hedefleyen komutlar Temporal'daki gibi
   varsayılan olarak reddedilir (`AllowCrossRealmCommands`). Aynı turn'de signal gönderip kapanan workflow'un signal'ı

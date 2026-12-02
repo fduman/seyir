@@ -85,7 +85,8 @@ public static class RelayTarget
                     IsScheduleSource(delivery) ? SchedulerIdentity(delivery) : FlowMachine.ServerIdentity, now),
                 Delivery.WorkOneofCase.ChildClosed => m.RecordChildClosed(delivery.ChildClosed.InitiatedEventId, delivery.Source,
                     delivery.ChildClosed.ChildFirstRunId, delivery.ChildClosed.CloseEvent, now),
-                Delivery.WorkOneofCase.ForgetSignal => m.ForgetSignalRequest(delivery.RequestId),
+                // Eski sürüm göndericilerin kimlik silme isteği yok sayılır: kimlik run boyunca tekilleştirmeye yarar.
+                Delivery.WorkOneofCase.ForgetSignal => FlowOpResult.Ok,
                 Delivery.WorkOneofCase.WatchedClosed => m.RecordWatchedClosed(delivery.WatchedClosed.Key, delivery.Source,
                     delivery.WatchedClosed.FirstRunId, delivery.WatchedClosed.CloseEvent, now),
                 _ => FlowOpResult.Invalid,

@@ -350,16 +350,13 @@ public sealed record FlowChanges(
 {
     public static readonly FlowChanges None = new([], [], false, [], [], [], [], [], [], []);
 
-    /// <summary>Olay ya da görev yok, yalnızca run'ın kaydı değişti (ör. signal kimliği silindi): yine de yazılır.</summary>
-    public bool StateOnly { get; init; }
-
     /// <summary>
     /// <see cref="UpsertSteps"/>'tan zamanlama öznitelikleri (input) yeni ya da değişmiş olanlar: yalnızca bunların input'u
     /// yeniden yazılır (heartbeat, deneme, başlama input'u yazmaz).
     /// </summary>
     public IReadOnlyCollection<long> UpsertStepInputs { get; init; } = [];
 
-    public bool IsEmpty => !StateOnly && Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
+    public bool IsEmpty => Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
         && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && UpsertLinks.Count == 0 && DeleteLinks.Count == 0 && Tasks.Count == 0;
 }
 
@@ -1084,27 +1081,6 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <summary>
-    /// Dış signal'ın istek kimliğini siler (Temporal: DeleteSignalRequested; gönderen teslimi yazdıktan sonra). Olay
-    /// yazılmaz. Spekülatif turn sürerken yapılmaz (yazı onu kalıcı yapardı); kimlik kalır, zararı yalnızca yer kaplaması.
-    /// </summary>
-    public FlowOpResult ForgetSignalRequest(string requestId)
-    {
-        if (!IsRunning)
-        {
-            return FlowOpResult.Closed;
-        }
-        if (HasSpeculativeTurn || !Info.SignalRequestIds.Remove(requestId))
-        {
-            return FlowOpResult.Ok; // yapılacak bir şey yok (kimlik yok ya da spekülatif turn sürüyor): yazı da yok
-        }
-        _stateChanged = true;
-        return FlowOpResult.Ok;
-    }
-
-    // Yalnızca kaydın kendisi değişti (olay ya da görev yok): yine de yazılmalı.
-    private bool _stateChanged;
-
     /// <summary>Bu istek kimliğiyle bir signal zaten kabul edildi mi.</summary>
     public bool IsSignalAccepted(string requestId) => !string.IsNullOrEmpty(requestId) && Info.SignalRequestIds.Contains(requestId);
 
@@ -1322,11 +1298,8 @@ public sealed partial class FlowMachine
                 RunId = Info.RunId,
             }));
         }
-        bool stateOnly = _stateChanged;
-        _stateChanged = false;
         if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
-            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0
-            && !stateOnly)
+            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0)
         {
             return FlowChanges.None;
         }
@@ -1347,7 +1320,6 @@ public sealed partial class FlowMachine
             [.. _newEvents], [.. _newInbox], _clearInbox,
             [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _upsertLinks], [.. _deleteLinks], [.. _tasks])
         {
-            StateOnly = stateOnly,
             UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
         };
         _inbox.AddRange(_newInbox);
