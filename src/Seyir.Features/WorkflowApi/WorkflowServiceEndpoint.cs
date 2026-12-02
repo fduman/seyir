@@ -1430,8 +1430,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid =>
             new RpcException(new Status(StatusCode.NotFound, $"{what} not found.")),
-        // Temporal: ErrActivityTaskNotCancelRequested.
-        FlowCallStatus.Rejected => new RpcException(new Status(StatusCode.FailedPrecondition,
+        // Temporal: consts.ErrActivityTaskNotCancelRequested (InvalidArgument; workflow ve standalone activity'de aynı).
+        FlowCallStatus.Rejected => new RpcException(new Status(StatusCode.InvalidArgument,
             "unable to mark activity as canceled without activity being request canceled first")),
         _ => Failure(status),
     };

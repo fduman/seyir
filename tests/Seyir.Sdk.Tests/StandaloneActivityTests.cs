@@ -63,6 +63,11 @@ public sealed class StandaloneActivityTests
             Assert.Equal(ActivityExecutionStatus.Running, described.Info.Status);
             Assert.Equal("1", described.Input.Payloads_[0].Data.ToStringUtf8());
 
+            // İptal istenmeden iptal bildirilemez (Temporal: ErrActivityTaskNotCancelRequested, InvalidArgument).
+            var notRequested = await Assert.ThrowsAsync<RpcException>(async () => await service.RespondActivityTaskCanceledAsync(
+                new RespondActivityTaskCanceledRequest { Namespace = "default", TaskToken = task.TaskToken, Identity = "worker" }, cancellationToken: Ct));
+            Assert.Equal(StatusCode.InvalidArgument, notRequested.StatusCode);
+
             await service.RespondActivityTaskCompletedAsync(new RespondActivityTaskCompletedRequest
             {
                 Namespace = "default", TaskToken = task.TaskToken, Identity = "worker",

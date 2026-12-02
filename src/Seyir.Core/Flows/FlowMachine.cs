@@ -946,7 +946,7 @@ public sealed partial class FlowMachine
         }
         if (step.CancelRequestedEventId == 0)
         {
-            return FlowOpResult.Rejected; // Temporal: iptal istenmeden iptal bildirilemez (FailedPrecondition)
+            return FlowOpResult.Rejected; // Temporal: iptal istenmeden iptal bildirilemez (InvalidArgument)
         }
         if (TooLarge(details))
         {
