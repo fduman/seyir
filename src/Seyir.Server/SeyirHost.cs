@@ -199,10 +199,13 @@ public static class SeyirHost
                 ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
                 : TimeSpan.FromSeconds(5),
         };
+        // Üyelik kaydından sonra, cell sahiplenmeden önce şema yeniden denetlenir (migration altyapısı aşağıda kurulur).
+        Func<CancellationToken, ValueTask>? verifySchema = null;
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
         {
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>() },
+            VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
         });
         var format = new ClusterFormat(steps
             .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
@@ -265,6 +268,35 @@ public static class SeyirHost
             };
         }
         format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true, startup: true));
+        verifySchema = async ct =>
+        {
+            // Kapalı kapıyla migration: kilit altında uyumluluk denetimi. Bilinmeyen contract adımı düğümü durdurur; geçici
+            // hatalar (kilit bekleme, bağlantı) geri çekilerek yeniden denenir, bu sürede cell sahiplenilmez.
+            for (var delay = TimeSpan.FromMilliseconds(200); ; delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(10).Ticks)))
+            {
+                try
+                {
+                    var (connection, session) = await open(ct);
+                    await using (connection)
+                    await using (session)
+                    {
+                        await runner.MigrateAsync(session, runner.LatestVersion, MigrationRunner.ContractGateClosed, ct);
+                    }
+                    return;
+                }
+                catch (SchemaIncompatibleException ex)
+                {
+                    MigrationLog.Incompatible(app.Logger, ex);
+                    Environment.ExitCode = 1; // süreç yöneticisi bunu hata olarak görsün
+                    throw;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    MigrationLog.VerifyRetry(app.Logger, ex);
+                    await Task.Delay(delay, ct);
+                }
+            }
+        };
         // Bekleyen contract adımı eski düğümler ayrılınca uygulanır (yeniden başlatma beklemeden); bilinmeyen bir
         // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
         var watch = WatchIntervalOf(config["Seyir:Migration:WatchInterval"]);
@@ -350,38 +382,45 @@ public static class SeyirHost
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
         IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ILogger log, bool logWaits, bool startup = false)
     {
-        await RunAsync(MigrationRunner.ContractGateClosed);
+        await RunAsync(_ => ValueTask.FromResult(MigrationRunner.ContractGateClosed));
         IReadOnlyList<MemberRecord>? others = null;
-        try
+        int gate = MigrationRunner.ContractGateClosed;
+        // Kapı migration kilidi altında, o anki üye kayıtlarıyla hesaplanır: kilidi bekleyen sürede katılan eski sürüm
+        // bir düğüm kaçmaz (katılan düğüm de kaydından sonra kilit altında şemayı yeniden denetler).
+        var plan = await RunAsync(async ct =>
         {
-            others = [.. (await members.ListLiveAsync(CancellationToken.None)).Where(m => m.NodeId != node.NodeId)];
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            MigrationLog.MembersUnreadable(log, ex);
-        }
-        // Üyelik okunamadıysa kapı kapalı kalır (güvenli taraf); operatör açtıysa açık.
-        int gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen
-            : others is null ? MigrationRunner.ContractGateClosed
-            : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
-        if (startup && !operatorOpenedGate && others is { Count: > 0 })
-        {
-            // Başka canlı düğüm varken açılışta contract adımı uygulanmaz: anlık üye listesi, kaydı geçici düşmüş
-            // eski bir düğümü kaçırabilir. İzleyici bunu erteleme süresiyle (birkaç temiz denetim) yapar.
-            gate = MigrationRunner.ContractGateClosed;
-        }
+            others = null;
+            try
+            {
+                others = [.. (await members.ListLiveAsync(ct)).Where(m => m.NodeId != node.NodeId)];
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                MigrationLog.MembersUnreadable(log, ex);
+            }
+            // Üyelik okunamadıysa kapı kapalı kalır (güvenli taraf); operatör açtıysa açık.
+            gate = operatorOpenedGate ? MigrationRunner.ContractGateOpen
+                : others is null ? MigrationRunner.ContractGateClosed
+                : MigrationRunner.ContractGateFor(others.Select(m => m.SchemaVersion));
+            if (startup && !operatorOpenedGate && others is { Count: > 0 })
+            {
+                // Başka canlı düğüm varken açılışta contract adımı uygulanmaz: anlık üye listesi, kaydı geçici düşmüş
+                // eski bir düğümü kaçırabilir. İzleyici bunu erteleme süresiyle (birkaç temiz denetim) yapar.
+                gate = MigrationRunner.ContractGateClosed;
+            }
+            return gate;
+        });
         if (logWaits && others is not null && UnreachableAddress(node.Address, others))
         {
             ClusterLog.UnreachableAddress(log, node.NodeId, node.Address);
         }
-        var plan = await RunAsync(gate);
         if (logWaits && plan.BlockedBy is { } blocked)
         {
             MigrationLog.ContractStepWaits(log, blocked.Version, blocked.Name, gate);
         }
         return plan.Pending.Count > 0 ? Math.Max(plan.CurrentVersion, plan.Pending[^1].Version) : plan.CurrentVersion;
 
-        async Task<MigrationPlan> RunAsync(int contractGate)
+        async Task<MigrationPlan> RunAsync(Func<CancellationToken, ValueTask<int>> contractGate)
         {
             var (connection, session) = await open(CancellationToken.None);
             await using (connection)
@@ -507,4 +546,8 @@ internal static partial class MigrationLog
     [LoggerMessage(EventId = 1006, Level = LogLevel.Critical,
         Message = "Live node {NodeId} knows schema version {Version}, older than the cluster format {Format}: it misreads data written by newer nodes. Stop it and start a current version.")]
     public static partial void OlderMemberInNewerFormat(ILogger logger, string nodeId, int version, int format);
+
+    [LoggerMessage(EventId = 1007, Level = LogLevel.Warning,
+        Message = "Schema check after joining the cluster failed; it is retried before cells are owned.")]
+    public static partial void VerifyRetry(ILogger logger, Exception error);
 }

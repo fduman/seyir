@@ -55,6 +55,21 @@ public sealed class MigrationRunnerTests
     }
 
     [Fact]
+    public async Task Gate_callback_is_evaluated_under_the_lock()
+    {
+        var steps = new ISchemaStep[] { Step(1), Step(2, MigrationPhase.Contract) };
+        var session = new FakeSession();
+        bool lockedWhenAsked = false;
+        var plan = await new MigrationRunner(steps, TimeProvider.System).MigrateAsync(session, 2, _ =>
+        {
+            lockedWhenAsked = session.Locked; // ör. canlı üyeler kilit altında okunur
+            return ValueTask.FromResult(MigrationRunner.ContractGateClosed);
+        }, Ct);
+        Assert.True(lockedWhenAsked);
+        Assert.Equal(new[] { 1 }, plan.Pending.Select(s => s.Version));
+    }
+
+    [Fact]
     public async Task Closed_gate_stops_at_first_contract_step_and_later_steps_wait()
     {
         var steps = new ISchemaStep[] { Step(1), Step(2, MigrationPhase.Contract), Step(3) };
@@ -115,7 +130,13 @@ public sealed class MigrationRunnerTests
 
         public bool Committed { get; private set; }
 
-        public ValueTask AcquireLockAsync(CancellationToken ct) => ValueTask.CompletedTask;
+        public bool Locked { get; private set; }
+
+        public ValueTask AcquireLockAsync(CancellationToken ct)
+        {
+            Locked = true;
+            return ValueTask.CompletedTask;
+        }
 
         public ValueTask<IReadOnlyDictionary<int, AppliedStep>> GetAppliedAsync(CancellationToken ct) =>
             ValueTask.FromResult<IReadOnlyDictionary<int, AppliedStep>>(_applied);

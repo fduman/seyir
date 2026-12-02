@@ -582,6 +582,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             },
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
+            NextPageToken = turn.Continuation is { } continuation ? TurnHistoryToken(continuation) : ByteString.Empty,
         };
         foreach (var (id, buffered) in turn.Queries ?? Empty)
         {
@@ -855,6 +856,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
         bool closeOnly = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent;
+        if (!closeOnly && request.NextPageToken.Span.StartsWith(TurnHistoryPrefixBytes))
+        {
+            return await TurnHistoryPageAsync(engine, realm, execution, request, context);
+        }
         // Sayfa jetonu run'a bağlıdır: run verilmeden sayfalanırken araya continue-as-new ya da reset girse de sonraki
         // sayfalar aynı run'dan gelir (Temporal da jetonda run kimliğini taşır).
         var (tokenRun, from, fromTxn) = closeOnly ? (null, 1, null) : HistoryPageStart(request.NextPageToken, HistoryPagePrefix);
@@ -999,6 +1004,58 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         }
         return response;
     }
+
+    /// <summary>
+    /// Workflow task geçmişinin sonraki sayfası (poll yanıtının jetonuyla; Temporal: HistoryContinuation). Aralık turn'ün
+    /// başlatma olayında biter; son sayfaya journal'da olmayan (spekülatif turn'ün) olaylar eklenir. Yeni olay beklenmez.
+    /// </summary>
+    private static async Task<GetWorkflowExecutionHistoryResponse> TurnHistoryPageAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution,
+        GetWorkflowExecutionHistoryRequest request, ServerCallContext context)
+    {
+        Seyir.Protocol.Node.HistoryContinuation continuation;
+        try
+        {
+            continuation = Seyir.Protocol.Node.HistoryContinuation.Parser.ParseFrom(request.NextPageToken.Span[TurnHistoryPrefixBytes.Length..]);
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
+        }
+        if (!Guid.TryParse(continuation.RunId, out var run) || continuation.FromEventId < 1 || continuation.EndEventId <= continuation.FromEventId
+            || (!string.IsNullOrEmpty(execution.RunId) && ParseRunId(execution.RunId) != run))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid NextPageToken."));
+        }
+        var flow = new FlowRef(realm, execution.WorkflowId, run);
+        var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageAsync(flow, continuation.FromEventId, continuation.AnchorTxnId,
+            PageSize(request.MaximumPageSize), context.CancellationToken, continuation.EndEventId));
+        var response = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { page.Events } } };
+        if (page.Next is { } next)
+        {
+            var rest = continuation.Clone();
+            rest.FromEventId = next;
+            rest.AnchorTxnId = page.NextTxn!.Value;
+            response.NextPageToken = TurnHistoryToken(rest);
+        }
+        else
+        {
+            // Turn bu arada normal turn'e çevrildiyse olayları journal'dadır: yalnızca okunmayanlar eklenir.
+            long last = page.Events.Count > 0 ? page.Events[^1].EventId : continuation.FromEventId - 1;
+            response.History.Events.Add(continuation.Transient.Where(e => e.EventId > last && e.EventId < continuation.EndEventId));
+        }
+        return response;
+    }
+
+    private static ByteString TurnHistoryToken(Seyir.Protocol.Node.HistoryContinuation continuation)
+    {
+        var bytes = new byte[TurnHistoryPrefixBytes.Length + continuation.CalculateSize()];
+        TurnHistoryPrefixBytes.CopyTo(bytes);
+        continuation.WriteTo(bytes.AsSpan(TurnHistoryPrefixBytes.Length));
+        return ByteString.CopyFrom(bytes);
+    }
+
+    /// <summary>Workflow task geçmişinin devam jetonunun öneki (ardından HistoryContinuation baytları).</summary>
+    private static ReadOnlySpan<byte> TurnHistoryPrefixBytes => "seyir-turn-history:"u8;
 
     private static int PageSize(int requested) => requested is > 0 and <= MaxHistoryPageSize ? requested : MaxHistoryPageSize;
 

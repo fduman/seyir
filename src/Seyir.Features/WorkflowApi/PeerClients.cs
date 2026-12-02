@@ -254,6 +254,7 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
                 Queries = response.Turn.Queries.Count > 0 ? response.Turn.Queries : null,
                 Messages = response.Turn.Messages.Count > 0 ? response.Turn.Messages : null,
                 TaskQueue = response.Turn.TaskQueue,
+                Continuation = response.Turn.Continuation,
             },
             StartTaskResponse.StartedOneofCase.Step => new Core.Lanes.StartedStep(flow, response.Step.WorkflowType,
                 response.Step.Step, response.Step.StartedTime.ToDateTimeOffset()),

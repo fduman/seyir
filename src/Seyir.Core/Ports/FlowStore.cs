@@ -49,7 +49,18 @@ public interface IFlowStore
     /// silme tekrarlanabilir.
     /// </summary>
     ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct);
+
+    /// <summary>
+    /// Yetim journal ağaçları (Temporal: history scavenger): cell'deki ağaçlar kimlik sırasıyla en çok <paramref name="limit"/>
+    /// tanesi taranır (<paramref name="after"/>'dan sonra); hiçbir run'ın kullanmadığı ve bütün düğümleri
+    /// <paramref name="writtenBeforeTxn"/>'den önceki txn'lerle yazılmış (yani artık commit edilemeyecek eski bir yazıya ait)
+    /// olanlar döner. <see cref="JournalTreeScan.Next"/>: taramanın devamı (bittiyse null).
+    /// </summary>
+    ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct);
 }
+
+/// <summary>Yetim journal ağacı taramasının bir sayfası.</summary>
+public sealed record JournalTreeScan(IReadOnlyList<Guid> Orphans, Guid? Next);
 
 /// <summary>Silinecek run: kayıttaki sürüm <see cref="ExpectedStateVersion"/> olmalı.</summary>
 public sealed record DeleteRunRequest(CellId Cell, Epoch Epoch, FlowRef Flow, long ExpectedStateVersion, IReadOnlyList<QueuedTask> Tasks);

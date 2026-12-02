@@ -124,11 +124,20 @@ public sealed class MigrationRunner(IReadOnlyList<ISchemaStep> steps, TimeProvid
     }
 
     /// <param name="contractGate">Uygulanabilecek en yüksek contract adımı sürümü (<see cref="ContractGateFor"/>).</param>
-    public async ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, int contractGate, CancellationToken ct)
+    public ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, int contractGate, CancellationToken ct) =>
+        MigrateAsync(session, targetVersion, _ => ValueTask.FromResult(contractGate), ct);
+
+    /// <summary>
+    /// Kapı kilit alındıktan sonra hesaplanır (<paramref name="contractGate"/>): ör. canlı üyeler kilit altında okunur, kilidi
+    /// beklerken katılan bir düğüm kaçmaz.
+    /// </summary>
+    public async ValueTask<MigrationPlan> MigrateAsync(ISchemaSession session, int targetVersion, Func<CancellationToken, ValueTask<int>> contractGate,
+        CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(session);
+        ArgumentNullException.ThrowIfNull(contractGate);
         await session.AcquireLockAsync(ct);
-        var plan = await PlanAsync(session, targetVersion, contractGate, ct);
+        var plan = await PlanAsync(session, targetVersion, await contractGate(ct), ct);
         foreach (var step in plan.Pending)
         {
             long started = time.GetTimestamp();

@@ -38,6 +38,16 @@ public interface INodeEvents
     {
     }
 
+    /// <summary>Bir cell'de yetim journal ağaçları silindi.</summary>
+    void JournalTreesScavenged(string nodeId, CellId cell, int trees)
+    {
+    }
+
+    /// <summary>Yetim journal ağaçları temizlenemedi; sonraki turda yeniden denenir.</summary>
+    void JournalScavengeFailed(string nodeId, Exception error)
+    {
+    }
+
     /// <summary>Silinen namespace'in bütün kayıtları temizlendi.</summary>
     void NamespacePurged(string name)
     {

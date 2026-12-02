@@ -26,6 +26,12 @@ public sealed record StartedTurn(
 
     /// <summary>Run'ın normal task queue'su (poll sticky kuyruktan olsa da; Temporal: workflow_execution_task_queue).</summary>
     public string TaskQueue { get; init; } = "";
+
+    /// <summary>
+    /// History tek sayfaya sığmadıysa devamı (Temporal: yanıtın next_page_token'ı, SDK gerisini GetWorkflowExecutionHistory
+    /// ile çeker); <see cref="History"/> ilk sayfadır. Sığdıysa null.
+    /// </summary>
+    public Protocol.Node.HistoryContinuation? Continuation { get; init; }
 }
 
 /// <summary>
@@ -128,12 +134,34 @@ public sealed class FlowTaskStarter(
         // Üst sınır WorkflowTaskStarted: araya giren olaylar (zaman aşımı, terminate) bu turn'ün history'sine girmez.
         using var read = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         IReadOnlyList<HistoryEvent> history;
+        Protocol.Node.HistoryContinuation? continuation = null;
         bool current;
         try
         {
             long from = partial ? started.PreviousStartedEventId + 1 : 1;
-            history = await engine.ReadHistoryAsync(flow, from, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
-            if (speculative.Count > 0)
+            if (partial)
+            {
+                history = await engine.ReadHistoryAsync(flow, from, started.StartedEventId + 1, read.Token) ?? Array.Empty<HistoryEvent>();
+            }
+            else
+            {
+                // Baştan replay: Temporal gibi ilk sayfa (en çok MaxTurnHistoryPage olay) ve devamın jetonu; bütün geçmiş
+                // belleğe ve tek yanıta alınmaz.
+                var page = await engine.ReadHistoryPageAsync(flow, 1, null, MaxTurnHistoryPage, read.Token, started.StartedEventId + 1);
+                history = page?.Events ?? Array.Empty<HistoryEvent>();
+                if (page?.Next is { } next)
+                {
+                    continuation = new Protocol.Node.HistoryContinuation
+                    {
+                        RunId = flow.RunId.ToString(),
+                        FromEventId = next,
+                        AnchorTxnId = page.NextTxn!.Value,
+                        EndEventId = started.StartedEventId + 1,
+                    };
+                    continuation.Transient.AddRange(speculative); // son sayfaya, journal'da olmayanlar eklenir
+                }
+            }
+            if (speculative.Count > 0 && continuation is null)
             {
                 // Arada turn normal turn'e çevrildiyse olaylar journal'dadır: yalnızca okunmayanlar eklenir.
                 long last = history.Count > 0 ? history[^1].EventId : from - 1;
@@ -152,9 +180,16 @@ public sealed class FlowTaskStarter(
         // Turn'ü bekleyen query'ler bu turn'le cevaplanır (her denemede yeniden gönderilir).
         // Bekleyen update'ler de bu turn'le gider (her denemede yeniden).
         return current
-            ? started with { History = history, Queries = engine.BufferedQueries(flow), Messages = engine.SendUpdates(flow, started.StartedEventId) }
-            : started with { History = history };
+            ? started with
+            {
+                History = history, Continuation = continuation, Queries = engine.BufferedQueries(flow),
+                Messages = engine.SendUpdates(flow, started.StartedEventId),
+            }
+            : started with { History = history, Continuation = continuation };
     }
+
+    /// <summary>Workflow task yanıtındaki en çok olay (Temporal: matching.historyMaxPageSize, 1000); fazlası sayfalanır.</summary>
+    public const int MaxTurnHistoryPage = 1000;
 
     /// <summary>
     /// Turn tamamlanırken aynı yazıda başlatılmış turn'ün görevi (Temporal: RespondWorkflowTaskCompletedResponse.workflow_task):
@@ -185,15 +220,23 @@ public sealed class FlowTaskStarter(
     private static async ValueTask<StartedTask?> StartStepAsync(FlowEngine engine, FlowRef flow, StepDispatch dispatch, PollRequest poll, CancellationToken ct)
     {
         StartedStep? started = null;
-        var result = await engine.UpdateAsync(flow, (m, now) =>
+        FlowCallResult result;
+        try
         {
-            var r = m.RecordStepStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now, dispatch.Attempt);
-            if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step))
+            result = await engine.UpdateAsync(flow, (m, now) =>
             {
-                started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset());
-            }
-            return r;
-        }, ct);
+                var r = m.RecordStepStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now, dispatch.Attempt);
+                if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step))
+                {
+                    started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset());
+                }
+                return r;
+            }, ct);
+        }
+        catch (CellLostException ex)
+        {
+            throw new TaskStartUnavailableException(flow, ex); // cell başlatırken gitti: poll yeniden denensin
+        }
         return result.Status == FlowCallStatus.Ok && started is not null ? started : Stale(flow, result.Status);
     }
 

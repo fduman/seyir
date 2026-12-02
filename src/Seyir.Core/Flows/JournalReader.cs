@@ -118,14 +118,15 @@ public static class JournalReader
     /// karşı doğrulamalıdır (ör. son düğümün txn'i); aralık eksik ya da kopuk dönebilir, hata verilmez.
     /// </remarks>
     public static async ValueTask<List<WholeJournalNode>> ReadWholeNodesAsync(IJournalStore journal, CellId cell, JournalLocation location,
-        long fromEventId, long exclusiveMaxEventId, long? anchorTxnId, CancellationToken ct, int pageSize = 100)
+        long fromEventId, long exclusiveMaxEventId, long? anchorTxnId, CancellationToken ct, int pageSize = 100, bool keepStraddling = false)
     {
         var nodes = new List<WholeJournalNode>();
         try
         {
             await ReadNodesCoreAsync(journal, cell, location, fromEventId, exclusiveMaxEventId, pageSize, (kept, overflow, row) =>
         {
-            if (!overflow && kept.Count > 0)
+            // keepStraddling: üst sınır anlamlıdır (workflow task'ın başlatma olayı); onu aşan düğüm kırpılıp alınır.
+            if ((!overflow || keepStraddling) && kept.Count > 0)
             {
                 nodes.Add(new WholeJournalNode(new JournalNode(kept[0].EventId, kept), row.TxnId, row.PrevTxnId));
             }

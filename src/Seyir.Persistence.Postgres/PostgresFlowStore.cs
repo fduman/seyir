@@ -413,6 +413,37 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return await delete.ExecuteNonQueryAsync(ct);
     }
 
+    public async ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        // Gevşek indeks taraması: birincil anahtarın (cell_no, tree_id) önekiyle sıradaki ağaca atlanır (ağacın düğümleri
+        // okunmaz); en yüksek txn yalnızca kullanılmayan ağaçta sorulur.
+        var orphans = new List<Guid>();
+        var cursor = after ?? Guid.Empty;
+        for (int scanned = 0; scanned < limit; scanned++)
+        {
+            await using var next = db.CreateCommand("SELECT tree_id FROM journal_node WHERE cell_no = $1 AND tree_id > $2 ORDER BY tree_id LIMIT 1");
+            next.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+            next.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = cursor });
+            if (await next.ExecuteScalarAsync(ct) is not Guid tree)
+            {
+                return new JournalTreeScan(orphans, null);
+            }
+            cursor = tree;
+            await using var check = db.CreateCommand(
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM flow_run WHERE cell_no = $1 AND journal_tree_id = $2) THEN false " +
+                "ELSE (SELECT max(txn_no) FROM journal_node WHERE cell_no = $1 AND tree_id = $2) < $3 END");
+            check.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+            check.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = tree });
+            check.Parameters.Add(new NpgsqlParameter<long> { TypedValue = writtenBeforeTxn });
+            if (await check.ExecuteScalarAsync(ct) is true)
+            {
+                orphans.Add(tree);
+            }
+        }
+        return new JournalTreeScan(orphans, cursor);
+    }
+
     // ---------------------------------------------------------------- okuma yardımcıları
 
     private static void AddEpochCheck(NpgsqlBatch batch, CellId cell)

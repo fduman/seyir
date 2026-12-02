@@ -37,6 +37,21 @@ public sealed class CellContextTests
     }
 
     [Fact]
+    public async Task Ownership_assertion_detects_a_silent_takeover_and_releases_the_cell()
+    {
+        var store = new InMemoryCellLeaseStore();
+        await using var old = await AcquireAsync(store);
+        Assert.True(await old.AssertOwnedAsync(Ct));
+        // Başka bir düğüm devraldı; eski sahip henüz yazmadığı için farkında değil.
+        await using var taker = await AcquireAsync(store);
+        Assert.True(old.IsOwned);
+        Assert.False(await old.AssertOwnedAsync(Ct));
+        Assert.False(old.IsOwned);
+        Assert.True(old.Released.IsCompleted);
+        Assert.True(await taker.AssertOwnedAsync(Ct));
+    }
+
+    [Fact]
     public async Task Closing_a_realm_waits_for_writes_bumps_the_epoch_and_is_inherited_by_the_next_owner()
     {
         var store = new InMemoryCellLeaseStore();

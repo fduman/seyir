@@ -140,6 +140,56 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_bounded_history_page_keeps_the_node_that_straddles_the_bound()
+    {
+        var engine = NewEngine();
+        var flow = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId); // düğüm 1: olay 1-2
+        long started = await StartTurnAsync(engine, flow); // düğüm 3: olay 3
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, Complete(), now), Ct)).Status); // düğüm 4: olay 4-5
+        // Sınır düğüm 4'ün ortasında (spekülatif turn'ün çevrildiği yazı gibi): düğüm kırpılıp alınır, devam yok.
+        var page = (await engine.ReadHistoryPageAsync(flow, 1, null, 1000, Ct, exclusiveMaxEventId: 5))!;
+        Assert.Equal([1L, 2, 3, 4], page.Events.Select(e => e.EventId));
+        Assert.Null(page.Next);
+        // Sınırsız okumada sayfa yine bütün düğümlerden oluşur.
+        var whole = (await engine.ReadHistoryPageAsync(flow, 1, null, 1000, Ct))!;
+        Assert.Equal([1L, 2, 3, 4, 5], whole.Events.Select(e => e.EventId));
+    }
+
+    [Fact]
+    public async Task Scavenger_deletes_only_unused_journal_trees_of_earlier_epochs()
+    {
+        var engine = NewEngine();
+        var flow = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId);
+        var orphan = Guid.NewGuid();
+        var inFlight = Guid.NewGuid();
+        var events = FlowCodec.EncodeEvents([new HistoryEvent { EventId = 1, EventType = EventType.WorkflowExecutionStarted }]);
+        // Düşmüş bir continue-as-new yazısının ağacı (önceki epoch) ve bu epoch'ta yazılmakta olan bir ağaç.
+        await _journal.AppendAsync(new JournalAppend(Cell, orphan, orphan, 1, _cell.EpochFirstTaskId - 1, 0, 0, events), Ct);
+        await _journal.AppendAsync(new JournalAppend(Cell, inFlight, inFlight, 1, _cell.EpochFirstTaskId + 5, 0, 0, events), Ct);
+
+        Assert.Equal(1, await engine.ScavengeJournalAsync(Ct));
+        Assert.Empty((await _journal.ReadAsync(new JournalRead(Cell, orphan, orphan, 1, 10, PageSize: 10), Ct)).Nodes);
+        Assert.Single((await _journal.ReadAsync(new JournalRead(Cell, inFlight, inFlight, 1, 10, PageSize: 10), Ct)).Nodes);
+        Assert.NotEmpty(await HistoryAsync(engine, flow)); // run'ın ağacı yerinde
+        Assert.Equal(0, await engine.ScavengeJournalAsync(Ct));
+    }
+
+    [Fact]
+    public async Task A_stale_answer_from_a_silently_replaced_owner_becomes_cell_lost()
+    {
+        var engine = NewEngine();
+        var flow = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId);
+        long started = await StartTurnAsync(engine, flow);
+        // Sahipken bayat cevap verilir (önbellekteki durum geçerli).
+        Assert.Equal(FlowCallStatus.Stale, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started + 100, Complete(), now), Ct)).Status);
+        // Başka bir düğüm cell'i devraldı; bu düğüm henüz yazmadığı için farkında değil.
+        await using var taker = (await CellContext.AcquireAsync(Cell, _leases, () => FlowCodec.Encode(new CellState()), null, Ct))!;
+        await Assert.ThrowsAsync<CellLostException>(async () =>
+            await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started + 100, Complete(), now), Ct));
+        Assert.False(_cell.IsOwned);
+    }
+
+    [Fact]
     public async Task Cache_eviction_keeps_recently_used_flows_and_drops_closed_ones_first()
     {
         var counting = new CountingFlowStore(_flows);
@@ -190,6 +240,9 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
             inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
+
+        public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
+            inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct);
     }
 
     [Fact]

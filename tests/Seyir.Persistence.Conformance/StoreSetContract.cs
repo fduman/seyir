@@ -215,6 +215,35 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Orphan_journal_tree_scan_returns_unused_trees_written_before_the_threshold()
+    {
+        var used = Guid.NewGuid();
+        var oldOrphan = Guid.NewGuid();
+        var freshOrphan = Guid.NewGuid();
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("used") with { JournalTreeId = used }), Ct);
+        await Append(used, used, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(oldOrphan, oldOrphan, node: 1, txn: 11, prev: 0, b: 2);
+        await Append(oldOrphan, oldOrphan, node: 2, txn: 12, prev: 11, b: 3);
+        await Append(freshOrphan, freshOrphan, node: 1, txn: 13, prev: 0, b: 4);
+        await Append(freshOrphan, freshOrphan, node: 2, txn: 500, prev: 13, b: 5); // eşiğin üstünde: yazısı hâlâ commit edilebilir
+
+        var all = new List<Guid>();
+        Guid? after = null;
+        int pages = 0;
+        do
+        {
+            var scan = await Stores.Flows.ScanOrphanJournalTreesAsync(Cell, after, writtenBeforeTxn: 100, limit: 1, Ct);
+            all.AddRange(scan.Orphans);
+            after = scan.Next;
+            pages++;
+        }
+        while (after is not null && pages < 10);
+        Assert.Equal([oldOrphan], all);
+        Assert.InRange(pages, 3, 4); // bir ağaç bir sayfa; son sayfa boş olabilir
+        Assert.Empty((await Stores.Flows.ScanOrphanJournalTreesAsync(Cell, null, writtenBeforeTxn: 100, limit: 10, Ct)).Orphans.Except([oldOrphan]));
+    }
+
+    [Fact]
     public async Task A_deleted_run_leaves_its_journal_tree_until_no_run_uses_it()
     {
         var tree = Guid.NewGuid();

@@ -368,6 +368,38 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         }, ct);
     }
 
+    public async ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        // Gevşek indeks taraması: birincil anahtarın önekiyle sıradaki ağaca atlanır; en yüksek txn yalnızca kullanılmayan
+        // ağaçta sorulur.
+        await using var conn = await db.OpenAsync(ct);
+        var orphans = new List<Guid>();
+        byte[] cursor = (after ?? Guid.Empty).ToByteArray();
+        for (int scanned = 0; scanned < limit; scanned++)
+        {
+            await using var next = Command(conn, null, "SELECT tree_id FROM journal_node WHERE cell_no = $cell AND tree_id > $after ORDER BY tree_id LIMIT 1;");
+            next.Parameters.AddWithValue("$cell", cell.Value);
+            next.Parameters.AddWithValue("$after", cursor);
+            if (await next.ExecuteScalarAsync(ct) is not byte[] tree)
+            {
+                return new JournalTreeScan(orphans, null);
+            }
+            cursor = tree;
+            await using var check = Command(conn, null,
+                "SELECT CASE WHEN EXISTS (SELECT 1 FROM flow_run WHERE cell_no = $cell AND journal_tree_id = $tree) THEN 0 " +
+                "ELSE (SELECT max(txn_no) FROM journal_node WHERE cell_no = $cell AND tree_id = $tree) < $before END;");
+            check.Parameters.AddWithValue("$cell", cell.Value);
+            check.Parameters.AddWithValue("$tree", tree);
+            check.Parameters.AddWithValue("$before", writtenBeforeTxn);
+            if (await check.ExecuteScalarAsync(ct) is long orphan && orphan != 0)
+            {
+                orphans.Add(new Guid(tree));
+            }
+        }
+        return new JournalTreeScan(orphans, new Guid(cursor));
+    }
+
     internal static async ValueTask<bool> EpochMatchesAsync(SqliteConnection conn, SqliteTransaction tx, CellId cell, Epoch epoch, CancellationToken ct)
     {
         long? actual = await ScalarAsync<long>(conn, tx, "SELECT epoch FROM cell_lease WHERE cell_no = $cell;",

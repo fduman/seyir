@@ -41,6 +41,9 @@ internal sealed class NoopFlowStore : IFlowStore
         ValueTask.FromResult(FlowWriteOutcome.Committed);
 
     public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) => ValueTask.FromResult(0);
+
+    public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
+        ValueTask.FromResult(new JournalTreeScan([], null));
 }
 
 internal sealed class NoopJournalStore : IJournalStore

@@ -79,6 +79,10 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void NamespacePurged(string name) => LogNamespacePurged(name);
 
+    public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
+
+    public void JournalTreesScavenged(string nodeId, CellId cell, int trees) => LogJournalTreesScavenged(nodeId, cell.Value, trees);
+
     /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
     private static string TaskCategory(CellQueueKind kind) => kind switch
     {
@@ -127,6 +131,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1302, Level = LogLevel.Information, Message = "Deleted namespace {Namespace} purged.")]
     private partial void LogNamespacePurged(string @namespace);
+
+    [LoggerMessage(EventId = 1304, Level = LogLevel.Information, Message = "Node {NodeId} deleted {Trees} orphan journal trees in cell {Cell}.")]
+    private partial void LogJournalTreesScavenged(string nodeId, int cell, int trees);
+
+    [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
+    private partial void LogJournalScavengeFailed(Exception error, string nodeId);
 
     [LoggerMessage(EventId = 1102, Level = LogLevel.Error, Message = "Cell {Cell} {Queue} task ({FireAtTicks}, {TaskId}) parked after repeated failures; needs inspection.")]
     private partial void LogTaskParked(Exception error, int cell, string queue, long fireAtTicks, long taskId);

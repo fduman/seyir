@@ -24,3 +24,7 @@ tests/test_activity.py::test_search_attributes
 # Ortama bağlı: kaynak pyproject.toml'u ve ağ davranışı
 tests/test_service.py::test_version
 tests/test_service.py::test_connect_timeout_bounds_tcp_connection
+# Zamanlamaya bağlı: workflow (0.1 sn'lik timer + anında biten activity) worker açıldıktan ~0.2 sn sonra gelen sinyal ve
+# update'ten önce bitebiliyor; o zaman update "aborted by closing workflow" ya da sinyal NotFound alır (Temporal da aynı
+# cevabı verir). Sunucu hızlandıkça yarış daha sık kaybediliyor; test yalnızca replayer testine geçmiş üretmek için var.
+tests/worker/test_workflow.py::test_async_loop_ordering

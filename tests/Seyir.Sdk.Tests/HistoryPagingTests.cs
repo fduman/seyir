@@ -80,6 +80,86 @@ public sealed class HistoryPagingTests
     }
 
     [Fact]
+    public async Task Workflow_task_history_longer_than_one_page_is_paged_and_replayed()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        string queue = $"turn-paging-{Guid.NewGuid():N}";
+        const int signals = 1300;
+        await Within(async () =>
+        {
+            string id = $"turn-paging-{Guid.NewGuid():N}";
+            var handle = await client.StartWorkflowAsync((CountingWorkflow wf) => wf.RunAsync(signals), new WorkflowOptions(id, queue));
+            // Worker yokken birikmiş signal'lar: ilk workflow task'ın geçmişi bir sayfadan (1000 olay) uzun.
+            for (int i = 0; i < signals; i += 100)
+            {
+                await Task.WhenAll(Enumerable.Range(i, Math.Min(100, signals - i)).Select(_ => handle.SignalAsync(wf => wf.AddAsync())));
+            }
+            // Önbelleksiz worker: her task baştan replay edilir, geçmişin devamı GetWorkflowExecutionHistory ile çekilir.
+            using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue) { MaxCachedWorkflows = 0 }
+                .AddWorkflow<CountingWorkflow>());
+            await worker.ExecuteAsync(async () => Assert.Equal(signals, await handle.GetResultAsync()), Ct);
+
+            var history = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id, RunId = handle.ResultRunId! },
+            }, cancellationToken: Ct);
+            Assert.True(history.History.Events.Count + (history.NextPageToken.IsEmpty ? 0 : 1000) > signals);
+        });
+    }
+
+    [Fact]
+    public async Task Poll_response_carries_the_first_page_and_a_token_for_the_rest_up_to_the_started_event()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        string queue = $"turn-paging-raw-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            string id = $"turn-paging-raw-{Guid.NewGuid():N}";
+            var handle = await client.StartWorkflowAsync((CountingWorkflow wf) => wf.RunAsync(1), new WorkflowOptions(id, queue));
+            for (int i = 0; i < 1200; i += 100)
+            {
+                await Task.WhenAll(Enumerable.Range(0, 100).Select(_ => handle.SignalAsync(wf => wf.AddAsync())));
+            }
+            var task = await workflows.PollWorkflowTaskQueueAsync(new PollWorkflowTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new protocol::Temporalio.Api.TaskQueue.V1.TaskQueue { Name = queue }, Identity = "raw",
+            }, cancellationToken: Ct);
+            Assert.InRange(task.History.Events.Count, 1, 1000);
+            Assert.False(task.NextPageToken.IsEmpty);
+            var events = task.History.Events.ToList();
+            var token = task.NextPageToken;
+            while (!token.IsEmpty)
+            {
+                var page = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = "default", Execution = task.WorkflowExecution, NextPageToken = token,
+                }, cancellationToken: Ct);
+                events.AddRange(page.History.Events);
+                token = page.NextPageToken;
+            }
+            // Sürekli ve tam olarak turn'ün başlatma olayında biter (sonradan gelen signal'lar girmez).
+            await handle.SignalAsync(wf => wf.AddAsync());
+            Assert.Equal(Enumerable.Range(1, events.Count).Select(i => (long)i), events.Select(e => e.EventId));
+            Assert.Equal(task.StartedEventId, events[^1].EventId);
+            Assert.Equal(protocol::Temporalio.Api.Enums.V1.EventType.WorkflowTaskStarted, events[^1].EventType);
+
+            var bad = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.GetWorkflowExecutionHistoryAsync(
+                new GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = "default", Execution = task.WorkflowExecution,
+                    NextPageToken = Google.Protobuf.ByteString.CopyFromUtf8("seyir-turn-history:garbage"),
+                }, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, bad.StatusCode);
+        });
+    }
+
+    [Fact]
     public async Task Reverse_history_without_a_run_id_reads_the_current_run_and_rejects_bad_tokens()
     {
         await using var server = await TestServer.StartAsync();
@@ -138,4 +218,24 @@ public class FanOutWorkflow
 
     [Activity]
     public static Task<int> EchoAsync(int value) => Task.FromResult(value);
+}
+
+[Workflow]
+public class CountingWorkflow
+{
+    private int _count;
+
+    [WorkflowRun]
+    public async Task<int> RunAsync(int expected)
+    {
+        await Workflow.WaitConditionAsync(() => _count >= expected);
+        return _count;
+    }
+
+    [WorkflowSignal]
+    public Task AddAsync()
+    {
+        _count++;
+        return Task.CompletedTask;
+    }
 }

@@ -72,6 +72,12 @@ public sealed class CellContext : IAsyncDisposable
     public CellId Cell { get; }
     public Epoch Epoch { get; private set; }
 
+    /// <summary>
+    /// Bu epoch'un ilk task/txn kimliği: daha küçük kimlikle yazılmış bir journal düğümü önceki bir epoch'a aittir ve
+    /// o yazının flow kaydı artık commit edilemez (epoch koşulu).
+    /// </summary>
+    public long EpochFirstTaskId => Epoch.Value << _options.TaskIdBlockBits;
+
     /// <summary>Bu sahipliğin jetonu; her devralma ve yenilemede yeniden üretilir.</summary>
     public Guid Owner { get; private set; }
 
@@ -521,6 +527,44 @@ public sealed class CellContext : IAsyncDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Kiranın hâlâ bu sahiplikte olduğunu store'dan doğrular (Temporal: shard AssertOwnership). Bellekteki duruma dayanan
+    /// ama yazmayan bir sonuç (ör. "bayat") dönülmeden önce kullanılır: bu düğüm farkında olmadan devredilmişse yeni
+    /// sahibin durumu yerine eskisiyle cevap verilmesin. Kira başkasındaysa cell bırakılır ve false.
+    /// </summary>
+    public async ValueTask<bool> AssertOwnedAsync(CancellationToken ct)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            Epoch epoch;
+            Guid owner;
+            await _gate.WaitAsync(ct);
+            try
+            {
+                if (!IsOwned)
+                {
+                    return false;
+                }
+                (epoch, owner) = (Epoch, Owner);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+            var result = await _leases.AssertLeaseAsync(Cell, epoch, owner, ct);
+            if (result.IsHeld)
+            {
+                return true;
+            }
+            if (await MarkLostAsync(epoch))
+            {
+                return false;
+            }
+            // Arada kendi yenilememiz epoch'u ilerletti: yeni değerlerle bir kez daha.
+        }
+        return IsOwned;
     }
 
     public async ValueTask DisposeAsync()

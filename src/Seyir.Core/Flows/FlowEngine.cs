@@ -225,9 +225,11 @@ public sealed partial class FlowEngine
     /// <see cref="HistoryPage.Next"/>'inden ve <see cref="HistoryPage.NextTxn"/>'ine bağlı olarak okunur (zincir tam
     /// bilinir: başarısız yazıların sahipsiz düğümleri karışmaz). Sayfa bütün düğümlerden oluşur ve en çok
     /// <paramref name="maxEvents"/> olaydır, yalnızca tek bir düğüm ondan büyükse o düğüm bütün döner. Run yoksa null;
-    /// başlangıç geçersizse <see cref="HistoryPageStartException"/>.
+    /// başlangıç geçersizse <see cref="HistoryPageStartException"/>. <paramref name="exclusiveMaxEventId"/> verilirse okuma
+    /// orada biter (workflow task'ın geçmişi: başlatma olayından sonrası girmez).
     /// </summary>
-    public async ValueTask<HistoryPage?> ReadHistoryPageAsync(FlowRef flow, long fromEventId, long? anchorTxnId, int maxEvents, CancellationToken ct)
+    public async ValueTask<HistoryPage?> ReadHistoryPageAsync(FlowRef flow, long fromEventId, long? anchorTxnId, int maxEvents, CancellationToken ct,
+        long exclusiveMaxEventId = long.MaxValue)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(fromEventId, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEvents, 1);
@@ -236,7 +238,7 @@ public sealed partial class FlowEngine
         {
             return null;
         }
-        long end = position.Next;
+        long end = Math.Min(position.Next, exclusiveMaxEventId);
         if (fromEventId > 1 && anchorTxnId is null || fromEventId > end)
         {
             throw new HistoryPageStartException(fromEventId);
@@ -249,7 +251,11 @@ public sealed partial class FlowEngine
         for (long window = maxEvents; ; window *= 2)
         {
             long to = end - fromEventId <= window ? end : fromEventId + window;
-            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, fromEventId, to, anchor, ct);
+            // Üst sınır çağıranın verdiği sınırsa (workflow task'ın başlatma olayı), onu aşan düğüm kırpılarak alınır:
+            // spekülatif turn normal turn'e çevrilirken Scheduled, Started ve tetikleyen olay aynı düğüme yazılır.
+            bool bounded = to == end && end < position.Next;
+            var nodes = await JournalReader.ReadWholeNodesAsync(_journal, _cell.Cell, position.Location!, fromEventId, to, anchor, ct,
+                keepStraddling: bounded);
             if (nodes.Count > 0)
             {
                 if (nodes[0].Node.NodeId != fromEventId)
@@ -257,6 +263,10 @@ public sealed partial class FlowEngine
                     throw new HistoryPageStartException(fromEventId);
                 }
                 var events = Flatten(nodes);
+                if (events[^1].EventId >= end)
+                {
+                    events = [.. events.Where(e => e.EventId < end)]; // üst sınırı aşan düğümün kalanı
+                }
                 long next = events[^1].EventId + 1;
                 return new HistoryPage(events, next < end ? next : null, next < end ? nodes[^1].TxnId : null)
                 {
@@ -776,7 +786,8 @@ public sealed partial class FlowEngine
                         entry.Forget(); // silinen namespace: önbellekteki durum da atılır
                         return new FlowCallResult(FlowCallStatus.NotFound);
                     }
-                    if (entry.Machine is null && !await LoadAsync(entry, flow, ct))
+                    bool cached = entry.Machine is not null;
+                    if (!cached && !await LoadAsync(entry, flow, ct))
                     {
                         return new FlowCallResult(FlowCallStatus.NotFound);
                     }
@@ -807,7 +818,15 @@ public sealed partial class FlowEngine
                             {
                                 entry.Forget(); // yazılmayan sonuç durumu değiştirmemeli; değiştirdiyse güvenme
                             }
-                            else if (writes && next is null)
+                            if (cached && !writes && result is FlowOpResult.Stale or FlowOpResult.Closed
+                                && !await _cell.AssertOwnedAsync(ct))
+                            {
+                                // Önbellekteki durumla verilen olumsuz cevap: cell farkında olmadan devredilmişse yeni
+                                // sahibin durumu farklıdır (Temporal: AssertOwnership). Çağıran yeni sahibe yönlenir.
+                                entry.Forget();
+                                throw new CellLostException(_cell.Cell);
+                            }
+                            if (changes.IsEmpty && writes && next is null)
                             {
                                 // Yazılacak bir şey yok ama işlem oldu (ör. spekülatif turn açıldı, başladı ya da atıldı).
                                 // Bırakılmış cell'in bayat durumuyla karar verilmesin (yazı olmadığı için epoch denetimi yok).
@@ -1721,6 +1740,33 @@ public sealed partial class FlowEngine
         {
         }
     }
+
+    /// <summary>
+    /// Yetim journal ağaçlarını siler (Temporal: history scavenger): continue-as-new, retry ve cron ardılının ağacı flow
+    /// yazısından önce yazılır; yazı düşerse ağacı hiçbir run kullanmaz. Yalnızca önceki epoch'larda yazılmış ağaçlar
+    /// silinir (o yazılar artık commit edilemez). Silinen ağaç sayısını döner.
+    /// </summary>
+    public async ValueTask<int> ScavengeJournalAsync(CancellationToken ct)
+    {
+        long before = _cell.EpochFirstTaskId;
+        Guid? after = null;
+        int deleted = 0;
+        do
+        {
+            var scan = await _flows.ScanOrphanJournalTreesAsync(_cell.Cell, after, before, ScavengeScanBatch, ct);
+            foreach (var tree in scan.Orphans)
+            {
+                await PurgeJournalTreeAsync(tree, ct);
+                deleted++;
+            }
+            after = scan.Next;
+        }
+        while (after is not null && _cell.IsOwned);
+        return deleted;
+    }
+
+    /// <summary>Yetim ağaç taramasında bir sorgunun baktığı en çok ağaç.</summary>
+    private const int ScavengeScanBatch = 200;
 
     // ------------------------------------------------------------------ namespace silme
 

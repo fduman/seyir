@@ -359,8 +359,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Continue-as-new:** kapanan run ile ardılı aynı transaction'da yazılır; zincirin ilk run'ı ve bitiş anı korunur.
   İlk turn gecikmesi (başlatma gecikmesi, `BackoffStartInterval`) sırasında gelen signal ve iptal isteği journal'a
   yazılır ama turn'ü erkene almaz (Temporal ile aynı).
-  Bilinen sınırlar: ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o journal sahipsiz kalır
-  (temizliği arşiv/GC işinde). Hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz.
+  Ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o ağaç sahipsiz kalır ve düzenli bir temizleyici
+  (Temporal: history scavenger; `JournalScavengeInterval`, varsayılan 6 saat) onu siler: yalnızca hiçbir run'ın
+  kullanmadığı ve önceki bir kira döneminde (epoch) yazılmış, yani yazısı artık commit edilemeyecek ağaçlar.
+  Bilinen sınır: hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz.
 - **Dış signal ve dış iptal:** `SignalExternalWorkflowExecution` ve `RequestCancelExternalWorkflowExecution` komutları
   ayrı bir relay kuyruğuyla hedefe teslim edilir (hedef başka düğümdeyse iç `Deliver` çağrısıyla). Sonuç olayları
   (`ExternalWorkflowExecutionSignaled`, `...CancelRequested`, `...Failed`) Temporal ile aynıdır: kendine gönderilen,
@@ -402,7 +404,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ya da makine önbellekten düşerse bekleyen update'ler `Unavailable` ile biter ve istemci yeniden dener. İlk workflow task gecikmesindeki
   (başlatma gecikmesi) run'a gelen update o task'la gider. Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve yeniden dener.
 - **History sayfaları:** sayfalar bütün journal düğümlerinden oluşur: en çok `MaximumPageSize` (verilmezse ya da büyükse
-  1000) olay; tek bir düğüm daha büyükse o düğüm bütün döner. Jeton run'a ve journal zincirine bağlıdır: başarısız
+  1000) olay; tek bir düğüm daha büyükse o düğüm bütün döner. Workflow task da Temporal gibi en çok 1000 olaylık ilk
+  sayfayı ve devam jetonunu taşır (baştan replay'de); SDK gerisini `GetWorkflowExecutionHistory` ile çeker, devam
+  sayfaları turn'ün başlatma olayında biter. Sticky kuyruktan gelen kısmi geçmiş sayfalanmaz. Jeton run'a ve journal zincirine bağlıdır: başarısız
   yazıların sahipsiz düğümleri sayfalara karışmaz. `GetWorkflowExecutionHistoryReverse`
   aynı kuralla en yeni olaydan geriye okur.
 - **Başlatma ayrıntıları:** run kimlikleri Temporal gibi UUIDv7. Başlatma yanıtları ve "zaten başlamış" hatası zincirin

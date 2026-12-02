@@ -231,6 +231,20 @@ message StartedTurn {
   repeated temporal.api.protocol.v1.Message messages = 10;
   // Run'ın normal task queue'su (yanıtın WorkflowExecutionTaskQueue'su).
   string task_queue = 11;
+  // History tek sayfaya sığmadıysa devamı (yanıtın next_page_token'ı bundan üretilir); history ilk sayfadır.
+  HistoryContinuation continuation = 12;
+}
+
+// Workflow task geçmişinin devamı (Temporal: HistoryContinuation): GetWorkflowExecutionHistory sonraki sayfaları
+// [from, end) aralığından okur; son sayfaya journal'da olmayan (spekülatif turn'ün) olaylar eklenir.
+message HistoryContinuation {
+  string run_id = 1;
+  int64 from_event_id = 2;
+  // from_event_id'nin bağlandığı journal yazısı (sahipsiz düğümler karışmaz).
+  int64 anchor_txn_id = 3;
+  // Üst sınır (hariç): turn'ün başlatma olayından sonrası girmez.
+  int64 end_event_id = 4;
+  repeated temporal.api.history.v1.HistoryEvent transient = 5;
 }
 
 message StartedStep {

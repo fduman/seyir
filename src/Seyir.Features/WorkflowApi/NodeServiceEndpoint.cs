@@ -211,6 +211,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
             TaskQueue = turn.TaskQueue,
+            Continuation = turn.Continuation,
         };
         wire.History.AddRange(turn.History);
         if (turn.Messages is { } messages)

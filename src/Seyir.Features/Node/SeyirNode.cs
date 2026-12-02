@@ -51,6 +51,14 @@ public sealed record SeyirNodeOptions
 
     public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// Üyelik kaydı yazıldıktan sonra, ilk cell sahiplenilmeden önce şema uyumluluğunu yeniden denetler (migration
+    /// kilidi altında). Açılıştaki denetim ile kaydın yazılması arasında başka bir düğüm contract adımı uyguladıysa
+    /// (o an bu düğümü canlı üye olarak görmediği için) burada <c>SchemaIncompatibleException</c> atılır ve düğüm durur.
+    /// Verilmemişse denetlenmez.
+    /// </summary>
+    public Func<CancellationToken, ValueTask>? VerifySchemaAfterJoin { get; init; }
+
     public FlowEngineOptions Engine { get; init; } = new();
     /// <summary>
     /// Kuyruk işleyicileri. Yeni işler commit sonrası bildirimle uyandırır; boşta bekleme yalnızca kaçan bildirimlere
@@ -74,6 +82,9 @@ public sealed record SeyirNodeOptions
 
     /// <summary>Silinen namespace'lerin temizlik turları arasındaki süre.</summary>
     public TimeSpan NamespacePurgeInterval { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>Yetim journal ağaçlarının taranma aralığı (Temporal: history scavenger); sıfır ya da negatif: kapalı.</summary>
+    public TimeSpan JournalScavengeInterval { get; init; } = TimeSpan.FromHours(6);
 }
 
 /// <summary>Flow'un cell'i bu düğümde değil; <see cref="OwnerAddress"/> (biliniyorsa) sahibin adresidir.</summary>
@@ -299,8 +310,10 @@ public sealed class SeyirNode(
                 Events = _events,
                 Time = options.Time,
             });
+            var schemaVerified = new StrongBox<bool>(options.VerifySchemaAfterJoin is null);
             bool ShouldOwn(CellId cell) =>
-                agent.IsFresh && agent.View.SelfLive && agent.View.Ring.OwnerOf(cell)?.NodeId == options.NodeId;
+                Volatile.Read(ref schemaVerified.Value) && agent.IsFresh && agent.View.SelfLive
+                && agent.View.Ring.OwnerOf(cell)?.NodeId == options.NodeId;
 
             // Lane'ler cell host'larından önce kurulur (host'lar dispatch'i lane'lere teslim eder); işi başlatırken
             // flow'un motoruna denetleyici üzerinden ulaşılır, flow başka düğümdeyse iş orada başlatılır.
@@ -356,15 +369,25 @@ public sealed class SeyirNode(
                 cellCount, options.NamespacePurgeInterval, options.Time, _events);
             using var purgeStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
             var purge = _purger?.RunAsync(purgeStop.Token) ?? Task.CompletedTask;
+            var scavenge = options.JournalScavengeInterval > TimeSpan.Zero
+                ? ScavengeJournalsAsync(OwnedEngines, options.JournalScavengeInterval, purgeStop.Token)
+                : Task.CompletedTask;
+            // Heartbeat, denetim ve şema denetimi: biri hatayla biterse temizlikten önce diğerleri durdurulur (heartbeat
+            // üyelikten çıktıktan sonra kaydı yeniden yazmasın, denetim kapatılan denetleyicileri çağırmasın).
+            using var runStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+            Task heartbeat = Task.CompletedTask, control = Task.CompletedTask, verify = Task.CompletedTask;
             try
             {
-                var heartbeat = agent.RunAsync(stoppingToken);
-                var control = MembershipWatch.RunAsync(agent, options.HeartbeatInterval, (view, fresh) =>
+                heartbeat = agent.RunAsync(runStop.Token);
+                control = MembershipWatch.RunAsync(agent, options.HeartbeatInterval, (view, fresh) =>
                 {
                     cells.Reconcile(view, fresh);
                     laneController.Reconcile(view, fresh);
-                }, stoppingToken);
-                var first = await Task.WhenAny(heartbeat, control);
+                }, runStop.Token);
+                verify = options.VerifySchemaAfterJoin is { } check
+                    ? VerifySchemaAfterJoinAsync(agent, check, schemaVerified, runStop.Token)
+                    : Task.CompletedTask;
+                var first = await Task.WhenAny(heartbeat, control, FailureOf(verify, runStop.Token));
                 await first; // istisnayı yüzeye çıkar
                 if (!stoppingToken.IsCancellationRequested)
                 {
@@ -372,12 +395,22 @@ public sealed class SeyirNode(
                     // şey sunmadan cell sahiplenmesin diye host durdurulur (BackgroundService hatası uygulamayı durdurur).
                     throw new MembershipSupersededException(options.NodeId);
                 }
-                await Task.WhenAll(heartbeat, control);
+                await Task.WhenAll(heartbeat, control, verify);
             }
             finally
             {
+                await runStop.CancelAsync();
+                try
+                {
+                    await Task.WhenAll(heartbeat, control, verify);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // hata yukarıda yüzeye çıktı ya da durduruluyor; burada yalnızca bitmeleri beklenir
+                }
                 await purgeStop.CancelAsync(); // temizlik lane'ler ve cell'ler kapanmadan durur
                 await purge;
+                await scavenge;
                 _stopped = true;
                 _runtime = null;
                 await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin
@@ -396,6 +429,83 @@ public sealed class SeyirNode(
             {
                 _ = _ready.Task.Exception;
             }
+        }
+    }
+
+    /// <summary>Sahip olunan cell'lerde yetim journal ağaçlarını düzenli siler; hatalar olay olarak bildirilir.</summary>
+    private async Task ScavengeJournalsAsync(Func<IReadOnlyList<FlowEngine>> engines, TimeSpan interval, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                // Düğümler aynı anda taramasın: aralığın %10'u kadar rastgele kayma.
+                var jitter = TimeSpan.FromTicks((long)(interval.Ticks * 0.1 * Random.Shared.NextDouble()));
+                await Task.Delay(interval + jitter, options.Time, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            foreach (var engine in engines())
+            {
+                try
+                {
+                    int deleted = await engine.ScavengeJournalAsync(ct);
+                    if (deleted > 0)
+                    {
+                        _events.JournalTreesScavenged(options.NodeId, engine.Cell, deleted);
+                    }
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (CellLostException)
+                {
+                    // cell bu arada bırakıldı
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    _events.JournalScavengeFailed(options.NodeId, ex); // bir cell'in hatası diğerlerini bekletmez
+                }
+            }
+        }
+    }
+
+    /// <summary>Yalnızca görev başarısız olursa biter (başarıda durdurulana kadar bekler).</summary>
+    private static async Task FailureOf(Task task, CancellationToken ct)
+    {
+        try
+        {
+            await task;
+            await Task.Delay(Timeout.Infinite, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // durduruluyor: hata değil
+        }
+    }
+
+    /// <summary>Üyelik kaydı tazelenince şemayı denetler; geçerse cell sahiplenmenin önü açılır.</summary>
+    private async Task VerifySchemaAfterJoinAsync(MembershipAgent agent, Func<CancellationToken, ValueTask> check, StrongBox<bool> verified,
+        CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            while (!agent.IsFresh)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), options.Time, ct);
+            }
+            await check(ct);
+            Volatile.Write(ref verified.Value, true);
+            // Üyelik kaydı tazeliğini yitirirse (veritabanı duraklaması, TTL'den uzun bekleme) başka bir düğüm bu düğümü
+            // canlı görmeyip contract adımı uygulamış olabilir: tazelik dönünce cell sahiplenmeden önce yeniden denetlenir.
+            while (agent.IsFresh)
+            {
+                await Task.Delay(TimeSpan.FromMilliseconds(100), options.Time, ct);
+            }
+            Volatile.Write(ref verified.Value, false);
         }
     }
 
