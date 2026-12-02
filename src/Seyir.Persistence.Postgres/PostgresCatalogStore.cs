@@ -25,15 +25,16 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         await using var upsert = db.CreateCommand(
             "INSERT INTO executions_visibility (realm_id, run_id, version, workflow_id, workflow_type_name, task_queue, status, " +
             "start_time, execution_time, close_time, history_length, history_size_bytes, execution_duration, parent_workflow_id, " +
-            "parent_run_id, root_workflow_id, root_run_id, search_attributes, info, info_codec, info_ver) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21) " +
+            "parent_run_id, root_workflow_id, root_run_id, search_attributes, info, info_codec, info_ver, state_transition_count) " +
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22) " +
             "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
             "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
             "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
             "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
             "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
             "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
-            "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver " +
+            "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver, " +
+            "state_transition_count = excluded.state_transition_count " +
             "WHERE excluded.version >= executions_visibility.version");
         var p = upsert.Parameters;
         p.Add(new NpgsqlParameter<Guid> { TypedValue = e.Realm.Value });
@@ -55,6 +56,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         p.Add(new NpgsqlParameter<string> { TypedValue = e.RootRunId });
         p.Add(Nullable(e.SearchAttributes, NpgsqlDbType.Jsonb));
         PostgresFlowStore.AddBlob(p, e.Info);
+        p.Add(Nullable(e.StateTransitionCount, NpgsqlDbType.Bigint));
         await upsert.ExecuteNonQueryAsync(ct);
     }
 

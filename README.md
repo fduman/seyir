@@ -441,8 +441,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   Eksikler: tamamlanma callback'leri (`completion_callbacks`); listede ve sayımda `PAUSED` durumu (Describe verir,
   liste `RUNNING` gösterir); Describe uzun beklemesi yalnızca seçenek değişikliğinde uyanmaz.
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
-  workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
-  denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+  workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
   Temporal started olayını kendisi yazıp tamamlar.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
@@ -502,10 +501,16 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   çalışması, yönetim servisi.
 - `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK; Go'da yalnızca schedule'lar) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
+- Temporal UI (`temporalio/ui` 2.58) Seyir'e bağlanır, ör.
+  `docker run -p 8233:8080 -e TEMPORAL_ADDRESS=host.docker.internal:7233 temporalio/ui` (sunucu `--Seyir:Bind=any`
+  ile): workflow listesi, sorgu ve ayrıntı (timeline, geçmiş, query, signal, update, iptal, sonlandırma, reset),
+  schedule'lar (oluşturma, düzenleme, duraklatma, tetikleme, backfill, silme), worker'lar ve task queue'lar,
+  namespace sayfası çalışır. Batch sayfası batch işlemleri olmadığından hata verir.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
-  test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
+  test; paralelde birbirini etkileyenler `eng/python-sdk/serial.txt`'te ve paralel geçişten sonra tek işçide koşulur;
+  gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
   ör. `test_workflow_buffered_metrics_worker_heartbeat`, `-m requires_local_server` ile elle koşulabilir).
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
   yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi

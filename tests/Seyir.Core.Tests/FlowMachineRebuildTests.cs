@@ -218,6 +218,7 @@ public sealed class FlowMachineRebuildTests
 
         var changes = rebuilt.TakeChanges();
         Assert.Empty(changes.Events); // geçmiş yazılmaz: atadan okunur
+        Assert.Equal(1, rebuilt.Info.StateTransitionCount); // yeni run'ın sayacı sıfırdan (tabanınki taşınmaz)
         var step = rebuilt.Steps.Values.Single();
         Assert.Equal((1, now), (step.Attempt, step.ScheduledTime.ToDateTimeOffset())); // ilk denemeden, şimdiden
         Assert.Contains(changes.Tasks, t => t.Kind == CellQueueKind.Dispatch && ((DispatchRecord)t.Record).Step?.ScheduledEventId == step.ScheduledEventId);

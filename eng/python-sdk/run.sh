@@ -2,7 +2,8 @@
 # Python SDK'nın (temporalio/sdk-python) kendi testlerini çalışan bir Seyir sunucusuna karşı koşturur.
 #
 # Kullanım: eng/python-sdk/run.sh [pytest argümanları...]
-#   Argüman verilmezse eng/python-sdk/tests.txt koşulur, eng/python-sdk/deselect.txt dışarıda kalır.
+#   Argüman verilmezse eng/python-sdk/tests.txt koşulur, eng/python-sdk/deselect.txt dışarıda kalır;
+#   eng/python-sdk/serial.txt'tekiler paralel geçişten sonra tek işçide koşulur.
 # Ortam:
 #   PYSDK_VERSION  SDK sürümü; PyPI tekerleği ve aynı git etiketinin tests/ klasörü (varsayılan: 1.37.0)
 #   PYSDK_DIR      çalışma klasörü (varsayılan: ~/repos/temporal-sdk-python-run)
@@ -40,9 +41,21 @@ block = block.replace('[tool.pytest.ini_options]', '[tool.pytest.ini_options]\na
 open('pyproject.toml', 'w').write(block + '\n')
 PY
 args=("$@")
-if [ ${#args[@]} -eq 0 ]; then
-  while read -r t; do args+=("$t"); done < <(grep -v '^#' "$here/tests.txt" | grep -v '^$')
-  while read -r t; do args+=("--deselect" "$t"); done < <(grep -v '^#' "$here/deselect.txt" | sed 's/ *#.*//' | grep -v '^$')
-  args+=("-n" "${PYTEST_WORKERS:-4}")
+pytest=(".venv-$version/bin/python" -m pytest -E "$addr" -p no:cacheprovider -q -rfE --timeout 120)
+if [ ${#args[@]} -gt 0 ]; then
+  exec "${pytest[@]}" "${args[@]}"
 fi
-exec ".venv-$version/bin/python" -m pytest -E "$addr" -p no:cacheprovider -q -rfE --timeout 120 "${args[@]}"
+# Varsayılan koşu: paralel geçiş, ardından serial.txt'tekiler tek işçide (paralelde birbirini etkileyenler).
+serial=()
+while read -r t; do serial+=("$t"); done < <(grep -v '^#' "$here/serial.txt" | sed 's/ *#.*//' | grep -v '^$')
+while read -r t; do args+=("$t"); done < <(grep -v '^#' "$here/tests.txt" | grep -v '^$')
+while read -r t; do args+=("--deselect" "$t"); done < <(grep -v '^#' "$here/deselect.txt" | sed 's/ *#.*//' | grep -v '^$')
+if [ ${#serial[@]} -gt 0 ]; then  # bash 3.2 (macOS): boş dizi set -u altında açılamaz
+  for t in "${serial[@]}"; do args+=("--deselect" "$t"); done
+fi
+status=0
+"${pytest[@]}" "${args[@]}" -n "${PYTEST_WORKERS:-4}" || status=$?
+if [ ${#serial[@]} -gt 0 ]; then
+  "${pytest[@]}" "${serial[@]}" || status=$?
+fi
+exit $status

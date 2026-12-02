@@ -58,6 +58,7 @@ public sealed partial class FlowMachine
         info.FirstTurnTime = null;
         info.Turn = null;
         info.WaitReasons = 0;
+        info.StateTransitionCount = 0; // Temporal: reset run'ı yeni mutable state'tir, sayaç sıfırdan başlar
         info.WaitingSince = null;
         info.LastCompletedTurnStartedId = 0;
         info.HistorySizeBytes = 0;

@@ -29,6 +29,7 @@ public static class CatalogEntries
         {
             execution.HistoryLength = 0;
             execution.HistorySizeBytes = 0;
+            execution.StateTransitionCount = 0;
         }
         var start = info.StartTime.ToDateTimeOffset();
         DateTimeOffset? close = closed ? info.CloseTime!.ToDateTimeOffset() : null;
@@ -83,7 +84,10 @@ public static class CatalogEntries
             execution.RootExecution.WorkflowId,
             execution.RootExecution.RunId,
             schema.ToCatalogJson(searchAttributes),
-            FlowCodec.Encode(execution));
+            FlowCodec.Encode(execution))
+        {
+            StateTransitionCount = closed ? info.StateTransitionCount : null,
+        };
     }
 
     /// <summary>Schedule kaydının memo anahtarı (liste özeti).</summary>

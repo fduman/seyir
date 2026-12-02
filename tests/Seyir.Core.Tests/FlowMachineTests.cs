@@ -95,6 +95,20 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
+    public void Each_persisted_change_counts_as_one_state_transition()
+    {
+        var m = FlowMachine.Start(Request(), Guid.NewGuid(), Guid.NewGuid(), T0);
+        m.TakeChanges();
+        Assert.Equal(1, m.Info.StateTransitionCount);
+        Assert.Same(FlowChanges.None, m.TakeChanges()); // değişiklik yoksa sayılmaz
+        Assert.Equal(1, m.Info.StateTransitionCount);
+        StartTurn(m);
+        m.TakeChanges();
+        Assert.Equal(2, m.Info.StateTransitionCount);
+        Assert.Equal(2, FlowExecutionInfo.Of(m.Info, m.NextEventId).StateTransitionCount);
+    }
+
+    [Fact]
     public void Turn_start_is_idempotent_for_the_same_poll_and_stale_for_another()
     {
         var m = Started();

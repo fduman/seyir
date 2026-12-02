@@ -1,0 +1,8 @@
+# Paralel koşuda birbirini etkileyen testler: paralel geçişten sonra tek işçide koşulur.
+# Biçim: <test kimliği>  # neden
+# Dördü de sabit "tq" kuyruğunu kullanır: paralelde birinin worker'ı ötekinin ilk workflow task'ını, update'ler
+# kabul edilmeden önce alır; update'ler ayrı task'lara dağılır ve kilit/semafor beklentisi tutmaz (Temporal'da da aynı).
+tests/worker/test_workflow.py::test_update_handler_can_use_lock_to_serialize_handler_executions
+tests/worker/test_workflow.py::test_update_handler_lock_acquisition_respects_timeout
+tests/worker/test_workflow.py::test_update_handler_can_use_semaphore_to_control_handler_execution_concurrency
+tests/worker/test_workflow.py::test_update_handler_semaphore_acquisition_respects_timeout

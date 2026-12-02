@@ -27,7 +27,11 @@ public sealed record CatalogEntry(
     string RootFlowId,
     string RootRunId,
     string? SearchAttributes,
-    Blob Info);
+    Blob Info)
+{
+    /// <summary>Kalıcı durum geçişi sayısı; yalnızca kapanmış run'da (Temporal: kapanışta yazılır).</summary>
+    public long? StateTransitionCount { get; init; }
+}
 
 /// <summary>
 /// Sayfa sınırı: varsayılan sıradaki son satır (Temporal SQL: kapanış zamanı azalan, çalışanlar önde; başlangıç

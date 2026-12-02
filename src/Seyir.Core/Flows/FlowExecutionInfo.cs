@@ -33,6 +33,7 @@ public static class FlowExecutionInfo
             Status = (WorkflowExecutionStatus)info.Status,
             HistoryLength = nextEventId - 1,
             HistorySizeBytes = info.HistorySizeBytes,
+            StateTransitionCount = info.StateTransitionCount,
             TaskQueue = info.TaskQueue,
             Memo = info.Memo ?? new Memo(),
             SearchAttributes = info.SearchAttributes ?? new SearchAttributes(),

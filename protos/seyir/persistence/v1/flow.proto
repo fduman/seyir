@@ -127,6 +127,8 @@ message FlowInfo {
   CloseWatcher close_watcher = 55;
   // Schedule'ın durumu (kind = 2).
   ScheduleState schedule = 56;
+  // Kalıcı durum geçişi sayısı (Temporal: ExecutionInfo.state_transition_count): her yazıda bir artar.
+  int64 state_transition_count = 57;
 }
 
 message JournalAncestor {

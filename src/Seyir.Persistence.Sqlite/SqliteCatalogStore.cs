@@ -18,7 +18,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
     private const string Columns =
         "realm_id, run_id, version, workflow_id, workflow_type_name, task_queue, status, start_time, execution_time, close_time, " +
         "history_length, history_size_bytes, execution_duration, parent_workflow_id, parent_run_id, root_workflow_id, root_run_id, " +
-        "search_attributes, info, info_codec, info_ver";
+        "search_attributes, info, info_codec, info_ver, state_transition_count";
 
     public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct)
     {
@@ -33,14 +33,15 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             upsert.Transaction = tx;
             upsert.CommandText =
                 $"INSERT INTO executions_visibility ({Columns}) VALUES ($realm, $run, $version, $wid, $type, $tq, $status, $start, $exec, " +
-                "$close, $hlen, $hsize, $dur, $pwid, $prun, $rwid, $rrun, $sa, $data, $codec, $ver) " +
+                "$close, $hlen, $hsize, $dur, $pwid, $prun, $rwid, $rrun, $sa, $data, $codec, $ver, $stc) " +
                 "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
                 "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
                 "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
                 "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
                 "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
                 "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
-                "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver " +
+                "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver, " +
+                "state_transition_count = excluded.state_transition_count " +
                 "WHERE excluded.version >= executions_visibility.version;";
             var p = upsert.Parameters;
             p.AddWithValue("$realm", e.Realm.Value.ToByteArray());
@@ -54,6 +55,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
             p.AddWithValue("$exec", Micros(e.ExecutionTime));
             p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : (object)DBNull.Value);
             p.AddWithValue("$hlen", (object?)e.HistoryLength ?? DBNull.Value);
+            p.AddWithValue("$stc", (object?)e.StateTransitionCount ?? DBNull.Value);
             p.AddWithValue("$hsize", (object?)e.HistorySizeBytes ?? DBNull.Value);
             p.AddWithValue("$dur", (object?)e.ExecutionDurationNanos ?? DBNull.Value);
             p.AddWithValue("$pwid", (object?)e.ParentFlowId ?? DBNull.Value);

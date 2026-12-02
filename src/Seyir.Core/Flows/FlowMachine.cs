@@ -1236,6 +1236,7 @@ public sealed partial class FlowMachine
         {
             return FlowChanges.None;
         }
+        Info.StateTransitionCount++; // Temporal: her kalıcı geçişte (closeTransaction) bir artar
         var changes = new FlowChanges(
             [.. _newEvents], [.. _newInbox], _clearInbox,
             [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _upsertLinks], [.. _deleteLinks], [.. _tasks]);
