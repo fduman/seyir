@@ -21,7 +21,7 @@ if [ -z "${SEYIR_ADDR:-}" ]; then
   if [ "${FRESH:-}" = 1 ]; then
     "${compose[@]}" --profile '*' down -v --remove-orphans
   fi
-  "${compose[@]}" "${profile[@]}" up -d --build --wait
+  "${compose[@]}" ${profile[@]+"${profile[@]}"} up -d --build --wait
 fi
 mkdir -p "$root/eng/load/results"
 commit=$(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- src || echo "+kirli")
