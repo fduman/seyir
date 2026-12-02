@@ -14,8 +14,8 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 - Faz 4 (işletim: features koşusu, metrikler ve trace'ler, görünürlük ve sorgu dili, namespace yönetimi, saklama süresi
   ve silme, Blazor arayüz, yönetim servisi) kapanış incelemesinde. `temporalio/features` Python ve .NET paketleri
   Seyir'e karşı geçiyor (Nexus dışında; ayrıntı `eng/features/`).
-- Faz 5a (schedule'lar: Temporal'ın takvim motorunun portu, schedule API'si, örtüşme politikaları, backfill) kapanış
-  incelemesinde. `temporalio/features` `schedule/*` senaryoları (Go, Python, .NET) geçiyor.
+- Faz 5a (schedule'lar: Temporal'ın takvim motorunun portu, schedule API'si, örtüşme politikaları, backfill) kapandı:
+  etiket `faz-5a`. `temporalio/features` `schedule/*` senaryoları (Go, Python, .NET) geçiyor.
 
 ## Katmanlar (hafifletilmiş Clean Architecture)
 
