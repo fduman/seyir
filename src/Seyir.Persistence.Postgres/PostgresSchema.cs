@@ -11,7 +11,8 @@ public static class PostgresSchema
 /// <summary>
 /// PostgreSQL migration oturumu.
 /// - Kilit: oturum düzeyinde advisory lock (<c>pg_try_advisory_lock</c>, süre sınırlı yeniden deneme);
-///   aynı anda tek migration çalışır, kilit oturum kapanırken her durumda bırakılır.
+///   aynı anda tek migration çalışır; DisposeAsync kilidi koşulsuz bırakır (bağlantı havuza
+///   sıfırlanmadan döner).
 /// - Transaction'lı adımlar ve geçmiş kayıtları aynı transaction'da; CommitAsync çağrılmazsa geri alınır.
 /// - <c>_notx</c> adımları (ör. CREATE INDEX CONCURRENTLY) açık transaction commit edildikten sonra dışarıda,
 ///   tek ifade olarak çalışır (Npgsql çok ifadeli metni örtük bir transaction içinde gönderir).
@@ -23,7 +24,6 @@ public sealed class PostgresSchemaSession(NpgsqlConnection connection, TimeSpan?
 
     private readonly TimeSpan _lockTimeout = lockTimeout ?? TimeSpan.FromMinutes(5);
     private NpgsqlTransaction? _tx;
-    private bool _locked;
 
     public async ValueTask AcquireLockAsync(CancellationToken ct)
     {
@@ -40,7 +40,6 @@ public sealed class PostgresSchemaSession(NpgsqlConnection connection, TimeSpan?
         {
             throw new TimeoutException($"Another migration holds the schema lock; gave up after {_lockTimeout}.");
         }
-        _locked = true;
         _tx = await connection.BeginTransactionAsync(ct);
         await ExecuteAsync(
             "CREATE TABLE IF NOT EXISTS schema_history (version integer PRIMARY KEY, name text NOT NULL, checksum text NOT NULL, " +
@@ -112,12 +111,13 @@ public sealed class PostgresSchemaSession(NpgsqlConnection connection, TimeSpan?
         }
         finally
         {
-            if (_locked)
+            // Koşulsuz: kilit sunucuda alınıp yanıt iptalle kesilmiş olabilir; kilit oturumda yaşar. Bağlantı
+            // havuza döner ve havuz dönüşte oturumu sıfırlamaz (No Reset On Close), o yüzden kilit burada bırakılmalı.
+            // Oturumdaki tek advisory lock bu; bağlantı kopuksa sunucu kilidi oturumla birlikte zaten bırakır.
+            if (connection.State == System.Data.ConnectionState.Open)
             {
-                await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock($1)", connection);
-                unlock.Parameters.Add(new NpgsqlParameter<long> { TypedValue = AdvisoryLockKey });
+                await using var unlock = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", connection);
                 await unlock.ExecuteNonQueryAsync();
-                _locked = false;
             }
         }
     }

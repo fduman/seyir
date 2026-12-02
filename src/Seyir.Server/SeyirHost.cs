@@ -93,6 +93,34 @@ public static class SeyirHost
 
     public static Task<WebApplication> BuildAsync(string[] args) => BuildAsync(args, schemaSteps: null);
 
+    /// <summary>
+    /// Seyir'in PostgreSQL bağlantı varsayılanları (bağlantı dizesinde verilenler geçerli):
+    /// <c>No Reset On Close=true</c> (SET, LISTEN, geçici tablo yok; tek oturum durumu migration'ın advisory lock'u, onu
+    /// <see cref="PostgresSchemaSession"/> koşulsuz bırakır; her havuz dönüşündeki
+    /// <c>DISCARD ALL</c> gereksiz) ve <c>Max Auto Prepare=64</c> (sık ifadeler sunucuda hazırlanır, her seferinde yeniden
+    /// ayrıştırılıp planlanmaz). Hazırlanmış ifadeler şema değişince geçersizleşebilir: sorgular sütunları adıyla seçer ve
+    /// şema izleyicisi sürüm değişince havuzu boşaltır (<see cref="WatchSchemaAsync"/>).
+    /// </summary>
+    public static string PostgresConnectionString(string configured)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(configured);
+        if (!HasKey(configured, "No Reset On Close", "NoResetOnClose"))
+        {
+            builder.NoResetOnClose = true;
+        }
+        if (!HasKey(configured, "Max Auto Prepare", "MaxAutoPrepare"))
+        {
+            builder.MaxAutoPrepare = 64;
+        }
+        return builder.ConnectionString;
+
+        static bool HasKey(string text, params string[] names)
+        {
+            var given = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = text };
+            return names.Any(given.ContainsKey);
+        }
+    }
+
     /// <summary>Port ayarı: verilmemişse null; geçersizse açılış durur (sessizce varsayılana düşmez).</summary>
     private static int? PortOf(ConfigurationManager config, string key) =>
         config[key] is not { } text ? null
@@ -128,8 +156,8 @@ public static class SeyirHost
                     SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                 break;
             case "postgres":
-                builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
-                    config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.")));
+                builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(
+                    config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required."))));
                 AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
                     PostgresClusterSettingsStore, PostgresCatalogStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
                 break;
@@ -312,7 +340,9 @@ public static class SeyirHost
         // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
         var watch = WatchIntervalOf(config["Seyir:Migration:WatchInterval"]);
         app.Lifetime.ApplicationStarted.Register(() =>
-            _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger));
+            _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger,
+                // Şema değişti: havuzdaki bağlantıların sunucuda hazırlanmış ifadeleri eski tabloya göre; yeniden açılsınlar.
+                store == "postgres" ? app.Services.GetRequiredService<NpgsqlDataSource>().Clear : null));
 
         // Kapanış: sunucu bağlantıları boşaltmadan önce long poll'lar bırakılır (yoksa kapanış süresi dolana kadar
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
@@ -451,7 +481,7 @@ public static class SeyirHost
     private static async Task WatchSchemaAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,
         IMembershipStore members, SeyirNodeOptions node, bool operatorOpenedGate, ClusterFormat format, TimeSpan interval,
-        IHostApplicationLifetime lifetime, ILogger log)
+        IHostApplicationLifetime lifetime, ILogger log, Action? schemaChanged = null)
     {
         var ct = lifetime.ApplicationStopping;
         int clearTicks = 0;
@@ -481,6 +511,7 @@ public static class SeyirHost
                     {
                         format.Observe(plan.CurrentVersion); // başka bir düğüm uyguladı
                         MigrationLog.FormatRaised(log, format.AppliedVersion);
+                        schemaChanged?.Invoke();
                     }
                     if (plan.Pending.Count == 0)
                     {
@@ -497,6 +528,7 @@ public static class SeyirHost
                     if (format.AppliedVersion > before)
                     {
                         MigrationLog.FormatRaised(log, format.AppliedVersion);
+                        schemaChanged?.Invoke();
                     }
                 }
                 catch (SchemaIncompatibleException ex)

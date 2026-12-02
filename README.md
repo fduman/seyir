@@ -599,3 +599,9 @@ dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Core  
 eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir
 eng/python-sdk/run.sh                           # uv + git; SDK'yı ve testlerini kendisi indirir
 ```
+
+PostgreSQL bağlantı dizesinde verilmezse Seyir `No Reset On Close=true` (oturum durumu kullanılmaz; her havuz dönüşündeki
+`DISCARD ALL` atlanır) ve `Max Auto Prepare=64` (sık ifadeler sunucuda hazırlanır) kullanır; yükte PostgreSQL'in CPU'sunu
+belirgin düşürür. Şema izleyicisi şema sürümünün değiştiğini görünce bağlantı havuzunu boşaltır (hazırlanmış ifadeler eski
+tabloya göre kalmasın). PgBouncer gibi bir havuzlayıcı transaction modunda kullanılıyorsa, havuzlayıcı hazırlanmış ifadeleri
+desteklemiyorsa bağlantı dizesine `Max Auto Prepare=0` ekleyin.
