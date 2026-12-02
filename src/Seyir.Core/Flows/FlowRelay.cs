@@ -229,13 +229,16 @@ public static class RelayTarget
             UserMetadata = delivery.Start.UserMetadata,
             Priority = a.Priority,
         };
-        if (delivery.Start.Reconnect && await engine.GetCurrentAsync(realm, a.WorkflowId, ct) is { } existing
+        if (await engine.GetCurrentAsync(realm, a.WorkflowId, ct) is { } existing
             && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, existing.RunId), m =>
-                m.IsChildOf(delivery.Source, delivery.SourceOriginalRunId) && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId
-                    ? m.FirstRunId : null, ct) is { } reconnected)
+                m.IsChildOf(delivery.Source, delivery.Start.Reconnect ? delivery.SourceOriginalRunId : null)
+                && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId ? m.FirstRunId : null, ct) is { } reconnected)
         {
-            // Reset'lenen ebeveynin aynı olayla başlattığı child (kapanmış olsa da; Temporal: verifyChildWorkflow): yeni bir
-            // child başlatılmaz, ona bağlanılır. Kapanışı yeni run'a ayrıca ulaşır.
+            // Güncel run bu başlatmanın zinciri (kapanmış olsa da): yeni child başlatılmaz, ona bağlanılır. Durumlar:
+            // - yanıtı kaybolan ya da kira kaybını geç fark eden eski sahibin geç teslimi; zincir arada ardıl run'la
+            //   kapandıysa istek kimliği eşleşmez ve yeniden kullanım politikası izin verirse ikinci bir child başlardı;
+            // - reset'lenen ebeveynin aynı olayla başlattığı child (Temporal: verifyChildWorkflow); kapanışı yeni run'a
+            //   ayrıca ulaşır.
             return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = reconnected };
         }
         var result = await engine.StartAsync(request, ct);

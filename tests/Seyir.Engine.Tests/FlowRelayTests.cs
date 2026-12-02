@@ -460,6 +460,39 @@ public sealed class FlowRelayTests : IAsyncLifetime
         Assert.Equal((DeliverOutcome.Delivered, firstRun), (again.Outcome, again.RunId));
     }
 
+    [Fact]
+    public async Task Late_child_start_after_the_chain_closed_through_a_successor_does_not_start_a_second_child()
+    {
+        // Eski sahibin (ya da yanıtı kaybolan denemenin) geç başlatması, child zinciri ardıl run'la kapandıktan sonra
+        // ulaşır: istek kimliği ardılınkiyle eşleşmez, varsayılan politika kapanmış ID'yi yeniden kullanmaya izin verir.
+        // Yeni bir child başlamamalı; zincire bağlanılır.
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        await DrainRelayAsync(new FlowRelayHandler(_engine, new LocalTransport(_engine)));
+        var history = await HistoryAsync(parent);
+        var initiated = history.Single(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated);
+        var firstRun = history.Single(e => e.EventType == EventType.ChildWorkflowExecutionStarted).ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.RunId;
+
+        var child = new FlowRef(Realm, "child", Guid.Parse(firstRun));
+        var cont = new Command { CommandType = CommandType.ContinueAsNewWorkflowExecution, ContinueAsNewWorkflowExecutionCommandAttributes = new() };
+        await CompleteTurnAsync(child, cont);
+        var successor = (await _engine.GetCurrentAsync(Realm, "child", Ct))!.RunId;
+        Assert.NotEqual(child.RunId, successor);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(child with { RunId = successor },
+            (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+
+        var link = (await _engine.ReadAsync(parent, m => m.Links.TryGetValue(initiated.EventId, out var l) ? l.Clone() : null, Ct));
+        var late = await RelayTarget.ApplyAsync(_engine, new Delivery
+        {
+            RealmId = Realm.ToString(), FlowId = "child", RequestId = link?.RequestId ?? $"{parent.RunId}:{initiated.EventId}",
+            SourceRealmId = Realm.ToString(),
+            Source = new WorkflowExecution { WorkflowId = "parent", RunId = parent.RunId.ToString() }, SourceInitiatedEventId = initiated.EventId,
+            Start = new DeliverStart { Attributes = initiated.StartChildWorkflowExecutionInitiatedEventAttributes },
+        }, Ct);
+        Assert.Equal((DeliverOutcome.Delivered, firstRun), (late.Outcome, late.RunId));
+        Assert.Equal(successor, (await _engine.GetCurrentAsync(Realm, "child", Ct))!.RunId); // yeni run yok
+    }
+
     private sealed class UnreachableFor(string flowId, IRelayTransport inner) : IRelayTransport
     {
         public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) =>
