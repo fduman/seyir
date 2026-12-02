@@ -1240,6 +1240,65 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Processed_alarms_are_deleted_after_the_complete_delay()
+    {
+        var engine = NewEngine();
+        await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct);
+        _time.Advance(TimeSpan.FromMinutes(3));
+        var handler = new CountingAlarmHandler();
+        var alarms = new AlarmProcessor(_cell, _queue, handler, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMinutes(1), CompleteDelay = TimeSpan.FromSeconds(1),
+        });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => handler.Count >= 1);
+        int handled = handler.Count;
+        await Task.Delay(100, Ct);
+        Assert.True(await QueueLengthAsync(CellQueueKind.Alarm) >= 1); // işlendi, silinmedi
+
+        _time.Advance(TimeSpan.FromSeconds(1)); // bekleme silmenin son tarihine kısılmıştı
+        await WaitUntilAsync(async () => await QueueLengthAsync(CellQueueKind.Alarm) == 0);
+        await stop.CancelAsync();
+        await loop;
+        Assert.Equal(handled, handler.Count); // yeniden işlenmedi
+    }
+
+    private sealed class CountingAlarmHandler : IAlarmHandler
+    {
+        private int _count;
+
+        public int Count => Volatile.Read(ref _count);
+
+        public ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _count);
+            return ValueTask.FromResult(true);
+        }
+    }
+
+    [Fact]
+    public async Task A_failed_delete_is_retried_without_processing_the_page_again()
+    {
+        var engine = NewEngine();
+        await engine.StartAsync(Request("a", "r-a"), Ct);
+        await engine.StartAsync(Request("b", "r-b"), Ct);
+        var queue = new CompletionCountingQueueStore(_queue) { FailFirst = 1 };
+        var sink = new RecordingSink();
+        var dispatch = new DispatchProcessor(_cell, queue, sink, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMinutes(1), CompleteDelay = TimeSpan.Zero, ErrorDelay = TimeSpan.Zero,
+        });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(async () => sink.Count == 2 && await QueueLengthAsync(CellQueueKind.Dispatch) == 0);
+        await stop.CancelAsync();
+        await loop;
+        Assert.Equal(2, sink.Count); // silme yeniden denendi, sayfa yeniden işlenmedi
+        Assert.Equal(1, queue.Completes);
+    }
+
+    [Fact]
     public async Task Tasks_processed_but_not_yet_deleted_are_processed_again_by_the_next_owner()
     {
         // Silme yazılmadan çökme: yeni sahip kuyruğu baştan okur, işlenmiş ama silinmemiş task'lar yeniden işlenir
@@ -1315,12 +1374,17 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         public bool FailCompletes { get; init; }
 
+        /// <summary>İlk bu kadar silme başarısız olur.</summary>
+        public int FailFirst { get; init; }
+
+        private int _attempts;
+
         public ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct) =>
             inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct);
 
         public ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct)
         {
-            if (FailCompletes)
+            if (FailCompletes || Interlocked.Increment(ref _attempts) <= FailFirst)
             {
                 throw new TimeoutException("store unreachable");
             }
