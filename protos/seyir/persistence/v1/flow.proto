@@ -371,6 +371,8 @@ message DispatchRecord {
   // Sticky turn: task_queue worker'ın sticky kuyruğudur; worker yakın zamanda poll etmediyse iş normal kuyruğa gider.
   bool sticky = 5;
   string normal_task_queue = 6;
+  // Task queue'nun sahibine ulaşılamadığı için kaçıncı kez ertelendi (geri çekilme için; 0: hiç).
+  int32 defer_attempt = 7;
   oneof work {
     TurnDispatch turn = 10;
     StepDispatch step = 11;
@@ -405,7 +407,13 @@ message AlarmRecord {
     RetentionExpiry retention = 18;
     JournalCleanup journal_cleanup = 19;
     ScheduleWake schedule_wake = 20;
+    DispatchRetry dispatch_retry = 21;
   }
+}
+
+// Ertelenen dağıtım (task queue'nun sahibine ulaşılamadı): turn ya da step hâlâ bekliyorsa dispatch kuyruğuna yeniden girer.
+message DispatchRetry {
+  DispatchRecord record = 1;
 }
 
 // Kapanmış run'ın saklama süresi doldu (Temporal: DeleteHistoryEventTask) ya da run silinmek istendi

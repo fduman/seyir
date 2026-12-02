@@ -105,11 +105,38 @@ public sealed class WakeSignal
 /// </summary>
 public sealed class DispatchProcessor
 {
-    private readonly ImmediateQueueLoop _loop;
+    /// <summary>
+    /// Sahibine ulaşılamayan task queue bu süreden başlayarak (her başarısızlıkta iki katı, en çok
+    /// <see cref="MaxUnreachableCooldown"/>) denenmeden ertelenir: her iş için yeniden beklenmesin. Başarısız deneme uzun
+    /// sürdüyse (yanıt vermeyen sahip, peer zaman aşımı) bekleme en az onun iki katıdır: döngü o task queue için zamanının
+    /// en çok üçte birini harcar.
+    /// </summary>
+    internal static readonly TimeSpan UnreachableCooldown = TimeSpan.FromSeconds(5);
 
-    public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null)
+    internal static readonly TimeSpan MaxUnreachableCooldown = TimeSpan.FromMinutes(5);
+
+    private const int MaxUnreachableEntries = 1024;
+
+    private readonly ImmediateQueueLoop _loop;
+    private readonly IDispatchSink _sink;
+    private readonly Func<DispatchRecord, CancellationToken, ValueTask<bool>>? _defer;
+    private readonly TimeProvider _time;
+    // Ulaşılamayan (realm, task queue, iş türü): yeniden denenecekleri an ve art arda başarısızlık (yalnızca işleyici
+    // döngüsünden, tek iş parçacığı). Lane sahibi türe de bağlıdır (turn ve step lane'leri ayrı düğümlerde olabilir).
+    private readonly Dictionary<(string Realm, string Queue, bool Step), (long Until, int Failures)> _unreachable = [];
+
+    /// <param name="defer">
+    /// Task queue'nun sahibine ulaşılamayan işi erteler (Temporal: transfer task'ın kendi geri çekilmesi; motor alarmla
+    /// kuyruğa yeniden koyar). true: ertelendi ya da artık gerekmiyor; false: cell kaybedildi. Verilmezse iş başarısız
+    /// sayılır ve aralık yeniden işlenir (arkasındakiler bekler).
+    /// </param>
+    public DispatchProcessor(CellContext cell, ICellQueueStore queue, IDispatchSink sink, QueueProcessorOptions? options = null,
+        Func<DispatchRecord, CancellationToken, ValueTask<bool>>? defer = null)
     {
         ArgumentNullException.ThrowIfNull(sink);
+        _sink = sink;
+        _defer = defer;
+        _time = options?.Time ?? TimeProvider.System;
         _loop = new ImmediateQueueLoop(cell, queue, CellQueueKind.Dispatch, options, (task, ct) =>
         {
             var record = FlowCodec.Decode(task.Payload, DispatchRecord.Parser);
@@ -119,16 +146,81 @@ public sealed class DispatchProcessor
             }
             return SeyirTracing.Source.HasListeners()
                 ? SeyirTracing.TraceQueueTaskAsync(record.WorkCase == DispatchRecord.WorkOneofCase.Step ? "TransferActivityTask" : "TransferWorkflowTask",
-                    record.FlowId, record.RunId, task.Key, (sink, record, ct), static s => DispatchAsync(s.sink, s.record, s.ct))
-                : DispatchAsync(sink, record, ct);
+                    record.FlowId, record.RunId, task.Key, (this, record, ct), static s => s.Item1.DispatchAsync(s.record, s.ct))
+                : DispatchAsync(record, ct);
         });
     }
 
-    private static async ValueTask<bool> DispatchAsync(IDispatchSink sink, DispatchRecord record, CancellationToken ct)
+    private async ValueTask<bool> DispatchAsync(DispatchRecord record, CancellationToken ct)
     {
-        await sink.DispatchAsync(record, ct);
-        return true;
+        if (record.Sticky)
+        {
+            // Sticky sahibine (worker'ın düğümü) ulaşılamazsa iş normal kuyruğa düşer (Temporal: StickyWorkerUnavailable).
+            var sticky = KeyOf(record, record.TaskQueue);
+            if (!IsCoolingDown(sticky))
+            {
+                if (await TryOfferAsync(record, sticky, ct))
+                {
+                    return true;
+                }
+            }
+            record = Lanes.LaneRegistry.Unstick(record);
+        }
+        var key = KeyOf(record, record.TaskQueue);
+        if (_defer is null)
+        {
+            await _sink.DispatchAsync(record, ct);
+            return true;
+        }
+        if (IsCoolingDown(key))
+        {
+            return await _defer(record, ct); // az önce ulaşılamadı: bekleme süresince denemeden ertelenir
+        }
+        // Sahip bilinmiyor ya da yanıt vermiyor: arkadaki işler (başka task queue'lar) beklemesin.
+        return await TryOfferAsync(record, key, ct) || await _defer(record, ct);
     }
+
+    /// <summary>Teslim eder; sahibe ulaşılamazsa task queue'yu bekleme süresine alır ve false döner.</summary>
+    private async ValueTask<bool> TryOfferAsync(DispatchRecord record, (string, string, bool) key, CancellationToken ct)
+    {
+        long started = _time.GetTimestamp();
+        try
+        {
+            await _sink.DispatchAsync(record, ct);
+            _unreachable.Remove(key);
+            return true;
+        }
+        catch (Lanes.LaneUnavailableException)
+        {
+            int failures = _unreachable.TryGetValue(key, out var previous) ? previous.Failures + 1 : 1;
+            var cooldown = UnreachableCooldown * (1 << Math.Min(failures - 1, 10));
+            var spent = _time.GetElapsedTime(started) * 2;
+            if (cooldown < spent)
+            {
+                cooldown = spent;
+            }
+            if (cooldown > MaxUnreachableCooldown)
+            {
+                cooldown = MaxUnreachableCooldown;
+            }
+            if (_unreachable.Count >= MaxUnreachableEntries)
+            {
+                long now = _time.GetTimestamp();
+                foreach (var expired in _unreachable.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
+                {
+                    _unreachable.Remove(expired);
+                }
+            }
+            _unreachable[key] = (_time.GetTimestamp() + (long)(cooldown.TotalSeconds * _time.TimestampFrequency), failures);
+            return false;
+        }
+    }
+
+    private bool IsCoolingDown((string, string, bool) key) =>
+        _unreachable.TryGetValue(key, out var entry) && _time.GetTimestamp() < entry.Until;
+
+    private static (string Realm, string Queue, bool Step) KeyOf(DispatchRecord record, string queue) =>
+        (record.RealmId, queue, record.WorkCase == DispatchRecord.WorkOneofCase.Step);
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
     public void Notify() => _loop.Notify();
@@ -374,6 +466,7 @@ public sealed class AlarmProcessor
         AlarmRecord.WorkOneofCase.RelayRetry => "SeyirOutboundRetryTimer",
         AlarmRecord.WorkOneofCase.Retention => "DeleteHistoryEvent",
         AlarmRecord.WorkOneofCase.JournalCleanup => "SeyirDeleteHistoryBranch",
+        AlarmRecord.WorkOneofCase.DispatchRetry => "SeyirDispatchRetryTimer",
         _ => "SeyirUnknownTimer",
     };
 

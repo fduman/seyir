@@ -301,8 +301,14 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   arayüz `*:8080`'de dinler ve `AllowedHosts` açıkça verilmelidir (açılışta uyarı yazılır). Yönetim servisi (küme
   durumu) SDK portunda kimlik doğrulamasız ve yalnızca okur; düğüm adlarını ve iç adreslerini gösterir.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
-- **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa o
-  cell'deki sonraki işler de bekler; iş kaybolmaz ve park edilmez.
+- **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa (sahip
+  bilinmiyor ya da yanıt vermiyor) iş run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle (1 sn'den 1 dk'ya) yeniden
+  dağıtılır (Temporal: transfer task'ın kendi geri çekilmesi); cell'in öbür task queue'lara giden işleri beklemez. Aynı
+  task queue'nun sonraki işleri bir süre denenmeden ertelenir (5 sn'den başlar, her başarısızlıkta iki katı, en çok 5 dk;
+  yanıt vermeyen sahipte en az başarısız denemenin iki katı). Yanıt vermeyen sahip yine de denediği her işte döngüyü
+  peer zaman aşımı (30 sn) kadar tutar. Sticky kuyruğun sahibine ulaşılamazsa turn normal kuyruğa düşer ve sticky kuyruk
+  da aynı biçimde bekleme süresine alınır. Turn ya da step bu arada başladıysa (ya da step duraklatıldıysa) ertelenen iş
+  düşer.
 - **Cell sayısı:** küme kurulurken sabitlenir.
 - **Retry politikası:** activity retry politikası ve dört zaman aşımı (ScheduleToStart, StartToClose, ScheduleToClose,
   Heartbeat) Temporal gibi uygulanır. Workflow retry politikası: başarısız ya da run süresi dolmuş run, politika

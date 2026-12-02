@@ -62,9 +62,11 @@ internal sealed class RoutedDispatchSink(LaneRegistry lanes, Func<LaneKey, LaneR
                 await OfferAsync(record, sticky: true, ct);
                 return;
             }
-            catch (Exception ex) when (ex is StickyUnavailableException or LaneUnavailableException or LaneLostException)
+            catch (Exception ex) when (ex is StickyUnavailableException or LaneLostException)
             {
                 // Temporal: StickyWorkerUnavailable; iş normal kuyruğa (sticky turn'ü başka worker alınca sticky kapanır).
+                // Sticky sahibine ulaşılamaması (LaneUnavailableException) işleyiciye geçer: bekleme süresine alıp
+                // normal kuyruğa kendisi düşürür (yanıt vermeyen sahip her sticky turn'de yeniden beklenmesin).
                 record = LaneRegistry.Unstick(record);
             }
         }

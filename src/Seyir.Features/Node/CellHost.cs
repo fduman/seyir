@@ -167,7 +167,7 @@ public sealed class CellHost : IAsyncDisposable
         {
             var engine = new FlowEngine(cell, _services.Flows, _services.Journal, _services.Engine with { Time = _services.Time });
             var queues = _services.Queues with { Time = _services.Time, Events = _services.Events };
-            var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues);
+            var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues, engine.DeferDispatchAsync);
             var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             var catalog = new CatalogProcessor(cell, _services.Queue,

@@ -1740,6 +1740,22 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>
+    /// Task queue'nun sahibine ulaşılamayan dağıtımı alarmla erteler (<see cref="Queues.DispatchProcessor"/>'ın erteleyicisi).
+    /// true: ertelendi ya da artık gerekmiyor; false: cell kaybedildi. Yazı çakışırsa ya da geçici bir sınıra takılırsa atar
+    /// (aralık yeniden işlenir).
+    /// </summary>
+    public async ValueTask<bool> DeferDispatchAsync(Protocol.Persistence.DispatchRecord record, CancellationToken ct)
+    {
+        var result = await UpdateAsync(Lanes.FlowTaskStarter.FlowOf(record), (m, now) => m.DeferDispatch(record, now), ct);
+        return result.Status switch
+        {
+            FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => true,
+            FlowCallStatus.CellLost => false,
+            _ => throw new InvalidOperationException($"Dispatch to {record.TaskQueue} could not be deferred: {result.Status}."),
+        };
+    }
+
+    /// <summary>
     /// Silinen run'ın journal ağacını, cell'de onu kullanan başka run (reset) yoksa işi sınırlı transaction'larla siler.
     /// </summary>
     public async ValueTask PurgeJournalTreeAsync(Guid tree, CancellationToken ct)

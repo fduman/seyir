@@ -863,6 +863,126 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Empty(remaining.Tasks);
     }
 
+    /// <summary>Belirli task queue'nun sahibine ulaşılamıyor; diğerlerini kaydeder.</summary>
+    private sealed class PartlyUnreachableSink(string deadQueue) : IDispatchSink
+    {
+        public RecordingSink Delivered { get; } = new();
+        public int DeadAttempts;
+
+        public ValueTask DispatchAsync(DispatchRecord record, CancellationToken ct)
+        {
+            if (record.TaskQueue == deadQueue)
+            {
+                Interlocked.Increment(ref DeadAttempts);
+                throw new Seyir.Core.Lanes.LaneUnavailableException("owner unreachable");
+            }
+            return Delivered.DispatchAsync(record, ct);
+        }
+    }
+
+    [Fact]
+    public async Task Unreachable_task_queue_is_deferred_and_does_not_block_other_dispatches()
+    {
+        var engine = NewEngine();
+        var sink = new PartlyUnreachableSink("dead");
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), Time = _time },
+            engine.DeferDispatchAsync);
+        engine.AfterWrite = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+
+        // Önce ulaşılamayan kuyruğun iki işi, arkalarında başka kuyruğun işi.
+        var dead1 = await engine.StartAsync(Request("dead-1", "r-d1") with { TaskQueue = "dead" }, Ct);
+        await engine.StartAsync(Request("dead-2", "r-d2") with { TaskQueue = "dead" }, Ct);
+        await engine.StartAsync(Request("alive", "r-a"), Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((sink.Delivered.Count < 1 || await QueueLengthAsync(CellQueueKind.Dispatch) > 0) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Equal(["alive"], sink.Delivered.Records.Select(r => r.FlowId));
+        Assert.Equal(0, await QueueLengthAsync(CellQueueKind.Dispatch)); // kuyruk tıkanmadı
+        Assert.Equal(1, sink.DeadAttempts); // ikincisi bekleme süresinde denenmeden ertelendi
+        var retries = (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser)).Where(a => a.DispatchRetry is not null).ToList();
+        Assert.Equal(["dead-1", "dead-2"], retries.Select(r => r.FlowId).Order());
+        Assert.All(retries, r => Assert.Equal(1, r.DispatchRetry.Record.DeferAttempt));
+
+        // Alarm gelince iş dispatch kuyruğuna yeniden girer; turn başladıysa bayattır.
+        var flow = new FlowRef(Realm, "dead-1", dead1.RunId);
+        var retry = retries.Single(r => r.FlowId == "dead-1");
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.FireAlarm(retry, now), Ct)).Status);
+        Assert.Equal(1, await QueueLengthAsync(CellQueueKind.Dispatch));
+        await StartTurnAsync(engine, flow);
+        Assert.Equal(FlowCallStatus.Stale, (await engine.UpdateAsync(flow, (m, now) => m.DeferDispatch(retry.DispatchRetry.Record, now), Ct)).Status);
+    }
+
+    [Fact]
+    public async Task Unreachable_sticky_queue_falls_back_to_the_normal_queue_and_is_not_retried_while_cooling_down()
+    {
+        var engine = NewEngine();
+        var sink = new PartlyUnreachableSink("worker-1:sticky");
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), Time = _time },
+            engine.DeferDispatchAsync);
+        var flows = new List<FlowRef>();
+        foreach (var id in new[] { "s-1", "s-2" })
+        {
+            var run = await engine.StartAsync(Request(id, "r-" + id), Ct);
+            var flow = new FlowRef(Realm, id, run.RunId);
+            long started = await StartTurnAsync(engine, flow);
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started,
+                new TurnCompletion([], "worker-1") { StickyQueue = "worker-1:sticky", StickyScheduleToStart = TimeSpan.FromSeconds(30) }, now), Ct)).Status);
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", "sig-" + id, now), Ct)).Status);
+            flows.Add(flow);
+        }
+        engine.AfterWrite = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while ((sink.Delivered.Count < 4 || await QueueLengthAsync(CellQueueKind.Dispatch) > 0) && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        // İlk turn'ler normal kuyrukta; sticky turn'ler sticky sahibine ulaşılamayınca normal kuyruğa düştü.
+        var second = sink.Delivered.Records.Where(r => r.Turn.ScheduledEventId > 2).ToList();
+        Assert.Equal(["s-1", "s-2"], second.Select(r => r.FlowId).Order());
+        Assert.All(second, r => Assert.False(r.Sticky));
+        Assert.Equal(1, sink.DeadAttempts); // ikinci sticky turn bekleme süresinde sticky kuyrukta denenmedi
+        Assert.Equal(0, await QueueLengthAsync(CellQueueKind.Dispatch));
+    }
+
+    [Fact]
+    public async Task Deferred_dispatch_of_a_paused_step_is_stale()
+    {
+        var engine = NewEngine();
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        var schedule = new Command
+        {
+            CommandType = CommandType.ScheduleActivityTask,
+            ScheduleActivityTaskCommandAttributes = new()
+            {
+                ActivityId = "a1",
+                ActivityType = new() { Name = "Act" },
+                TaskQueue = new() { Name = "tq" },
+                StartToCloseTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+            },
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([schedule], "worker"), now), Ct)).Status);
+        var record = (await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser)).Single(r => r.Step is not null);
+        Assert.True(await engine.DeferDispatchAsync(record, Ct));
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.PauseSteps(new StepSelector("a1"), "test", "op", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Stale, (await engine.UpdateAsync(flow, (m, now) => m.DeferDispatch(record, now), Ct)).Status);
+    }
+
     [Fact]
     public async Task Queue_processors_do_not_read_on_commits_without_tasks_of_their_kind()
     {
