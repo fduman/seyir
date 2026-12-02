@@ -84,6 +84,43 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task Signal_with_start_keeps_summary_details_and_priority_of_the_new_run()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"sws-metadata-{Guid.NewGuid():N}";
+            var metadata = new UserMetadata { Summary = Json("özet"), Details = Json("ayrıntı") };
+            var priority = new Priority { PriorityKey = 2, FairnessKey = "kiracı" };
+            await workflows.SignalWithStartWorkflowExecutionAsync(new SignalWithStartWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowId = id, WorkflowType = new WorkflowType { Name = "NoWorker" },
+                TaskQueue = new TaskQueue { Name = "start-metadata" }, RequestId = Guid.NewGuid().ToString(), SignalName = "dürt",
+                UserMetadata = metadata, Priority = priority,
+            }, cancellationToken: Ct);
+
+            var history = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            var first = history.History.Events[0];
+            Assert.Equal((metadata, priority), (first.UserMetadata, first.WorkflowExecutionStartedEventAttributes.Priority));
+            Assert.Equal(EventType.WorkflowExecutionSignaled, history.History.Events[1].EventType);
+            var described = await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            Assert.Equal((metadata, priority), (described.ExecutionConfig.UserMetadata, described.WorkflowExecutionInfo.Priority));
+            await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = id }, Reason = "bitti",
+            }, cancellationToken: Ct);
+        });
+    }
+
+    [Fact]
     public async Task Eager_start_returns_the_first_workflow_task_in_the_response()
     {
         await using var server = await TestServer.StartAsync();

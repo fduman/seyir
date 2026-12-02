@@ -340,8 +340,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   sonlandırma ve yeni run tek transaction'da) ve kayıtlı `SearchAttributes` desteklenir.
 - **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
-  başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. `UserMetadata`, `Priority`, `VersioningOverride`
-  yok sayılır.
+  başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. Yeni run doğarsa `UserMetadata` ve `Priority` başlangıç
+  olayına yazılır (çalışan run'a signal verilince Temporal gibi yok sayılır); `VersioningOverride` yok sayılır.
 - **Update-with-start (`ExecuteMultiOperation`):** yalnızca [StartWorkflow, UpdateWorkflow] (Temporal gibi). Run yoksa ya da
   kapanmışsa (ID yeniden kullanım politikası izin veriyorsa) yeni run doğar; update run yazılmadan önce ona kaydedilir ve
   ilk turn'le runner'a gider. Run çalışıyorsa update ona verilir: aynı başlatma isteği, aynı update kimliği ya da çakışma
