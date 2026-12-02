@@ -6,11 +6,10 @@ using Seyir.Core.Ports;
 namespace Seyir.Persistence.Postgres;
 
 /// <summary>
-/// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction ve en fazla üç gidiş-dönüştür (kural 8):
-/// 1. koşul okumaları tek batch'te: cell satırı <c>FOR SHARE</c> (her yazıda güncellenmez; kira değişimi bu paylaşımlı
-///    kilidi bekler), run ve current satırları <c>FOR UPDATE</c>,
-/// 2. bütün yazılar tek batch'te,
-/// 3. commit (sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>).
+/// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction'dır (kural 8). Koşul okumaları: cell satırı
+/// <c>FOR SHARE</c> (her yazıda güncellenmez; kira değişimi bu paylaşımlı kilidi bekler), run ve current satırları
+/// <c>FOR UPDATE</c>. Güncelleme iki gidiş-dönüştür: koşullar ve yazılar tek batch'te (koşul tutmazsa ROLLBACK), sonra
+/// commit. Oluşturma üç: koşullar, yazılar, commit. Commit'in sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>.
 /// Current işaretçisi asla koşulsuz yazılmaz: BrandNew'de <c>INSERT ... ON CONFLICT DO NOTHING</c> ilk yazıdır ve etkilenen
 /// satır yoksa yarışı başka bir yazı kazanmıştır; taşımada <c>UPDATE ... WHERE run_id = önceki</c> tek satırı değiştirmelidir.
 /// </summary>
@@ -96,25 +95,41 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
-        // 1. gidiş-dönüş: epoch (FOR SHARE), run sürümü ve current (FOR UPDATE).
-        long? epoch, version;
-        CurrentRun? current;
-        bool baseMissing = false;
-        await using (var check = new NpgsqlBatch(conn, tx))
+        // 1. gidiş-dönüş: denetimler ve bütün yazılar tek batch'te. Denetimler önce çalışır ve satırları kilitler (epoch
+        // FOR SHARE, run ve current FOR UPDATE); yazılar onların ardından, aynı transaction'da. Denetim tutmazsa yazılar
+        // geri alınır (ROLLBACK), yani anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata verirse (ör. sonucu belirsiz
+        // bir yazının tekrarında ardıl run zaten var) denetim sonuçları önceden okunmuştur ve sonuç onlara göre verilir.
+        await using var batch = new NpgsqlBatch(conn, tx);
+        AddEpochCheck(batch, request.Cell);
+        var run = Add(batch, "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE");
+        AddRunKey(run.Parameters, request.Cell, f);
+        AddSelectCurrent(batch, request.Cell, f.Realm, f.FlowId, forUpdate: true);
+        var resetBase = request.NewRunBase is { } b && b != f ? b : (FlowRef?)null;
+        if (resetBase is { } rb)
         {
-            AddEpochCheck(check, request.Cell);
-            var run = Add(check, "SELECT state_version FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR UPDATE");
-            AddRunKey(run.Parameters, request.Cell, f);
-            AddSelectCurrent(check, request.Cell, f.Realm, f.FlowId, forUpdate: true);
-            var resetBase = request.NewRunBase is { } b && b != f ? b : (FlowRef?)null;
-            if (resetBase is { } rb)
-            {
-                // Reset'in tabanı: satır kilitlenir, silme bu transaction bitene kadar bekler.
-                var baseRow = Add(check, "SELECT 1 FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR SHARE");
-                AddRunKey(baseRow.Parameters, request.Cell, rb);
-            }
+            // Reset'in tabanı: satır kilitlenir, silme bu transaction bitene kadar bekler.
+            var baseRow = Add(batch, "SELECT 1 FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR SHARE");
+            AddRunKey(baseRow.Parameters, request.Cell, rb);
+        }
+        AddUpdateWrites(batch, request);
 
-            await using var r = await check.ExecuteReaderAsync(ct);
+        long? epoch = null, version = null;
+        CurrentRun? current = null;
+        bool baseMissing = false, checksRead = false;
+        FlowWriteOutcome Decide()
+        {
+            if (epoch != request.Epoch.Value)
+            {
+                return FlowWriteOutcome.LeaseLost;
+            }
+            bool isCurrent = current is not null && current.RunId == f.RunId;
+            return version != m.ExpectedStateVersion || isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent) || baseMissing
+                ? FlowWriteOutcome.ConditionFailed
+                : FlowWriteOutcome.Committed;
+        }
+        try
+        {
+            await using var r = await batch.ExecuteReaderAsync(ct);
             epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
             await r.NextResultAsync(ct);
             version = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
@@ -125,25 +140,37 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
                 await r.NextResultAsync(ct);
                 baseMissing = !await r.ReadAsync(ct);
             }
+            checksRead = true;
+            while (await r.NextResultAsync(ct))
+            {
+                // yazıların sonuçları: hata varsa burada atılır
+            }
+        }
+        catch (PostgresException) when (checksRead && Decide() != FlowWriteOutcome.Committed)
+        {
+            // Denetim zaten tutmuyordu: yazının hatası bunun sonucu (ör. ardıl run zaten yazılmış). Geri alınır.
         }
 
-        if (epoch != request.Epoch.Value)
+        var outcome = Decide();
+        if (outcome != FlowWriteOutcome.Committed)
         {
             await RollbackAsync(tx);
-            return FlowWriteOutcome.LeaseLost;
+            return outcome;
         }
-        bool isCurrent = current is not null && current.RunId == f.RunId;
-        if (version != m.ExpectedStateVersion || isCurrent != (request.Mode == FlowUpdateMode.UpdateCurrent) || baseMissing)
-        {
-            await RollbackAsync(tx);
-            return FlowWriteOutcome.ConditionFailed;
-        }
+        // 2. gidiş-dönüş: commit.
+        await CommitAsync(tx, ct);
+        return FlowWriteOutcome.Committed;
+    }
 
-        // 2. gidiş-dönüş: bütün yazılar.
-        await using var batch = new NpgsqlBatch(conn, tx);
+    /// <summary>Bir güncellemenin bütün yazıları (denetimlerin ardından aynı batch'te).</summary>
+    private static void AddUpdateWrites(NpgsqlBatch batch, UpdateFlowRequest request)
+    {
+        var m = request.Mutation;
+        var f = m.Flow;
         var update = Add(batch,
             "UPDATE flow_run SET status = $5, exec_status = $6, state_version = $7, next_entry_id = $8, last_write_version = $9, info = $10, info_codec = $11, info_ver = $12 " +
-            "WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
+            // Sürüm koşulu ikinci bir güvence: karar istemcinin ROLLBACK'inde, ama yanlışlıkla commit edilse de eski sürüme yazılmaz.
+            "WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 AND state_version = $13");
         AddRunKey(update.Parameters, request.Cell, f);
         update.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
         update.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
@@ -151,6 +178,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.NextEntryId });
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
         AddBlob(update.Parameters, m.Info);
+        update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.ExpectedStateVersion });
 
         foreach (var (kind, key) in FlowParts.Deletes(m))
         {
@@ -191,19 +219,16 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             }
             else
             {
+                // Değer değişmediyse satır güncellenmez (yeni satır sürümü yok; FOR UPDATE kilidi zaten alındı); çoğu yazıda durum aynıdır.
                 var cur = Add(batch,
-                    "UPDATE flow_current SET status = $5, exec_status = $6, last_write_version = $7 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
+                    "UPDATE flow_current SET status = $5, exec_status = $6, last_write_version = $7 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 " +
+                    "AND (status, exec_status, last_write_version) IS DISTINCT FROM ($5, $6, $7)");
                 AddRunKey(cur.Parameters, request.Cell, f);
                 cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
                 cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
                 cur.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
             }
         }
-
-        await batch.ExecuteNonQueryAsync(ct);
-        // 3. gidiş-dönüş: commit.
-        await CommitAsync(tx, ct);
-        return FlowWriteOutcome.Committed;
     }
 
     public async ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct)

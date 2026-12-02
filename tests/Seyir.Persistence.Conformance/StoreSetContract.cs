@@ -409,6 +409,61 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Repeating_a_committed_continue_as_new_fails_its_condition_without_an_error()
+    {
+        // Sonucu belirsiz commit'in tekrarı: ardıl run ve görevleri zaten yazılmış. Tekrar hata değil ConditionFailed
+        // döner ve hiçbir şeyi değiştirmez (adapter yazıları denetimlerle aynı gidiş-dönüşte gönderse bile).
+        var first = Snapshot("can-again");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
+        var next = Snapshot("can-again");
+        var task = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 2_000), B(1));
+        UpdateFlowRequest Write() => new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(first.Flow, 1, status: FlowRunStatus.Closed, tasks: [task]), next);
+
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(Write(), Ct));
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, await Stores.Flows.UpdateAsync(Write(), Ct));
+        Assert.Equal(next.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "can-again", Ct))!.RunId);
+        Assert.Single((await ReadQueue(CellQueueKind.Dispatch)).Tasks);
+    }
+
+    [Fact]
+    public async Task A_stale_epoch_write_whose_writes_would_also_fail_reports_lease_lost()
+    {
+        // Eski sahip, aynı görev anahtarıyla zaten commit edilmiş bir yazıyı tekrarlar: yazı da hata verirdi, ama sonuç
+        // denetime göre LeaseLost'tur (istisna değil) ve hiçbir şey değişmez.
+        var snap = Snapshot("stale-dup");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        var task = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 3_000), B(1));
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, tasks: [task])), Ct));
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct);
+
+        Assert.Equal(FlowWriteOutcome.LeaseLost, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 2, appendInbox: B(7), tasks: [task])), Ct));
+        var record = await Stores.Flows.GetAsync(Cell, snap.Flow, Ct);
+        Assert.Equal(2, record!.Snapshot.StateVersion);
+        Assert.Empty(record.Inbox);
+        Assert.Single((await ReadQueue(CellQueueKind.Dispatch)).Tasks);
+    }
+
+    [Fact]
+    public async Task An_unchanged_current_status_is_still_readable_after_many_writes()
+    {
+        var snap = Snapshot("same-status");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        for (long v = 1; v <= 3; v++)
+        {
+            Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+                Mutation(snap.Flow, v, upsertSteps: new() { [v] = B((byte)v) })), Ct));
+        }
+        var current = await Stores.Flows.GetCurrentAsync(Cell, Realm, "same-status", Ct);
+        Assert.Equal((snap.Flow.RunId, FlowRunStatus.Running), (current!.RunId, current.Status));
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 4, status: FlowRunStatus.Closed)), Ct));
+        Assert.Equal(FlowRunStatus.Closed, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "same-status", Ct))!.Status);
+    }
+
+    [Fact]
     public async Task Tasks_are_written_with_the_flow_and_visible_in_the_queue()
     {
         var dispatch = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 10), B(1));
