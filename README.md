@@ -604,4 +604,6 @@ PostgreSQL bağlantı dizesinde verilmezse Seyir `No Reset On Close=true` (oturu
 `DISCARD ALL` atlanır) ve `Max Auto Prepare=64` (sık ifadeler sunucuda hazırlanır) kullanır; yükte PostgreSQL'in CPU'sunu
 belirgin düşürür. Şema izleyicisi şema sürümünün değiştiğini görünce bağlantı havuzunu boşaltır (hazırlanmış ifadeler eski
 tabloya göre kalmasın). PgBouncer gibi bir havuzlayıcı transaction modunda kullanılıyorsa, havuzlayıcı hazırlanmış ifadeleri
-desteklemiyorsa bağlantı dizesine `Max Auto Prepare=0` ekleyin.
+desteklemiyorsa bağlantı dizesine `Max Auto Prepare=0` ekleyin. Seyir ayrıca `Options=-c idle_in_transaction_session_timeout=10s`
+kullanır (transaction ortasında donan düğümün cell kirası kilidi kalmasın); PgBouncer başlangıç seçeneklerini reddeder,
+arkasında `Options=` verip zaman aşımını sunucuda ya da havuzlayıcıda (`idle_transaction_timeout`) ayarlayın.

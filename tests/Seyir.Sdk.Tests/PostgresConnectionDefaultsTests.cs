@@ -13,16 +13,18 @@ public sealed class PostgresConnectionDefaultsTests
         Assert.True(built.NoResetOnClose);
         Assert.Equal(64, built.MaxAutoPrepare);
         Assert.Equal(100, built.MaxPoolSize);
+        Assert.Equal("-c idle_in_transaction_session_timeout=10s", built.Options);
         Assert.Equal("db", built.Host);
     }
 
     [Theory]
-    [InlineData("Host=db;No Reset On Close=false;Max Auto Prepare=0")]
-    [InlineData("Host=db;NoResetOnClose=false;MaxAutoPrepare=0")]
+    [InlineData("Host=db;No Reset On Close=false;Max Auto Prepare=0;Options=")]
+    [InlineData("Host=db;NoResetOnClose=false;MaxAutoPrepare=0;Options=")]
     public void Explicit_settings_win(string configured)
     {
         var built = new NpgsqlConnectionStringBuilder(SeyirHost.PostgresConnectionString(configured));
         Assert.False(built.NoResetOnClose);
         Assert.Equal(0, built.MaxAutoPrepare);
+        Assert.True(string.IsNullOrEmpty(built.Options));
     }
 }

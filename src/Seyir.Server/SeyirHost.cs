@@ -100,6 +100,10 @@ public static class SeyirHost
     /// <c>DISCARD ALL</c> gereksiz) ve <c>Max Auto Prepare=64</c> (sık ifadeler sunucuda hazırlanır, her seferinde yeniden
     /// ayrıştırılıp planlanmaz). Hazırlanmış ifadeler şema değişince geçersizleşebilir: sorgular sütunları adıyla seçer ve
     /// şema izleyicisi sürüm değişince havuzu boşaltır (<see cref="WatchSchemaAsync"/>).
+    /// <c>Options=-c idle_in_transaction_session_timeout=10s</c>: transaction ortasında donan ya da ağdan kopan bir düğümün
+    /// oturumu sunucuda sonlandırılır. Yoksa cell kirasındaki paylaşımlı kilit (<c>FOR SHARE</c>) kalır ve başka düğümün
+    /// cell'i devralması süresiz bekler. Seyir'in transaction'ları milisaniyeler sürer. <c>Options</c> verilmişse (PgBouncer
+    /// başlangıç seçeneklerini reddeder: <c>Options=</c>) eklenmez.
     /// </summary>
     public static string PostgresConnectionString(string configured)
     {
@@ -112,12 +116,18 @@ public static class SeyirHost
         {
             builder.MaxAutoPrepare = 64;
         }
+        if (!HasKey(configured, "Options"))
+        {
+            builder.Options = "-c idle_in_transaction_session_timeout=10s";
+        }
         return builder.ConnectionString;
 
         static bool HasKey(string text, params string[] names)
         {
             var given = new System.Data.Common.DbConnectionStringBuilder { ConnectionString = text };
-            return names.Any(given.ContainsKey);
+            // Boş değerli anahtar (ör. "Options=") ayrıştırmada düşer; açıkça verilmiş sayılır.
+            return names.Any(n => given.ContainsKey(n) || System.Text.RegularExpressions.Regex.IsMatch(text,
+                $@"(^|;)\s*{System.Text.RegularExpressions.Regex.Escape(n)}\s*=", System.Text.RegularExpressions.RegexOptions.IgnoreCase));
         }
     }
 
