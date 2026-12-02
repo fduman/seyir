@@ -175,6 +175,6 @@ public sealed class LaneRoutingTests
             return ValueTask.FromResult<IReadOnlyList<LaneTask>>([]);
         }
 
-        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) => ValueTask.FromResult(true);
+        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct) => ValueTask.FromResult(true);
     }
 }

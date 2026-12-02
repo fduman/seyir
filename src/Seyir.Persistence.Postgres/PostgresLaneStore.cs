@@ -78,8 +78,9 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return (long)(await count.ExecuteScalarAsync(ct))!;
     }
 
-    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct)
+    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(taskNos);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         if (!await HoldsAsync(conn, tx, lane, epoch, ct))
@@ -88,10 +89,10 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
             return false;
         }
         await using (var delete = new NpgsqlCommand(
-            "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = $4", conn, tx))
+            "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = ANY($4)", conn, tx))
         {
             AddKey(delete.Parameters, lane);
-            delete.Parameters.Add(new NpgsqlParameter<long> { TypedValue = taskNo });
+            delete.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. taskNos] });
             await delete.ExecuteNonQueryAsync(ct);
         }
         await CommitAsync(tx);

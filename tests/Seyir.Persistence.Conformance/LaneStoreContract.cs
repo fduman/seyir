@@ -66,10 +66,10 @@ public abstract class LaneStoreContract : IAsyncLifetime
         var current = await Store.AcquireAsync(Lane, Ct);
 
         Assert.False(await Store.AppendAsync(Lane, old, [T(2)], Ct));
-        Assert.False(await Store.CompleteAsync(Lane, old, 1, Ct));
+        Assert.False(await Store.CompleteAsync(Lane, old, [1], Ct));
         Assert.Single(await Store.ReadAsync(Lane, 0, 10, Ct));
 
-        Assert.True(await Store.CompleteAsync(Lane, current, 1, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, current, [1], Ct));
         Assert.Empty(await Store.ReadAsync(Lane, 0, 10, Ct));
     }
 
@@ -81,8 +81,18 @@ public abstract class LaneStoreContract : IAsyncLifetime
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(5)], Ct)); // belirsiz sonuç sonrası tekrar
         Assert.Single(await Store.ReadAsync(Lane, 0, 10, Ct));
 
-        Assert.True(await Store.CompleteAsync(Lane, epoch, 5, Ct));
-        Assert.True(await Store.CompleteAsync(Lane, epoch, 5, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [5], Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [5], Ct));
+    }
+
+    [Fact]
+    public async Task Many_tasks_are_completed_in_one_call()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(1), T(2), T(3)], Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [1, 3, 99], Ct)); // olmayan iş zararsız
+        Assert.Equal(2, (await Store.ReadAsync(Lane, 0, 10, Ct)).Single().TaskNo);
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [], Ct));
     }
 
     [Fact]
@@ -98,7 +108,7 @@ public abstract class LaneStoreContract : IAsyncLifetime
         Assert.Equal(3, await Store.CountAsync(Lane, 100, Ct));
         Assert.Equal(2, await Store.CountAsync(Lane, 2, Ct));
         Assert.Equal(1, await Store.CountAsync(other, 100, Ct));
-        Assert.True(await Store.CompleteAsync(Lane, epoch, 2, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [2], Ct));
         Assert.Equal(2, await Store.CountAsync(Lane, 100, Ct));
     }
 

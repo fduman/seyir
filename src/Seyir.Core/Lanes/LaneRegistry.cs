@@ -104,7 +104,9 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         removed?.Dispose();
         if (key.Kind == LaneKind.StickyTurn)
         {
-            var backlog = _sticky.Forget(key);
+            // Teslim edilmiş ama henüz silinmemiş işler devredilmez (teslimde bayat çıkacaklardı).
+            var delivered = removed?.UndeletedDeliveries();
+            var backlog = _sticky.Forget(key).Where(t => delivered is null || !delivered.Contains(t.TaskNo)).ToList();
             if (handOff)
             {
                 _ = HandOffAsync(backlog);
@@ -130,10 +132,14 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         {
             lane.Dispose();
         }
-        await Task.WhenAll(keys.Select(k => HandOffAsync(_sticky.Forget(k))));
+        await Task.WhenAll(removed.Select(lane =>
+        {
+            var delivered = lane.UndeletedDeliveries();
+            return HandOffAsync([.. _sticky.Forget(lane.Key).Where(t => !delivered.Contains(t.TaskNo))]);
+        }));
     }
 
-    private async Task HandOffAsync(IReadOnlyList<LaneTask> tasks)
+    private async Task HandOffAsync(List<LaneTask> tasks)
     {
         // Lane'i kapatan isteğin bağlamından kopar (Temporal: arka plan işi context.Background ile).
         System.Diagnostics.Activity.Current = null;

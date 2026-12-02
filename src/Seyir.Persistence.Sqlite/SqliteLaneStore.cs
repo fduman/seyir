@@ -67,8 +67,10 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         return Convert.ToInt64(await count.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) =>
-        db.WriteAsync(async (conn, tx, token) =>
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(taskNos);
+        return db.WriteAsync(async (conn, tx, token) =>
         {
             if (!await HoldsAsync(conn, tx, lane, epoch, token))
             {
@@ -76,10 +78,15 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             }
             await using var delete = Command(conn, tx, lane,
                 "DELETE FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no = $task;");
-            delete.Parameters.AddWithValue("$task", taskNo);
-            await delete.ExecuteNonQueryAsync(token);
+            var task = delete.Parameters.Add("$task", Microsoft.Data.Sqlite.SqliteType.Integer);
+            foreach (long taskNo in taskNos)
+            {
+                task.Value = taskNo;
+                await delete.ExecuteNonQueryAsync(token);
+            }
             return true;
         }, ct);
+    }
 
     public async ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct)
     {

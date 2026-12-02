@@ -63,15 +63,19 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct)
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(taskNos);
         lock (_lock)
         {
             if (!_lanes.TryGetValue(lane, out var e) || e.Epoch != epoch.Value)
             {
                 return ValueTask.FromResult(false);
             }
-            e.Tasks.Remove(taskNo);
+            foreach (long taskNo in taskNos)
+            {
+                e.Tasks.Remove(taskNo);
+            }
             return ValueTask.FromResult(true);
         }
     }

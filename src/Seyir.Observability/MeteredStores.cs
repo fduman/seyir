@@ -229,8 +229,8 @@ public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : I
     public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Matching, GetTasks.Begin(), inner.ReadAsync(lane, afterTaskNo, limit, ct));
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, taskNo, ct));
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, taskNos, ct));
 
     private static readonly StoreOp CountTasks = new("TaskStore", "SeyirCountTasks");
 

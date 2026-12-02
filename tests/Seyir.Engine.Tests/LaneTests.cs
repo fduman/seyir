@@ -116,7 +116,7 @@ public sealed class LaneTests : IAsyncLifetime
 
         var started = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
         Assert.Equal(2, started.ScheduledEventId);
-        Assert.Equal(0, await BacklogInStoreAsync(Turns()));
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 0); // arka planda silinir
     }
 
     [Fact]
@@ -146,7 +146,7 @@ public sealed class LaneTests : IAsyncLifetime
         };
         await lane.OfferAsync(duplicate, Ct);
         Assert.Null(await lane.PollAsync(Poll("p2"), ShortPoll, Ct)); // bayat: atıldı, poll süresi doldu
-        Assert.Equal(0, await BacklogInStoreAsync(Turns()));
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 0);
     }
 
     [Fact]
@@ -500,7 +500,7 @@ public sealed class LaneTests : IAsyncLifetime
         var task = new LaneTask((second.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()));
         Assert.True(await store.AppendAsync(key, second, [task], Ct));
         // Kaldırılmış eski lane örneğinin geç kalan yazısı ve silmesi yenisine dokunmaz.
-        Assert.False(await store.CompleteAsync(key, first, task.TaskNo, Ct));
+        Assert.False(await store.CompleteAsync(key, first, [task.TaskNo], Ct));
         Assert.False(await store.AppendAsync(key, first, [task], Ct));
         Assert.Single(await store.ReadAsync(key, 0, 10, Ct));
     }

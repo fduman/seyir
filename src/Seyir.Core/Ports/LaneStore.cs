@@ -57,8 +57,8 @@ public interface ILaneStore
         return count;
     }
 
-    /// <summary>Teslim edilen (ya da bayat) işi siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
-    ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct);
+    /// <summary>Teslim edilen (ya da bayat) işleri tek yazıda siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
+    ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct);
 
     /// <summary>
     /// Realm'in lane'lerini ve en çok <paramref name="limit"/> işini siler (namespace silme); silinen iş sayısını döner,

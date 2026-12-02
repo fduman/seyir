@@ -96,11 +96,14 @@ public class LaneMatchBenchmarks
             }
         }
 
-        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, long taskNo, CancellationToken ct)
+        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
         {
             lock (_lock)
             {
-                _tasks.Remove(taskNo);
+                foreach (long taskNo in taskNos)
+                {
+                    _tasks.Remove(taskNo);
+                }
             }
             return ValueTask.FromResult(true);
         }

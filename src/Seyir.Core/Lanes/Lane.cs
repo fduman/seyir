@@ -70,8 +70,14 @@ public sealed record LaneOptions
     /// <summary>Başlatma belirsiz sonuçla hata verirse aynı poll kimliğiyle yeniden deneme sayısı.</summary>
     public int StartAttempts { get; init; } = 2;
 
-    /// <summary>Başlatılmış bir işin backlog'dan silinmesi için süre sınırı (çağıranın iptaline bağlı değildir).</summary>
+    /// <summary>Backlog'a toplu yazının ve toplu silmenin süre sınırı (çağıranın iptaline bağlı değildir).</summary>
     public TimeSpan CompleteTimeout { get; init; } = TimeSpan.FromSeconds(10);
+
+    /// <summary>Tek store yazısında backlog'a eklenen en çok iş (aynı anda gelen işler birlikte yazılır).</summary>
+    public int MaxAppendBatch { get; init; } = 100;
+
+    /// <summary>Tek store yazısında silinen en çok teslim edilmiş iş.</summary>
+    public int MaxDeleteBatch { get; init; } = 500;
 
     /// <summary>Kabul edilen en uzun long poll.</summary>
     public TimeSpan MaxPollTimeout { get; init; } = TimeSpan.FromMinutes(5);
@@ -146,7 +152,9 @@ internal sealed class RateWindow(TimeProvider time)
 /// - Query: kalıcı değildir; bekleyen bir poller'a verilir (yoksa ilk gelen poller'a, backlog'dan önce) ve runner'ın
 ///   cevabı (<see cref="AnswerQuery"/>) beklenir (Temporal: matching QueryWorkflow ve RespondQueryTaskCompleted).
 /// - Backlog: bekleyen poller yoksa iş önce kalıcı olarak yazılır (ancak ondan sonra dispatch kaydı silinir), sonra
-///   poll'lara sırayla verilir; verilen ya da bayat çıkan iş silinir.
+///   poll'lara sırayla verilir; verilen ya da bayat çıkan iş silinir. Aynı anda gelen işler tek yazıda eklenir (Temporal:
+///   matching'in task writer'ı); teslim edilen işler poll'u bekletmeden arka planda toplu silinir (Temporal: ack seviyesiyle
+///   aralık silme). Silinmeden önce cell ya da lane el değiştirirse iş yeniden okunur ve teslimde bayat çıkıp silinir.
 /// - Long poll: poller iş gelene, süre dolana ya da iptal edilene kadar bekler.
 /// Bellekteki durum <see cref="_lock"/> altındadır (yalnızca senkron yardımcılarda alınır); store erişimi
 /// <see cref="_io"/> ile sıralanır. Sıra her zaman _io sonra _lock.
@@ -169,7 +177,11 @@ public sealed class Lane : IDisposable
     private readonly LinkedList<LaneTask> _backlog = new();
     private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
-    private readonly List<long> _pendingDeletes = [];
+    // Teslim edilmiş ya da bayat bulunmuş, store'dan henüz silinmemiş işler: yeniden okunursa belleğe alınmaz.
+    private readonly HashSet<long> _pendingDeletes = [];
+    private bool _deleting; // arka plan silicisi çalışıyor
+    private readonly List<(DispatchRecord Record, TaskCompletionSource Done)> _appends = []; // yazılmayı bekleyen işler
+    private bool _appending; // bir çağıran bekleyen işleri yazıyor
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
     // Kimlik başına son poll, en yeni başta (Temporal: pollerHistory). Sınır dolunca ve süresi geçenler sondan atılır.
     private readonly Dictionary<string, LinkedListNode<PollerSeen>> _pollers = [];
@@ -686,22 +698,8 @@ public sealed class Lane : IDisposable
             throw;
         }
 
-        if (started is null)
-        {
-            await CompleteAsync(task.TaskNo, ct); // bayat: silinmesi gerekir; olmazsa yeniden teslimde yine bayat çıkar
-            return null;
-        }
-
-        // Başlatılmış iş ne olursa olsun poller'a verilir; silme hata verirse sonra yeniden denenir.
-        using var timeout = new CancellationTokenSource(_options.CompleteTimeout, _options.Time);
-        try
-        {
-            await CompleteAsync(task.TaskNo, timeout.Token);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            RememberPendingDelete(task.TaskNo);
-        }
+        // Başlatılmış ya da bayat: silinir, ama poll beklemez (arka planda toplu).
+        QueueDelete(task.TaskNo);
         return started;
     }
 
@@ -724,24 +722,125 @@ public sealed class Lane : IDisposable
 
     // ------------------------------------------------------------------ store
 
+    /// <summary>
+    /// İşi backlog'a yazar. Aynı anda gelenler tek yazıda (group commit; Temporal: matching'in task writer'ı): bekleyen
+    /// işleri ayrı bir yazar görevi toplu yazar, her çağıran yalnızca kendi işinin sonucunu bekler. Döndüğünde iş kalıcıdır.
+    /// İptal edilen çağıranın işi henüz yazıma alınmadıysa kuyruktan çıkar; alındıysa yazının (süre sınırlı) sonucu beklenir.
+    /// </summary>
     private async ValueTask AppendToBacklogAsync(DispatchRecord record, CancellationToken ct)
     {
-        await _io.WaitAsync(ct);
+        var entry = (record, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        bool start;
+        lock (_lock)
+        {
+            _appends.Add(entry);
+            start = !_appending;
+            _appending = true;
+        }
+        if (start)
+        {
+            _ = Task.Run(WriteAppendsAsync, CancellationToken.None);
+        }
         try
         {
-            ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
-            var epoch = await EnsureEpochIoAsync(ct);
-            var task = new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(record));
-            if (!await _store.AppendAsync(_key, epoch, [task], ct))
-            {
-                ResetIo();
-                throw new LaneLostException($"Lane {_key} was taken over by another owner.");
-            }
-            AddAppended(task)?.Kick(); // bu arada gelen poller backlog'a baksın
+            await entry.Item2.Task.WaitAsync(ct);
         }
-        finally
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            _io.Release();
+            lock (_lock)
+            {
+                if (_appends.Remove(entry))
+                {
+                    throw;
+                }
+            }
+            await entry.Item2.Task;
+        }
+    }
+
+    /// <summary>Yazar görevi: bekleyen işleri <see cref="LaneOptions.MaxAppendBatch"/>'lik yazılarla, kuyruk boşalana kadar.</summary>
+    private async Task WriteAppendsAsync()
+    {
+        while (true)
+        {
+            List<(DispatchRecord Record, TaskCompletionSource Done)> batch;
+            lock (_lock)
+            {
+                if (_appends.Count == 0)
+                {
+                    _appending = false;
+                    return;
+                }
+                int n = Math.Min(_appends.Count, _options.MaxAppendBatch);
+                batch = _appends.GetRange(0, n);
+                _appends.RemoveRange(0, n);
+            }
+            List<Waiter> kicked = [];
+            try
+            {
+                using var timeout = new CancellationTokenSource(_options.CompleteTimeout, _options.Time);
+                await _io.WaitAsync(timeout.Token);
+                try
+                {
+                    ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
+                    var epoch = await EnsureEpochIoAsync(timeout.Token, batch.Count);
+                    var tasks = new List<LaneTask>(batch.Count);
+                    foreach (var (r, _) in batch)
+                    {
+                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r)));
+                    }
+                    bool written;
+                    try
+                    {
+                        written = await _store.AppendAsync(_key, epoch, tasks, timeout.Token);
+                    }
+                    catch
+                    {
+                        MarkStoreMayHaveMore(); // sonucu belirsiz: yazılmış olabilir, sırası gelince store'dan okunsun
+                        throw;
+                    }
+                    if (!written)
+                    {
+                        ResetIo();
+                        throw new LaneLostException($"Lane {_key} was taken over by another owner.");
+                    }
+                    // _io altında: arada bir yükleme aynı işleri store'dan okumuş olmasın
+                    foreach (var task in tasks)
+                    {
+                        if (AddAppended(task) is { } w)
+                        {
+                            kicked.Add(w);
+                        }
+                    }
+                }
+                finally
+                {
+                    _io.Release();
+                }
+                foreach (var (_, d) in batch)
+                {
+                    d.TrySetResult();
+                }
+            }
+            catch (Exception ex)
+            {
+                foreach (var (_, d) in batch)
+                {
+                    d.TrySetException(ex);
+                }
+            }
+            foreach (var w in kicked)
+            {
+                w.Kick(); // bu arada gelen poller'lar backlog'a baksın
+            }
+        }
+    }
+
+    private void MarkStoreMayHaveMore()
+    {
+        lock (_lock)
+        {
+            _storeMayHaveMore = true;
         }
     }
 
@@ -755,7 +854,7 @@ public sealed class Lane : IDisposable
         try
         {
             await EnsureEpochIoAsync(ct);
-            await FlushPendingDeletesIoAsync(ct);
+            StartDeleterIfPending(); // epoch yokken birikmiş silmeler (poll'u bekletmeden)
             if (!NeedsLoad())
             {
                 return;
@@ -770,42 +869,125 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private async ValueTask CompleteAsync(long taskNo, CancellationToken ct)
+    /// <summary>Teslim edilen işi silinecekler arasına alır ve silici çalışmıyorsa başlatır.</summary>
+    private void QueueDelete(long taskNo)
     {
-        await _io.WaitAsync(ct);
+        lock (_lock)
+        {
+            _pendingDeletes.Add(taskNo);
+        }
+        StartDeleterIfPending();
+    }
+
+    /// <summary>Silinecek iş varsa ve silici çalışmıyorsa başlatır (lane kapandıysa başlatmaz).</summary>
+    private void StartDeleterIfPending()
+    {
+        lock (_lock)
+        {
+            if (_deleting || _disposed || _pendingDeletes.Count == 0)
+            {
+                return;
+            }
+            _deleting = true;
+        }
+        _ = Task.Run(DeletePendingAsync, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Arka plan silicisi: bekleyen silmeleri <see cref="LaneOptions.MaxDeleteBatch"/>'lik yazılarla siler; <see cref="_io"/>
+    /// yazı başına alınıp bırakılır (append ve yüklemeler araya girer). Kalmayınca, lane kapanınca ya da epoch yokken
+    /// (sahiplik yeniden doğrulanıyor) durur; epoch'u yeniden alan yükleme onu tekrar başlatır. Hata verirse geri çekilip
+    /// yeniden dener. Silinmeden kalan işleri yeni sahip bayat bulup siler.
+    /// </summary>
+    private async Task DeletePendingAsync()
+    {
+        int failures = 0;
+        bool stopped = false;
         try
         {
-            var epoch = await EnsureEpochIoAsync(ct);
-            if (!await _store.CompleteAsync(_key, epoch, taskNo, ct))
+            while (true)
             {
-                ResetIo();
-                throw new LaneLostException($"Lane {_key} was taken over by another owner.");
+                try
+                {
+                    using var timeout = new CancellationTokenSource(_options.CompleteTimeout, _options.Time);
+                    await _io.WaitAsync(timeout.Token);
+                    try
+                    {
+                        if (StopDeleting())
+                        {
+                            stopped = true;
+                            return;
+                        }
+                        await DeleteBatchIoAsync(timeout.Token);
+                    }
+                    finally
+                    {
+                        _io.Release();
+                    }
+                    failures = 0;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    failures++;
+                    await Task.Delay(TimeSpan.FromMilliseconds(Math.Min(5_000, 100 << Math.Min(failures - 1, 6))), _options.Time);
+                }
             }
-            await FlushPendingDeletesIoAsync(ct);
         }
         finally
         {
-            _io.Release();
+            if (!stopped)
+            {
+                lock (_lock)
+                {
+                    _deleting = false; // beklenmedik çıkış (OOM): sonraki teslim siliciyi yeniden başlatabilsin
+                }
+            }
         }
     }
 
-    /// <summary>Daha önce silinemeyen (başlatılmış) işleri siler; <see cref="_io"/> tutulurken çağrılır.</summary>
-    private async ValueTask FlushPendingDeletesIoAsync(CancellationToken ct)
+    /// <summary>
+    /// Silinecek kalmadıysa, lane kapandıysa ya da epoch yoksa siliciyi durdurur (karar ve bayrak aynı kilit altında:
+    /// arada eklenen silme kaybolmaz); <see cref="_io"/> tutulurken.
+    /// </summary>
+    private bool StopDeleting()
     {
-        foreach (long taskNo in TakePendingDeletes())
+        lock (_lock)
         {
-            if (_epoch is not { } epoch || !await _store.CompleteAsync(_key, epoch, taskNo, ct))
+            if (_pendingDeletes.Count > 0 && !_disposed && _epoch is not null)
             {
-                return; // sahiplik yok: yeni sahip onları bayat bulup atar
+                return false;
             }
+            _deleting = false;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Bir yığın siler; <see cref="_io"/> tutulurken. Epoch tutmazsa lane sıfırlanır; bekleyenler kalır (aynı düğüm lane'i
+    /// yeniden alırsa yeni epoch'la silinir, o arada yeniden okunurlarsa belleğe alınmaz).
+    /// </summary>
+    private async ValueTask DeleteBatchIoAsync(CancellationToken ct)
+    {
+        if (_epoch is not { } epoch || TakePendingDeletes() is not { Length: > 0 } batch)
+        {
+            return;
+        }
+        if (!await _store.CompleteAsync(_key, epoch, batch, ct))
+        {
+            ResetIo();
+            return;
+        }
+        lock (_lock)
+        {
+            _pendingDeletes.ExceptWith(batch);
         }
     }
 
     /// <summary><see cref="_io"/> tutulurken çağrılır.</summary>
-    private async ValueTask<Epoch> EnsureEpochIoAsync(CancellationToken ct)
+    private async ValueTask<Epoch> EnsureEpochIoAsync(CancellationToken ct, int taskCount = 1)
     {
         int fence = Volatile.Read(ref _fenceWanted);
-        if (_epoch is { } epoch && _nextSeq < (1L << TaskSeqBits) && fence == _fenceDone)
+        if (_epoch is { } epoch && _nextSeq + taskCount <= (1L << TaskSeqBits) && fence == _fenceDone)
         {
             return epoch;
         }
@@ -843,7 +1025,10 @@ public sealed class Lane : IDisposable
         {
             foreach (var task in loaded)
             {
-                _backlog.AddLast(task);
+                if (!_pendingDeletes.Contains(task.TaskNo)) // teslim edilmiş, silinmeyi bekliyor
+                {
+                    _backlog.AddLast(task);
+                }
                 _loadedUpTo = task.TaskNo;
             }
             // Okuma sürerken gelen tazeleme ezilmesin: o durumda store'a yeniden bakılır.
@@ -864,7 +1049,11 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
+            if (task.TaskNo <= _loadedUpTo)
+            {
+                // store'dan zaten okundu (yazı ile belleğe alma arasında bir yükleme); ikinci kez eklenmez
+            }
+            else if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
             {
                 _backlog.AddLast(task);
                 _loadedUpTo = task.TaskNo;
@@ -943,21 +1132,21 @@ public sealed class Lane : IDisposable
         kick?.Kick();
     }
 
-    private void RememberPendingDelete(long taskNo)
+    /// <summary>Teslim edilmiş ama store'dan henüz silinmemiş işler (sticky lane kapanırken devredilmesinler).</summary>
+    internal IReadOnlySet<long> UndeletedDeliveries()
     {
         lock (_lock)
         {
-            _pendingDeletes.Add(taskNo);
+            return new HashSet<long>(_pendingDeletes);
         }
     }
 
+    /// <summary>Silinecek işlerden bir yığın (kümeden çıkarılmaz: silinene kadar yeniden okunanlar atlanır).</summary>
     private long[] TakePendingDeletes()
     {
         lock (_lock)
         {
-            var taken = _pendingDeletes.ToArray();
-            _pendingDeletes.Clear();
-            return taken;
+            return [.. _pendingDeletes.Take(_options.MaxDeleteBatch)];
         }
     }
 

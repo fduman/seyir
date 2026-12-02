@@ -425,7 +425,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ilk workflow task başlatma yazısında başlatılır ve yanıtta döner. `WaitNewEvent` ile tam history okuması sonda yeni
   olayı bekler.
 - **Task queue gözlemi:** `DescribeTaskQueue` istenen türün (workflow, activity ya da bir worker'ın sticky kuyruğu) son
-  5 dakikada poll eden worker'larını verir. `ReportStats` ile backlog (en çok 100.000'e kadar sayılır) ve son 30 saniyenin
+  5 dakikada poll eden worker'larını verir. `ReportStats` ile backlog (en çok 100.000'e kadar sayılır; teslim edilip arka
+  planda henüz silinmemiş işler de sayılabilir, Temporal'daki gibi yaklaşıktır) ve son 30 saniyenin
   eklenen ve verilen iş hızları da gelir. Her bölüm sahibine iletilip sonuçlar birleştirilir. Eski "enhanced" kip
   (Temporal CLI'ın varsayılanı) sürümsüz worker'lar için desteklenir; backlog yaşı ve öncelik dökümü verilmez. `ListTaskQueuePartitions` bölümleri ve sahiplerinin adresini,
   `GetClusterInfo` küme adını (`Seyir:ClusterName`, varsayılan `active`), kalıcı küme kimliğini ve history shard sayısı
