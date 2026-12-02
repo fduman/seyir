@@ -12,7 +12,7 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 - Faz 3 (Temporal özellik kapsamı: sticky, query, update, child, dış signal/iptal, retry, cron, reset, local activity)
   kapandı: etiket `faz-3`.
 - Faz 4 (işletim: features koşusu, metrikler ve trace'ler, görünürlük ve sorgu dili, namespace yönetimi, saklama süresi
-  ve silme, Blazor arayüz, yönetim servisi) kapanış incelemesinde. `temporalio/features` Python ve .NET paketleri
+  ve silme, Blazor arayüz, yönetim servisi) kapandı: etiket `faz-4`. `temporalio/features` Python ve .NET paketleri
   Seyir'e karşı geçiyor (Nexus dışında; ayrıntı `eng/features/`).
 - Faz 5a (schedule'lar: Temporal'ın takvim motorunun portu, schedule API'si, örtüşme politikaları, backfill) kapandı:
   etiket `faz-5a`. `temporalio/features` `schedule/*` senaryoları (Go, Python, .NET) geçiyor.
