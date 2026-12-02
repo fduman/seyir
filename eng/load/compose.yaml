@@ -79,6 +79,73 @@ services:
     ports:
       - "7243:7233"
 
+  # Karşılaştırma için Temporal sunucusu (profil "temporal", 7253): aynı PostgreSQL'i (ayrı veritabanları) ve aynı
+  # kaynak sınırlarını kullanır. Shard sayısı Seyir'in cell sayısıyla (16), bağlantı havuzu Seyir'inkiyle (100) aynı.
+  # Aynı anda yalnızca biri ölçülmeli (PostgreSQL ortak):
+  #   docker compose -f eng/load/compose.yaml stop seyir
+  #   docker compose -f eng/load/compose.yaml --profile temporal up -d --wait
+  #   SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres --Scenario=activity --Rate=100
+  temporal-schema:
+    profiles: ["temporal"]
+    image: temporalio/admin-tools:${TEMPORAL_VERSION:-1.32.2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        t="temporal-sql-tool --plugin postgres12 --ep postgres -p 5432 -u postgres -pw seyir"
+        for db in temporal temporal_visibility; do $$t --db $$db create-database || true; done
+        $$t --db temporal setup-schema -v 0.0
+        $$t --db temporal update-schema -d /etc/temporal/schema/postgresql/v12/temporal/versioned
+        $$t --db temporal_visibility setup-schema -v 0.0
+        $$t --db temporal_visibility update-schema -d /etc/temporal/schema/postgresql/v12/visibility/versioned
+
+  temporal:
+    profiles: ["temporal"]
+    image: temporalio/server:${TEMPORAL_VERSION:-1.32.2}
+    depends_on:
+      temporal-schema:
+        condition: service_completed_successfully
+    environment:
+      DB: postgres12
+      POSTGRES_SEEDS: postgres
+      POSTGRES_USER: postgres
+      POSTGRES_PWD: seyir
+      NUM_HISTORY_SHARDS: "16"
+      SQL_MAX_CONNS: "100"
+      SQL_MAX_IDLE_CONNS: "100"
+      BIND_ON_IP: 0.0.0.0
+      DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig.yaml
+    volumes:
+      - ./temporal-dynamicconfig.yaml:/etc/temporal/dynamicconfig.yaml:ro
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 7233 || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 90
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7253:7233"
+
+  temporal-namespace:
+    profiles: ["temporal"]
+    image: temporalio/admin-tools:${TEMPORAL_VERSION:-1.32.2}
+    depends_on:
+      temporal:
+        condition: service_healthy
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        for i in $$(seq 1 30); do
+          temporal operator namespace describe --address temporal:7233 --namespace default > /dev/null 2>&1 && exit 0
+          temporal operator namespace create --address temporal:7233 --namespace default --retention 24h && exit 0
+          sleep 2
+        done
+        exit 1
+
   aspire:
     image: mcr.microsoft.com/dotnet/aspire-dashboard:latest
     environment:

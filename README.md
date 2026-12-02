@@ -579,6 +579,11 @@ docker compose -f eng/load/compose.yaml --profile sqlite down -v              # 
 eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
 ```
 
+Karşılaştırma için aynı ortamda Temporal sunucusu (`--profile temporal`, 7253; aynı PostgreSQL ve kaynak sınırları,
+16 shard, 100 bağlantı; sürüm `TEMPORAL_VERSION`, varsayılan 1.32.2):
+`docker compose -f eng/load/compose.yaml stop seyir`, `docker compose -f eng/load/compose.yaml --profile temporal up -d --wait`,
+sonra `SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres ...`. Aynı anda yalnızca biri ölçülmeli.
+
 `eng/load/omes.sh` aynı yükü Temporal'ın resmî aracı [omes](https://github.com/temporalio/omes) ile verir (Go worker'ı,
 compose ağında; `OMES_SERVER` ile başka sunucuya, ör. aynı makinedeki Temporal'a). Senaryo karşılıkları betiğin başında.
 
