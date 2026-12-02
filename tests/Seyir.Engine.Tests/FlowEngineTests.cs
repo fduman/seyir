@@ -241,6 +241,9 @@ public sealed class FlowEngineTests : IAsyncLifetime
         public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
             inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
 
+        public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct) =>
+            inner.EnqueueAsync(cell, epoch, tasks, ct);
+
         public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
             inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct);
     }
@@ -337,6 +340,56 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.True(await handler.HandleAsync(cleanup.Record, Ct));
         Assert.Empty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
         Assert.True(await handler.HandleAsync(alarm.Record, Ct)); // tekrar teslim: run yok
+    }
+
+    /// <summary>Büyük ağacı taklit eder: ilk <c>fullBatches</c> silme adımı "dolu" döner.</summary>
+    private sealed class SlowPurgeStore(IFlowStore inner, int fullBatches) : IFlowStore
+    {
+        public int Steps;
+
+        public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) => inner.CreateAsync(request, ct);
+        public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct) => inner.UpdateAsync(request, ct);
+        public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => inner.GetAsync(cell, flow, ct);
+        public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) => inner.GetCurrentAsync(cell, realm, flowId, ct);
+        public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) => inner.ListRunsAsync(cell, after, limit, ct);
+        public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) => inner.DeleteRealmRunsAsync(request, ct);
+        public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct) => inner.DeleteRunAsync(request, ct);
+        public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
+            inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct);
+        public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct) =>
+            inner.EnqueueAsync(cell, epoch, tasks, ct);
+
+        public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
+            ++Steps <= fullBatches ? ValueTask.FromResult(limit) : inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
+    }
+
+    [Fact]
+    public async Task Large_journal_tree_is_purged_by_continuation_alarms_without_blocking_the_alarm_queue()
+    {
+        var store = new SlowPurgeStore(_flows, fullBatches: FlowAlarmHandler.JournalCleanupBatchesPerAlarm + 2);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        var handler = new FlowAlarmHandler(engine);
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var tree = new Guid((await engine.ReadAsync(flow, m => m.Info.JournalTreeId, Ct))!.Span);
+        await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+        Assert.Equal(FlowDeleteStatus.Deleted, (await engine.DeleteRunAsync(flow, requested: true, Ct)).Status);
+        var cleanup = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.JournalCleanup);
+
+        // Alarm sınırlı sayıda transaction'dan sonra döner; kalanı yeni bir (kalıcı) alarmda.
+        Assert.True(await handler.HandleAsync(cleanup.Record, Ct));
+        Assert.Equal(FlowAlarmHandler.JournalCleanupBatchesPerAlarm, store.Steps);
+        var continuation = (await AlarmsAsync()).Where(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.JournalCleanup)
+            .Single(a => a.Key != cleanup.Key);
+        Assert.Equal(cleanup.Record, continuation.Record);
+        Assert.Equal(_time.GetUtcNow().UtcTicks, continuation.Key.FireAtTicks);
+        Assert.NotEmpty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
+
+        // Devam alarmı bitirir: bitiş "0 silindi" ile anlaşılır (yeni alarm yazılmaz).
+        Assert.True(await handler.HandleAsync(continuation.Record, Ct));
+        Assert.Empty((await _journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, long.MaxValue, PageSize: 10), Ct)).Nodes);
+        Assert.Equal(FlowAlarmHandler.JournalCleanupBatchesPerAlarm + 4, store.Steps); // 2 dolu + 1 gerçek + 1 boş
+        Assert.Equal(2, (await AlarmsAsync()).Count(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.JournalCleanup));
     }
 
     [Fact]

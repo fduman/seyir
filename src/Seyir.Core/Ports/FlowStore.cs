@@ -51,6 +51,12 @@ public interface IFlowStore
     ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct);
 
     /// <summary>
+    /// Run'a bağlı olmayan kuyruk görevlerini yazar (ör. büyük journal ağacının silinmesinin devamı). Koşul: cell epoch'u;
+    /// tutmazsa <see cref="FlowWriteOutcome.LeaseLost"/>.
+    /// </summary>
+    ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct);
+
+    /// <summary>
     /// Yetim journal ağaçları (Temporal: history scavenger): cell'deki ağaçlar kimlik sırasıyla en çok <paramref name="limit"/>
     /// tanesi taranır (<paramref name="after"/>'dan sonra); hiçbir run'ın kullanmadığı ve bütün düğümleri
     /// <paramref name="writtenBeforeTxn"/>'den önceki txn'lerle yazılmış (yani artık commit edilemeyecek eski bir yazıya ait)

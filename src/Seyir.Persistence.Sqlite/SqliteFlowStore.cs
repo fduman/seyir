@@ -319,6 +319,20 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         }, ct);
     }
 
+    public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        return db.WriteAsync(async (conn, tx, token) =>
+        {
+            if (!await EpochMatchesAsync(conn, tx, cell, epoch, token))
+            {
+                return FlowWriteOutcome.LeaseLost;
+            }
+            await InsertTasksAsync(conn, tx, cell, tasks, token);
+            return FlowWriteOutcome.Committed;
+        }, ct);
+    }
+
     public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);

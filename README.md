@@ -506,7 +506,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (run ID yoksa güncel run) çalışan run'ı önce sonlandırır (`Delete workflow execution`, `history-service`), sonra
   hemen silme alarmı kurar; RPC beklemeden döner. Silme kapanış işleri (ebeveyne bildirim, child'lara kapanış
   politikası) bitene kadar bekler; sonra durum, current işaretçisi ve görünürlük kaydı silinir. Journal
-  ağacı ayrıca, işi sınırlı transaction'larla silinir; reset run'ları tabanın ağacını paylaştığından ağaç onu kullanan son
+  ağacı ayrıca, işi sınırlı transaction'larla silinir (alarm başına en çok 5 transaction; büyük ağacın kalanı yeni bir
+  alarmla sürer, alarm kuyruğu beklemez); reset run'ları tabanın ağacını paylaştığından ağaç onu kullanan son
   run silinince gider; reset'in yazısı tabanın hâlâ var olmasını koşul koyar (silinmekte olan tabandan reset
   NotFound alır); silme isteği reset'le yeni run'a geçmez. Saklama süresinin kısaltılması kapanmış run'ları etkilemez
   (alarm kapanışta kurulmuştur), uzatılması etkiler. Run ID'siz silmede araya continue-as-new girerse önceki run silinir

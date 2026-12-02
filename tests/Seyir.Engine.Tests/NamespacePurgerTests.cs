@@ -136,6 +136,9 @@ public sealed class NamespacePurgerTests : IAsyncLifetime
         public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
             inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
 
+        public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct) =>
+            inner.EnqueueAsync(cell, epoch, tasks, ct);
+
         public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
             inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct);
 

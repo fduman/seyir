@@ -133,6 +133,7 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
     private static readonly StoreOp DeleteRealmExecutions = new("ExecutionStore", "SeyirDeleteRealmExecutions");
     private static readonly StoreOp DeleteHistoryBranch = new("ExecutionStore", "DeleteHistoryBranch");
     private static readonly StoreOp GetAllHistoryTreeBranches = new("ExecutionStore", "GetAllHistoryTreeBranches");
+    private static readonly StoreOp EnqueueTasks = new("ExecutionStore", "SeyirEnqueueTasks");
 
     public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, CreateWorkflowExecution.Begin(), inner.CreateAsync(request, ct));
@@ -157,6 +158,9 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
 
     public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, DeleteHistoryBranch.Begin(), inner.DeleteJournalTreeAsync(cell, tree, limit, ct));
+
+    public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, EnqueueTasks.Begin(), inner.EnqueueAsync(cell, epoch, tasks, ct));
 
     public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, GetAllHistoryTreeBranches.Begin(), inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct));

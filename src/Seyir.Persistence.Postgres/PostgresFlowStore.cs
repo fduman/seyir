@@ -356,6 +356,30 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return (FlowWriteOutcome.Committed, flowIds.Count + nodes);
     }
 
+    public async ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(tasks);
+        await using var conn = await db.OpenConnectionAsync(ct);
+        await using var tx = await conn.BeginTransactionAsync(ct);
+        long? actual;
+        await using (var check = new NpgsqlBatch(conn, tx))
+        {
+            AddEpochCheck(check, cell);
+            await using var r = await check.ExecuteReaderAsync(ct);
+            actual = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+        }
+        if (actual != epoch.Value)
+        {
+            await RollbackAsync(tx);
+            return FlowWriteOutcome.LeaseLost;
+        }
+        await using var batch = new NpgsqlBatch(conn, tx);
+        AddInsertTasks(batch, cell, tasks);
+        await batch.ExecuteNonQueryAsync(ct);
+        await CommitAsync(tx, ct);
+        return FlowWriteOutcome.Committed;
+    }
+
     public async ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);

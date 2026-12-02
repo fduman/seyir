@@ -398,6 +398,19 @@ public abstract class StoreSetContract : IAsyncLifetime
         Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
     }
 
+    [Fact]
+    public async Task Tasks_without_a_run_are_written_and_fenced_by_the_epoch()
+    {
+        var alarm = new QueuedTask(CellQueueKind.Alarm, new QueueKey(700, 20), B(3));
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.EnqueueAsync(Cell, Epoch, [alarm], Ct));
+        Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct); // başka düğüm devraldı
+        var stale = new QueuedTask(CellQueueKind.Alarm, new QueueKey(800, 21), B(4));
+        Assert.Equal(FlowWriteOutcome.LeaseLost, await Stores.Flows.EnqueueAsync(Cell, Epoch, [stale], Ct));
+        Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+    }
+
     // ---------- Kuyruk ----------
 
     [Fact]

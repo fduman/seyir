@@ -1760,9 +1760,61 @@ public sealed partial class FlowEngine
     /// </summary>
     public async ValueTask PurgeJournalTreeAsync(Guid tree, CancellationToken ct)
     {
-        while (await _flows.DeleteJournalTreeAsync(_cell.Cell, tree, PurgeBatchJournalNodes, ct) > 0)
+        while (await PurgeJournalTreeStepAsync(tree, ct) > 0)
         {
         }
+    }
+
+    /// <summary>
+    /// <see cref="PurgeJournalTreeAsync"/>'in tek transaction'lık adımı (en çok <see cref="PurgeBatchJournalNodes"/> düğüm);
+    /// silinen düğüm sayısı. 0: ağaç bitti ya da başka run kullanıyor (sınırdan az silinmesi bitiş sayılmaz: eşzamanlı
+    /// başka bir silici aynı ağacın satırlarını almış olabilir).
+    /// </summary>
+    public ValueTask<int> PurgeJournalTreeStepAsync(Guid tree, CancellationToken ct) =>
+        _flows.DeleteJournalTreeAsync(_cell.Cell, tree, PurgeBatchJournalNodes, ct);
+
+    /// <summary>
+    /// Run'a bağlı olmayan bir alarmı şimdiye yazar (büyük journal ağacının silinmesinin devamı: alarm kuyruğu sırası
+    /// öbür alarmlara geçer, iş kalıcı kalır). true: yazıldı; false: cell kaybedildi.
+    /// </summary>
+    public async ValueTask<bool> EnqueueAlarmAsync(Protocol.Persistence.AlarmRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var now = _options.Time.GetUtcNow();
+            PendingTask[] tasks = [new(Queues.CellQueueKind.Alarm, now, record)];
+            var ticket = await _cell.BeginWriteAsync(tasks.Length, now, ct);
+            if (ticket is not { } t)
+            {
+                return false;
+            }
+            FlowWriteOutcome outcome;
+            bool outcomeKnown = false;
+            IReadOnlyList<QueuedTask> queued = [];
+            try
+            {
+                using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
+                queued = FlowCodec.AssignKeys(tasks, t, t.Start);
+                outcome = await _flows.EnqueueAsync(_cell.Cell, t.Epoch, queued, write.Token);
+                outcomeKnown = true;
+            }
+            finally
+            {
+                await _cell.CompleteWriteAsync(t, outcomeKnown);
+                _cell.NoteQueued(queued);
+                AfterWrite?.Invoke();
+            }
+            if (outcome == FlowWriteOutcome.Committed)
+            {
+                return true;
+            }
+            if (outcome == FlowWriteOutcome.LeaseLost && !_cell.IsFencedByOwnRenewal(t) && await _cell.MarkLostAsync(t))
+            {
+                return false;
+            }
+        }
+        throw new InvalidOperationException("The alarm could not be written.");
     }
 
     /// <summary>

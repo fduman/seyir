@@ -660,6 +660,13 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
     /// <summary>Kapanış işleri bitmemiş run'ın silinmesi bu kadar sonraya ertelenir.</summary>
     public static readonly TimeSpan DeletionRetryDelay = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// Bir journal temizleme alarmında en çok bu kadar transaction (<see cref="FlowEngine.PurgeBatchJournalNodes"/>
+    /// düğümlük): büyük ağaç alarm kuyruğunu (timer'lar, zaman aşımları) tıkamasın; kalanı yeni bir alarmla sürer
+    /// (Temporal'da silme task'ı paralel yürütücüde, tek aralık silmesiyle; burada kuyruk sıralı).
+    /// </summary>
+    public const int JournalCleanupBatchesPerAlarm = 5;
+
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -676,7 +683,15 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
             case AlarmRecord.WorkOneofCase.JournalCleanup:
                 if (record.JournalCleanup.TreeId.Length == 16)
                 {
-                    await engine.PurgeJournalTreeAsync(new Guid(record.JournalCleanup.TreeId.Span), ct);
+                    var tree = new Guid(record.JournalCleanup.TreeId.Span);
+                    for (int batch = 0; batch < JournalCleanupBatchesPerAlarm; batch++)
+                    {
+                        if (await engine.PurgeJournalTreeStepAsync(tree, ct) == 0)
+                        {
+                            return true;
+                        }
+                    }
+                    return await engine.EnqueueAlarmAsync(record, ct); // kalan: sıra öbür alarmlara geçer
                 }
                 return true;
         }
