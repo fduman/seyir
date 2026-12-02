@@ -126,7 +126,23 @@ public sealed partial class FlowEngine
 
             Guid newRun = default;
             string? refused = null;
-            // Saf değil ama güvenli: her çağrı yeni run ve dal kimliği üretir, yazılmayan denemenin izi sahipsiz düğümlerdir.
+            // İlk denemede durum kilit dışında kurulur (büyük geçmişte katlama uzun sürer, flow'un diğer işlemleri beklemesin);
+            // işlem içinde yalnızca reset'in kendi olayları. Araya yazı girdiyse (Stale) sonraki denemeler kilit altında kurar:
+            // yoğun yazı alan run'da katlama penceresi denemeleri tüketmesin. Op yeniden çağrılırsa da içeride kurulur.
+            FlowMachine? prebuilt;
+            try
+            {
+                prebuilt = attempt == 0 ? Rebuild(_options.Time.GetUtcNow()) : null;
+            }
+            catch (ResetRefusedException ex)
+            {
+                return new FlowResetResult(FlowCallStatus.Invalid, Error: ex.Message);
+            }
+
+            // Her deneme yeni run ve dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
+            FlowMachine Rebuild(DateTimeOffset at) => FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor,
+                Guid.CreateVersion7() /* Temporal gibi zamana göre sıralı run kimliği */, Guid.NewGuid(), requestId, at, _options.MachineLimits);
+
             FlowOpResult Op(FlowMachine m, DateTimeOffset now)
             {
                 if (baseIsCurrent && (m.NextEventId != snapshot.NextEventId || m.Info.LastJournalTxnId != snapshot.LastTxnId)
@@ -134,12 +150,10 @@ public sealed partial class FlowEngine
                 {
                     return FlowOpResult.Stale; // okunan signal'lardan sonra güncel run'a yazı girdi
                 }
-                var run = Guid.CreateVersion7(); // Temporal gibi zamana göre sıralı run kimliği
                 FlowMachine next;
                 try
                 {
-                    // Her deneme yeni dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
-                    next = FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor, run, Guid.NewGuid(), requestId, now, _options.MachineLimits);
+                    next = Interlocked.Exchange(ref prebuilt, null) ?? Rebuild(now);
                     // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
                     // Base güncel run'sa gelen kutusundaki child olayları da (turn sürerken gelen kapanış).
                     IReadOnlyList<HistoryEvent> reapply = currentNext >= 0
@@ -154,7 +168,7 @@ public sealed partial class FlowEngine
                     refused = ex.Message;
                     return FlowOpResult.Invalid;
                 }
-                newRun = run;
+                newRun = Guid.Parse(next.Info.RunId);
                 return m.TerminateForReset(next, request.Reason, now, isBase: baseIsCurrent);
             }
 

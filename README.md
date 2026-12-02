@@ -481,7 +481,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   yeni run'a `WorkflowExecutionUpdateAdmitted` (origin `REAPPLY`) olarak yazılır; runner isteği olaydan okur (mesaj
   gönderilmez), kabul olayı isteği yeniden taşımaz, reddedilirse kaydı kalmaz; istemci aynı kimlikle sonucu bekleyebilir.
   Güncel run'ın kabul edilmemiş (bellekteki) update'leri yeniden uygulanmaz, kapanışla iptal edilir (Temporal ile aynı).
-  Henüz yok: reset sonrası işlemler.
+  Yeni run'ın durumu flow'un kilidi dışında kurulur (büyük geçmişte flow'un diğer işlemleri beklemez); kilit altında
+  yalnızca reset'in kendi olayları yazılır. Henüz yok: reset sonrası işlemler (`PostResetOperations`; Temporal'ın
+  desteklediği tek işlem `UpdateWorkflowOptions`, o da Seyir'de olmayan `UpdateWorkflowExecutionOptions`'a dayanır).
 - **Kademeli yükseltme:** şema değişiklikleri expand/contract adımlarıyla gelir. Expand adımları eski düğümler canlıyken
   de uygulanır; contract adımı kümedeki bütün canlı düğümler yeni sürümü bildiğinde uygulanır: eski düğümler ayrılınca
   (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`; eski üye üst üste üç denetimde

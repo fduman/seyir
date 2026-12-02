@@ -280,6 +280,73 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Reset_routed_to_the_owner_keeps_a_child_on_the_other_node_and_reapplies_an_update()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+
+        // Ebeveyn node-b'de, child node-a'da; istekler node-a'ya gelir (reset node-b'ye yönlenir).
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        var router = new CellRouter(Cells);
+        string parentId = Enumerable.Range(0, 200).Select(i => $"reset-parent-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x)));
+        string childId = Enumerable.Range(0, 200).Select(i => $"reset-child-{i}").First(x => nodeA.HostedCells.Contains(router.Route(realm, x)));
+        string counterId = Enumerable.Range(0, 200).Select(i => $"reset-counter-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x)));
+
+        var client = await a.ConnectAsync();
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var api = new protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions("reset-multi")
+            .AddWorkflow<ResetParentWorkflow>().AddWorkflow<ResetChildWorkflow>().AddWorkflow<ResetCounterWorkflow>());
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            async Task<Google.Protobuf.Collections.RepeatedField<protocol::Temporalio.Api.History.V1.HistoryEvent>> HistoryAsync(string id, string run) =>
+                (await api.GetWorkflowExecutionHistoryAsync(new protocol::Temporalio.Api.WorkflowService.V1.GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = "default", Execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = id, RunId = run },
+                }, cancellationToken: Ct)).History.Events;
+            async Task<string> ResetAsync(string id, string run, long point) =>
+                (await api.ResetWorkflowExecutionAsync(new protocol::Temporalio.Api.WorkflowService.V1.ResetWorkflowExecutionRequest
+                {
+                    Namespace = "default", WorkflowExecution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = id, RunId = run },
+                    WorkflowTaskFinishEventId = point, Reason = "deneme", RequestId = Guid.NewGuid().ToString(),
+                }, cancellationToken: Ct)).RunId;
+
+            // Bekleyen child: yeni run onu devralır, child'ın sonucu (node-a'dan) yeni run'a ulaşır.
+            var parent = await client.StartWorkflowAsync((ResetParentWorkflow wf) => wf.RunAsync(childId), new WorkflowOptions(parentId, "reset-multi"));
+            long point;
+            while (true)
+            {
+                var events = await HistoryAsync(parentId, parent.ResultRunId!);
+                var started = events.FirstOrDefault(e => e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.ChildWorkflowExecutionStarted);
+                if (started is not null && events.FirstOrDefault(e => e.EventId > started.EventId
+                    && e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted) is { } completed)
+                {
+                    point = completed.EventId;
+                    break;
+                }
+                await Task.Delay(50, Ct);
+            }
+            string newParent = await ResetAsync(parentId, parent.ResultRunId!, point);
+            await client.GetWorkflowHandle<ResetChildWorkflow>(childId).SignalAsync(wf => wf.FinishAsync());
+            Assert.Equal("child bitti", await client.GetWorkflowHandle<ResetParentWorkflow>(parentId, runId: newParent).GetResultAsync<string>());
+
+            // Kabul edilmiş update yeni run'a geçmişten yeniden uygulanır.
+            var counter = await client.StartWorkflowAsync((ResetCounterWorkflow wf) => wf.RunAsync(), new WorkflowOptions(counterId, "reset-multi"));
+            Assert.Equal(3, await counter.ExecuteUpdateAsync(wf => wf.AddAsync(3), new WorkflowUpdateOptions { Id = "add-3" }));
+            long first = (await HistoryAsync(counterId, counter.ResultRunId!))
+                .First(e => e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted).EventId;
+            var fresh = client.GetWorkflowHandle<ResetCounterWorkflow>(counterId, runId: await ResetAsync(counterId, counter.ResultRunId!, first));
+            Assert.Equal(3, await fresh.GetUpdateHandle<int>("add-3").GetResultAsync());
+            await fresh.SignalAsync(wf => wf.DoneAsync());
+            Assert.Equal(3, await fresh.GetResultAsync<int>());
+        }), Ct);
+        // Senaryonun dayanağı: cell'ler test boyunca yer değiştirmedi (reset gerçekten diğer düğüme yönlendi).
+        Assert.Contains(router.Route(realm, parentId), nodeB.HostedCells);
+        Assert.Contains(router.Route(realm, childId), nodeA.HostedCells);
+    }
+
+    [Fact]
     public async Task Running_workflow_continues_on_the_surviving_node_after_its_owner_leaves()
     {
         await using var a = await StartNodeAsync("node-a");

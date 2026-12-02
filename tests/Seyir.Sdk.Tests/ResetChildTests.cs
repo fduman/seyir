@@ -25,7 +25,7 @@ public sealed class ResetChildTests
         await worker.ExecuteAsync(() => Within(async () =>
         {
             string id = $"reset-parent-{Guid.NewGuid():N}";
-            var handle = await client.StartWorkflowAsync((ResetParentWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, "reset-child"));
+            var handle = await client.StartWorkflowAsync((ResetParentWorkflow wf) => wf.RunAsync($"{id}-child"), new WorkflowOptions(id, "reset-child"));
             string run = handle.ResultRunId!;
 
             // Reset noktası: child başladıktan sonra tamamlanan ilk turn.
@@ -68,8 +68,8 @@ public sealed class ResetChildTests
 public sealed class ResetParentWorkflow
 {
     [WorkflowRun]
-    public async Task<string> RunAsync() =>
-        await Workflow.ExecuteChildWorkflowAsync((ResetChildWorkflow wf) => wf.RunAsync(), new() { Id = $"{Workflow.Info.WorkflowId}-child" });
+    public async Task<string> RunAsync(string childId) =>
+        await Workflow.ExecuteChildWorkflowAsync((ResetChildWorkflow wf) => wf.RunAsync(), new() { Id = childId });
 }
 
 [Workflow("ResetChildFlow")]
