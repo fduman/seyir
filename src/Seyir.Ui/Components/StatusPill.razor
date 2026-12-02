@@ -1,0 +1,5 @@
+<span class="sy-pill sy-pill--@StatusText.Tone(Status)" title="@WorkflowQueries.NameOf(Status)">@StatusText.Label(Status)</span>
+
+@code {
+    [Parameter, EditorRequired] public WorkflowExecutionStatus Status { get; set; }
+}

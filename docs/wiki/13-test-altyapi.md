@@ -21,7 +21,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | --- | ---: | --- |
 | [Directory.Build.props](../../Directory.Build.props) | 18 | `net11.0`, `Nullable`, `TreatWarningsAsErrors`, `AnalysisLevel=latest-recommended`, `EnforceCodeStyleInBuild`, `InvariantGlobalization`, server GC + concurrent GC + tiered PGO, merkezi paket sürümleri. |
 | [Directory.Build.targets](../../Directory.Build.targets) | 13 | Test/benchmark olmayan projelere `IsAotCompatible=true`; test projelerine `OutputType=Exe` ve global `using Xunit`. |
-| [Directory.Packages.props](../../Directory.Packages.props) | 32 | Bütün paket sürümleri (xunit.v3 4.0.3, Microsoft.NET.Test.Sdk 18.12.0, Testcontainers.PostgreSql 4.17.0, Temporalio 1.22.0, BenchmarkDotNet 0.15.8, Microsoft.Extensions.TimeProvider.Testing 11.0.1, OpenTelemetry 1.21.0, MudBlazor 9.14.0, Grpc 2.85.0 …). |
+| [Directory.Packages.props](../../Directory.Packages.props) | 34 | Bütün paket sürümleri (xunit.v3 4.0.3, Microsoft.NET.Test.Sdk 18.12.0, Testcontainers.PostgreSql 4.17.0, Temporalio 1.22.0, BenchmarkDotNet 0.15.8, Microsoft.Extensions.TimeProvider.Testing 11.0.1, OpenTelemetry 1.21.0, MudBlazor 9.14.0, Microsoft.AspNetCore.Components.QuickGrid 11.0.0, Grpc 2.85.0 …). |
 | [global.json](../../global.json) | 4 | SDK `11.0.100` (`latestFeature`), test runner `Microsoft.Testing.Platform`. |
 | [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
 | `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |

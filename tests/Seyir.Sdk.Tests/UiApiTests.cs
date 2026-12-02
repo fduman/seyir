@@ -37,6 +37,15 @@ public sealed class UiApiTests
                 await Task.Delay(50, Ct);
             }
 
+            var counts = await api.CountByStatusAsync("default", query, Ct);
+            Assert.Equal((3L, 2L, 1L, 0L), (counts.Total, counts.Of(WorkflowExecutionStatus.Running), counts.Of(WorkflowExecutionStatus.Terminated),
+                counts.Of(WorkflowExecutionStatus.Failed)));
+            // Filtre alanlarından kurulan sorgu sunucunun sorgu diliyle çalışır (STARTS_WITH, tırnak, zaman aralığı).
+            var filter = new WorkflowFilter(WorkflowId: $"{type}-", Type: type, TaskQueue: "ui-queue", Range: "1h");
+            Assert.Equal(3, await api.CountWorkflowsAsync("default", filter.Build(DateTimeOffset.UtcNow), Ct));
+            Assert.Equal(0, await api.CountWorkflowsAsync("default", (filter with { Type = "O'Brien" }).Build(DateTimeOffset.UtcNow), Ct));
+            Assert.Equal(1, (await api.CountByStatusAsync("default", (filter with { WorkflowId = $"{type}-0" }).Build(DateTimeOffset.UtcNow), Ct)).Total);
+
             var first = await api.ListWorkflowsAsync("default", query, 2, null, Ct);
             Assert.Equal(2, first.Rows.Count);
             Assert.True(first.HasMore);

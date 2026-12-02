@@ -1,0 +1,25 @@
+<div class="sy-banner sy-banner--@Kind" role="@(Kind == "error" ? "alert" : "status")">
+    <Icon Name="@(Kind switch { "error" => "error", "warn" => "alert", _ => "info" })" Size="17" />
+    <div class="sy-banner__body">
+        @if (!string.IsNullOrEmpty(Title))
+        {
+            <div class="sy-banner__title">@Title</div>
+        }
+        @if (ChildContent is not null)
+        {
+            <div class="sy-banner__text">@ChildContent</div>
+        }
+    </div>
+    @Actions
+</div>
+
+@code {
+    /// <summary>"error", "warn" ya da "info".</summary>
+    [Parameter] public string Kind { get; set; } = "info";
+
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public RenderFragment? Actions { get; set; }
+}

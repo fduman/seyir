@@ -24,7 +24,7 @@ test zamanında da `Seyir.Architecture.Tests` ile (derlenmiş assembly referansl
 | `src/Seyir.Features` | 6 900 | Düğüm (`Node/`) ve Temporal gRPC uç noktaları (`WorkflowApi/`) | Core, Cluster | Grpc.AspNetCore |
 | `src/Seyir.Observability` | 800 | Metrikler (`SeyirMetrics`), store'ları ölçen dekoratörler (`MeteredStores`) | Core | — (System.Diagnostics) |
 | `src/Seyir.Server` | 1 200 | Composition root: yapılandırma, adapter seçimi, migration, Kestrel/gRPC, interceptor'lar, OTLP | Features, Observability, Sqlite, Postgres | Grpc.AspNetCore.HealthChecks, OpenTelemetry.* |
-| `src/Seyir.Ui` | 800 + razor | Ayrı Blazor uygulaması; Seyir'e motorun içinden değil Temporal gRPC API'siyle bağlanır | Protocol | MudBlazor, Grpc.Net.Client |
+| `src/Seyir.Ui` | 800 + razor | Ayrı Blazor uygulaması; Seyir'e motorun içinden değil Temporal gRPC API'siyle bağlanır | Protocol | QuickGrid, MudBlazor (geçiş süresince), Grpc.Net.Client |
 | `bench/Seyir.Benchmarks` | 900 | BenchmarkDotNet mikro ölçümleri (Core + Store) | Core, Observability, Sqlite, Postgres | BenchmarkDotNet, Testcontainers |
 | `bench/Seyir.LoadGen` | 850 | Resmî Temporal .NET SDK'sıyla açık döngü yük üretici | — | Temporalio, M.E.Configuration.*, OTLP |
 | `tests/*` | 20 000 | Ayrıntısı [13-test-altyapi.md](13-test-altyapi.md) sayfasında | | xunit.v3, Testcontainers, Temporalio |

@@ -17,6 +17,12 @@ public sealed record WorkflowPage(IReadOnlyList<WorkflowRow> Rows, ByteString Ne
     public bool HasMore => !NextPageToken.IsEmpty;
 }
 
+/// <summary>Duruma göre workflow sayıları; <see cref="Total"/> bütün durumların toplamı.</summary>
+public sealed record StatusCounts(long Total, IReadOnlyDictionary<WorkflowExecutionStatus, long> ByStatus)
+{
+    public long Of(WorkflowExecutionStatus status) => ByStatus.GetValueOrDefault(status);
+}
+
 /// <summary>Namespace özeti (listeleme için).</summary>
 public sealed record NamespaceSummary(string Name, string Id, NamespaceState State, string Description, TimeSpan Retention);
 
@@ -226,6 +232,29 @@ public sealed class SeyirApi(
             Namespace = ns,
             WorkflowExecution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
         }, deadline: Deadline, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// Filtreye uyan workflow'ların duruma göre sayısı (<c>filtre GROUP BY ExecutionStatus</c>) ve toplamı. Durum filtresi
+    /// <paramref name="filter"/>'a eklenmemelidir: çiplerde her durumun sayısı gösterilir.
+    /// </summary>
+    public async Task<StatusCounts> CountByStatusAsync(string ns, string filter, CancellationToken ct)
+    {
+        var response = await workflows.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest
+        {
+            Namespace = ns,
+            Query = WorkflowFilter.GroupByStatus(filter),
+        }, deadline: Deadline, cancellationToken: ct);
+        var counts = new Dictionary<WorkflowExecutionStatus, long>();
+        foreach (var group in response.Groups)
+        {
+            string name = group.GroupValues.Count > 0 ? group.GroupValues[0].Data.ToStringUtf8().Trim('"') : "";
+            if (WorkflowQueries.Parse(name) is { } status)
+            {
+                counts[status] = counts.GetValueOrDefault(status) + group.Count;
+            }
+        }
+        return new StatusCounts(response.Groups.Count > 0 ? response.Groups.Sum(g => g.Count) : response.Count, counts);
     }
 
     /// <summary>Sorguya uyan workflow sayısı.</summary>

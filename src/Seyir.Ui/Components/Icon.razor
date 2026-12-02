@@ -1,0 +1,40 @@
+@* Küçük çizgi ikon seti (24x24 görünüm alanı, currentColor). Yeni ikon: Paths'e bir giriş. *@
+<svg width="@Size" height="@Size" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="@Stroke"
+     stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class="@Class">
+    @((MarkupString)(Paths.GetValueOrDefault(Name) ?? ""))
+</svg>
+
+@code {
+    [Parameter, EditorRequired] public string Name { get; set; } = "";
+
+    [Parameter] public int Size { get; set; } = 16;
+
+    [Parameter] public string Stroke { get; set; } = "1.8";
+
+    [Parameter] public string? Class { get; set; }
+
+    private static readonly Dictionary<string, string> Paths = new(StringComparer.Ordinal)
+    {
+        ["logo"] = "<circle cx='12' cy='12' r='9'/><path d='M15.5 8.5 13 13l-4.5 2.5L11 11z'/>",
+        ["workflows"] = "<rect x='3' y='4' width='7' height='6' rx='1.5'/><rect x='14' y='14' width='7' height='6' rx='1.5'/><path d='M6.5 10v3a2 2 0 0 0 2 2H14'/>",
+        ["namespaces"] = "<path d='M3 7.5 12 3l9 4.5-9 4.5z'/><path d='m3 12 9 4.5 9-4.5'/><path d='m3 16.5 9 4.5 9-4.5'/>",
+        ["cluster"] = "<rect x='3' y='3' width='18' height='7' rx='1.5'/><rect x='3' y='14' width='18' height='7' rx='1.5'/><path d='M7 6.5h.01M7 17.5h.01'/>",
+        ["refresh"] = "<path d='M20 11a8 8 0 0 0-14.3-4.9L4 8'/><path d='M4 4v4h4'/><path d='M4 13a8 8 0 0 0 14.3 4.9L20 16'/><path d='M20 20v-4h-4'/>",
+        ["copy"] = "<rect x='8' y='8' width='12' height='12' rx='2'/><path d='M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2'/>",
+        ["check"] = "<path d='m5 12.5 4.5 4.5L19 7.5'/>",
+        ["sun"] = "<circle cx='12' cy='12' r='4'/><path d='M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'/>",
+        ["moon"] = "<path d='M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z'/>",
+        ["monitor"] = "<rect x='3' y='4' width='18' height='12' rx='2'/><path d='M8 20h8M12 16v4'/>",
+        ["alert"] = "<path d='M10.3 3.9 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z'/><path d='M12 9v4M12 17h.01'/>",
+        ["error"] = "<circle cx='12' cy='12' r='9'/><path d='m15 9-6 6M9 9l6 6'/>",
+        ["info"] = "<circle cx='12' cy='12' r='9'/><path d='M12 11v5M12 8h.01'/>",
+        ["chevron"] = "<path d='m9 6 6 6-6 6'/>",
+        ["clock"] = "<circle cx='12' cy='12' r='9'/><path d='M12 7v5l3 2'/>",
+        ["filter"] = "<path d='M4 5h16l-6 7.5V19l-4 1.5v-8z'/>",
+        ["x"] = "<path d='M6 6l12 12M18 6 6 18'/>",
+        ["search"] = "<circle cx='11' cy='11' r='7'/><path d='m20 20-3.5-3.5'/>",
+        ["pending"] = "<circle cx='12' cy='12' r='9'/><path d='M8 12h.01M12 12h.01M16 12h.01'/>",
+        ["history"] = "<path d='M3 12a9 9 0 1 0 3-6.7L3 8'/><path d='M3 3v5h5'/><path d='M12 7v5l3 2'/>",
+        ["summary"] = "<rect x='4' y='3' width='16' height='18' rx='2'/><path d='M8 8h8M8 12h8M8 16h5'/>",
+    };
+}

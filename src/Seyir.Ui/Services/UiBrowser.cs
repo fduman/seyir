@@ -1,0 +1,93 @@
+using Microsoft.JSInterop;
+
+namespace Seyir.Ui.Services;
+
+/// <summary>Tarayıcıdan okunan açılış ayarları (<c>wwwroot/seyir.js</c> <c>init</c>).</summary>
+public sealed record BrowserSettings(string TimeZone, string Theme, string Clock, bool Dark);
+
+/// <summary>
+/// Arayüzün tarayıcı tarafı (<c>wwwroot/seyir.js</c>): saat dilimi, tema ve panoya kopyalama. Devre başına bir örnek; modül ilk
+/// çağrıda yüklenir. Devre koptuysa çağrılar sessizce başarısız sayılır (tercihler yalnızca görünüşü etkiler).
+/// </summary>
+public sealed class UiBrowser(IJSRuntime js) : IAsyncDisposable
+{
+    private Task<IJSObjectReference>? _module;
+
+    /// <summary>Modül; yükleme başarısız olursa sonraki çağrı yeniden dener.</summary>
+    private Task<IJSObjectReference> Module => LoadModuleAsync();
+
+    private async Task<IJSObjectReference> LoadModuleAsync()
+    {
+        try
+        {
+            return await (_module ??= js.InvokeAsync<IJSObjectReference>("import", "./seyir.js").AsTask());
+        }
+        catch (Exception)
+        {
+            _module = null;
+            throw;
+        }
+    }
+
+    public async Task<BrowserSettings?> InitAsync()
+    {
+        try
+        {
+            return await (await Module).InvokeAsync<BrowserSettings>("init");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Tema ("system", "light", "dark"); sonuç koyu mu.</summary>
+    public async Task<bool?> SetThemeAsync(string theme)
+    {
+        try
+        {
+            return await (await Module).InvokeAsync<bool>("setTheme", theme);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            return null;
+        }
+    }
+
+    public async Task SetClockAsync(bool local)
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("setClock", local ? "local" : "utc");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    public async Task<bool> CopyAsync(string text)
+    {
+        try
+        {
+            return await (await Module).InvokeAsync<bool>("copy", text);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+            return false;
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is { IsCompletedSuccessfully: true })
+        {
+            try
+            {
+                await (await _module).DisposeAsync();
+            }
+            catch (JSDisconnectedException)
+            {
+            }
+        }
+    }
+}

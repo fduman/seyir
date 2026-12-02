@@ -249,7 +249,8 @@ kayıttan çözülür.
 
 ## Arayüz
 
-`src/Seyir.Ui` ayrı bir Blazor uygulamasıdır (interactive server, MudBlazor bileşenleri): Seyir'e motorun içinden değil,
+`src/Seyir.Ui` ayrı bir Blazor uygulamasıdır (interactive server; Seyir'in kendi tasarım sistemi ve .NET `QuickGrid`'i, bazı
+sayfalarda hâlâ MudBlazor): Seyir'e motorun içinden değil,
 Temporal gRPC API'siyle bağlanır (Temporal Web UI gibi), bu yüzden sunucudan ayrı çalışır ve ölçeklenir.
 
 ```
@@ -260,13 +261,16 @@ Arayüz varsayılan olarak `http://localhost:8383`'te dinler ve yalnızca yerel 
 `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`) adresi, `AllowedHosts` kabul edilen adları değiştirir. `Seyir:Ui:Endpoint`
 geçersizse arayüz açılmaz.
 
-Şimdilik: namespace seçimi, workflow listesi (Temporal sorgu dili, durum filtresi, sayfa sayfa yükleme, toplam sayı),
+Şimdilik: yan menüde namespace seçimi, açık/koyu tema ve yerel/UTC saat; workflow listesi (Workflow ID başı, tip, task queue ve
+başlangıç aralığı alanlarından kurulan ve kopyalanabilen sorgu, ek Temporal sorgusu, sayılı durum çipleri, sayfa sayfa yükleme),
 workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
 bağlantıları, olay geçmişi özet sütunu ve seçilen olayın ayrıntısı, bekleyen activity ve child'lar). Geçmiş 1000 olaylık
 sayfalarla okunur (`GetWorkflowExecutionHistory` en çok 1000 olaylık sayfalarla döner, `MaximumPageSize` verilmezse ya da
 büyükse 1000; sayfa jetonu run'a bağlıdır; `CloseEvent` yalnızca son olayı okur), en çok 10 000
 olay gösterilir. Arayüz veri dönüştürücüsü bilmez: `json/plain` ve `json/protobuf` payload'lar JSON, küçük `binary/plain`
-base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar UTC gösterilir. Sorgu, durum filtresi ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
+base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar göreli gösterilir (üzerine gelince mutlak zaman; yerel ya da UTC). Ayrıntı sayfası sorunu en üstte gösterir (kapanış
+hatası, yeniden denenen workflow task ve activity'ler, iptal isteği); Bekleyenler sekmesinde activity'lerin deneme sayısı, son
+hatası ve yığın izi, heartbeat ayrıntısı ve son worker kimliği görünür. Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (signal, iptal isteği, sonlandırma, reset, silme) ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde

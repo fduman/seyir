@@ -5,6 +5,7 @@
   <ItemGroup>
     <ProjectReference Include="../Seyir.Protocol/Seyir.Protocol.csproj" />
     <PackageReference Include="MudBlazor" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.QuickGrid" />
     <PackageReference Include="Grpc.Net.Client" />
   </ItemGroup>
 </Project>

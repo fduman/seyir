@@ -1,0 +1,24 @@
+@* Payload, JSON ya da hata metni için kopyalanabilir kod kutusu. *@
+<div class="sy-code-wrap">
+    @if (string.IsNullOrEmpty(Text))
+    {
+        <pre class="sy-code sy-code-empty">@Empty</pre>
+    }
+    else
+    {
+        <CopyButton Text="@Text" />
+        <pre class="sy-code @(Failure ? "sy-code--fail" : "")" style="@(MaxHeight is null ? null : $"max-height: {MaxHeight}")">@Text</pre>
+    }
+</div>
+
+@code {
+    [Parameter] public string? Text { get; set; }
+
+    [Parameter] public string Empty { get; set; } = "boş";
+
+    /// <summary>Hata metni (kırmızı kenar).</summary>
+    [Parameter] public bool Failure { get; set; }
+
+    /// <summary>CSS yüksekliği (ör. "12rem"); verilmezse varsayılan.</summary>
+    [Parameter] public string? MaxHeight { get; set; }
+}

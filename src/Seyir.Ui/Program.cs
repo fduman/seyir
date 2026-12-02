@@ -38,6 +38,9 @@ builder.Services.AddSingleton(ui);
 builder.Services.AddSingleton(sp => new SeyirApi(
     sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>(), options: ui));
 builder.Services.AddMudServices();
+// Devre başına: tarayıcının saat dilimi ve UTC/yerel seçimi, tema ve panoya kopyalama (wwwroot/seyir.js).
+builder.Services.AddScoped<UiClock>();
+builder.Services.AddScoped<UiBrowser>();
 // Büyük bir signal girdisi (varsayılan 32 KB) bağlantıyı açıklamasız koparmasın.
 builder.Services.AddRazorComponents().AddInteractiveServerComponents()
     .AddHubOptions(o => o.MaximumReceiveMessageSize = 2 * 1024 * 1024);

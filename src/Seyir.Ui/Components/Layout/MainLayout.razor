@@ -1,33 +1,190 @@
 @inherits LayoutComponentBase
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject SeyirApi Api
+@inject UiClock Clock
+@inject UiBrowser Browser
 
-<MudThemeProvider Theme="_theme" />
+@* MudBlazor sağlayıcıları, MudBlazor'dan henüz taşınmamış sayfalar ve diyaloglar için (geçiş bitince kalkar). *@
+<MudThemeProvider Theme="_mudTheme" IsDarkMode="_dark" />
 <MudPopoverProvider />
 <MudDialogProvider />
 <MudSnackbarProvider />
 
-<MudLayout>
-    <MudAppBar Elevation="1" Dense="true">
-        <MudText Typo="Typo.h6" Class="mr-6">Seyir</MudText>
-        <MudButton Href="/" Color="Color.Inherit" Variant="Variant.Text">Workflow'lar</MudButton>
-        <MudButton Href="@Links.Namespaces" Color="Color.Inherit" Variant="Variant.Text">Namespace'ler</MudButton>
-        <MudButton Href="@Links.Cluster" Color="Color.Inherit" Variant="Variant.Text">Küme</MudButton>
-        <MudSpacer />
-    </MudAppBar>
-    <MudMainContent Class="pt-16 px-4 pb-8">
+<div class="sy-shell">
+    <aside class="sy-side">
+        <a class="sy-brand" href="@Links.Workflows(_namespace)"><Icon Name="logo" Size="20" Stroke="2" /> Seyir</a>
+
+        <div class="sy-side__label">Namespace</div>
+        <select class="sy-select" value="@_namespace" @onchange="ChangeNamespace" aria-label="Namespace">
+            @if (_namespaces.All(n => n.Name != _namespace))
+            {
+                <option value="@_namespace">@_namespace</option>
+            }
+            @foreach (var ns in _namespaces)
+            {
+                <option value="@ns.Name">@ns.Name</option>
+            }
+        </select>
+
+        <nav class="sy-nav">
+            <a href="@Links.Workflows(_namespace)" class="@Active(Section.Workflows)"><Icon Name="workflows" /> Workflow'lar</a>
+            <a href="@Links.Namespaces" class="@Active(Section.Namespaces)"><Icon Name="namespaces" /> Namespace'ler</a>
+            <a href="@Links.Cluster" class="@Active(Section.Cluster)"><Icon Name="cluster" /> Küme</a>
+        </nav>
+
+        <div class="sy-side__foot">
+            <div class="sy-side__row">
+                <span>Saat</span>
+                <div class="sy-seg" role="group" aria-label="Saat gösterimi">
+                    <button type="button" class="@(Clock.Local ? "is-on" : "")" @onclick="() => SetClockAsync(true)" title="Tarayıcının saat dilimi">Yerel</button>
+                    <button type="button" class="@(Clock.Local ? "" : "is-on")" @onclick="() => SetClockAsync(false)">UTC</button>
+                </div>
+            </div>
+            <div class="sy-side__row">
+                <span>Tema</span>
+                <div class="sy-seg" role="group" aria-label="Tema">
+                    @foreach (var (key, icon, title) in Themes)
+                    {
+                        <button type="button" class="@(_theme == key ? "is-on" : "")" title="@title" aria-label="@title" @onclick="() => SetThemeAsync(key)">
+                            <Icon Name="@icon" Size="13" />
+                        </button>
+                    }
+                </div>
+            </div>
+        </div>
+    </aside>
+
+    <main class="sy-main">
         @Body
-    </MudMainContent>
-</MudLayout>
+    </main>
+</div>
 
 <div id="blazor-error-ui">
     Beklenmeyen bir hata oluştu. <a href="" class="reload">Yenile</a>
 </div>
 
 @code {
-    private readonly MudTheme _theme = new()
+    private enum Section { None, Workflows, Namespaces, Cluster }
+
+    private static readonly (string Key, string Icon, string Title)[] Themes =
+        [("system", "monitor", "Sistem"), ("light", "sun", "Açık"), ("dark", "moon", "Koyu")];
+
+    private IReadOnlyList<NamespaceSummary> _namespaces = [];
+    private string _namespace = "default";
+    private Section _section;
+    private string _theme = "system";
+    private bool _dark;
+    private readonly CancellationTokenSource _disposed = new();
+
+    private string Active(Section section) => _section == section ? "active" : "";
+
+    protected override void OnInitialized()
+    {
+        ReadLocation(Navigation.Uri);
+        Navigation.LocationChanged += OnLocationChanged;
+        Clock.Changed += OnClockChanged;
+        _ = LoadNamespacesAsync();
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender && await Browser.InitAsync() is { } settings)
+        {
+            (_theme, _dark) = (settings.Theme, settings.Dark);
+            Clock.Configure(settings.TimeZone, settings.Clock != "utc");
+        }
+    }
+
+    /// <summary>Namespace listesi okunamazsa seçici yalnızca adresteki namespace'i gösterir; sayfalar hatayı kendileri gösterir.</summary>
+    private async Task LoadNamespacesAsync()
+    {
+        try
+        {
+            _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (Exception e) when (e is not OutOfMemoryException)
+        {
+        }
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        ReadLocation(e.Location);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void OnClockChanged() => _ = InvokeAsync(StateHasChanged);
+
+    /// <summary>Adresten bölüm ve namespace (<c>/namespaces/{ns}/…</c>); namespace içermeyen sayfada son seçilen kalır.</summary>
+    private void ReadLocation(string uri)
+    {
+        string path = Navigation.ToBaseRelativePath(uri).Split('?', '#')[0];
+        string[] parts = path.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length >= 2 && parts[0] == "namespaces")
+        {
+            _namespace = Uri.UnescapeDataString(parts[1]);
+        }
+        _section = parts switch
+        {
+            ["namespaces", _, "workflows", ..] or ["namespaces", _, "workflow", ..] or [] => Section.Workflows,
+            ["namespaces", ..] => Section.Namespaces,
+            ["cluster", ..] => Section.Cluster,
+            _ => Section.None,
+        };
+    }
+
+    /// <summary>Namespace değişince aynı bölümde kalınır (namespace ayrıntısı, yoksa workflow listesi).</summary>
+    private void ChangeNamespace(ChangeEventArgs e)
+    {
+        if (e.Value is string ns && ns.Length > 0)
+        {
+            _namespace = ns;
+            Navigation.NavigateTo(_section == Section.Namespaces ? Links.Namespace(ns) : Links.Workflows(ns));
+        }
+    }
+
+    private async Task SetThemeAsync(string theme)
+    {
+        _theme = theme;
+        if (await Browser.SetThemeAsync(theme) is { } dark)
+        {
+            _dark = dark;
+        }
+    }
+
+    private async Task SetClockAsync(bool local)
+    {
+        Clock.SetLocal(local);
+        await Browser.SetClockAsync(local);
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        Clock.Changed -= OnClockChanged;
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+
+    /// <summary>MudBlazor teması Seyir tokenlarına yakın (taşınmamış sayfalar uyumlu dursun).</summary>
+    private readonly MudTheme _mudTheme = new()
     {
         Typography = new Typography
         {
-            Default = new DefaultTypography { FontFamily = ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"] },
+            Default = new DefaultTypography { FontFamily = ["system-ui", "-apple-system", "Segoe UI", "Roboto", "sans-serif"], FontSize = "13px" },
         },
+        PaletteLight = new PaletteLight
+        {
+            Primary = "#4f46e5", Secondary = "#52525b", Background = "#f7f7f8", Surface = "#ffffff", AppbarBackground = "#ffffff", AppbarText = "#18181b",
+            TextPrimary = "#18181b", TextSecondary = "#52525b", LinesDefault = "#e3e3e7", TableLines = "#e3e3e7", BackgroundGray = "#f2f2f4",
+        },
+        PaletteDark = new PaletteDark
+        {
+            Primary = "#8b8cf8", Secondary = "#a6a6b0", Background = "#0c0c0f", Surface = "#141418", AppbarBackground = "#141418", DrawerBackground = "#141418",
+            TextPrimary = "#ececf1", TextSecondary = "#a6a6b0", LinesDefault = "#26262d", TableLines = "#26262d", BackgroundGray = "#1b1b20",
+        },
+        LayoutProperties = new LayoutProperties { DefaultBorderRadius = "6px" },
     };
 }

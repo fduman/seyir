@@ -1,164 +1,366 @@
 @page "/namespaces/{Namespace}/workflow"
 @implements IDisposable
+@using PendingActivityState = Temporalio.Api.Enums.V1.PendingActivityState
+@using PendingWorkflowTaskState = Temporalio.Api.Enums.V1.PendingWorkflowTaskState
 @using Temporalio.Api.History.V1
+@using Temporalio.Api.Workflow.V1
 @using Temporalio.Api.WorkflowService.V1
 @using EventType = Temporalio.Api.Enums.V1.EventType
 @inject SeyirApi Api
+@inject NavigationManager Navigation
+@inject UiClock Clock
 
 <PageTitle>@WorkflowId · Seyir</PageTitle>
 
-<MudBreadcrumbs Items="_crumbs" Class="px-0" />
+<div class="sy-crumbs">
+    <a href="@Links.Workflows(Namespace)">@Namespace</a><Icon Name="chevron" Size="12" />
+    <a href="@Links.Workflows(Namespace)">Workflow'lar</a><Icon Name="chevron" Size="12" />
+    <span class="sy-mono">@WorkflowId</span>
+</div>
 
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+    <Banner Kind="error" Title="Workflow okunamadı">@_error</Banner>
 }
 
 @if (_describe is { } d)
 {
     var info = d.WorkflowExecutionInfo;
-    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
-        <MudText Typo="Typo.h5" HtmlTag="h1" Class="seyir-mono">@WorkflowId</MudText>
-        <StatusChip Status="info.Status" />
-        <MudTooltip Text="Yenile">
-            <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loadingHistory" Size="Size.Small" />
-        </MudTooltip>
-        <MudSpacer />
+    var status = info.Status;
+    <div class="sy-head">
+        <h1 class="sy-mono">@info.Execution.WorkflowId</h1>
+        <CopyButton Text="@info.Execution.WorkflowId" Title="Workflow ID'yi kopyala" />
+        <StatusPill Status="status" />
+        <span class="sy-spacer"></span>
         <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
-                         Running="info.Status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
+                         Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />
-    </MudStack>
+        <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loadingHistory">
+            <Icon Name="refresh" />
+        </button>
+    </div>
+    <div class="sy-meta">
+        <span><b>Tip</b><a href="@Links.Workflows(Namespace, new WorkflowFilter(Type: info.Type?.Name))">@info.Type?.Name</a></span>
+        <span><b>Task queue</b><a href="@Links.Workflows(Namespace, new WorkflowFilter(TaskQueue: info.TaskQueue))">@info.TaskQueue</a></span>
+        <span><b>Başladı</b><Time Value="info.StartTime?.ToDateTimeOffset()" /></span>
+        <span><b>@(info.CloseTime is null ? "Geçen süre" : "Süre")</b><span class="sy-num">@RunDuration(info)</span></span>
+        <span><b>Run</b><span class="sy-mono" title="@info.Execution.RunId">@Short(info.Execution.RunId)</span><CopyButton Text="@info.Execution.RunId" Title="Run ID'yi kopyala" /></span>
+        <span><b>Geçmiş</b><span class="sy-num">@info.HistoryLength olay · @Bytes(info.HistorySizeBytes)</span></span>
+    </div>
 
-    <MudTabs Elevation="0" Outlined="true" TabPanelsClass="pa-4">
-        <MudTabPanel Text="Özet">
-            <MudSimpleTable Dense="true" Hover="false" Class="mb-4">
-                <tbody>
-                    <tr><th>Run ID</th><td class="seyir-mono">@info.Execution.RunId</td></tr>
-                    <tr><th>Tip</th><td>@info.Type?.Name</td></tr>
-                    <tr><th>Task queue</th><td>@info.TaskQueue</td></tr>
-                    <tr><th>Başlangıç (UTC)</th><td>@Times.Format(info.StartTime?.ToDateTimeOffset())</td></tr>
-                    <tr><th>Bitiş (UTC)</th><td>@Times.Format(info.CloseTime?.ToDateTimeOffset())</td></tr>
-                    <tr><th>Geçmiş</th><td>@info.HistoryLength olay</td></tr>
-                    @if (_previousRun is { } previous)
-                    {
-                        <tr><th>Önceki run</th><td><MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, previous)" Class="seyir-mono">@previous</MudLink></td></tr>
-                    }
-                    @if (!string.IsNullOrEmpty(info.FirstRunId) && info.FirstRunId != info.Execution.RunId)
-                    {
-                        <tr><th>Zincirin ilk run'ı</th><td><MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, info.FirstRunId)" Class="seyir-mono">@info.FirstRunId</MudLink></td></tr>
-                    }
-                    @if (info.ParentExecution is { } parent)
-                    {
-                        <tr>
-                            <th>Ebeveyn</th>
-                            <td><MudLink Href="@Links.Workflow(_parentNamespace ?? Namespace, parent.WorkflowId, parent.RunId)" Class="seyir-mono">@parent.WorkflowId</MudLink>
-                                @if (_parentNamespace is { } pns && pns != Namespace) { <span> (@pns)</span> }</td>
-                        </tr>
-                    }
-                </tbody>
-            </MudSimpleTable>
+    @* Önce sorunu göster: kapanış hatası, yeniden denenen işler, iptal isteği. *@
+    @switch (status)
+    {
+        case WorkflowExecutionStatus.Failed:
+            <Banner Kind="error" Title="Workflow hata ile bitti">
+                <span class="sy-mono">@FirstLine(_outcome.Text)</span>
+                <a class="sy-above" href="@TabLink("overview")#outcome"> Ayrıntı</a>
+            </Banner>
+            break;
+        case WorkflowExecutionStatus.TimedOut:
+            <Banner Kind="error" Title="Workflow zaman aşımına uğradı">@_outcome.Text</Banner>
+            break;
+        case WorkflowExecutionStatus.Terminated:
+            <Banner Kind="warn" Title="Workflow sonlandırıldı">@FirstLine(_outcome.Text)</Banner>
+            break;
+        case WorkflowExecutionStatus.Canceled:
+            <Banner Kind="warn" Title="Workflow iptal edildi" />
+            break;
+    }
+    @if (status == WorkflowExecutionStatus.Running)
+    {
+        @if (d.WorkflowExtendedInfo?.CancelRequested == true)
+        {
+            <Banner Kind="info" Title="İptal istendi">Workflow kodunun iptali işleyip kapanması bekleniyor.</Banner>
+        }
+        @if (d.PendingWorkflowTask is { Attempt: > 1 } wft)
+        {
+            <Banner Kind="warn" Title="@($"Workflow task {wft.Attempt}. denemede")">
+                Worker workflow kodunu çalıştırırken hata alıyor (ör. nondeterminism ya da workflow kodunda istisna).
+                Son hata olay geçmişindeki <span class="sy-mono">WorkflowTaskFailed</span> olayında.
+                <a class="sy-above" href="@TabLink("history")">Geçmişe git</a>
+            </Banner>
+        }
+        @foreach (var activity in d.PendingActivities.Where(a => a.Attempt > 1 && a.LastFailure is not null).Take(3))
+        {
+            <Banner Kind="warn" Title="@($"{activity.ActivityType?.Name} yeniden deneniyor · {AttemptText(activity)}")">
+                <span class="sy-mono">@FirstLine(activity.LastFailure.Message)</span>
+                <a class="sy-above" href="@TabLink("pending")#a-@activity.ActivityId"> Ayrıntı</a>
+            </Banner>
+        }
+    }
 
-            <MudGrid>
-                <MudItem xs="12" md="6">
-                    <MudText Typo="Typo.subtitle2">Girdi</MudText>
-                    <pre class="seyir-payload">@_input</pre>
-                </MudItem>
-                <MudItem xs="12" md="6">
-                    <MudText Typo="Typo.subtitle2">@_outcome.Label</MudText>
-                    <pre class="seyir-payload">@_outcome.Text</pre>
-                    @if (_outcome.NextRunId is { } next)
-                    {
-                        <MudLink Href="@Links.Workflow(Namespace, info.Execution.WorkflowId, next)">Sonraki run: <span class="seyir-mono">@next</span></MudLink>
-                    }
-                </MudItem>
-            </MudGrid>
-        </MudTabPanel>
+    <nav class="sy-tabs">
+        <a href="@TabLink("overview")" class="@(Tab == "overview" ? "active" : "")"><Icon Name="summary" Size="14" /> Özet</a>
+        <a href="@TabLink("history")" class="@(Tab == "history" ? "active" : "")"><Icon Name="history" Size="14" /> Geçmiş <span class="sy-count">@_events.Count</span></a>
+        <a href="@TabLink("pending")" class="@(Tab == "pending" ? "active" : "")">
+            <Icon Name="pending" Size="14" /> Bekleyenler
+            <span class="sy-count @(PendingTrouble(d) ? "sy-count--warn" : "")">@PendingCount(d)</span>
+        </a>
+    </nav>
 
-        <MudTabPanel Text="@($"Geçmiş ({_events.Count})")">
-            @if (_historyError is not null)
-            {
-                <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">Geçmiş okunamadı: @_historyError</MudAlert>
-            }
-            @if (_truncated)
-            {
-                <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">İlk @MaxEvents olay gösteriliyor.</MudAlert>
-            }
-            <MudGrid>
-                <MudItem xs="12" md="@(_selected is null ? 12 : 7)">
-                    <MudTable T="HistoryEvent" Items="_events" Dense="true" Hover="true" Virtualize="true" FixedHeader="true" Height="70vh"
-                              Loading="_loadingHistory" OnRowClick="SelectEvent" RowClassFunc="RowClass">
-                        <HeaderContent>
-                            <MudTh Style="width: 5rem">ID</MudTh>
-                            <MudTh Style="width: 12rem">Zaman (UTC)</MudTh>
-                            <MudTh>Olay</MudTh>
-                            <MudTh>Özet</MudTh>
-                        </HeaderContent>
-                        <RowTemplate>
-                            <MudTd>@context.EventId</MudTd>
-                            <MudTd>@Times.Format(context.EventTime?.ToDateTimeOffset())</MudTd>
-                            <MudTd>@context.EventType</MudTd>
-                            <MudTd Class="seyir-mono">@EventSummary.Of(context)</MudTd>
-                        </RowTemplate>
-                    </MudTable>
-                </MudItem>
-                @if (_selected is { } selected)
+    @switch (Tab)
+    {
+        case "history":
+            <MudPaper Outlined="true" Class="pa-3">
+                @if (_historyError is not null)
                 {
-                    <MudItem xs="12" md="5">
-                        <MudStack Row="true" AlignItems="AlignItems.Center">
-                            <MudText Typo="Typo.subtitle2">#@selected.EventId · @selected.EventType</MudText>
-                            <MudSpacer />
-                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _selected = null)" />
-                        </MudStack>
-                        <pre class="seyir-payload seyir-event">@_selectedJson</pre>
-                    </MudItem>
+                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">Geçmiş okunamadı: @_historyError</MudAlert>
                 }
-            </MudGrid>
-        </MudTabPanel>
+                @if (_truncated)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">İlk @MaxEvents olay gösteriliyor.</MudAlert>
+                }
+                <MudGrid>
+                    <MudItem xs="12" md="@(_selected is null ? 12 : 7)">
+                        <MudTable T="HistoryEvent" Items="_events" Dense="true" Hover="true" Virtualize="true" FixedHeader="true" Height="70vh"
+                                  Loading="_loadingHistory" OnRowClick="SelectEvent" RowClassFunc="RowClass" Elevation="0">
+                            <HeaderContent>
+                                <MudTh Style="width: 5rem">ID</MudTh>
+                                <MudTh Style="width: 12rem">Zaman (@Clock.ZoneLabel)</MudTh>
+                                <MudTh>Olay</MudTh>
+                                <MudTh>Özet</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.EventId</MudTd>
+                                <MudTd>@Clock.Format(context.EventTime?.ToDateTimeOffset())</MudTd>
+                                <MudTd>@context.EventType</MudTd>
+                                <MudTd Class="seyir-mono">@EventSummary.Of(context)</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    </MudItem>
+                    @if (_selected is { } selected)
+                    {
+                        <MudItem xs="12" md="5">
+                            <MudStack Row="true" AlignItems="AlignItems.Center">
+                                <MudText Typo="Typo.subtitle2">#@selected.EventId · @selected.EventType</MudText>
+                                <MudSpacer />
+                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _selected = null)" />
+                            </MudStack>
+                            <CodeBlock Text="@_selectedJson" MaxHeight="65vh" />
+                        </MudItem>
+                    }
+                </MudGrid>
+            </MudPaper>
+            break;
 
-        <MudTabPanel Text="@($"Bekleyenler ({d.PendingActivities.Count + d.PendingChildren.Count})")">
-            <MudText Typo="Typo.subtitle2" Class="mb-1">Activity'ler</MudText>
-            <MudTable T="Temporalio.Api.Workflow.V1.PendingActivityInfo" Items="d.PendingActivities" Dense="true" Class="mb-4">
-                <HeaderContent>
-                    <MudTh>Activity ID</MudTh>
-                    <MudTh>Tip</MudTh>
-                    <MudTh>Durum</MudTh>
-                    <MudTh>Deneme</MudTh>
-                    <MudTh>Son başlama (UTC)</MudTh>
-                    <MudTh>Sonraki deneme (UTC)</MudTh>
-                    <MudTh>Son hata</MudTh>
-                </HeaderContent>
-                <RowTemplate>
-                    <MudTd Class="seyir-mono">@context.ActivityId</MudTd>
-                    <MudTd>@context.ActivityType?.Name</MudTd>
-                    <MudTd>@context.State</MudTd>
-                    <MudTd>@context.Attempt@(context.MaximumAttempts > 0 ? $" / {context.MaximumAttempts}" : "")</MudTd>
-                    <MudTd>@Times.Format(context.LastStartedTime?.ToDateTimeOffset())</MudTd>
-                    <MudTd>@Times.Format(context.NextAttemptScheduleTime?.ToDateTimeOffset())</MudTd>
-                    <MudTd>@context.LastFailure?.Message</MudTd>
-                </RowTemplate>
-                <NoRecordsContent><MudText Typo="Typo.body2">Bekleyen activity yok.</MudText></NoRecordsContent>
-            </MudTable>
-            <MudText Typo="Typo.subtitle2" Class="mb-1">Child workflow'lar</MudText>
-            <MudTable T="Temporalio.Api.Workflow.V1.PendingChildExecutionInfo" Items="d.PendingChildren" Dense="true">
-                <HeaderContent>
-                    <MudTh>Workflow ID</MudTh>
-                    <MudTh>Tip</MudTh>
-                    <MudTh>Namespace</MudTh>
-                </HeaderContent>
-                <RowTemplate>
-                    @{ string childNamespace = _childNamespaces.GetValueOrDefault(context.InitiatedId) ?? Namespace; }
-                    <MudTd><MudLink Href="@Links.Workflow(childNamespace, context.WorkflowId, context.RunId)" Class="seyir-mono">@context.WorkflowId</MudLink></MudTd>
-                    <MudTd>@context.WorkflowTypeName</MudTd>
-                    <MudTd>@childNamespace</MudTd>
-                </RowTemplate>
-                <NoRecordsContent><MudText Typo="Typo.body2">Bekleyen child workflow yok.</MudText></NoRecordsContent>
-            </MudTable>
-        </MudTabPanel>
-    </MudTabs>
+        case "pending":
+            @if (d.PendingWorkflowTask is { } task)
+            {
+                <div class="sy-section-title">Workflow task</div>
+                <div class="sy-card">
+                    <div class="sy-card__head">
+                        <span>@(task.State == PendingWorkflowTaskState.Started ? "Bir worker çalıştırıyor" : "Bir worker'ın alması bekleniyor")</span>
+                        <span class="sy-badge @(task.Attempt > 1 ? "sy-badge--warn" : "")">@task.Attempt. deneme</span>
+                    </div>
+                    <div class="sy-card__body">
+                        <dl class="sy-kv">
+                            <dt>Planlandı</dt><dd><Time Value="task.ScheduledTime?.ToDateTimeOffset()" /></dd>
+                            @if (task.OriginalScheduledTime is { } original && original != task.ScheduledTime)
+                            {
+                                <dt>İlk planlama</dt><dd><Time Value="original.ToDateTimeOffset()" /></dd>
+                            }
+                            <dt>Başladı</dt><dd><Time Value="task.StartedTime?.ToDateTimeOffset()" Empty="henüz alınmadı" /></dd>
+                        </dl>
+                        @if (task.State == PendingWorkflowTaskState.Scheduled && task.ScheduledTime is { } scheduled
+                             && Clock.Now - scheduled.ToDateTimeOffset() > TimeSpan.FromSeconds(10))
+                        {
+                            <p class="sy-dim" style="margin: 10px 0 0">
+                                Görev @UiClock.Brief(Clock.Now - scheduled.ToDateTimeOffset()) önce planlandı ve henüz alınmadı:
+                                <span class="sy-mono">@info.TaskQueue</span> task queue'sunu dinleyen (poll eden) bir worker çalışıyor mu?
+                            </p>
+                        }
+                    </div>
+                </div>
+            }
+
+            <div class="sy-section-title">Activity'ler <span class="sy-count">@d.PendingActivities.Count</span></div>
+            @if (d.PendingActivities.Count == 0)
+            {
+                <div class="sy-card"><div class="sy-empty" style="padding: 18px">Bekleyen activity yok.</div></div>
+            }
+            @foreach (var a in d.PendingActivities)
+            {
+                <div class="sy-card" id="a-@a.ActivityId">
+                    <div class="sy-card__head">
+                        <span class="sy-mono">@a.ActivityType?.Name</span>
+                        <span class="sy-dim sy-mono">#@a.ActivityId</span>
+                        <span class="sy-badge">@ActivityState(a)</span>
+                        <span class="sy-badge @(a.Attempt > 1 ? (a.LastFailure is null ? "sy-badge--warn" : "sy-badge--fail") : "")">@AttemptText(a)</span>
+                        <span class="sy-spacer"></span>
+                        @if (a.NextAttemptScheduleTime is { } next)
+                        {
+                            <span class="sy-dim">Sonraki deneme <Time Value="next.ToDateTimeOffset()" /></span>
+                        }
+                    </div>
+                    <div class="sy-card__body">
+                        <dl class="sy-kv">
+                            <dt>Planlandı</dt><dd><Time Value="a.ScheduledTime?.ToDateTimeOffset()" /></dd>
+                            <dt>Son başlama</dt><dd><Time Value="a.LastStartedTime?.ToDateTimeOffset()" Empty="henüz başlamadı" /></dd>
+                            @if (a.LastHeartbeatTime is { } heartbeat)
+                            {
+                                <dt>Son heartbeat</dt><dd><Time Value="heartbeat.ToDateTimeOffset()" /></dd>
+                            }
+                            @if (a.LastAttemptCompleteTime is { } completed)
+                            {
+                                <dt>Son deneme bitti</dt><dd><Time Value="completed.ToDateTimeOffset()" /></dd>
+                            }
+                            @if (a.CurrentRetryInterval is { } interval)
+                            {
+                                <dt>Deneme aralığı</dt><dd>@Durations.Format(interval.ToTimeSpan())</dd>
+                            }
+                            @if (a.ExpirationTime is { } expiration)
+                            {
+                                <dt>Süre sonu</dt><dd><Time Value="expiration.ToDateTimeOffset()" /></dd>
+                            }
+                            @if (!string.IsNullOrEmpty(a.LastWorkerIdentity))
+                            {
+                                <dt>Son worker</dt><dd class="sy-mono">@a.LastWorkerIdentity</dd>
+                            }
+                        </dl>
+                        @if (a.LastFailure is { } failure)
+                        {
+                            <div class="sy-section-title">Son hata</div>
+                            <CodeBlock Text="@WorkflowOutcome.FailureText(failure)" Failure="true" MaxHeight="18rem" />
+                        }
+                        @if (a.HeartbeatDetails is { Payloads_.Count: > 0 } details)
+                        {
+                            <div class="sy-section-title">Heartbeat ayrıntısı</div>
+                            <CodeBlock Text="@PayloadText.Of(details)" MaxHeight="12rem" />
+                        }
+                    </div>
+                </div>
+            }
+
+            <div class="sy-section-title">Child workflow'lar <span class="sy-count">@d.PendingChildren.Count</span></div>
+            @if (d.PendingChildren.Count == 0)
+            {
+                <div class="sy-card"><div class="sy-empty" style="padding: 18px">Bekleyen child workflow yok.</div></div>
+            }
+            else
+            {
+                <div class="sy-table-wrap">
+                    <table>
+                        <thead><tr><th>Workflow ID</th><th>Tip</th><th>Namespace</th></tr></thead>
+                        <tbody>
+                            @foreach (var child in d.PendingChildren)
+                            {
+                                string childNamespace = _childNamespaces.GetValueOrDefault(child.InitiatedId) ?? Namespace;
+                                <tr>
+                                    <td><span class="sy-cell-id"><a class="sy-rowlink" href="@Links.Workflow(childNamespace, child.WorkflowId, child.RunId)">@child.WorkflowId</a></span></td>
+                                    <td>@child.WorkflowTypeName</td>
+                                    <td class="sy-dim">@childNamespace</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            break;
+
+        default:
+            <div class="sy-grid2">
+                <div>
+                    <div class="sy-section-title">Girdi</div>
+                    <CodeBlock Text="@_input" Empty="@(_loadingHistory ? "yükleniyor…" : "girdi yok")" />
+                </div>
+                <div id="outcome">
+                    <div class="sy-section-title">@(status == WorkflowExecutionStatus.Running ? "Sonuç" : _outcome.Label)</div>
+                    <CodeBlock Text="@_outcome.Text" Failure="@(status is WorkflowExecutionStatus.Failed or WorkflowExecutionStatus.TimedOut)"
+                               Empty="@(status == WorkflowExecutionStatus.Running ? "workflow çalışıyor" : _loadingHistory ? "yükleniyor…" : "sonuç yok")" />
+                    @if (_outcome.NextRunId is { } nextRun)
+                    {
+                        <p style="margin: 8px 0 0"><a href="@Links.Workflow(Namespace, info.Execution.WorkflowId, nextRun)">Sonraki run → <span class="sy-mono">@Short(nextRun)</span></a></p>
+                    }
+                </div>
+            </div>
+
+            <div class="sy-grid2" style="margin-top: 12px">
+                <div class="sy-card">
+                    <div class="sy-card__head">Çalıştırma</div>
+                    <div class="sy-card__body">
+                        <dl class="sy-kv">
+                            <dt>Run ID</dt><dd class="sy-mono">@info.Execution.RunId</dd>
+                            @if (!string.IsNullOrEmpty(info.FirstRunId) && info.FirstRunId != info.Execution.RunId)
+                            {
+                                <dt>Zincirin ilk run'ı</dt><dd><a class="sy-mono" href="@Links.Workflow(Namespace, info.Execution.WorkflowId, info.FirstRunId)">@info.FirstRunId</a></dd>
+                            }
+                            @if (_previousRun is { } previous)
+                            {
+                                <dt>Önceki run</dt><dd><a class="sy-mono" href="@Links.Workflow(Namespace, info.Execution.WorkflowId, previous)">@previous</a></dd>
+                            }
+                            @if (info.ParentExecution is { } parent)
+                            {
+                                <dt>Ebeveyn</dt>
+                                <dd><a class="sy-mono" href="@Links.Workflow(_parentNamespace ?? Namespace, parent.WorkflowId, parent.RunId)">@parent.WorkflowId</a>
+                                    @if (_parentNamespace is { } pns && pns != Namespace) { <span class="sy-dim"> (@pns)</span> }</dd>
+                            }
+                            <dt>Başladı</dt><dd><Time Value="info.StartTime?.ToDateTimeOffset()" Absolute="true" /></dd>
+                            @if (info.ExecutionTime is { } executionTime && executionTime != info.StartTime)
+                            {
+                                <dt>İlk çalışma</dt><dd><Time Value="executionTime.ToDateTimeOffset()" Absolute="true" /></dd>
+                            }
+                            <dt>Bitti</dt><dd><Time Value="info.CloseTime?.ToDateTimeOffset()" Absolute="true" /></dd>
+                            <dt>Durum geçişi</dt><dd class="sy-num">@info.StateTransitionCount</dd>
+                            @if (d.WorkflowExtendedInfo is { LastResetTime: { } resetTime } extended)
+                            {
+                                <dt>Son reset</dt><dd><Time Value="resetTime.ToDateTimeOffset()" />
+                                    @if (!string.IsNullOrEmpty(extended.ResetRunId)) { <a class="sy-mono" href="@Links.Workflow(Namespace, info.Execution.WorkflowId, extended.ResetRunId)"> @Short(extended.ResetRunId)</a> }</dd>
+                            }
+                        </dl>
+                    </div>
+                </div>
+                <div class="sy-card">
+                    <div class="sy-card__head">Zaman aşımları</div>
+                    <div class="sy-card__body">
+                        <dl class="sy-kv">
+                            <dt>Workflow (tüm zincir)</dt><dd>@Limit(d.ExecutionConfig?.WorkflowExecutionTimeout)
+                                @if (d.WorkflowExtendedInfo?.ExecutionExpirationTime is { } exp) { <span class="sy-dim"> · <Time Value="exp.ToDateTimeOffset()" /></span> }</dd>
+                            <dt>Run</dt><dd>@Limit(d.ExecutionConfig?.WorkflowRunTimeout)
+                                @if (d.WorkflowExtendedInfo?.RunExpirationTime is { } runExp) { <span class="sy-dim"> · <Time Value="runExp.ToDateTimeOffset()" /></span> }</dd>
+                            <dt>Workflow task</dt><dd>@Limit(d.ExecutionConfig?.DefaultWorkflowTaskTimeout)</dd>
+                        </dl>
+                        <p class="sy-dim" style="margin: 10px 0 0; font-size: var(--sy-fs-xs)">
+                            Workflow task: worker'ın workflow kodunu bir adım çalıştırıp sonucu bildirmesi için verilen süre.
+                        </p>
+                    </div>
+                </div>
+            </div>
+
+            @if (info.SearchAttributes is { IndexedFields.Count: > 0 } attributes)
+            {
+                <div class="sy-section-title">Search attribute'lar</div>
+                <div class="sy-card"><div class="sy-card__body">
+                    <dl class="sy-kv">
+                        @foreach (var (name, value) in attributes.IndexedFields.OrderBy(f => f.Key, StringComparer.Ordinal))
+                        {
+                            <dt class="sy-mono">@name</dt><dd class="sy-mono">@PayloadText.Of(value)</dd>
+                        }
+                    </dl>
+                </div></div>
+            }
+            @if (info.Memo is { Fields.Count: > 0 } memo)
+            {
+                <div class="sy-section-title">Memo</div>
+                <div class="sy-card"><div class="sy-card__body">
+                    <dl class="sy-kv">
+                        @foreach (var (name, value) in memo.Fields.OrderBy(f => f.Key, StringComparer.Ordinal))
+                        {
+                            <dt class="sy-mono">@name</dt><dd class="sy-mono">@PayloadText.Of(value)</dd>
+                        }
+                    </dl>
+                </div></div>
+            }
+            break;
+    }
 }
 else if (_error is null)
 {
-    <MudProgressLinear Indeterminate="true" />
+    <div class="sy-card" style="padding: 16px; display: grid; gap: 12px">
+        <span class="sy-skel" style="width: 40%; height: 18px"></span>
+        <span class="sy-skel" style="width: 70%"></span>
+        <span class="sy-skel" style="width: 55%"></span>
+    </div>
 }
 
 @code {
@@ -173,9 +375,15 @@ else if (_error is null)
     /// <summary>Boşsa güncel run.</summary>
     [SupplyParameterFromQuery(Name = "run")] public string? RunId { get; set; }
 
+    /// <summary>Sekme: <c>overview</c> (varsayılan), <c>history</c>, <c>pending</c>. Bağlantıda taşınır.</summary>
+    [SupplyParameterFromQuery(Name = "tab")] public string? TabParameter { get; set; }
+
+    private string Tab => TabParameter is "history" or "pending" ? TabParameter : "overview";
+
     private readonly CancellationTokenSource _disposed = new();
     private CancellationTokenSource? _load;
     private int _generation;
+    private (string Namespace, string? WorkflowId, string? RunId)? _loaded;
     private DescribeWorkflowExecutionResponse? _describe;
     private IReadOnlyList<HistoryEvent> _events = [];
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
@@ -190,21 +398,23 @@ else if (_error is null)
     private string? _parentNamespace;
     private string? _error;
     private string? _historyError;
-    private List<BreadcrumbItem> _crumbs = [];
 
     protected override async Task OnParametersSetAsync()
     {
-        _crumbs =
-        [
-            new BreadcrumbItem(Namespace, Links.Workflows(Namespace)),
-            new BreadcrumbItem(WorkflowId ?? "", null, disabled: true),
-        ];
+        // Yalnızca sekme değiştiyse yeniden okunmaz.
+        if (_loaded == (Namespace, WorkflowId, RunId))
+        {
+            return;
+        }
+        _loaded = (Namespace, WorkflowId, RunId);
         // Başka bir run'a geçildi: önceki run'dan türetilenler (reset noktaları, girdi, sonuç) yeni run'ın ayrıntısıyla
         // birlikte gösterilmesin.
         _describe = null;
         ClearHistory();
         await LoadAsync();
     }
+
+    private string TabLink(string tab) => Navigation.GetUriWithQueryParameter("tab", tab == "overview" ? null : tab);
 
     private void ClearHistory()
     {
@@ -291,7 +501,7 @@ else if (_error is null)
         _parentNamespace = started?.ParentWorkflowNamespace is { Length: > 0 } pns ? pns : null;
         _outcome = WorkflowOutcome.Of(close);
         _resetPoints = [.. events.Where(e => e.EventType == EventType.WorkflowTaskCompleted)
-            .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Times.Format(e.EventTime?.ToDateTimeOffset())}"))];
+            .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Clock.Format(e.EventTime?.ToDateTimeOffset())} {Clock.ZoneLabel}"))];
         _childNamespaces = events.Where(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated)
             .ToDictionary(e => e.EventId, e => e.StartChildWorkflowExecutionInitiatedEventAttributes.Namespace is { Length: > 0 } ns ? ns : Namespace);
     }
@@ -311,6 +521,53 @@ else if (_error is null)
     }
 
     private string RowClass(HistoryEvent e, int _) => ReferenceEquals(e, _selected) ? "cursor-pointer mud-selected-item" : "cursor-pointer";
+
+    private static int PendingCount(DescribeWorkflowExecutionResponse d) =>
+        d.PendingActivities.Count + d.PendingChildren.Count + (d.PendingWorkflowTask is null ? 0 : 1);
+
+    /// <summary>Bekleyenlerde yeniden denenen iş var mı (sekme sayısı uyarı renginde).</summary>
+    private static bool PendingTrouble(DescribeWorkflowExecutionResponse d) =>
+        d.PendingWorkflowTask is { Attempt: > 1 } || d.PendingActivities.Any(a => a.Attempt > 1);
+
+    private static string AttemptText(PendingActivityInfo a) =>
+        a.MaximumAttempts > 0 ? $"{a.Attempt} / {a.MaximumAttempts}. deneme" : $"{a.Attempt}. deneme";
+
+    private static string ActivityState(PendingActivityInfo a) => a.State switch
+    {
+        PendingActivityState.Scheduled => "Worker bekleniyor",
+        PendingActivityState.Started => "Çalışıyor",
+        PendingActivityState.CancelRequested => "İptal istendi",
+        PendingActivityState.Paused => "Duraklatıldı",
+        PendingActivityState.PauseRequested => "Duraklatma istendi",
+        _ => a.State.ToString(),
+    };
+
+    private string RunDuration(WorkflowExecutionInfo info) => info.StartTime is not { } start ? ""
+        : UiClock.Brief((info.CloseTime?.ToDateTimeOffset() ?? Clock.Now) - start.ToDateTimeOffset());
+
+    private static string Limit(Google.Protobuf.WellKnownTypes.Duration? duration) =>
+        duration is null || duration.ToTimeSpan() <= TimeSpan.Zero ? "sınırsız" : Durations.Format(duration.ToTimeSpan());
+
+    /// <summary>Run ID'nin sonu: UUIDv7'nin başı zaman damgasıdır, aynı anda başlayan run'larda aynı olur.</summary>
+    private static string Short(string runId) => runId.Length > 8 ? "…" + runId[^8..] : runId;
+
+    private static string FirstLine(string? text)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return "";
+        }
+        int end = text.IndexOfAny(['\r', '\n']);
+        string line = end < 0 ? text : text[..end];
+        return line.Length > 300 ? line[..300] + "…" : line;
+    }
+
+    private static string Bytes(long bytes) => bytes switch
+    {
+        < 1024 => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes} B"),
+        < 1024 * 1024 => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / 1024.0:0.#} KB"),
+        _ => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{bytes / (1024.0 * 1024):0.#} MB"),
+    };
 
     public void Dispose()
     {

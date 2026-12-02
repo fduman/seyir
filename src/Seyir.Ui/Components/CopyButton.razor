@@ -1,0 +1,45 @@
+@inject UiBrowser Browser
+@implements IDisposable
+
+<button type="button" class="sy-btn sy-btn--ghost sy-btn--xs sy-btn--icon sy-copy sy-above @Class" title="@(_copied ? "Kopyalandı" : Title)"
+        aria-label="@Title" @onclick="CopyAsync" @onclick:stopPropagation="true" @onclick:preventDefault="true">
+    <Icon Name="@(_copied ? "check" : "copy")" Size="13" />
+</button>
+
+@code {
+    [Parameter, EditorRequired] public string? Text { get; set; }
+
+    [Parameter] public string Title { get; set; } = "Kopyala";
+
+    [Parameter] public string? Class { get; set; }
+
+    private bool _copied;
+    private CancellationTokenSource? _reset;
+
+    private async Task CopyAsync()
+    {
+        if (string.IsNullOrEmpty(Text) || !await Browser.CopyAsync(Text))
+        {
+            return;
+        }
+        _copied = true;
+        _reset?.Cancel();
+        _reset?.Dispose();
+        _reset = new CancellationTokenSource();
+        var ct = _reset.Token;
+        try
+        {
+            await Task.Delay(1500, ct);
+            _copied = false;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+    }
+
+    public void Dispose()
+    {
+        _reset?.Cancel();
+        _reset?.Dispose();
+    }
+}

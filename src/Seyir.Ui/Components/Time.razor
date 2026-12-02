@@ -1,0 +1,30 @@
+@implements IDisposable
+@inject UiClock Clock
+
+@if (Value is { } value)
+{
+    <time datetime="@value.UtcDateTime.ToString("O", System.Globalization.CultureInfo.InvariantCulture)"
+          title="@($"{Clock.Format(value)} {Clock.ZoneLabel}")" class="@Class">@(Absolute ? Clock.Format(value) : Clock.Relative(value))</time>
+}
+else
+{
+    <span class="sy-dim">@Empty</span>
+}
+
+@code {
+    /// <summary>Gösterilen an; yoksa <see cref="Empty"/>.</summary>
+    [Parameter] public DateTimeOffset? Value { get; set; }
+
+    /// <summary>Göreli yerine mutlak zaman (üzerine gelince her iki durumda da mutlak zaman ve saat dilimi görünür).</summary>
+    [Parameter] public bool Absolute { get; set; }
+
+    [Parameter] public string Empty { get; set; } = "—";
+
+    [Parameter] public string? Class { get; set; }
+
+    protected override void OnInitialized() => Clock.Changed += Refresh;
+
+    private void Refresh() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Clock.Changed -= Refresh;
+}

@@ -2,84 +2,153 @@
 @implements IDisposable
 @inject SeyirApi Api
 @inject NavigationManager Navigation
+@inject UiClock Clock
 
 <PageTitle>Workflow'lar · @Namespace · Seyir</PageTitle>
 
-<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4" Spacing="3">
-    <MudText Typo="Typo.h5" HtmlTag="h1">Workflow'lar</MudText>
-    <MudSelect T="string" Value="Namespace" ValueChanged="ChangeNamespace" Label="Namespace" Dense="true"
-               Variant="Variant.Outlined" Style="max-width: 280px">
-        @foreach (var ns in _namespaces)
-        {
-            <MudSelectItem Value="ns.Name">@ns.Name</MudSelectItem>
-        }
-    </MudSelect>
-    <MudSpacer />
-    @if (_count is { } count)
+<div class="sy-head">
+    <h1>Workflow'lar</h1>
+    @if (_counts is { } head)
     {
-        <MudText Typo="Typo.body2" Color="Color.Secondary">@count workflow</MudText>
+        <span class="sy-head__sub sy-num">@(_status is { } s ? head.Of(s) : head.Total) workflow</span>
     }
-    <MudTooltip Text="Yenile">
-        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="SearchAsync" Disabled="_loading" />
-    </MudTooltip>
-</MudStack>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="SearchAsync" disabled="@_loading">
+        <Icon Name="refresh" />
+    </button>
+</div>
 
-<MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
-    <MudTextField T="string" @bind-Value="_queryText" Label="Sorgu" Placeholder="WorkflowType = 'OrderFlow' AND StartTime > '2026-12-01T00:00:00Z'"
-                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="seyir-query" Immediate="true" OnKeyDown="OnQueryKey" />
-    <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyAsync" Disabled="_loading">Ara</MudButton>
-</MudStack>
+<form class="sy-filters" @onsubmit="ApplyAsync">
+    <label class="sy-field">
+        <span>Workflow ID (başı)</span>
+        <input class="sy-input sy-input--mono" @bind="_draft.WorkflowId" placeholder="order-" autocomplete="off" />
+    </label>
+    <label class="sy-field">
+        <span>Tip</span>
+        <input class="sy-input" @bind="_draft.Type" placeholder="OrderWorkflow" autocomplete="off" />
+    </label>
+    <label class="sy-field">
+        <span>Task queue</span>
+        <input class="sy-input" @bind="_draft.TaskQueue" placeholder="orders" autocomplete="off" />
+    </label>
+    <label class="sy-field">
+        <span>Başlangıç</span>
+        <select class="sy-select" @bind="_draft.Range">
+            <option value="">Her zaman</option>
+            @foreach (var range in WorkflowFilter.Ranges)
+            {
+                <option value="@range.Key">@range.Label</option>
+            }
+        </select>
+    </label>
+    <label class="sy-field sy-filters__wide">
+        <span>Ek sorgu (Temporal sorgu dili, isteğe bağlı)</span>
+        <input class="sy-input sy-input--mono" @bind="_draft.Raw" placeholder="CloseTime > '2026-12-01T00:00:00Z' AND CustomKeywordField = 'x'" autocomplete="off" />
+    </label>
+    <div class="sy-filters__actions sy-filters__wide">
+        <button type="submit" class="sy-btn sy-btn--primary"><Icon Name="search" Size="14" /> Uygula</button>
+        @if (!Applied.IsEmpty)
+        {
+            <a class="sy-btn sy-btn--ghost" href="@Links.Workflows(Namespace, new WorkflowFilter(), Status)"><Icon Name="x" Size="14" /> Filtreleri temizle</a>
+        }
+    </div>
+</form>
 
-<MudChipSet T="WorkflowExecutionStatus?" SelectedValue="_status" SelectedValueChanged="ChangeStatusAsync" SelectionMode="SelectionMode.ToggleSelection"
-            Class="mb-3">
+<div class="sy-query-line">
+    @if (!string.IsNullOrEmpty(_query))
+    {
+        <span>Sorgu</span><code>@_query</code><CopyButton Text="@_query" Title="Sorguyu kopyala" />
+    }
+</div>
+
+<div class="sy-chips" role="group" aria-label="Durum">
+    <a class="sy-chip @(_status is null ? "is-on" : "")" href="@Links.Workflows(Namespace, Applied, null)">
+        Tümü @if (_counts is { } all) { <b>@all.Total</b> }
+    </a>
     @foreach (var status in WorkflowQueries.Statuses)
     {
-        <MudChip T="WorkflowExecutionStatus?" Value="status" Size="Size.Small" Color="StatusChip.ColorOf(status)" Variant="Variant.Outlined">
-            @WorkflowQueries.NameOf(status)
-        </MudChip>
+        string name = WorkflowQueries.NameOf(status);
+        <a class="sy-chip @(_status == status ? "is-on" : "")" style="--c: @StatusText.ColorVar(status)" title="@name"
+           href="@Links.Workflows(Namespace, Applied, _status == status ? null : name)">
+            <i></i>@StatusText.Label(status) @if (_counts is { } c) { <b>@c.Of(status)</b> }
+        </a>
     }
-</MudChipSet>
+</div>
 
-@if (_namespaceError is not null)
-{
-    <MudAlert Severity="Severity.Warning" Class="mb-3">Namespace listesi okunamadı: @_namespaceError</MudAlert>
-}
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Error" Class="mb-3">@_error</MudAlert>
+    <Banner Kind="error" Title="Workflow'lar okunamadı">@_error</Banner>
 }
 
-<MudTable T="WorkflowRow" Items="_rows" Dense="true" Hover="true" Loading="_loading" RowClassFunc="@((_, _) => "cursor-pointer")"
-          OnRowClick="OpenRow">
-    <HeaderContent>
-        <MudTh>Durum</MudTh>
-        <MudTh>Workflow ID</MudTh>
-        <MudTh>Run ID</MudTh>
-        <MudTh>Tip</MudTh>
-        <MudTh>Task queue</MudTh>
-        <MudTh>Başlangıç (UTC)</MudTh>
-        <MudTh>Bitiş (UTC)</MudTh>
-    </HeaderContent>
-    <RowTemplate>
-        <MudTd><StatusChip Status="context.Status" /></MudTd>
-        <MudTd Class="seyir-mono">@context.WorkflowId</MudTd>
-        <MudTd Class="seyir-mono">@context.RunId</MudTd>
-        <MudTd>@context.Type</MudTd>
-        <MudTd>@context.TaskQueue</MudTd>
-        <MudTd>@Times.Format(context.Start)</MudTd>
-        <MudTd>@Times.Format(context.Close)</MudTd>
-    </RowTemplate>
-    <NoRecordsContent>
-        @if (!_loading && _error is null)
+<div class="sy-table-wrap">
+    @if (_rows.Count == 0 && _loading)
+    {
+        <table>
+            <tbody>
+                @for (int i = 0; i < 8; i++)
+                {
+                    <tr><td style="width: 110px"><span class="sy-skel" style="width: 70px"></span></td><td><span class="sy-skel" style="width: @(40 + i * 37 % 45)%"></span></td><td><span class="sy-skel" style="width: 60%"></span></td></tr>
+                }
+            </tbody>
+        </table>
+    }
+    else if (_rows.Count == 0)
+    {
+        @if (_error is null)
         {
-            <MudText Typo="Typo.body2">Sorguya uyan workflow yok.</MudText>
+            <div class="sy-empty">
+                @if (Applied.IsEmpty && _status is null)
+                {
+                    <div class="sy-empty__title">Bu namespace'te workflow yok</div>
+                    <div>Bir worker başlatıp SDK ile workflow çalıştırın; burada görünecek.</div>
+                }
+                else
+                {
+                    <div class="sy-empty__title">Filtreye uyan workflow yok</div>
+                    <div><a href="@Links.Workflows(Namespace)">Bütün workflow'ları göster</a></div>
+                }
+            </div>
         }
-    </NoRecordsContent>
-</MudTable>
+    }
+    else
+    {
+        <QuickGrid Items="_rows.AsQueryable()" Class="sy-grid" ItemKey="r => r.RunId">
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Durum" Class="col-status">
+                <StatusPill Status="context.Status" />
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Workflow ID">
+                <span class="sy-cell-id">
+                    <a class="sy-rowlink" href="@Links.Workflow(Namespace, context.WorkflowId, context.RunId)" title="@context.WorkflowId">@context.WorkflowId</a>
+                    <CopyButton Text="@context.WorkflowId" Title="Workflow ID'yi kopyala" />
+                </span>
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Run">
+                <span class="sy-mono sy-dim" title="@context.RunId">@Short(context.RunId)</span>
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Tip">
+                <a class="sy-above" href="@Links.Workflows(Namespace, Applied with { Type = context.Type }, Status)" title="Bu tipe göre filtrele">@context.Type</a>
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Task queue">
+                <a class="sy-above sy-dim" href="@Links.Workflows(Namespace, Applied with { TaskQueue = context.TaskQueue }, Status)" title="Bu task queue'ya göre filtrele">@context.TaskQueue</a>
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Başladı">
+                <Time Value="context.Start" />
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Süre">
+                <span class="sy-num @(context.Close is null ? "sy-dim" : "")">@Duration(context)</span>
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+            <Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn TGridItem="WorkflowRow" Title="Bitti">
+                <Time Value="context.Close" />
+            </Microsoft.AspNetCore.Components.QuickGrid.TemplateColumn>
+        </QuickGrid>
+    }
+</div>
 
 @if (_next is { HasMore: true })
 {
-    <MudButton Class="mt-3" Variant="Variant.Outlined" OnClick="LoadMoreAsync" Disabled="_loading">Daha fazla</MudButton>
+    <div class="sy-more">
+        <button type="button" class="sy-btn" @onclick="LoadMoreAsync" disabled="@_loading">Daha fazla yükle</button>
+    </div>
 }
 
 @code {
@@ -88,81 +157,62 @@
     [Parameter]
     public string Namespace { get; set; } = "default";
 
-    /// <summary>Uygulanan sorgu (bağlantıda taşınır: yenileme ve geri tuşu filtreyi korur).</summary>
-    [SupplyParameterFromQuery(Name = "query")]
-    public string? Query { get; set; }
+    // Filtre bağlantıda taşınır: yenileme, geri tuşu ve paylaşılan bağlantı filtreyi korur.
+    [SupplyParameterFromQuery(Name = "wid")] public string? WorkflowIdPrefix { get; set; }
 
-    [SupplyParameterFromQuery(Name = "status")]
-    public string? Status { get; set; }
+    [SupplyParameterFromQuery(Name = "type")] public string? Type { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tq")] public string? TaskQueue { get; set; }
+
+    [SupplyParameterFromQuery(Name = "range")] public string? Range { get; set; }
+
+    /// <summary>Ek sorgu (Temporal sorgu dili).</summary>
+    [SupplyParameterFromQuery(Name = "query")] public string? Query { get; set; }
+
+    [SupplyParameterFromQuery(Name = "status")] public string? Status { get; set; }
+
+    /// <summary>Formdaki (henüz uygulanmamış) alanlar.</summary>
+    private sealed class Draft
+    {
+        public string? WorkflowId { get; set; }
+        public string? Type { get; set; }
+        public string? TaskQueue { get; set; }
+        public string? Range { get; set; }
+        public string? Raw { get; set; }
+
+        public WorkflowFilter ToFilter() => new(WorkflowId, Type, TaskQueue, Range, Raw);
+    }
 
     private readonly CancellationTokenSource _disposed = new();
     private CancellationTokenSource? _search;
     private int _generation;
-    private (string Namespace, string Query)? _applied; // sayfa jetonunu üreten arama (daha fazla bunu sürdürür)
-    private IReadOnlyList<NamespaceSummary> _namespaces = [];
+    private (string Namespace, WorkflowFilter Filter, WorkflowExecutionStatus? Status)? _applied;
+    private string _query = "";   // son aramanın sorgusu (durum dahil); "daha fazla" bunu sürdürür
     private readonly List<WorkflowRow> _rows = [];
     private WorkflowPage? _next;
-    private string? _queryText;
+    private readonly Draft _draft = new();
     private WorkflowExecutionStatus? _status;
-    private long? _count;
+    private StatusCounts? _counts;
     private bool _loading = true;
     private string? _error;
-    private string? _namespaceError;
 
-    // Namespace listesi aramayı bekletmeden yüklenir; sayfadan çıkılırsa iptal edilir (iptal hata sayılmaz).
-    protected override void OnInitialized() => _ = LoadNamespacesAsync();
-
-    private async Task LoadNamespacesAsync()
-    {
-        try
-        {
-            _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
-        }
-        catch (Exception) when (_disposed.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (RpcException e)
-        {
-            _namespaceError = UiErrors.Of(e);
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            _namespaceError = e.Message;
-        }
-        await InvokeAsync(StateHasChanged);
-    }
+    private WorkflowFilter Applied => new(WorkflowIdPrefix, Type, TaskQueue, Range, Query);
 
     protected override async Task OnParametersSetAsync()
     {
-        _queryText = Query;
+        var filter = Applied;
+        (_draft.WorkflowId, _draft.Type, _draft.TaskQueue, _draft.Range, _draft.Raw) = (filter.WorkflowId, filter.Type, filter.TaskQueue, filter.Range, filter.Raw);
         _status = WorkflowQueries.Parse(Status);
-        if (_applied != (Namespace, WorkflowQueries.Combine(Query, _status)))
+        if (_applied != (Namespace, filter, _status))
         {
             await SearchAsync();
         }
     }
 
-    private void ChangeNamespace(string ns) => Navigation.NavigateTo(Links.Workflows(ns));
-
-    private async Task ChangeStatusAsync(WorkflowExecutionStatus? status)
-    {
-        _status = status;
-        await ApplyAsync();
-    }
-
-    private async Task OnQueryKey(KeyboardEventArgs e)
-    {
-        if (e.Key == "Enter")
-        {
-            await ApplyAsync();
-        }
-    }
-
-    /// <summary>Sorgu ve filtre bağlantıya yazılır; bağlantı değişmediyse (aynı sorgu) arama yenilenir.</summary>
+    /// <summary>Form bağlantıya yazılır; bağlantı değişmediyse (aynı filtre) arama yenilenir.</summary>
     private async Task ApplyAsync()
     {
-        string target = Links.Workflows(Namespace, _queryText, _status is { } s ? WorkflowQueries.NameOf(s) : null);
+        string target = Links.Workflows(Namespace, _draft.ToFilter(), Status);
         if (Navigation.ToAbsoluteUri(target) == new Uri(Navigation.Uri))
         {
             await SearchAsync();
@@ -174,7 +224,8 @@
     }
 
     /// <summary>
-    /// Yeni arama: öncekinin çağrıları iptal edilir, sonucu yalnızca son arama yazar (geç gelen eski sonuç satırlara eklenmez).
+    /// Yeni arama: öncekinin çağrıları iptal edilir, sonucu yalnızca son arama yazar. Liste ve durum sayıları paralel okunur;
+    /// sayılar okunamazsa liste yine gösterilir.
     /// </summary>
     private async Task SearchAsync()
     {
@@ -184,23 +235,21 @@
         int generation = ++_generation;
         var ct = _search.Token;
         string ns = Namespace;
-        string query = WorkflowQueries.Combine(Query, WorkflowQueries.Parse(Status));
-        _applied = (ns, query);
+        var filter = Applied;
+        var status = WorkflowQueries.Parse(Status);
+        string where = filter.Build(Clock.Now);
+        _query = WorkflowQueries.Combine(where, status);
+        _applied = (ns, filter, status);
         _rows.Clear();
-        (_next, _count, _error, _loading) = (null, null, null, true);
+        (_next, _error, _loading) = (null, null, true);
+        var counts = CountAsync(ns, where, generation, ct);
         try
         {
-            var page = await Api.ListWorkflowsAsync(ns, query, PageSize, null, ct);
-            if (generation != _generation)
-            {
-                return;
-            }
-            _rows.AddRange(page.Rows);
-            _next = page;
-            long count = await Api.CountWorkflowsAsync(ns, query, ct);
+            var page = await Api.ListWorkflowsAsync(ns, _query, PageSize, null, ct);
             if (generation == _generation)
             {
-                _count = count;
+                _rows.AddRange(page.Rows);
+                _next = page;
             }
         }
         catch (RpcException e) when (e.StatusCode == StatusCode.Cancelled || ct.IsCancellationRequested)
@@ -220,9 +269,30 @@
                 _loading = false;
             }
         }
+        await counts;
     }
 
-    /// <summary>Son aramanın sonraki sayfası, o aramanın namespace ve sorgusuyla (kutudaki düzenlenmiş metinle değil).</summary>
+    private async Task CountAsync(string ns, string where, int generation, CancellationToken ct)
+    {
+        try
+        {
+            var counts = await Api.CountByStatusAsync(ns, where, ct);
+            if (generation == _generation)
+            {
+                _counts = counts;
+                StateHasChanged();
+            }
+        }
+        catch (Exception e) when (e is RpcException or OperationCanceledException)
+        {
+            if (generation == _generation)
+            {
+                _counts = null; // sayı yoksa çiplerde sayı gösterilmez; liste hatası ayrıca görünür
+            }
+        }
+    }
+
+    /// <summary>Son aramanın sonraki sayfası, o aramanın sorgusuyla (formdaki düzenlenmiş metinle değil).</summary>
     private async Task LoadMoreAsync()
     {
         if (_loading || _applied is not { } applied || _next is not { HasMore: true } next || _search is null)
@@ -234,7 +304,7 @@
         _loading = true;
         try
         {
-            var page = await Api.ListWorkflowsAsync(applied.Namespace, applied.Query, PageSize, next.NextPageToken, ct);
+            var page = await Api.ListWorkflowsAsync(applied.Namespace, _query, PageSize, next.NextPageToken, ct);
             if (generation == _generation)
             {
                 _rows.AddRange(page.Rows);
@@ -260,13 +330,12 @@
         }
     }
 
-    private void OpenRow(TableRowClickEventArgs<WorkflowRow> e)
-    {
-        if (e.Item is { } row)
-        {
-            Navigation.NavigateTo(Links.Workflow(Namespace, row.WorkflowId, row.RunId));
-        }
-    }
+    /// <summary>Run ID'nin sonu: UUIDv7'nin başı zaman damgasıdır, aynı anda başlayan run'larda aynı olur.</summary>
+    private static string Short(string runId) => runId.Length > 8 ? "…" + runId[^8..] : runId;
+
+    /// <summary>Kapanmışsa çalışma süresi, çalışıyorsa şimdiye kadarki süre.</summary>
+    private string Duration(WorkflowRow row) => row.Start is not { } start ? ""
+        : UiClock.Brief((row.Close ?? Clock.Now) - start);
 
     public void Dispose()
     {
