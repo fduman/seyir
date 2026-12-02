@@ -5,6 +5,7 @@
 #   docker compose -f eng/load/compose.yaml up -d --build --wait            # PostgreSQL'li Seyir, 7233
 #   docker compose -f eng/load/compose.yaml --profile sqlite up -d --wait   # SQLite'lı Seyir de, 7243
 # Kaynak sınırları ortam değişkenleriyle: SEYIR_CPUS (varsayılan 4), SEYIR_MEMORY (4g), PG_CPUS (4), PG_MEMORY (4g).
+# PostgreSQL bağlantı dizesine ek: SEYIR_PG_EXTRA (ör. ";No Reset On Close=true;Max Auto Prepare=64").
 # Trace örnekleme oranı: SEYIR_TRACE_RATIO (varsayılan 0.01).
 # Temporal'ın yük aracı omes: eng/load/omes.sh (omes ve omes-worker servisleri).
 name: seyir-load
@@ -37,7 +38,7 @@ services:
     image: seyir-server:load
     environment:
       Seyir__Store: postgres
-      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100"
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100${SEYIR_PG_EXTRA:-}"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir
       # Her persistence çağrısı bir span: bütün trace'ler Aspire'ı (ve aynı VM'deki CPU'yu) doyurur. Varsayılan %1.
