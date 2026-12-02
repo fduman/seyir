@@ -129,6 +129,16 @@ message FlowInfo {
   ScheduleState schedule = 56;
   // Kalıcı durum geçişi sayısı (Temporal: ExecutionInfo.state_transition_count): her yazıda bir artar.
   int64 state_transition_count = 57;
+  // Soyun ilk run'ı (Temporal: original_execution_run_id): yeni başlatma, continue-as-new, retry ve cron'da run'ın
+  // kendisi; reset run'ı base'inkini devralır. Boşsa run'ın kendisi sayılır.
+  string original_run_id = 58;
+  // Ebeveynin soyu (child'ı başlatan run'ın original_run_id'si): ebeveyn reset'lenince child yeni run'a bağlanır.
+  string parent_original_run_id = 59;
+  // Reset run'ında reset noktası (Temporal: BaseExecutionInfo.lowest_common_ancestor_event_id); bundan önceki olaylar
+  // base'den gelir. Reset run'ı değilse 0.
+  int64 reset_point_event_id = 60;
+  // Bu run'ı reset'in sonlandırdığı ve yerine gelen run (Temporal: reset_run_id; Describe için, yalnızca bilgi).
+  string reset_run_id = 61;
 }
 
 message JournalAncestor {
@@ -253,6 +263,9 @@ message LinkInfo {
   bool notify_parent = 14;
   // Yalnızca CLOSE: zincir bitti, kapanış close_watcher'a bildirilecek.
   bool notify_watcher = 15;
+  // Yalnızca CLOSE: run reset'in tabanı olarak sonlandı; bu olaydan önce başlatılmış child'lara kapanış politikası
+  // uygulanmaz (yeni run onları devraldı). Sonrakiler yetim kalmasın diye politikayı alır. 0: hepsine uygulanır.
+  int64 spare_children_before_event_id = 16;
 }
 
 // Kapanışı bildirilecek flow ve bildirimin anahtarı (schedule'da başlatmanın istek kimliği).

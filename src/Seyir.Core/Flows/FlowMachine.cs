@@ -98,8 +98,9 @@ public sealed record FlowEagerTurn(string Identity, string RequestId);
 
 /// <summary>Bir child'ın ebeveyni: realm, çalıştırma ve child'ı başlatan olay.</summary>
 /// <param name="RootFlowId">Ebeveynin kökü (Temporal: root execution); null ise ebeveyn kendi köküdür.</param>
+/// <param name="OriginalRunId">Ebeveynin soyu (original_run_id): ebeveyn reset'lenince child yeni run'a bağlanır.</param>
 public sealed record FlowParent(string RealmId, string RealmName, string FlowId, string RunId, long InitiatedEventId,
-    string? RootFlowId = null, string? RootRunId = null);
+    string? RootFlowId = null, string? RootRunId = null, string? OriginalRunId = null);
 
 /// <summary>
 /// Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı). <see cref="External"/>: signal'ı
@@ -492,6 +493,8 @@ public sealed partial class FlowMachine
             ParentInitiatedEventId = request.Parent?.InitiatedEventId ?? 0,
             RootFlowId = request.Parent?.RootFlowId ?? request.Parent?.FlowId ?? "",
             RootRunId = request.Parent?.RootRunId ?? request.Parent?.RunId ?? "",
+            ParentOriginalRunId = request.Parent?.OriginalRunId ?? "",
+            OriginalRunId = runId.ToString(),
             UserMetadata = request.UserMetadata,
             Priority = request.Priority,
             CloseWatcher = request.Watcher,
@@ -1034,9 +1037,21 @@ public sealed partial class FlowMachine
     /// Çalıştırma, verilen çalıştırmanın child'ı mı (Temporal: child_workflow_only denetimi; workflow ID ve run ID
     /// karşılaştırılır).
     /// </summary>
-    public bool IsChildOf(WorkflowExecution? parent) =>
-        parent is not null && !string.IsNullOrEmpty(Info.ParentFlowId)
-        && Info.ParentFlowId == parent.WorkflowId && Info.ParentRunId == parent.RunId;
+    public bool IsChildOf(WorkflowExecution? parent, string? parentOriginalRunId = null) =>
+        parent is not null && !string.IsNullOrEmpty(Info.ParentFlowId) && Info.ParentFlowId == parent.WorkflowId
+        && (Info.ParentRunId == parent.RunId
+            // Ebeveyn reset'lendi: yeni run aynı soydandır (base'in başlattığı child'ı devraldı).
+            || (!string.IsNullOrEmpty(parentOriginalRunId) && Info.ParentOriginalRunId == parentOriginalRunId));
+
+    /// <summary>Soyun ilk run'ı (Temporal: original_execution_run_id): reset run'ı base'inkini devralır.</summary>
+    public string OriginalRunId => OriginalRunIdOf(Info);
+
+    /// <summary>Kaydın soyu; alan boşsa (eski kayıt) run'ın kendisi.</summary>
+    public static string OriginalRunIdOf(FlowInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        return info.OriginalRunId.Length > 0 ? info.OriginalRunId : info.RunId;
+    }
 
     private HistoryEvent SignaledEvent(FlowSignal signal, DateTimeOffset now)
     {
@@ -1688,7 +1703,8 @@ public sealed partial class FlowMachine
         return string.IsNullOrEmpty(info.ParentFlowId)
             ? null
             : new FlowParent(info.ParentRealmId, info.ParentRealmName, info.ParentFlowId, info.ParentRunId, info.ParentInitiatedEventId,
-                RootOfParent(info) ? null : info.RootFlowId, RootOfParent(info) ? null : info.RootRunId);
+                RootOfParent(info) ? null : info.RootFlowId, RootOfParent(info) ? null : info.RootRunId,
+                string.IsNullOrEmpty(info.ParentOriginalRunId) ? null : info.ParentOriginalRunId);
     }
 
     /// <summary>Ebeveyn kendi kökü mü (kök bilgisi yok ya da kök ebeveynin kendisi): FlowParent'ta kök boş bırakılır.</summary>
@@ -2165,10 +2181,14 @@ public sealed partial class FlowMachine
         bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null && !_terminatedByReset;
         bool notifyWatcher = Info.CloseWatcher is not null && _successor?.Request.Continuation is null && !_terminatedByReset;
         // Başlaması henüz yazılmamış child'lar da: başlatma teslim edilmiş olabilir (child'ın ilk turn'ü başlatmayla açılır).
+        // Reset'in tabanı olarak sonlanan run, yeni run'ın devraldığı (reset noktasından önce başlatılmış) child'lara politika
+        // uygulamaz (Temporal: shouldSkipParentClosePolicy). Sonrakiler yetim kalmasın diye politikayı alır (Temporal bunları
+        // ChildrenInitializedPostResetPoint ile sonlandırıp yeniden başlatmayı amaçlar; o kayıt doldurulmuyor, yetim kalırlar).
         bool policies = false;
         foreach (var link in _links.Values)
         {
-            policies |= link.Kind == LinkKind.Child && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon;
+            policies |= link.Kind == LinkKind.Child && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon
+                && link.InitiatedEventId >= _spareChildrenBefore;
         }
         if (!notifyParent && !notifyWatcher && !policies)
         {
@@ -2181,6 +2201,7 @@ public sealed partial class FlowMachine
             Kind = LinkKind.Close,
             NotifyParent = notifyParent,
             NotifyWatcher = notifyWatcher,
+            SpareChildrenBeforeEventId = _spareChildrenBefore,
             RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{closeEventId}"),
             InitiatedEventBatchId = _newEvents.Count > 0 ? _batchFirstEventId : closeEventId,
         };
@@ -2309,6 +2330,11 @@ public sealed partial class FlowMachine
     /// <summary>Dış kaynaklı olaylar: turn çalışıyorsa gelen kutusuna; değilse journal'a ve gerekiyorsa turn zamanlanır.</summary>
     private void AddExternal(DateTimeOffset now, params HistoryEvent[] events)
     {
+        if (_reapplying)
+        {
+            Append(events); // reset'in yeniden uygulaması: turn sonunda bir kez zamanlanır
+            return;
+        }
         if (TurnInFlight)
         {
             _newInbox.AddRange(events);

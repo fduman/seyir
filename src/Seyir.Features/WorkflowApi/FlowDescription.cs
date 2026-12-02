@@ -42,6 +42,7 @@ internal static class FlowDescription
                 OriginalStartTime = info.StartTime,
                 ExecutionExpirationTime = info.ExecutionExpirationTime,
                 RunExpirationTime = RunExpiration(info),
+                ResetRunId = info.ResetRunId,
             },
         };
         if (!m.IsRunning)

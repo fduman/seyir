@@ -465,8 +465,19 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   zamanlanır. Güncel run çalışıyorsa sonlandırılır; ebeveyne
   bildirilmez (yeni run aynı child olarak sürer). İkisi tek yazıda olur. Aynı request ID'nin tekrarı aynı run'ı döner.
   Base'den sonraki continue-as-new run'larının signal'ları da (güncel run'a kadar, en çok 100 run) yeniden uygulanır.
-  Henüz yok: bekleyen child'ı olan noktaya reset (reddedilir), update'lerin yeniden uygulanması (base'deki update'ler
-  yeni run'a geçmez; `ResetReapplyType`'ın update seçeneği yok sayılır), reset sonrası işlemler.
+  Bekleyen child'lar Temporal'ın varsayılanı gibi (`allowResetWithPendingChildren`) yeni run'a geçer: base'in R'den sonra
+  yazdığı child olayları (başlama, başlatılamama, kapanış) yeni run'a da yazılır (signal'lar hariç tutulsa da; Temporal
+  bütün türler hariçse bunları da atlar), reset'in tabanı olarak sonlanan run devredilen child'lara kapanış politikası
+  uygulamaz, başlamamış child yeniden başlatılırken base'in aynı olayla başlattığı child'a (kapanmış olsa da) bağlanılır,
+  başlamış child'ın zinciri bir kez doğrulanır (base kapalıyken kapanış bildirimi düşmüşse kapanışı yeni run'a yazılır).
+  Run'lar soylarını (`original_run_id`; reset run'ı base'inkini devralır) taşır; child kapanışı kayıtlı ebeveyn run'ı
+  kapanmış ya da yoksa, child reset noktasından önce başlatılmışsa aynı soydan güncel run'a gider (Temporal
+  `reset_run_id` zincirini izler, soy karşılaştırmasını kod yorumunda önerir); `reset_run_id` Describe için base güncel
+  run'sa yazılır. R'den sonra başlatılmış child'lar (ve güncel run base değilse onun child'ları) Temporal'dan farklı olarak
+  yetim kalmaz, sonlanan run'ın kapanış politikasını alır (Temporal bunları sonlandırıp yeniden başlatmayı amaçlar, o
+  kayıt doldurulmuyor).
+  Henüz yok: update'lerin yeniden uygulanması (base'deki update'ler yeni run'a geçmez; `ResetReapplyType`'ın update
+  seçeneği yok sayılır), reset sonrası işlemler.
 - **Kademeli yükseltme:** şema değişiklikleri expand/contract adımlarıyla gelir. Expand adımları eski düğümler canlıyken
   de uygulanır; contract adımı kümedeki bütün canlı düğümler yeni sürümü bildiğinde uygulanır: eski düğümler ayrılınca
   (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`; eski üye üst üste üç denetimde

@@ -48,11 +48,15 @@ public static class RelayTarget
         {
             return await StartScheduledAsync(engine, realm, delivery, ct);
         }
+        if (delivery.WorkCase == Delivery.WorkOneofCase.VerifyChild)
+        {
+            return await VerifyChildAsync(engine, realm, delivery, ct);
+        }
 
         bool Guard(FlowMachine m, out FlowOpResult refused)
         {
             refused = !m.IsRunning ? FlowOpResult.Closed
-                : (delivery.FirstRunId.Length > 0 && m.FirstRunId != delivery.FirstRunId) || (delivery.ChildWorkflowOnly && !m.IsChildOf(delivery.Source))
+                : (delivery.FirstRunId.Length > 0 && m.FirstRunId != delivery.FirstRunId) || (delivery.ChildWorkflowOnly && !m.IsChildOf(delivery.Source, delivery.SourceOriginalRunId))
                     ? FlowOpResult.Stale
                     : FlowOpResult.Ok;
             return refused == FlowOpResult.Ok;
@@ -90,6 +94,21 @@ public static class RelayTarget
         var result = string.IsNullOrEmpty(delivery.RunId)
             ? await engine.UpdateCurrentAsync(realm, delivery.FlowId, Op, ct)
             : await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), Op, ct);
+        if (delivery.WorkCase == Delivery.WorkOneofCase.ChildClosed && result.Status is FlowCallStatus.Closed or FlowCallStatus.NotFound
+            && delivery.ChildClosed.ParentOriginalRunId is { Length: > 0 } lineage && !string.IsNullOrEmpty(delivery.RunId))
+        {
+            // Ebeveyn run'ı kapanmış ya da yok: reset'lendiyse yerine gelen run aynı soydandır ve child'ı devralmıştır
+            // (Temporal: ResetRunId zinciri; burada kod yorumundaki alternatif, güncel run'ın soyu). Child kaydı orada denetlenir.
+            var redirected = await engine.UpdateCurrentAsync(realm, delivery.FlowId,
+                // Yalnızca reset noktasından önce başlatılmış child: o olay iki run'da aynıdır. Sonrasında aynı kimlikli olay
+                // yeni run'ın kendi başlatmasıdır, eski child'ın kapanışı ona yazılmamalı.
+                (m, now) => m.Info.RunId != delivery.RunId && m.OriginalRunId == lineage && delivery.ChildClosed.InitiatedEventId < m.Info.ResetPointEventId
+                    ? Op(m, now) : FlowOpResult.Stale, ct);
+            if (redirected.Status is not (FlowCallStatus.Stale or FlowCallStatus.NotFound or FlowCallStatus.Closed))
+            {
+                result = redirected;
+            }
+        }
 
         bool isSignal = delivery.WorkCase == Delivery.WorkOneofCase.Signal;
         var outcome = result.Status switch
@@ -203,16 +222,28 @@ public static class RelayTarget
             Parent = new FlowParent(delivery.SourceRealmId, delivery.SourceRealmName, delivery.Source.WorkflowId, delivery.Source.RunId,
                 delivery.SourceInitiatedEventId,
                 string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootWorkflowId,
-                string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootRunId),
+                string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootRunId,
+                string.IsNullOrEmpty(delivery.SourceOriginalRunId) ? null : delivery.SourceOriginalRunId),
             UserMetadata = delivery.Start.UserMetadata,
             Priority = a.Priority,
         };
+        if (delivery.Start.Reconnect && await engine.GetCurrentAsync(realm, a.WorkflowId, ct) is { } existing
+            && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, existing.RunId), m =>
+                m.IsChildOf(delivery.Source, delivery.SourceOriginalRunId) && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId
+                    ? m.FirstRunId : null, ct) is { } reconnected)
+        {
+            // Reset'lenen ebeveynin aynı olayla başlattığı child (kapanmış olsa da; Temporal: verifyChildWorkflow): yeni bir
+            // child başlatılmaz, ona bağlanılır. Kapanışı yeni run'a ayrıca ulaşır.
+            return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = reconnected };
+        }
         var result = await engine.StartAsync(request, ct);
         if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected
             && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, result.RunId), m =>
-                m.IsChildOf(delivery.Source) && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId ? m.FirstRunId : null, ct) is { } firstRun)
+                m.IsChildOf(delivery.Source, delivery.Start.Reconnect ? delivery.SourceOriginalRunId : null)
+                && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId ? m.FirstRunId : null, ct) is { } firstRun)
         {
-            // Bu başlatmanın kendisi (yanıtı kayboldu; child arada continue-as-new yaptı ya da kapandı): zincirin ilk run'ı.
+            // Bu başlatmanın kendisi (yanıtı kayboldu; child arada continue-as-new yaptı ya da kapandı) ya da reset'lenen
+            // ebeveynin aynı olayla başlattığı child (Temporal: verifyChildWorkflow): zincirin ilk run'ı, ona bağlanılır.
             return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = firstRun };
         }
         return result.Status switch
@@ -224,4 +255,37 @@ public static class RelayTarget
             _ => throw new InvalidOperationException($"Child {a.WorkflowId} could not be started: {result.Status}."),
         };
     }
+
+    /// <summary>
+    /// Reset run'ının devraldığı child zincirinin (ilk run'ı) durumu: güncel run o zincirdense ve kapandıysa kapanış olayı
+    /// döner; çalışıyorsa boş. Zincir artık güncel değilse (ID yeniden kullanıldı ya da silindi) bulunamadı.
+    /// </summary>
+    private static async ValueTask<DeliverResponse> VerifyChildAsync(FlowEngine engine, RealmId realm, Delivery delivery, CancellationToken ct)
+    {
+        if (await engine.GetCurrentAsync(realm, delivery.FlowId, ct) is not { } current)
+        {
+            return new DeliverResponse { Outcome = DeliverOutcome.NotFound };
+        }
+        var flow = new FlowRef(realm, delivery.FlowId, current.RunId);
+        var state = await engine.ReadAsync(flow, m => (m.FirstRunId, m.IsRunning, LastNode: m.Info.LastJournalNodeId), ct);
+        if (state.FirstRunId != delivery.VerifyChild.FirstRunId)
+        {
+            return new DeliverResponse { Outcome = DeliverOutcome.NotFound };
+        }
+        if (state.IsRunning)
+        {
+            return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = current.RunId.ToString() };
+        }
+        var events = await engine.ReadHistoryAsync(flow, state.LastNode, ct); // kapanış son yazının düğümünde
+        return events is { Count: > 0 } && events[^1] is { } close && IsCloseEvent(close)
+            ? new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = current.RunId.ToString(), CloseEvent = close }
+            : new DeliverResponse { Outcome = DeliverOutcome.NotFound };
+    }
+
+    private static bool IsCloseEvent(Temporalio.Api.History.V1.HistoryEvent e) => e.AttributesCase is
+        Temporalio.Api.History.V1.HistoryEvent.AttributesOneofCase.WorkflowExecutionCompletedEventAttributes
+        or Temporalio.Api.History.V1.HistoryEvent.AttributesOneofCase.WorkflowExecutionFailedEventAttributes
+        or Temporalio.Api.History.V1.HistoryEvent.AttributesOneofCase.WorkflowExecutionCanceledEventAttributes
+        or Temporalio.Api.History.V1.HistoryEvent.AttributesOneofCase.WorkflowExecutionTimedOutEventAttributes
+        or Temporalio.Api.History.V1.HistoryEvent.AttributesOneofCase.WorkflowExecutionTerminatedEventAttributes;
 }

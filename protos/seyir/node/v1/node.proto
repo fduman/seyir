@@ -120,6 +120,8 @@ message Delivery {
   // Gönderenin kökü (child'ın kök bilgisi için); boşsa gönderen kendi köküdür.
   string source_root_workflow_id = 16;
   string source_root_run_id = 17;
+  // Gönderenin soyu (original_run_id): reset run'ı, base'in başlattığı child'ın ebeveyni sayılır.
+  string source_original_run_id = 20;
   oneof work {
     DeliverSignal signal = 10;
     DeliverCancel cancel = 11;
@@ -128,6 +130,7 @@ message Delivery {
     DeliverTerminate terminate = 14;
     DeliverScheduledStart scheduled_start = 18;
     DeliverWatchedClosed watched_closed = 19;
+    DeliverVerifyChild verify_child = 21;
   }
 }
 
@@ -146,11 +149,20 @@ message DeliverWatchedClosed {
   temporal.api.history.v1.HistoryEvent close_event = 3;
 }
 
+// Reset run'ının devraldığı başlamış child'ın canlılığı: zincir (first_run_id) kapanmışsa kapanış olayı döner (base
+// kapalıyken gelen kapanış bildirimi düşmüş olabilir).
+message DeliverVerifyChild {
+  string first_run_id = 1;
+}
+
 // Child workflow başlatma (Temporal: history StartWorkflowExecution, ParentExecutionInfo ile).
 message DeliverStart {
   temporal.api.history.v1.StartChildWorkflowExecutionInitiatedEventAttributes attributes = 1;
   // Komutun özeti ve ayrıntısı (başlatma olayının user_metadata'sı); child'ın başlangıç olayına yazılır.
   temporal.api.sdk.v1.UserMetadata user_metadata = 2;
+  // Child reset noktasından önce başlatılmış (reset run'ı devraldı): aynı soydan ve aynı olayla başlatılmış çalışan
+  // child varsa ona bağlanılır (Temporal: verifyChildWorkflow).
+  bool reconnect = 3;
 }
 
 // Child zincirinin kapanışı ebeveyne (Temporal: RecordChildExecutionCompleted). Hedef ebeveynin run'ıdır.
@@ -158,6 +170,8 @@ message DeliverChildClosed {
   int64 initiated_event_id = 1;
   string child_first_run_id = 2;
   temporal.api.history.v1.HistoryEvent close_event = 3;
+  // Ebeveynin soyu: kayıtlı ebeveyn run'ı kapanmış ya da yoksa aynı soydan güncel run'a teslim edilir.
+  string parent_original_run_id = 4;
 }
 
 // Kapanış politikası: sonlandırma.
@@ -177,8 +191,10 @@ message DeliverCancel {
 
 message DeliverResponse {
   DeliverOutcome outcome = 1;
-  // Child başlatmada doğan run.
+  // Child başlatmada doğan run; child doğrulamada zincirin son run'ı.
   string run_id = 2;
+  // Child doğrulama: zincir kapandıysa kapanış olayı.
+  temporal.api.history.v1.HistoryEvent close_event = 3;
 }
 
 enum DeliverOutcome {

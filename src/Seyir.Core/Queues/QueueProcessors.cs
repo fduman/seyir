@@ -640,7 +640,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
         IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId, CloseWatcher? Watcher = null,
         Temporalio.Api.Common.V1.Payloads? LastCompletionResult = null, Temporalio.Api.Failure.V1.Failure? ContinuedFailure = null,
-        HistoryEvent? ScheduleEvent = null);
+        HistoryEvent? ScheduleEvent = null, string OriginalRunId = "", long ResetPoint = 0);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -675,7 +675,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         var link = work.Link;
         if (link.Kind == LinkKind.Child && link.StartedRunId.Length > 0)
         {
-            return true; // başlama zaten yazıldı (kayıt silinmeden önce yeniden okundu): yeniden başlatılmaz
+            // Başlama zaten yazıldı: yeniden başlatılmaz. Reset run'ının devraldığı child doğrulanır.
+            return link.InitiatedEventId >= work.ResetPoint || await VerifyChildAsync(source, work, link, record, ct);
         }
         DeliverResponse response;
         try
@@ -705,6 +706,39 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         }, ct), record);
     }
 
+    /// <summary>
+    /// Reset run'ının devraldığı başlamış child (base kapalıyken kapanış bildirimi düşmüş olabilir): zincir kapandıysa
+    /// kapanışı yeni run'a yazılır. Zincir bulunamazsa (ID yeniden kullanıldı ya da silindi) kayıt bekler.
+    /// </summary>
+    private async ValueTask<bool> VerifyChildAsync(FlowRef source, Work work, LinkInfo link, RelayRecord record, CancellationToken ct)
+    {
+        DeliverResponse response;
+        try
+        {
+            response = await transport.DeliverAsync(new Delivery
+            {
+                RealmId = link.NamespaceId,
+                FlowId = link.Execution.WorkflowId,
+                Source = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() },
+                SourceInitiatedEventId = link.InitiatedEventId,
+                SourceRealmId = source.Realm.ToString(),
+                SourceRealmName = work.RealmName,
+                RequestId = link.RequestId + ":verify",
+                VerifyChild = new DeliverVerifyChild { FirstRunId = link.StartedRunId },
+            }, ct);
+        }
+        catch (RelayUnavailableException)
+        {
+            return Recorded(await engine.UpdateAsync(source, (m, now) => m.DeferLink(link.InitiatedEventId, now), ct), record);
+        }
+        if (response.CloseEvent is not { } close)
+        {
+            return true; // çalışıyor ya da bulunamadı
+        }
+        var child = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = link.Execution.WorkflowId, RunId = response.RunId };
+        return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordChildClosed(link.InitiatedEventId, child, link.StartedRunId, close, now), ct), record);
+    }
+
     private static Work? Snapshot(FlowMachine m, long id)
     {
         if (!m.Links.TryGetValue(id, out var link))
@@ -716,7 +750,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         {
             foreach (var child in m.Links.Values)
             {
-                if (child.Kind == LinkKind.Child && child.ParentClosePolicy != (int)ParentClosePolicy.Abandon)
+                // Reset'in devraldığı child'lar hariç (yeni run'ın).
+                if (child.Kind == LinkKind.Child && child.ParentClosePolicy != (int)ParentClosePolicy.Abandon
+                    && child.InitiatedEventId >= link.SpareChildrenBeforeEventId)
                 {
                     children.Add(child.Clone());
                 }
@@ -726,7 +762,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             m.Info.RootFlowId, m.Info.RootRunId, m.Info.CloseWatcher?.Clone(),
             link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).LastCompletionResult : null,
             link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).ContinuedFailure : null,
-            FlowMachine.IsScheduleLinkId(id) ? m.ScheduleLinkEvent(id) : null);
+            FlowMachine.IsScheduleLinkId(id) ? m.ScheduleLinkEvent(id) : null, m.OriginalRunId, m.Info.ResetPointEventId);
     }
 
     /// <summary>
@@ -753,6 +789,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
                     InitiatedEventId = parent.InitiatedEventId,
                     ChildFirstRunId = work.FirstRunId,
                     CloseEvent = closeEvent,
+                    ParentOriginalRunId = parent.OriginalRunId ?? "",
                 },
             }, ct); // ebeveyn kapanmış ya da yoksa bildirim atılır (Temporal ile aynı)
         }
@@ -788,6 +825,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             Source = self,
             SourceRealmId = source.Realm.ToString(),
             SourceRealmName = work.RealmName,
+            SourceOriginalRunId = work.OriginalRunId,
             ChildWorkflowOnly = true,
             RequestId = child.RequestId,
         };
@@ -864,6 +902,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             SourceRealmName = work.RealmName,
             SourceRootWorkflowId = work.RootFlowId,
             SourceRootRunId = work.RootRunId,
+            SourceOriginalRunId = work.OriginalRunId,
             RequestId = link.RequestId,
         };
         if (initiated.SignalExternalWorkflowExecutionInitiatedEventAttributes is { } signal)
@@ -897,7 +936,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         else if (initiated.StartChildWorkflowExecutionInitiatedEventAttributes is { } start)
         {
             delivery.RunId = "";
-            delivery.Start = new DeliverStart { Attributes = start, UserMetadata = initiated.UserMetadata };
+            // Reset noktasından önce başlatılmış child: base onu başlatmış olabilir, çalışansa ona bağlanılır.
+            delivery.Start = new DeliverStart { Attributes = start, UserMetadata = initiated.UserMetadata, Reconnect = link.InitiatedEventId < work.ResetPoint };
         }
         else
         {

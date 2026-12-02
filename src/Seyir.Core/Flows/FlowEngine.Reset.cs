@@ -87,6 +87,12 @@ public sealed partial class FlowEngine
             // hepsi, güncel run'a kadar (Temporal: reapplyContinueAsNewWorkflowEvents).
             var after = new List<HistoryEvent>();
             long currentNext = baseIsCurrent ? snapshot.NextEventId : -1; // zincir güncel run'a ulaştıysa onun ucu
+            if (!request.ReapplySignals && snapshot.NextEventId > finish)
+            {
+                // Devralınan child'ların base'deki olayları her durumda (yeni run'ın kaydıyla eşleşenler uygulanır).
+                after.AddRange((await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
+                    .Where(IsChildEvent));
+            }
             if (request.ReapplySignals)
             {
                 var runInfo = snapshot.Info;
@@ -94,7 +100,8 @@ public sealed partial class FlowEngine
                 for (int hop = 0; ; hop++)
                 {
                     var events = await JournalReader.ReadAsync(_journal, _cell.Cell, JournalLocation.Of(runInfo), from, to, ct);
-                    after.AddRange(events.Where(e => e.EventType == EventType.WorkflowExecutionSignaled));
+                    // Child olayları yalnızca base'den: sonraki run'ların başlatan olay kimlikleri yeni run'ınkilerle çakışabilir.
+                    after.AddRange(events.Where(e => e.EventType == EventType.WorkflowExecutionSignaled || (hop == 0 && IsChildEvent(e))));
                     if (Guid.Parse(runInfo.RunId) == current.RunId || hop >= MaxReapplyChain
                         || events.LastOrDefault()?.WorkflowExecutionContinuedAsNewEventAttributes?.NewExecutionRunId is not { Length: > 0 } nextRun)
                     {
@@ -131,7 +138,11 @@ public sealed partial class FlowEngine
                     // Her deneme yeni dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
                     next = FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor, run, Guid.NewGuid(), requestId, now, _options.MachineLimits);
                     // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
-                    IReadOnlyList<HistoryEvent> reapply = currentNext >= 0 && request.ReapplySignals ? [.. after, .. m.BufferedEvents] : after;
+                    // Base güncel run'sa gelen kutusundaki child olayları da (turn sürerken gelen kapanış).
+                    IReadOnlyList<HistoryEvent> reapply = currentNext >= 0
+                        ? [.. after, .. m.BufferedEvents.Where(e => (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
+                            || (baseIsCurrent && IsChildEvent(e)))]
+                        : after;
                     next.CompleteReset(baseRun, request.Reason, reapply, now);
                 }
                 catch (ResetRefusedException ex)
@@ -140,7 +151,7 @@ public sealed partial class FlowEngine
                     return FlowOpResult.Invalid;
                 }
                 newRun = run;
-                return m.TerminateForReset(next, request.Reason, now);
+                return m.TerminateForReset(next, request.Reason, now, isBase: baseIsCurrent);
             }
 
             attemptedTree = new Guid(snapshot.Info.JournalTreeId.Span);
@@ -159,4 +170,6 @@ public sealed partial class FlowEngine
         }
         return new FlowResetResult(FlowCallStatus.Conflict);
     }
+
+    private static bool IsChildEvent(HistoryEvent e) => FlowMachine.IsChildEvent(e);
 }

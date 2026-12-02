@@ -24,7 +24,7 @@ public sealed partial class FlowMachine
     /// Base run'ın geçmişinden [1, <paramref name="resetPoint"/>) yeni run'ın durumunu kurar. R bir düğümün başıdır; R-1
     /// bir turn'ün WorkflowTaskStarted ya da (henüz başlamamışsa) WorkflowTaskScheduled olayıdır (Temporal: R aralığı
     /// [Scheduled+1, Started+1]). Sonuç makinede turn o durumdadır ve hiçbir olay yazılmamıştır; bekleyen işlerin görevleri <paramref name="now"/>'dan
-    /// yeniden kurulmuştur. Bekleyen child varsa reset reddedilir (Temporal'ın varsayılanı).
+    /// yeniden kurulmuştur. Bekleyen child'lar devralınır (Temporal: allowResetWithPendingChildren varsayılanı).
     /// </summary>
     /// <param name="baseInfo">Base run'ın kaydı (değişmez alanlar ve dalın atası için).</param>
     /// <param name="nodes">[1, R) düğümleri, sırayla (son düğüm R'den önce biter).</param>
@@ -49,6 +49,9 @@ public sealed partial class FlowMachine
         // Memo ve arama öznitelikleri R'deki hallerine: başlangıçtakinden, olaylar fold edilirken birleşir.
         info.Memo = nodes.Count > 0 && nodes[0].Events.Count > 0 ? nodes[0].Events[0].WorkflowExecutionStartedEventAttributes?.Memo?.Clone() : null;
         info.SearchAttributes = nodes.Count > 0 && nodes[0].Events.Count > 0 ? nodes[0].Events[0].WorkflowExecutionStartedEventAttributes?.SearchAttributes?.Clone() : null;
+        info.OriginalRunId = OriginalRunIdOf(baseInfo); // soy devralınır (Temporal: OriginalExecutionRunId)
+        info.ResetPointEventId = resetPoint;
+        info.ResetRunId = "";
         info.RunId = newRunId.ToString();
         info.CreateRequestId = requestId;
         info.Status = (int)WorkflowExecutionStatus.Running;
@@ -112,10 +115,6 @@ public sealed partial class FlowMachine
             || (turn.StartedEventId > 0 ? turn.StartedEventId : turn.ScheduledEventId) != resetPoint - 1)
         {
             throw new ResetRefusedException("The reset point must directly follow a workflow task's scheduled or started event.");
-        }
-        if (machine._links.Values.Any(l => l.Kind == LinkKind.Child))
-        {
-            throw new ResetRefusedException("Workflow has pending child workflows; reset is not supported for them yet.");
         }
         machine._unstartedSteps = machine._steps.Count;
         machine.RefreshTasks(now);
@@ -221,9 +220,22 @@ public sealed partial class FlowMachine
                 break;
             case EventType.StartChildWorkflowExecutionInitiated:
                 var child = e.StartChildWorkflowExecutionInitiatedEventAttributes;
-                _links[e.EventId] = NewLink(LinkKind.Child, e.EventId, child.Namespace, child.NamespaceId,
+                var childLink = NewLink(LinkKind.Child, e.EventId, child.Namespace, child.NamespaceId,
                     new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = child.WorkflowId }, child.Control, nodeId);
+                childLink.WorkflowType = child.WorkflowType?.Name ?? "";
+                childLink.ParentClosePolicy = (int)child.ParentClosePolicy;
+                _links[e.EventId] = childLink;
 #pragma warning restore CS0612
+                break;
+            case EventType.ChildWorkflowExecutionStarted:
+                var childStarted = e.ChildWorkflowExecutionStartedEventAttributes;
+                if (_links.TryGetValue(childStarted.InitiatedEventId, out var startedLink) && startedLink.Kind == LinkKind.Child)
+                {
+                    // Devralınan başlamış child (Temporal: ReplicateChildWorkflowExecutionStartedEvent).
+                    startedLink.StartedRunId = childStarted.WorkflowExecution.RunId;
+                    startedLink.Execution.RunId = childStarted.WorkflowExecution.RunId;
+                    startedLink.StartedEventId = e.EventId;
+                }
                 break;
             case EventType.ExternalWorkflowExecutionSignaled:
                 _links.Remove(e.ExternalWorkflowExecutionSignaledEventAttributes.InitiatedEventId);
@@ -303,6 +315,8 @@ public sealed partial class FlowMachine
         foreach (var link in _links.Values)
         {
             _upsertLinks.Add(link.InitiatedEventId);
+            // Başlamamış child yeniden başlatılır (çalışan aynı child'a bağlanılır); başlamışın canlılığı doğrulanır (base
+            // kapalıyken gelen kapanış bildirimi düşmüş olabilir).
             AddRelayTask(link.InitiatedEventId, now);
         }
         // Run süresi yeni run'dan sayılır; zincirin bitişini aşamaz.

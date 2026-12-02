@@ -432,4 +432,160 @@ public sealed class FlowRelayTests : IAsyncLifetime
         public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) =>
             ++Attempts <= failures ? throw new RelayUnavailableException("target cell is being acquired") : inner.DeliverAsync(delivery, ct);
     }
+
+    private async Task<FlowRef> ResetAsync(FlowRef flow, long finish)
+    {
+        var reset = await _engine.ResetAsync(new FlowResetRequest(Realm, flow.FlowId, flow.RunId, finish, "hatalı sürüm", $"reset-{finish}"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        return flow with { RunId = reset.RunId };
+    }
+
+    private async Task<FlowRef> ChildOfAsync(FlowRef parent) => new(Realm, "child", Guid.Parse((await HistoryAsync(parent))
+        .First(e => e.EventType == EventType.ChildWorkflowExecutionStarted).ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.RunId));
+
+    [Fact]
+    public async Task Reset_inherits_a_started_child_whose_close_reaches_the_new_run_and_the_old_runs_close_spares_it()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child")); // 4 Completed, 5 Initiated
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);                        // 6 ChildStarted, 7 Scheduled
+        await CompleteTurnAsync(parent);                       // 8 Started, 9 Completed
+        var child = await ChildOfAsync(parent);
+
+        var newRun = await ResetAsync(parent, 9);
+        Assert.Equal((child.RunId.ToString(), parent.RunId.ToString(), 9L), await _engine.ReadAsync(newRun,
+            m => (m.Links[5].StartedRunId, m.OriginalRunId, m.Info.ResetPointEventId), Ct));
+        Assert.Equal(newRun.RunId.ToString(), await _engine.ReadAsync(parent, m => m.Info.ResetRunId, Ct));
+
+        // Sonlanan run'ın kapanış politikası (varsayılan Terminate) devralınan child'a uygulanmaz; doğrulama onu çalışır bulur.
+        await DrainRelayAsync(handler);
+        Assert.True(await _engine.ReadAsync(child, m => m.IsRunning, Ct));
+
+        // Child'ın kapanışı kayıtlı ebeveyne (kapanmış eski run) gider, aynı soydan yeni run'a yönlenir.
+        await CompleteTurnAsync(child, Close());
+        await DrainRelayAsync(handler);
+        var completed = (await HistoryAsync(newRun)).Single(e => e.EventType == EventType.ChildWorkflowExecutionCompleted).ChildWorkflowExecutionCompletedEventAttributes;
+        Assert.Equal(("child", 5L, 6L), (completed.WorkflowExecution.WorkflowId, completed.InitiatedEventId, completed.StartedEventId));
+        Assert.Empty((await _engine.ReadAsync(newRun, m => m.Links.Values.Where(l => l.Kind == LinkKind.Child).ToList(), Ct))!);
+        Assert.DoesNotContain(await HistoryAsync(parent), e => e.EventType == EventType.ChildWorkflowExecutionCompleted);
+    }
+
+    [Fact]
+    public async Task Reset_reapplies_the_child_events_written_after_the_reset_point()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+        await CompleteTurnAsync(parent);                       // 8 Started, 9 Completed
+        await CompleteTurnAsync(await ChildOfAsync(parent), Close());
+        await DrainRelayAsync(handler);                        // 10 ChildCompleted, 11 Scheduled
+
+        var newRun = await ResetAsync(parent, 9);
+        var history = await HistoryAsync(newRun);
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.ChildWorkflowExecutionCompleted, EventType.WorkflowTaskScheduled],
+            history.Skip(8).Select(e => e.EventType));
+        Assert.Equal(5L, history[9].ChildWorkflowExecutionCompletedEventAttributes.InitiatedEventId);
+        Assert.Empty((await _engine.ReadAsync(newRun, m => m.Links, Ct))!);
+    }
+
+    [Fact]
+    public async Task Reset_run_reconnects_to_the_child_its_base_started_and_its_close_policy_reaches_it()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child")); // 5 Initiated
+        await _engine.UpdateAsync(parent, (m, now) => m.Signal("dürt", null, null, "client", "sig-1", now), Ct); // 6 Signaled, 7 Scheduled
+        await CompleteTurnAsync(parent);                       // 8 Started, 9 Completed
+        // Child başlatıldı ama sonucu base'e yazılmadan reset geldi (Temporal: verifyChildWorkflow'un yolu).
+        var initiated = (await HistoryAsync(parent)).Single(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated);
+        var link = (await _engine.ReadAsync(parent, m => m.Links[5].Clone(), Ct))!;
+        var first = await RelayTarget.ApplyAsync(_engine, new Delivery
+        {
+            RealmId = Realm.ToString(), FlowId = "child", RequestId = link.RequestId, SourceRealmId = Realm.ToString(),
+            Source = new WorkflowExecution { WorkflowId = "parent", RunId = parent.RunId.ToString() }, SourceInitiatedEventId = 5,
+            SourceOriginalRunId = parent.RunId.ToString(),
+            Start = new DeliverStart { Attributes = initiated.StartChildWorkflowExecutionInitiatedEventAttributes },
+        }, Ct);
+        Assert.Equal(DeliverOutcome.Delivered, first.Outcome);
+
+        var newRun = await ResetAsync(parent, 9);
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+        var started = (await HistoryAsync(newRun)).Single(e => e.EventType == EventType.ChildWorkflowExecutionStarted).ChildWorkflowExecutionStartedEventAttributes;
+        Assert.Equal((first.RunId, 5L), (started.WorkflowExecution.RunId, started.InitiatedEventId)); // yeni child değil
+        var child = new FlowRef(Realm, "child", Guid.Parse(first.RunId));
+        Assert.True(await _engine.ReadAsync(child, m => m.IsRunning, Ct));
+
+        // Yeni run kapanınca kapanış politikası devraldığı child'a ulaşır (child'ın kayıtlı ebeveyni eski run).
+        await CompleteTurnAsync(newRun, Close());
+        await DrainRelayAsync(handler);
+        Assert.Equal(EventType.WorkflowExecutionTerminated, (await HistoryAsync(child))[^1].EventType);
+    }
+
+    [Fact]
+    public async Task Child_initiated_after_the_reset_point_gets_the_close_policy_and_its_close_does_not_reach_the_new_run()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent);                       // 4 Completed
+        await _engine.UpdateAsync(parent, (m, now) => m.Signal("dürt", null, null, "client", "sig-1", now), Ct); // 5, 6
+        await CompleteTurnAsync(parent, StartChild("child"));  // 7 Started, 8 Completed, 9 Initiated
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+        var orphan = await ChildOfAsync(parent);
+
+        // Yeni run R=8'den önceki child'ı devralmaz: eski run'ın kapanış politikası onu sonlandırır (yetim kalmaz).
+        var newRun = await ResetAsync(parent, 8);
+        await DrainRelayAsync(handler);
+        await DrainRelayAsync(handler);                        // child'ın kapanış bildirimi: eski run kapalı, yeni run'a yönlenmez
+        Assert.Equal(EventType.WorkflowExecutionTerminated, (await HistoryAsync(orphan))[^1].EventType);
+
+        // Yeni run aynı ID'yi yeniden başlatır (10 Started, 11 Completed, 12 Initiated): eski child'ın sonucu ona yazılmadı.
+        await CompleteTurnAsync(newRun, StartChild("child"));
+        await DrainRelayAsync(handler);
+        var history = await HistoryAsync(newRun);
+        Assert.DoesNotContain(history, e => e.EventType == EventType.ChildWorkflowExecutionTerminated);
+        var started = history.Single(e => e.EventType == EventType.ChildWorkflowExecutionStarted).ChildWorkflowExecutionStartedEventAttributes;
+        Assert.NotEqual(orphan.RunId.ToString(), started.WorkflowExecution.RunId);
+    }
+
+    [Fact]
+    public async Task Reset_of_a_closed_run_learns_that_its_inherited_child_was_already_terminated()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);                        // 6 ChildStarted, 7 Scheduled
+        await CompleteTurnAsync(parent);                       // 8 Started, 9 Completed
+        var child = await ChildOfAsync(parent);
+        // Ebeveyn kapanır, politika child'ı sonlandırır; kapanış bildirimi kapalı ebeveynde düşer.
+        await _engine.UpdateAsync(parent, (m, now) => m.Signal("dürt", null, null, "client", "sig-1", now), Ct);
+        await CompleteTurnAsync(parent, Close());
+        await DrainRelayAsync(handler);
+        await DrainRelayAsync(handler);
+        Assert.Equal(EventType.WorkflowExecutionTerminated, (await HistoryAsync(child))[^1].EventType);
+
+        var newRun = await ResetAsync(parent, 9);
+        await DrainRelayAsync(handler);
+        var terminated = (await HistoryAsync(newRun)).Single(e => e.EventType == EventType.ChildWorkflowExecutionTerminated)
+            .ChildWorkflowExecutionTerminatedEventAttributes;
+        Assert.Equal((5L, child.RunId.ToString()), (terminated.InitiatedEventId, terminated.WorkflowExecution.RunId));
+        Assert.Empty((await _engine.ReadAsync(newRun, m => m.Links.Values.Where(l => l.Kind == LinkKind.Child).ToList(), Ct))!);
+    }
+
+    [Fact]
+    public async Task Child_events_are_reapplied_even_when_signals_are_excluded()
+    {
+        var parent = await StartAsync("parent");
+        await CompleteTurnAsync(parent, StartChild("child"));
+        var handler = new FlowRelayHandler(_engine, new LocalTransport(_engine));
+        await DrainRelayAsync(handler);
+        await CompleteTurnAsync(parent);
+        await CompleteTurnAsync(await ChildOfAsync(parent), Close());
+        await DrainRelayAsync(handler);                        // 10 ChildCompleted
+
+        var reset = await _engine.ResetAsync(new FlowResetRequest(Realm, "parent", parent.RunId, 9, "r", "reset-ns", ReapplySignals: false), Ct);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        Assert.Contains(await HistoryAsync(parent with { RunId = reset.RunId }), e => e.EventType == EventType.ChildWorkflowExecutionCompleted);
+    }
 }
