@@ -336,6 +336,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
+        if (FlowMachine.IsSystemFlowId(request.WorkflowExecution!.WorkflowId))
+        {
+            // Schedule ve standalone activity'nin iç flow'ları workflow değildir (öbür workflow RPC'leri gibi).
+            throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed."));
+        }
         var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
@@ -348,7 +353,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return result.Status switch
         {
             FlowCallStatus.Ok => new SignalWorkflowExecutionResponse(),
-            FlowCallStatus.Closed or FlowCallStatus.NotFound => throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed.")),
+            // Stale: turn'ü olmayan flow (savunma; sistem flow'ları yukarıda reddedilir).
+            FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Stale => throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed.")),
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.InvalidArgument,
                 "Signal rejected: input or header exceeds size limit, or the execution's signal or history limit was reached.")),
             FlowCallStatus.LimitExceeded => throw new RpcException(new Status(StatusCode.ResourceExhausted, "Too many pending signals; retry later.")),
@@ -855,6 +861,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
+        if (FlowMachine.IsSystemFlowId(request.Execution!.WorkflowId))
+        {
+            // Sayfa jetonlu istek ResolveRunAsync'i atlar: sistem flow'u burada da bulunamaz.
+            throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
+        }
         var realm = await RealmAsync(request.Namespace, context);
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
@@ -989,6 +1000,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.Execution?.WorkflowId), "Execution.WorkflowId is required.");
+        if (FlowMachine.IsSystemFlowId(request.Execution!.WorkflowId))
+        {
+            // Sayfa jetonlu istek ResolveRunAsync'i atlar: sistem flow'u burada da bulunamaz.
+            throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
+        }
         var realm = await RealmAsync(request.Namespace, context);
         var execution = request.Execution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);

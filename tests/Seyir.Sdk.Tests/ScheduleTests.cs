@@ -73,6 +73,71 @@ public sealed class ScheduleTests
     }
     
     [Fact]
+    public async Task Workflow_operations_on_the_internal_flow_of_a_schedule_report_not_found()
+    {
+        // Schedule'ın iç flow'u workflow değildir: workflow RPC'leri (signal dahil) Internal değil NotFound döner.
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string id = $"sched-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            await service.CreateScheduleAsync(new CreateScheduleRequest
+            {
+                Namespace = "default",
+                ScheduleId = id,
+                RequestId = Guid.NewGuid().ToString(),
+                Schedule = new Schedule
+                {
+                    Spec = new ScheduleSpec { Interval = { new IntervalSpec { Interval = Duration.FromTimeSpan(TimeSpan.FromHours(1)) } } },
+                    Action = new ScheduleAction
+                    {
+                        StartWorkflow = new NewWorkflowExecutionInfo
+                        {
+                            WorkflowId = "wf-" + id,
+                            WorkflowType = new WorkflowType { Name = "Never" },
+                            TaskQueue = new TaskQueue { Name = "q-" + id },
+                        },
+                    },
+                },
+            }, cancellationToken: Ct);
+
+            var execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = Seyir.Core.Flows.FlowMachine.ScheduleFlowId(id) };
+            var calls = new Dictionary<string, Func<Task>>
+            {
+                ["signal"] = async () => await service.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
+                {
+                    Namespace = "default", WorkflowExecution = execution, SignalName = "s", RequestId = Guid.NewGuid().ToString(),
+                }, cancellationToken: Ct),
+                ["cancel"] = async () => await service.RequestCancelWorkflowExecutionAsync(new RequestCancelWorkflowExecutionRequest
+                {
+                    Namespace = "default", WorkflowExecution = execution,
+                }, cancellationToken: Ct),
+                ["terminate"] = async () => await service.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+                {
+                    Namespace = "default", WorkflowExecution = execution,
+                }, cancellationToken: Ct),
+                ["describe"] = async () => await service.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+                {
+                    Namespace = "default", Execution = execution,
+                }, cancellationToken: Ct),
+                ["history"] = async () => await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = "default", Execution = execution,
+                }, cancellationToken: Ct),
+            };
+            foreach (var (name, call) in calls)
+            {
+                var error = await Assert.ThrowsAsync<RpcException>(call);
+                Assert.True(error.StatusCode == StatusCode.NotFound, $"{name}: {error.StatusCode} {error.Status.Detail}");
+            }
+            // Reddedilen çağrılar schedule'a dokunmadı.
+            var described = await service.DescribeScheduleAsync(new DescribeScheduleRequest { Namespace = "default", ScheduleId = id }, cancellationToken: Ct);
+            Assert.False(described.Schedule.State.Paused);
+        });
+    }
+
+    [Fact]
     public async Task Cancel_other_requests_cancel_with_the_scheduler_identity()
     {
         await using var server = await TestServer.StartAsync();
