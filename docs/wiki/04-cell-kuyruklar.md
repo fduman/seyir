@@ -1,0 +1,449 @@
+# 04 — Cell ve kuyruklar: CellContext, epoch fencing, okuma sınırları, kuyruk işleyicileri
+
+> **Önce bilinmesi gerekenler (Temporal history servisi, kısaca)**
+>
+> - **History shard** (Seyir: **Cell**): workflow verisinin sabit sayıda mantıksal bölümü. Bir workflow (Seyir: **Flow**) her zaman aynı shard'a düşer; shard'ı o an tek bir düğüm sahiplenir ve o shard'daki her şeyi (workflow durumları, kuyruklar) yalnızca o yazar.
+> - **RangeID** (Seyir: **epoch**): shard kaydındaki sayaç. Shard'ı alan düğüm onu bir artırır; her yazı "shard'ın RangeID'si hâlâ benimki mi" koşuluyla yapılır. Eski sahibin yazıları böylece reddedilir (**fencing**). Task ID'leri de RangeID'den türetilen bloklardan dağıtılır: iki sahip asla aynı ID'yi üretemez.
+> - **Mutable state ve history**: workflow'un güncel durumu ve olay geçmişi. Seyir'de flow kaydı (`FlowMachine`'in kalıcı hâli) ve **Journal**. Ayrıntı: [Flow çekirdeği](05-flow-cekirdek.md).
+> - **History task kuyrukları**: bir workflow yazısı, "sonra yapılacak işleri" aynı transaction'da kuyruğa ekler (transactional outbox). Temporal'da *transfer* (hemen: matching'e iş gönder, başka workflow'a signal/iptal, child başlat), *timer* (zamanı gelince: kullanıcı timer'ı, zaman aşımları, retry beklemeleri), *visibility* (arama dizinini güncelle) ve başkaları vardır. Kuyruk işleyicisi ("queue processor") bunları okuyup yürütür; işlenenler "ack level" ilerletilerek silinir.
+> - **Matching / task queue / poll**: worker'ların long poll ile iş aldığı kuyruklar (Seyir: **Lane**). Dispatch kuyruğundaki iş oraya teslim edilir. **Turn** = workflow task (workflow kodunu bir adım ilerletme işi), **Step** = activity task (yan etkili gerçek iş). **Sticky queue**: worker'ın kendi sürecine özel kuyruğu.
+> - **Signal / iptal / child workflow**: bir workflow'un başka bir workflow'a mesaj göndermesi, iptal istemesi ya da alt workflow başlatması. Seyir'de bunlar **Relay** kuyruğuyla teslim edilir.
+>
+> Düğüm ve sahiplik devri için: [Düğüm ve küme](03-node-kume.md).
+
+## 1. Özet
+
+Bu alan, bir cell'in tek bir düğümde **doğru** yazılmasını ve cell'e bağlı kuyrukların **kayıpsız** işlenmesini sağlar. `CellContext` ([CellContext.cs:43](../../src/Seyir.Core/Cells/CellContext.cs#L43)) Temporal'ın shard context'idir: cell kirasını (epoch + sahip jetonu), epoch'a bağlı task ID bloğunu ve commit'i bekleyen yazıları tutar; üç doğruluk kuralını uygular (dispatch okuma sınırı, alarm okuma sınırı, kira yenileme). `FlowEngine` her yazıdan önce `CellContext`'ten bir **yazı bileti** (`WriteTicket`) alır; bilet ID aralığını ve yazının taşıyacağı epoch koşulunu verir. Kuyruk işleyicileri (`DispatchProcessor`, `AlarmProcessor`, `RelayProcessor`, `CatalogProcessor`) cell'in kuyruklarını okuma sınırlarını aşmadan okur, işler, işlenen aralığı epoch fence'iyle siler; tekrar tekrar işlenemeyen task'ı park kuyruğuna taşır. `CellRouter` flow'u cell'e eşler; `Identity.cs` temel kimlik tiplerini tanımlar.
+
+## 2. Dosya haritası
+
+| Dosya | Satır | Sorumluluk |
+| --- | --- | --- |
+| `src/Seyir.Core/Cells/CellContext.cs` | 590 | Cell'in süreç içi sahibi: devralma, kira yenileme, yazı biletleri, dispatch ve alarm okuma sınırları, realm kapatma, kayıp tespiti; `WriteTicket` |
+| `src/Seyir.Core/Cells/CellRouter.cs` | 70 | Flow → cell eşlemesi (FNV-1a 64, allocation'sız) |
+| `src/Seyir.Core/Cells/PendingWriteTracker.cs` | 57 | Commit'i bekleyen yazıların en küçük anahtarlarının sıralı çoklu kümesi (okuma sınırı) |
+| `src/Seyir.Core/Queues/QueueKeys.cs` | 119 | `CellQueueKind`, `ParkedQueueKind`, `QueueKey`, `TaskIdBlock`, `QueueRange` |
+| `src/Seyir.Core/Queues/QueueProcessors.cs` | 1253 | İşleyici arayüzleri ve seçenekleri, `WakeSignal`, dört işleyici, ortak döngü (`ImmediateQueueLoop`), `PageProcessor` (silme/park), geri çekilme, motor tarafı işleyiciler (`FlowAlarmHandler`, `FlowRelayHandler`, `FlowCatalogHandler`, `DiscardCatalogHandler`) |
+| `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (oku, aralık sil, park et), `QueuePage` |
+| `src/Seyir.Core/Identity.cs` | 53 | `RealmId`, `FlowRef`, `CellId`, `Epoch`, `RealmNames` |
+
+İlgili ama başka dosyada: `ICellLeaseStore`, `CellLease`, `LeaseResult` ([StoreContracts.cs:22](../../src/Seyir.Core/Ports/StoreContracts.cs#L22)); `QueuedTask` ([FlowStore.cs:230](../../src/Seyir.Core/Ports/FlowStore.cs#L230)); `PendingTask` ([FlowMachine.cs:322](../../src/Seyir.Core/Flows/FlowMachine.cs#L322)); `FlowCodec.AssignKeys`/`EarliestAlarm` ([FlowCodec.cs:67](../../src/Seyir.Core/Flows/FlowCodec.cs#L67)).
+
+## 3. Temel tipler ve sorumlulukları
+
+```mermaid
+classDiagram
+    class CellContext {
+      +Cell : CellId
+      +Epoch : Epoch
+      +Owner : Guid
+      +IsOwned : bool
+      +Released : Task
+      +DispatchReadLimit : QueueKey
+      +AcquireAsync()$
+      +BeginWriteAsync(count, earliestAlarm)
+      +CompleteWriteAsync(ticket, outcomeKnown)
+      +AdvanceAlarmReadLimitAsync(now)
+      +MarkLostAsync(epoch)
+      +AssertOwnedAsync()
+      +CloseRealmAsync(realm)
+      +NoteQueued(tasks)
+      -RenewLockedAsync()
+      -_gate : SemaphoreSlim
+    }
+    class PendingWriteTracker {
+      +Begin(minKey)
+      +Complete(minKey)
+      +ExclusiveReadLimit(nextKey)
+    }
+    class TaskIdBlock {
+      +TryReserve(count)
+      +Next
+    }
+    class WriteTicket {
+      Epoch
+      Start
+      End
+      MinKey
+      AlarmFloorTicks
+      AlarmMinKey
+    }
+    class ICellLeaseStore {
+      <<interface>>
+      GetOrCreateAsync
+      UpdateAsync
+      AssertLeaseAsync
+    }
+    class ICellQueueStore {
+      <<interface>>
+      ReadAsync
+      RangeCompleteAsync
+      ParkAsync
+    }
+    class FlowEngine
+    class ImmediateQueueLoop
+    class PageProcessor
+    class DispatchProcessor
+    class RelayProcessor
+    class CatalogProcessor
+    class AlarmProcessor
+    CellContext --> PendingWriteTracker : dispatch ve alarm için iki tane
+    CellContext --> TaskIdBlock
+    CellContext --> ICellLeaseStore
+    CellContext ..> WriteTicket : üretir
+    FlowEngine --> CellContext : bilet alır
+    DispatchProcessor --> ImmediateQueueLoop
+    RelayProcessor --> ImmediateQueueLoop
+    CatalogProcessor --> ImmediateQueueLoop
+    ImmediateQueueLoop --> PageProcessor
+    AlarmProcessor --> PageProcessor
+    PageProcessor --> ICellQueueStore
+    PageProcessor --> CellContext : epoch, MarkLost
+    ImmediateQueueLoop --> CellContext : DispatchReadLimit
+    AlarmProcessor --> CellContext : AdvanceAlarmReadLimitAsync
+```
+
+### Kimlikler (`Identity.cs`)
+
+- `RealmId(Guid)` ([Identity.cs:7](../../src/Seyir.Core/Identity.cs#L7)): Temporal namespace'inin karşılığı. `RealmNames.IdOf(name)` addan SHA-256'nın ilk 16 baytıyla varsayılan kimliği türetir ([:46](../../src/Seyir.Core/Identity.cs#L46)); kayıt ve ayarlar `NamespaceRegistry`'dedir ([08](08-gorunurluk-namespace.md)). `temporal-system` Seyir'de kullanılmaz.
+- `FlowRef(Realm, FlowId, RunId)`: WorkflowId + RunId.
+- `CellId(int)`: 1'den başlar.
+- `Epoch(long)` ([:25](../../src/Seyir.Core/Identity.cs#L25)): RangeID. `Next()` `checked` toplama yapar.
+
+### `CellRouter` ([CellRouter.cs:11](../../src/Seyir.Core/Cells/CellRouter.cs#L11))
+
+`Route(realm, flowId)` = FNV-1a 64 (realm'in 16 baytı, `'/'`, flowId'nin UTF-8'i) `% cellCount + 1`. Kısa anahtarlar stack'te, uzunlar `ArrayPool`'dan alınan buffer'da çevrilir; allocation yapmaz (test: `Route_does_not_allocate`). Cell sayısı küme kurulurken sabitlenir ve hash sürüm boyunca değişmemelidir. Cell → düğüm eşlemesi ayrıdır (`CellRing`, [03](03-node-kume.md)).
+
+### `QueueKey`, `TaskIdBlock`, `CellQueueKind` (`QueueKeys.cs`)
+
+- `QueueKey(FireAtTicks, TaskId)` ([QueueKeys.cs:34](../../src/Seyir.Core/Queues/QueueKeys.cs#L34)): önce zaman sonra ID'ye göre sıralı `readonly record struct`. Hemen işlenen kuyruklarda `FireAtTicks = 0`; alarm kuyruğunda UTC tick. Veritabanında `cell_queue (cell_no, queue_kind, fire_at, task_no)` olarak saklanır ve okuma `(fire_at, task_no)` satır karşılaştırmasıyla yapılır ([SqliteJournalAndQueueStores.cs:111](../../src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs#L111)).
+- `TaskIdBlock` ([:56](../../src/Seyir.Core/Queues/QueueKeys.cs#L56)): bir epoch'un ID aralığı `[epoch << bits, (epoch+1) << bits)`; varsayılan `bits = 20` (epoch başına ~1M ID). İki epoch asla aynı ID'yi üretemez ve sonraki epoch'un ID'leri hep daha büyüktür. Blok bitince kira yenilenip (epoch+1) yeni blok alınır. Bu ID'ler hem kuyruk task'larına hem journal düğümlerinin txn kimliklerine verilir.
+- `CellQueueKind` ([:4](../../src/Seyir.Core/Queues/QueueKeys.cs#L4)):
+
+| Tür | Değer | Temporal karşılığı | Sıra | Okuma sınırı | İşleyici |
+| --- | --- | --- | --- | --- | --- |
+| `Dispatch` | 1 | transfer (matching'e giden kısım) | task_id | `DispatchReadLimit` | `DispatchProcessor` → `IDispatchSink` (lane sahibi) |
+| `Alarm` | 2 | timer | (fire_at, task_id) | `AdvanceAlarmReadLimitAsync` | `AlarmProcessor` → `FlowAlarmHandler` |
+| `Catalog` | 3 | visibility | task_id | `DispatchReadLimit` | `CatalogProcessor` → `FlowCatalogHandler` |
+| `Relay` | 4 | transfer (signal, iptal, child başlatma, kapanış bildirimi) | task_id | `DispatchReadLimit` | `RelayProcessor` → `FlowRelayHandler` |
+
+  Dispatch, Relay ve Catalog aynı ID dizisinden beslendikleri için aynı okuma sınırını paylaşır ama **ayrı döngülerdedir**: yavaş bir görünürlük deposu ya da devredilmekte olan bir hedef cell, worker'lara iş dağıtımını bekletmez.
+- `ParkedQueueKind.Of(kind)` = `0x40 | kind` ([:23](../../src/Seyir.Core/Queues/QueueKeys.cs#L23)): park edilmiş task asıl türünü korur; okuyucular bu türleri okumaz.
+- `QueueRange.Validate` ([:106](../../src/Seyir.Core/Queues/QueueKeys.cs#L106)): üst sınırı `default` ya da `Max` olan (sınırsız) veya boş/ters aralık silmesi reddedilir ("Mongo plugin dersi": hatalı bir çağrı bütün kuyruğu silmesin). Her store aralık silmeden önce çağırır.
+
+### `ICellQueueStore` ([CellQueueStore.cs:9](../../src/Seyir.Core/Ports/CellQueueStore.cs#L9))
+
+Task'lar **flow yazısıyla aynı transaction'da** eklenir (`FlowMutation.Tasks`, `CreateFlowRequest` snapshot'ı, `IFlowStore.EnqueueAsync`); bu port yalnızca okur ve siler:
+- `ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize)` → `QueuePage(Tasks, NextKey)`; `NextKey` sayfa doluysa doludur.
+- `RangeCompleteAsync(cell, epoch, kind, min, max)`: yalnızca cell kirası hâlâ `epoch` ise siler, değilse `false`. Fence şarttır: cell'i kaybettiğini bilmeyen eski sahip, yeni sahibin yazdığı alarmları kendi bayat durumuna göre "işlendi" sayıp silmemeli.
+- `ParkAsync(cell, epoch, kind, key)`: task'ı tek transaction'da park türüne taşır (asıl kuyruktan kalkar, park kuyruğunda kalır); fence'li ve tekrarı zararsız.
+
+### `CellContext` ([CellContext.cs:43](../../src/Seyir.Core/Cells/CellContext.cs#L43))
+
+Tuttuğu durum (hepsi `_gate` = `SemaphoreSlim(1,1)` altında değişir):
+
+| Alan | Anlamı |
+| --- | --- |
+| `Epoch`, `Owner` | Bellekteki kira: beklenen epoch her zaman budur; `Owner` her devralma ve yenilemede yeni GUID |
+| `_taskIds` (`TaskIdBlock`) | Bu epoch'un ID bloğu |
+| `_pending` (`PendingWriteTracker`) | Bilet almış ama tamamlanmamış yazıların en küçük dispatch anahtarları |
+| `_pendingAlarms` | Bu yazıların en erken alarm anahtarları |
+| `_alarmFloorTicks` | Alarm okuyucusunun geçtiği zaman; yeni alarmlar en erken buraya yazılır |
+| `_dispatchLimit` | Yayımlanmış dispatch okuma sınırı (volatile okunur) |
+| `_ambiguousCount` | Sonucu belirsiz olup fence'lenmeyi bekleyen yazı sayısı |
+| `_renewing` | Yenileme sürüyor: yeni bilet verilmez |
+| `_state`, `_closedRealms` | Kira kaydındaki durum blob'u (`CellState`, şimdilik kapatılmış realm'ler) |
+| `_owned` (volatile), `_released` (TCS) | Sahiplik; bırakılınca `Released` tamamlanır |
+| `_queuedHigh[8]`, `_queuedVersion[8]` | Türe göre bu sahiplikte yazılan en yüksek task ID'si ve yazılan task sayacı (Interlocked) |
+| `_changed` (TCS) | Değişiklik sinyali: bekleyenler kapıyı bırakıp bunu bekler, sonra koşulu yeniden kontrol eder |
+
+#### Doğruluk kuralları
+
+Kod yorumları kuralları numaralar (planda daha fazlası var; burada geçenler 1, 2, 3 ve "kural 7: sonsuz bekleme yok"):
+
+1. **Dispatch okuma sınırı** ([CellContext.cs:34](../../src/Seyir.Core/Cells/CellContext.cs#L34), [PendingWriteTracker.cs:14](../../src/Seyir.Core/Cells/PendingWriteTracker.cs#L14)): okuyucu, commit'i bekleyen yazıların en küçük anahtarını geçemez. Sınır = min(bekleyen en küçük anahtar, sıradaki ayrılacak ID) (`ExclusiveReadLimit`). *Neden*: task ID'leri bilet alınırken ayrılır ama yazılar farklı sırada commit olur. Okuyucu ID 105'i okuyup işledikten sonra ID 100'lü yazı commit olsaydı, okuyucu konumu 100'ü geçmiş olurdu ve işlenen aralığın silinmesi `[.., 106)` henüz işlenmemiş 100'ü de silerdi: iş kaybı. Temporal karşılığı: `task_key_manager.go`, `getExclusiveReaderHighWatermark`.
+   Sonucu **belirsiz** bir yazının anahtarı, kira yenilenip o yazı fence'e takılana kadar sınırı tutar (bkz. Akış 4.3).
+2. **Alarm okuma sınırı** ([CellContext.cs:213](../../src/Seyir.Core/Cells/CellContext.cs#L213), [:300](../../src/Seyir.Core/Cells/CellContext.cs#L300)): alarm okuyucusu zamanı gelmiş alarmları okur ama commit'i bekleyen yazıların en erken alarmını geçmez. Sınır (`_alarmFloorTicks`) hiç geri gitmez; okuyucu zaten daha ileri okuduysa yeni yazı alarmlarını bu zemine öteler (`WriteTicket.AlarmFloorTicks`, `FlowCodec.AssignKeys` [FlowCodec.cs:108](../../src/Seyir.Core/Flows/FlowCodec.cs#L108)). Geçmişe yazılan bir alarm kaybolmaz, okuyucunun konumunda ateşlenir.
+3. **Kira yenileme** ([CellContext.cs:37](../../src/Seyir.Core/Cells/CellContext.cs#L37), [:355](../../src/Seyir.Core/Cells/CellContext.cs#L355)): beklenen epoch her zaman bellekteki değerdir (kayıttaki değil: yenileme yeni sahipten çalamaz). Yenilemeden önce **sağlıklı** uçuştaki yazılar boşaltılır (eski epoch'u koşul olarak taşıyorlar), yenileme sırasında yeni bilet verilmez. Tutmazsa ya da sonucu çözülemezse cell bırakılır.
+
+#### "Kira" nedir, ne değildir?
+
+`cell_lease` satırı = `(cell_no, epoch, owner_token, state_blob)`. **Süre/TTL yoktur ve periyodik yenilenmez.** Yenileme (epoch+1) yalnızca üç durumda olur: ID bloğu bitti, sonucu belirsiz bir yazı fence'lenmeli, kira durumu değişiyor (realm kapatma). Düğümün canlılığı üyelik TTL'iyle ([03](03-node-kume.md)), sahiplik devri yeni sahibin epoch'u artırmasıyla anlaşılır. Kira kaybını eski sahip ancak bir sonraki fence'li işleminde (yazı, silme, park, `AssertOwnedAsync`) ya da düğüm denetleyicisi host'u durdurunca fark eder.
+
+#### Metotlar
+
+- `AcquireAsync` (statik, [:195](../../src/Seyir.Core/Cells/CellContext.cs#L195)): `GetOrCreateAsync` ile kaydı okur (yoksa epoch 0 ile oluşturur), `expected = kayıttaki epoch`, `next = expected + 1`, yeni `Owner` ile `UpdateResolvingUnknownAsync`. Kayıttaki değeri beklenen olarak kullanan **tek** yer burasıdır: devralma bilinçli olarak eski sahibi fence'ler. Aynı anda başka biri devraldıysa null.
+- `BeginWriteAsync(taskCount, earliestAlarm)` ([:218](../../src/Seyir.Core/Cells/CellContext.cs#L218)): kapıyı alır; sahip değilse null; yenileme sürüyorsa bekler; bloktan `taskCount` ardışık ID ayırır, `_pending`'e `(0, start)`, alarm varsa `_pendingAlarms`'a `(max(alarm, floor), 0)` ekler, sınırı yayımlar ve `WriteTicket(Epoch, Start, End, MinKey, AlarmFloorTicks, AlarmMinKey)` döner. Blok yetmezse `RenewLockedAsync` ve yeniden dener. `taskCount` en çok blok boyutu kadar olabilir.
+- `CompleteWriteAsync(ticket, outcomeKnown)` ([:269](../../src/Seyir.Core/Cells/CellContext.cs#L269)): **iptal edilemez** (bilet asla açık kalmamalı). `outcomeKnown == false` ise önce `FenceAmbiguousWriteLockedAsync`: bilet bu epoch'la gönderildiyse epoch artana kadar yenileme yapar (başka yenileme sürüyorsa onu bekler). Sonra `_pending`/`_pendingAlarms`'tan çıkarır, sınırı yayımlar, sinyal verir.
+- `AdvanceAlarmReadLimitAsync(now)` ([:300](../../src/Seyir.Core/Cells/CellContext.cs#L300)): `limit = _pendingAlarms.ExclusiveReadLimit((now+1 tick, 0))`; ileriyse `_alarmFloorTicks = limit`; `(floor, 0)` döner. Cell bırakıldıysa null.
+- `RenewLockedAsync(ct, newState?)` ([:355](../../src/Seyir.Core/Cells/CellContext.cs#L355)): `_renewing = true`; `HealthyInFlight = _pending.Count − _ambiguousCount` sıfırlanana kadar `DrainTimeout` (30 sn) boyunca bekler; süre dolarsa cell'i bırakır. Sonra `UpdateResolvingUnknownAsync(expected = Epoch, next = Epoch+1, yeni Owner, state)`. İstisna → `LeaseRenewalFailed(error)` + bırak; `Lost` → `LeaseRenewalFailed(null)` (başka sahip devraldı) + bırak; `Held` → `Epoch`, `Owner`, gerekirse durum ve yeni blok güncellenir.
+- `UpdateResolvingUnknownAsync` ([:422](../../src/Seyir.Core/Cells/CellContext.cs#L422)): kira yazısı `LeaseWriteTimeout` (10 sn) ile ve **çağıranın iptaline bağlı olmadan** yapılır (gönderildikten sonra iptal edilen yazı belirsizlik yaratır). `CommitOutcomeUnknownException` gelirse belirsizliği asla "kayıp" saymaz: `AssertLeaseAsync(next, owner)` ile kayda bakar; `next + owner` bizimse yazı işlemiştir; kayıttaki epoch hâlâ `expected` ise işlememiştir, yeniden denenir; başka bir değerse kira başkasındadır. `MaxLeaseAttempts` (3) biterse kayıp sayılır.
+- `MarkLostAsync(epoch | ticket)` ([:513](../../src/Seyir.Core/Cells/CellContext.cs#L513)): store bir fence'li işlemi reddetti. Reddedilen epoch güncel değilse ve hâlâ sahipsek bu bizim kendi yenilememizdir → `false` (çağıran yeni epoch'la yeniden denemeli). Değilse cell bırakılır → `true`.
+- `IsFencedByOwnRenewal(ticket)` ([:326](../../src/Seyir.Core/Cells/CellContext.cs#L326)): `IsOwned && ticket.Epoch < Epoch`: store'un "kira kaybı" cevabı aslında kendi yenilememizden.
+- `AssertOwnedAsync` ([:537](../../src/Seyir.Core/Cells/CellContext.cs#L537)): Temporal `AssertOwnership`. Yazmayan ama bellekteki duruma dayanan bir sonuç (ör. "bayat") dönülmeden önce store'dan `epoch + owner` doğrulanır; başkasındaysa cell bırakılır. Arada kendi yenilememiz girdiyse bir kez daha dener.
+- `CloseRealmAsync(realm)` ([:154](../../src/Seyir.Core/Cells/CellContext.cs#L154)): realm'i kira durumuna (`CellState.ClosedRealms`) ekleyen bir yenilemedir: uçuştaki yazıları bekler, epoch'u artırır; sonraki her sahip devralır. Biletini aldıktan sonra `IsRealmClosed`'a bakan bir yazı, kapanıştan önce başlamış yazıların bittiğinden ve sonrakilerin kapanışı gördüğünden emin olur.
+- `NoteQueued(tasks)` ([:113](../../src/Seyir.Core/Cells/CellContext.cs#L113)), `QueuedHigh(kind)`, `QueuedVersion(kind)`: yazı tamamlandıktan sonra (sonucu ne olursa olsun) ve işleyiciler uyandırılmadan önce çağrılır. İşleyiciler kendi türlerinde konumlarının üstünde task yoksa okumayı atlar (her commit bütün kuyrukları okutmasın). Konumu ilerletmezler; bildirilmemiş bir task (önceki sahip, unutulmuş yazma yolu) boşta bekleme dolunca yine okunur.
+- `EpochFirstTaskId` ([:79](../../src/Seyir.Core/Cells/CellContext.cs#L79)): bu epoch'un ilk ID'si; daha küçük txn kimlikli journal düğümleri önceki bir epoch'a aittir ve o yazının flow kaydı artık commit edilemez (journal scavenger buna dayanır, [05](05-flow-cekirdek.md)).
+- `DisposeAsync`: yalnızca bellekte bırakır (veritabanına yazmaz).
+
+### Kuyruk işleyicileri (`QueueProcessors.cs`)
+
+#### `WakeSignal` ([QueueProcessors.cs:81](../../src/Seyir.Core/Queues/QueueProcessors.cs#L81))
+
+Kayıpsız uyandırma: bekleyen yokken gelen `Set()` bir sonraki `WaitAsync`'i hemen bitirir. `WaitAsync(timeout)` true = bildirimle, false = süre doldu.
+
+#### `ImmediateQueueLoop` ([:305](../../src/Seyir.Core/Queues/QueueProcessors.cs#L305)) — Dispatch, Relay, Catalog'un ortak döngüsü
+
+```mermaid
+flowchart TD
+    A[from = Min, force = true] --> B{cell.IsOwned ve iptal yok}
+    B -- hayır --> Z[FlushOnExitAsync, çık]
+    B -- evet --> C[FlushIfDueAsync: biriken silme zamanı geldiyse sil]
+    C --> D[limit = DispatchReadLimit]
+    D --> E{"limit > from ve<br/>force ya da QueuedHigh >= from"}
+    E -- hayır --> W
+    E -- evet --> F[ReadAsync from..limit, BatchSize]
+    F --> G{task var mı}
+    G -- hayır --> H[from = limit] --> W
+    G -- evet --> I[PageProcessor.ProcessAsync]
+    I --> J{keepGoing}
+    J -- hayır --> Z
+    J -- evet --> K[force: sayfa doluysa ya da sayfa sonuna gelinmediyse] --> B
+    W[WakeSignal.WaitAsync, IdleDelay ya da biriken silme süresi<br/>force = süre doldu ve biriken silme yok] --> B
+    I -. istisna .-> X[force = true, QueueProcessorFailed olayı,<br/>Backoff kadar bekle] --> B
+```
+
+- `force` (zorunlu okuma): ilk tur (önceki sahibin task'ları), boşta süre dolumu, dolu sayfanın devamı, hata sonrası.
+- Okuma konumu (`from`) yalnızca bellektedir; yeniden devralmada `QueueKey.Min`'den başlanır. **Silinmemiş = işlenmemiş**: Temporal'daki gibi ayrı bir ack seviyesi saklanmaz.
+- Boş sayfada `from = limit`: sınırın altındaki her şey commit edildi ya da hiç yazılmadı (kural 1 bunu garanti eder).
+
+#### `AlarmProcessor` ([:386](../../src/Seyir.Core/Queues/QueueProcessors.cs#L386))
+
+- Her tur `now` ve `QueuedVersion(Alarm)` alır. Planlanmış uyanma (`wakeAt`) gelmediyse ve alarm sayacı değişmediyse okumadan uyumaya devam eder: alarm yazmayan commit'lerin bildirimleri kararı değiştirmez. En yüksek ID değil **sayaç** kullanılır, çünkü eşzamanlı yazılar ID sırasıyla tamamlanmayabilir (düşük ID'li ve erken bir alarm, yüksek ID'li bir yazıdan sonra commit olabilir).
+- `AdvanceAlarmReadLimitAsync(now)` null ise (cell bırakıldı) çıkar. `limit > from` ise `[from, limit)` okunur ve işlenir.
+- Sonra `UntilNextAlarmAsync` ([:496](../../src/Seyir.Core/Queues/QueueProcessors.cs#L496)): sınırsız tek task'lık "peek" ile sıradaki alarma kalan süre; kuyruk boşsa `IdleDelay`; zamanı geçmiş ama bir yazı tutuyorsa 10 ms; en az 1 ms; en çok `IdleDelay`.
+- Hata sonrası `wakeAt` sıfırlanır.
+- Tracing adları Temporal timer task türlerine eşlenir (`TaskTypeOf`, [:479](../../src/Seyir.Core/Queues/QueueProcessors.cs#L479)): `Timer`→`UserTimer`, `TurnTimeout`→`WorkflowTaskTimeout`, `StepTimeout`→`ActivityTimeout`, `RunTimeout`→`WorkflowRunTimeout`, `StepRetry`→`ActivityRetryTimer`, `FirstTurn`→`WorkflowBackoffTimer`, `Retention`→`DeleteHistoryEvent`; Seyir'e özgüler `Seyir…` önekli (`TurnRetry`, `RelayRetry`, `JournalCleanup`, `DispatchRetry`).
+
+#### `PageProcessor` ([:528](../../src/Seyir.Core/Queues/QueueProcessors.cs#L528)) — işleme, ertelenmiş silme, park
+
+- **Ertelenmiş silme**: işlenmiş ama silinmemiş bitişik aralık `[_pendingFrom, _pendingTo)` bellekte tutulur; `CompleteDelay` (500 ms) dolunca ya da `CompleteBatch` (128) task birikince tek `RangeCompleteAsync` ile silinir (Temporal: ack seviyesinin periyodik yazılması). Dayanıklılığa etkisi yok: silinmeden çökülürse yeni sahip yeniden işler. Değişmez: döngünün konumunun altındaki her task işlendi, park edildi ya da hiç yoktu; bu yüzden aralık bitişik silinebilir. `CapWait` boşta beklemeyi silmenin son tarihiyle sınırlar. Döngü biterken `FlushOnExitAsync` (5 sn, cell hâlâ sahipse) denenir.
+- **Hata**: bir task hata verirse biriken aralık ve işlenen önek silinir (`FlushAsync`), hata yeniden atılır; döngü eski konumundan okur.
+- **Park kararı** ([:615-648](../../src/Seyir.Core/Queues/QueueProcessors.cs#L615)): `IsTransient` hatalar (`OperationCanceledException`, `TimeoutException`, `CommitOutcomeUnknownException`, `CellLostException`, `LaneLostException`, `LaneUnavailableException`, `TaskStartUnavailableException`, `RelayUnavailableException`, [:692](../../src/Seyir.Core/Queues/QueueProcessors.cs#L692)) sayılmaz. Diğerlerinde aynı anahtar için sayaç artar (`RecordFailure`); en az `MaxTaskAttempts` (10) kez **ve** ilk hatadan beri en az `MinParkAge` (10 dk) geçmişse sayfadaki **arkadaki** task'lar denenir: biri bile başarılıysa sorun o task'tadır → `ParkAsync` + `TaskParked` olayı; başarılı olanlar tek tek silinir; konum park edilenin hemen arkasına geçer (başarısız arkadakiler kuyrukta kalır, yeniden okunur). Hepsi başarısızsa sorun sistemiktir, kimse park edilmez.
+- **Fence'li işlemler** (`FencedAsync`, [:728](../../src/Seyir.Core/Queues/QueueProcessors.cs#L728)): o anki `cell.Epoch` ile silme/park; reddedilirse `MarkLostAsync(epoch)`: kendi yenilememiz araya girdiyse yeni epoch'la tekrar, değilse `CellLostException` (işleyici durur).
+
+#### Geri çekilme ([:750](../../src/Seyir.Core/Queues/QueueProcessors.cs#L750))
+
+`Backoff = ErrorDelay × 2^(failures−1)`, en çok `MaxErrorDelay` (1 dk). `failures` = `PageProcessor.ConsecutiveFailures`, yani **aynı task'ın sayılan (geçici olmayan) ardışık hata sayısı**. Kodda görülen sonuç: geçici hatalar ve sayfa okuma (`ReadAsync`) hataları sayacı artırmadığı için bu durumlarda bekleme sabit `ErrorDelay` (1 sn) kalır; üstel geri çekilme yalnızca aynı task'ın kalıcı hatalarında devreye girer.
+
+#### `DispatchProcessor` ([:119](../../src/Seyir.Core/Queues/QueueProcessors.cs#L119))
+
+- Kaydı çözer; realm kapalıysa (silinen namespace) lane'e yazmadan işlenmiş sayar.
+- Sticky kayıt: sticky task queue bekleme süresinde değilse önce sticky teslim denenir; olmazsa kayıt "unstick" edilip normal kuyruğa verilir.
+- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1747](../../src/Seyir.Core/Flows/FlowEngine.cs#L1747)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
+- `TryOfferAsync` ([:197](../../src/Seyir.Core/Queues/QueueProcessors.cs#L197)): `LaneBusyException` → yalnızca bu iş ertelenir, task queue bekleme süresine alınmaz. `LaneUnavailableException` → `(realm, queue, step mi)` anahtarı `UnreachableCooldown` = 5 sn × 2^(hata−1), en az başarısız denemenin süresinin 2 katı, en çok 5 dk bekleme süresine alınır. Sözlük en çok 1024 girdi (dolunca süresi geçenler temizlenir). Durum yalnızca işleyici döngüsünden erişilir (tek iş parçacığı, kilit yok).
+- `defer` verilmezse (testler) sink hatası doğrudan yükselir ve aralık yeniden işlenir.
+
+#### `RelayProcessor` ([:252](../../src/Seyir.Core/Queues/QueueProcessors.cs#L252)) ve `CatalogProcessor` ([:281](../../src/Seyir.Core/Queues/QueueProcessors.cs#L281))
+
+İnce sarmalayıcılar: kaydı çözer, `IRelayHandler`/`ICatalogHandler`'a verir (tracing adları `OutboundTask` ve `VisibilityUpsertExecution`).
+
+#### Motor tarafı işleyiciler
+
+- `FlowAlarmHandler` ([:776](../../src/Seyir.Core/Queues/QueueProcessors.cs#L776)): tanınmayan alarm türü (daha yeni bir düğüm yazdı) → `AlarmNotHandledException` (silinmez). `Retention` → `DeleteRunAsync`; meşgul ya da zamanı gelmemişse `PostponeDeletion` ile yeni alarm (aralık bekletilmez). `JournalCleanup` → alarm başına en çok 5 silme transaction'ı, kalan için `EnqueueAlarmAsync` ile yeni alarm (büyük ağaç timer'ları tıkamasın). Diğerleri → `engine.UpdateAsync(machine.FireAlarm)`; `Ok/Stale/Closed/NotFound/Invalid` → silinebilir, `CellLost` → dur, diğerleri (`Conflict`, `LimitExceeded`…) → `AlarmNotHandledException` (timer kaybolmasın, aralık yeniden işlensin).
+- `FlowRelayHandler` ([:859](../../src/Seyir.Core/Queues/QueueProcessors.cs#L859)): bekleyen bağlantıyı (link) kaynak run'dan okur, başlatan olayı journal'dan (aynı yazının işleri için önbellekli) alır, hedefe `IRelayTransport.DeliverAsync` ile teslim eder, sonucu kaynak run'a yazar. Hedefe ulaşılamazsa `DeferLink` (geri çekilmeli yeniden kuyruğa); `Conflict`/`LimitExceeded` → `RelayUnavailableException` (geçici); diğer yazı hataları → `RelayNotRecordedException` (park edilebilir). Ayrıntı: [Flow özellikleri](06-flow-ozellikler.md).
+- `FlowCatalogHandler` ([:1188](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1188)): run'ın görünürlük kaydını güncel durumundan, sürümlü olarak yazar; sahiplik değiştiyse ya da run kapandıysa yazıdan sonra run'ın hâlâ durduğunu doğrular (yoksa satırı siler: geç yazı silinmiş kaydı geri getirmesin). `DiscardCatalogHandler`: görünürlük deposu yoksa görevleri işlemeden siler. Ayrıntı: [Görünürlük](08-gorunurluk-namespace.md).
+
+Bütün işleyiciler **en az bir kez** teslim eder; handler'lar tekrara dayanıklı olmalıdır (lane'ler başlamış turn'ün tekrar dispatch'ini düşürür, relay hedefte istek kimliğiyle tekilleşir).
+
+## 4. Akışlar
+
+### 4.1 Bir flow yazısı (FlowEngine ↔ CellContext ↔ store ↔ işleyiciler)
+
+`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:695](../../src/Seyir.Core/Flows/FlowEngine.cs#L695)) ve güncelleme yolu ([FlowEngine.cs:1503](../../src/Seyir.Core/Flows/FlowEngine.cs#L1503)) aynı kalıbı izler:
+
+```mermaid
+sequenceDiagram
+    participant E as FlowEngine
+    participant C as CellContext
+    participant J as IJournalStore
+    participant F as IFlowStore
+    participant P as İşleyiciler
+    E->>C: BeginWriteAsync(journal düğümü + task sayısı, en erken alarm)
+    C-->>E: WriteTicket(Epoch, Start, End, MinKey, AlarmFloor)
+    E->>C: IsRealmClosed? biletten sonra bakılır
+    E->>J: AppendJournal, düğümler txn = Start..
+    E->>E: FlowCodec.AssignKeys, task'lar sonraki ID'ler, alarmlar >= AlarmFloor
+    E->>F: Create/UpdateAsync(cell, ticket.Epoch, mutation + tasks)
+    Note over F: Aynı transaction: cell_lease.epoch = ticket.Epoch mi?<br/>Değilse LeaseLost. Evetse flow + task'lar yazılır
+    F-->>E: Committed / LeaseLost / ConditionFailed / istisna
+    E->>C: CompleteWriteAsync(ticket, outcomeKnown) finally içinde
+    E->>C: NoteQueued(queued)
+    E->>P: AfterWrite, Notify x4
+    alt LeaseLost ve IsFencedByOwnRenewal
+        E->>E: Retry, yeni biletle yeniden dene
+    else LeaseLost
+        E->>C: MarkLostAsync(ticket), CellLost
+    end
+```
+
+- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L726)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
+- Realm kapalıysa bilet hemen `outcomeKnown: true` ile kapatılır ve `AfterWrite` çağrılır (bilet okuma sınırını tutuyordu).
+- Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L504)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
+- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1780](../../src/Seyir.Core/Flows/FlowEngine.cs#L1780)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
+
+### 4.2 ID bloğu tükenince yenileme
+
+```mermaid
+sequenceDiagram
+    participant W1 as Yazı 1 uçuşta
+    participant W2 as Yeni yazı
+    participant C as CellContext
+    participant L as ICellLeaseStore
+    W2->>C: BeginWriteAsync
+    C->>C: TryReserve başarısız, RenewLockedAsync, _renewing = true
+    Note over C: Yeni biletler bekler. HealthyInFlight > 0
+    W1->>C: CompleteWriteAsync, Signal
+    C->>L: UpdateAsync(cell, expected=E, next=E+1, yeni owner)
+    L-->>C: Held(E+1)
+    C->>C: Epoch = E+1, yeni TaskIdBlock, sınır yayımlanır, _renewing = false
+    C-->>W2: WriteTicket(E+1, ...)
+```
+
+`DrainTimeout` (30 sn) içinde sağlıklı yazılar bitmezse cell bırakılır (sonsuz bekleme yok).
+
+### 4.3 Sonucu belirsiz yazının fence'lenmesi
+
+```mermaid
+sequenceDiagram
+    participant E as FlowEngine
+    participant C as CellContext
+    participant DB as Veritabanı
+    participant R as Dispatch okuyucusu
+    E->>DB: flow yazısı, epoch E, task 100
+    DB--xE: zaman aşımı, sonuç bilinmiyor
+    Note over R: DispatchReadLimit 100'de takılı, 100 ve sonrası okunmaz
+    E->>C: CompleteWriteAsync(ticket, outcomeKnown=false)
+    C->>C: _ambiguousCount++, sağlıklı yazılar boşaltılır, bu yazı beklenmez
+    C->>DB: kira UpdateAsync E -> E+1
+    Note over DB: Geciken yazı ya E+1'den önce commit oldu, görünür<br/>ya da sonra gelirse epoch koşulu tutmaz, reddedilir
+    DB-->>C: Held(E+1)
+    C->>C: bilet kapanır, _pending'den çıkar, sınır ilerler
+    R->>DB: artık 100'ü güvenle okuyabilir ya da yoktur
+```
+
+Kira yazısının kendisi de belirsiz kalabilir: `UpdateResolvingUnknownAsync` kayda bakarak çözer (`next + owner` bizimse işlemiş; `expected` hâlâ kayıttaysa işlememiş, yeniden dene; başka değerse kayıp). Üç denemede çözülemezse cell bırakılır. Testler: `Unknown_outcome_bumps_epoch_before_releasing_reader`, `Ambiguous_lease_write_is_resolved_not_reported_as_lost`, `Takeover_during_ambiguous_renewal_is_not_mistaken_for_our_write`.
+
+### 4.4 Alarm yazımı ve okuma sınırı
+
+```mermaid
+sequenceDiagram
+    participant W as Yazı, alarm t=10
+    participant C as CellContext
+    participant A as AlarmProcessor
+    W->>C: BeginWriteAsync(earliestAlarm=10)
+    C->>C: _pendingAlarms += (max(10, floor), 0)
+    A->>C: AdvanceAlarmReadLimitAsync(now=12)
+    C-->>A: floor = min(10, 12+1) = 10, sınır (10, 0)
+    Note over A: t=10'daki ve sonraki alarmlar henüz okunmaz
+    W->>C: CompleteWriteAsync
+    A->>C: AdvanceAlarmReadLimitAsync(now=12)
+    C-->>A: floor = 13, sınır (13, 0)
+    A->>A: [from, (13,0)) okunur, t=10 alarmı ateşlenir
+    Note over C: Bundan sonra t=11'e alarm yazan bir yazı<br/>alarmını t=13'e öteler (AlarmFloorTicks)
+```
+
+### 4.5 Cell kaybının işleyicilere yansıması
+
+1. Bir fence'li işlem reddedilir (flow yazısı `LeaseLost`, `RangeCompleteAsync`/`ParkAsync` `false`, `AssertLeaseAsync` tutmaz) ya da yenileme başarısız olur.
+2. `MarkLostAsync`/`ReleaseCell`: `IsOwned = false`, `Released` tamamlanır. Okuma sınırları **donar** (`PublishDispatchLimit` artık yayımlamaz; `AdvanceAlarmReadLimitAsync` null döner).
+3. İşleyiciler `IsOwned` false görünce ya da `CellLostException`/`false` dönen handler ile çıkar; `CellHost` `Released`'ı görüp motoru geri çeker ve işleyicileri iptal eder ([03](03-node-kume.md)).
+4. Eski sahip yeni sahibin task'larını işleyip **silemez**: silme fence'lidir (conformance testi `Queue_deletes_by_a_previous_owner_are_fenced`, motor testi `Stale_owner_cannot_delete_the_alarms_of_the_new_owner`). Bir task'ı iki kez işleyebilir (en az bir kez).
+
+## 5. Durum, invariant'lar ve eşzamanlılık
+
+- **Tek kapı**: `CellContext`'in bütün durumu `_gate` altında değişir. Bekleyenler `WaitForChangeAsync` ile kapıyı bırakıp `_changed` sinyalini bekler, kapıyı geri alıp koşulu yeniden kontrol eder (monitor deseni). `CompleteWriteAsync`, `MarkLostAsync`, `DisposeAsync` kapıyı `CancellationToken.None` ile alır.
+- **Kilitsiz okunanlar**: `IsOwned` (volatile), `DispatchReadLimit` (`Volatile.Read`), `QueuedHigh`/`QueuedVersion` (Interlocked), `_closedRealms` (volatile, değişmez küme değiştirilir). İşleyiciler bunları kapı almadan okur.
+- **Bilet invariant'ı**: her `BeginWriteAsync` başarısı için tam bir `CompleteWriteAsync` çağrılmalı (FlowEngine `finally` içinde yapar). Aksi hâlde okuma sınırı sonsuza dek takılır. `PendingWriteTracker.Complete` kayıtsız anahtar için `InvalidOperationException` atar.
+- **Epoch monotonluğu**: bellekteki `Epoch` yalnızca başarılı kira yazısıyla artar; `TaskIdBlock` her epoch'ta yeniden kurulur; yeni epoch'un ID'leri eskilerden büyüktür. Bu yüzden `EpochFirstTaskId`'den küçük txn kimlikli journal düğümleri kesin olarak eski epoch'a aittir.
+- **Okuma sınırı yalnızca ileri gider**: dispatch sınırı, bilet tamamlandıkça; alarm zemini hiç geri gitmez (test: `Alarm_read_limit_never_moves_back`). Cell bırakıldıktan sonra donar (`Read_limit_freezes_after_the_cell_is_released`).
+- **İşleyiciler**: her tür cell başına tek döngüdür (tek iş parçacığı mantığı); `PageProcessor`, `DispatchProcessor._unreachable` ve `FlowRelayHandler._batch` kilitsizdir çünkü yalnızca o döngüden erişilir. Dört işleyici birbirinden bağımsız çalışır.
+- **İptal ve kira yazısı**: kira yazısı çağıranın iptaline bağlanmaz; `WaitForChangeAsync` süreli beklemede iptal, "süre doldu" sayılıp cell'in bırakılmasına yol açmaz (`Caller_cancellation_does_not_leak_into_the_lease_write`, `Cancelled_begin_does_not_leak_a_pending_write`).
+
+## 6. Kalıcılık / diğer alanlarla sınırlar
+
+| Ne | Nerede | Ne zaman yazılır |
+| --- | --- | --- |
+| Kira (epoch, owner, `CellState` blob) | `ICellLeaseStore` → `cell_lease` | Devralma, blok tükenmesi, belirsiz yazının fence'lenmesi, realm kapatma |
+| Kuyruk task'ları | `cell_queue` | Flow yazısıyla aynı transaction'da (`IFlowStore`); run'sız alarm için `IFlowStore.EnqueueAsync` |
+| Kuyruk silme / park | `ICellQueueStore.RangeCompleteAsync` / `ParkAsync` | Ertelenmiş (500 ms / 128 task), epoch fence'li |
+| Okuma konumu, okuma sınırları, bekleyen yazılar, `_queuedHigh` | yalnızca bellek | Asla; yeni sahip baştan okur |
+| Ulaşılamayan task queue bekleme süreleri | yalnızca bellek (`DispatchProcessor`) | Asla |
+
+Kim kimi çağırır:
+- `CellHost` ([03](03-node-kume.md)) `CellContext.AcquireAsync`'i çağırır, `FlowEngine`'i ve dört işleyiciyi kurar, `engine.AfterWrite`'ı işleyicilerin `Notify()`'ına bağlar.
+- `FlowEngine` `CellContext`'i bilet, fence ve sahiplik için kullanır: `BeginWriteAsync`/`CompleteWriteAsync`/`NoteQueued`/`MarkLostAsync`/`IsFencedByOwnRenewal`/`AssertOwnedAsync`/`IsRealmClosed`/`CloseRealmAsync`/`EpochFirstTaskId`/`OwnedEpoch` ([FlowEngine.cs:186](../../src/Seyir.Core/Flows/FlowEngine.cs#L186)). Motorun ayrıntısı [05](05-flow-cekirdek.md).
+- `IDispatchSink`'i düğüm `RoutedDispatchSink` ile sağlar (yerel lane ya da uzak düğüm); `IRelayTransport`'u düğümün `DeliverAsync`'i ([03](03-node-kume.md)).
+- Store uygulamaları: `SqliteCellLeaseStore` (`UPDATE ... WHERE epoch = $expected`, [SqliteCellLeaseStore.cs:38](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L38)), `SqliteJournalAndQueueStores` (silme/park öncesi aynı transaction'da `EpochMatchesAsync`), Postgres karşılıkları (`WITH lease AS (... FOR SHARE)`). Ayrıntı [10](10-persistence.md).
+- `INodeEvents`: `CellAcquired` (CellHost), `LeaseRenewalFailed`, `QueueProcessorFailed`, `TaskParked`, `CellLost`.
+
+## 7. Yapılandırma ve sınırlar
+
+`CellContextOptions` ([CellContext.cs:7](../../src/Seyir.Core/Cells/CellContext.cs#L7)) — `CellHost` yalnızca `Time` ve `Events`'i verir, gerisi varsayılandır:
+
+| Seçenek | Varsayılan | Anlamı |
+| --- | --- | --- |
+| `TaskIdBlockBits` | 20 | Epoch başına 2^20 ID (testler 2 bit ile drain yollarını sınar) |
+| `DrainTimeout` | 30 sn | Yenilemeden önce sağlıklı yazıları bekleme üst sınırı |
+| `MaxLeaseAttempts` | 3 | Belirsiz kira yazısı için deneme |
+| `LeaseWriteTimeout` | 10 sn | Tek kira yazısı/sonuç okuması süresi |
+
+`QueueProcessorOptions` ([QueueProcessors.cs:39](../../src/Seyir.Core/Queues/QueueProcessors.cs#L39)):
+
+| Seçenek | Varsayılan | Not |
+| --- | --- | --- |
+| `BatchSize` | 256 | Sayfa boyutu |
+| `IdleDelay` | 1 sn (düğümde **10 sn**, `SeyirNodeOptions.Queues`) | Bildirim kaçarsa güvence okuması; alarmda en uzun uyku |
+| `ErrorDelay` / `MaxErrorDelay` | 1 sn / 1 dk | Geri çekilme (bkz. yukarıdaki not) |
+| `MaxTaskAttempts` / `MinParkAge` | 10 / 10 dk | Park eşiği (ikisi birden) |
+| `CompleteDelay` / `CompleteBatch` | 500 ms / 128 | Ertelenmiş silme; `CompleteDelay = 0` her sayfadan sonra siler |
+
+Kodda sabit: `DispatchProcessor.UnreachableCooldown` 5 sn, `MaxUnreachableCooldown` 5 dk, 1024 girdi; `FlowAlarmHandler.DeletionRetryDelay` 1 dk, `JournalCleanupBatchesPerAlarm` 5; `FlowRelayHandler` kapanışta child'lara 16 paralel teslim; alarm "zamanı geldi ama tutuluyor" yeniden denemesi 10 ms.
+
+## 8. Testler
+
+| Test dosyası | Kapsam |
+| --- | --- |
+| `tests/Seyir.Core.Tests/CellContextTests.cs` | Kural 1 ve 3 (bellek içi store + hata enjeksiyonu, deterministik): okuyucu commit'lenmemiş yazıyı geçemez; sessiz devralmayı `AssertOwned` yakalar; realm kapatma; belirsiz sonuç epoch'u artırmadan okuyucuyu bırakmaz; yenileme yeni sahipten çalmaz; belirsiz kira yazısının çözülmesi; deneme bitince bırakma; blok tükenmesi drain'i; yenileme sırasında yeni yazı yok; drain zaman aşımı; farklı epoch'lar ID paylaşmaz; alarm sınırı testleri (kural 2) |
+| `tests/Seyir.Core.Tests/CellRouterTests.cs` | Kararlılık, 1 tabanlı aralık, dağılım, uzun ID, allocation yok; `TaskIdBlock` çakışmazlığı; `QueueKey` sırası |
+| `tests/Seyir.Core.Tests/QueueRangeTests.cs` | Sınırsız/boş/ters aralık reddi |
+| `tests/Seyir.Engine.Tests/FlowEngineTests.cs` | İşleyiciler gerçek SQLite ile: `Dispatch_processor_hands_committed_tasks_to_the_sink_once`, `Unreachable_task_queue_is_deferred_and_does_not_block_other_dispatches`, `A_busy_lane_defers_only_the_rejected_task_without_cooling_the_queue_down`, `Unreachable_sticky_queue_falls_back_to_the_normal_queue_...`, `Unreachable_lane_owner_is_retried_and_never_parks_the_dispatch`, `Queue_processors_do_not_read_on_commits_without_tasks_of_their_kind`, `Alarm_processor_rereads_only_when_an_alarm_is_noted_even_with_a_lower_task_id`, `Alarm_processor_fires_due_timers_through_the_engine`, `A_poisoned_alarm_is_parked_instead_of_blocking_the_cell`, `Stale_owner_cannot_delete_the_alarms_of_the_new_owner`, `Large_journal_tree_is_purged_by_continuation_alarms_...` |
+| `tests/Seyir.Engine.Tests/FlowRelayTests.cs` | `Relay_processor_delivers_from_the_queue`, `Unreachable_target_is_deferred_and_does_not_block_the_next_delivery` |
+| `tests/Seyir.Persistence.Conformance/StoreSetContract.cs` | Her adapter: task'lar flow ile yazılır, park kaybetmeden taşır, anahtar sırası ve sayfalama, alarm sırası, eski sahibin silmeleri fence'lenir |
+
+Çalıştırma:
+
+```bash
+dotnet test --project tests/Seyir.Core.Tests          # saf, hızlı (CellContext, CellRouter, QueueRange)
+dotnet test --project tests/Seyir.Engine.Tests        # gerçek SQLite ile işleyiciler
+dotnet test --solution Seyir.slnx                     # hepsi
+```
+
+## 9. Değişiklik yaparken dikkat
+
+- **`CellRouter` hash'i ve `TaskIdBlockBits` çalışan kümede değişmez.** Router değişirse flow'lar başka cell'de aranır. Blok bitleri değişirse yeni epoch'un ID'leri eski ID'lerden küçük olabilir (ör. bits azalırsa `epoch << bits` geriye düşer): kuyruk sırası, okuma sınırı ve `EpochFirstTaskId` tabanlı journal scavenger bozulur. (Kodda bunu engelleyen bir denetim görülmedi; seçenek yalnızca testlerde değiştiriliyor.)
+- **Bileti her yolda kapat.** Yeni bir yazı yolu eklersen `BeginWriteAsync` → `try { ... } finally { CompleteWriteAsync(t, outcomeKnown); NoteQueued(queued); AfterWrite?.Invoke(); }` kalıbını aynen kullan; store istisnasını `outcomeKnown = false` say. `NoteQueued`'u unutmak iş kaybettirmez ama işleyici bir sonraki boşta okumaya (düğümde 10 sn) kadar geç görür.
+- **Fence'siz kuyruk silmesi yazma.** Yeni bir silme/taşıma işlemi `ICellQueueStore`'a eklenirse epoch parametresi alıp aynı transaction'da kirayı denetlemeli ve `QueueRange.Validate` çağırmalı; çağıran taraf `FencedAsync` kalıbını kullanmalı.
+- **Yeni kuyruk türü eklemek**: `CellQueueKind`'a değer (≤ 7: `_queuedHigh`/`_queuedVersion` dizileri `& 7` ile indekslenir; `0x40` park bayrağıyla çakışmamalı), işleyici sınıfı (`ImmediateQueueLoop` ya da kendi döngüsü), `CellHost.RunOwnedAsync`'te kurulum + `AfterWrite` + `WhenAll` ([CellHost.cs:170](../../src/Seyir.Features/Node/CellHost.cs#L170)), store'ların tür değerini kabul etmesi, metrik `task_category` ve tracing adı (README "Metrikler"). README'nin `Relay` için uyardığı gibi **eski sürüm düğümler yeni türü işlemez**: karışık sürümlü kümede kullanılmamalı ya da `ClusterFormat` ile kapılanmalı.
+- **Yeni geçici istisna**: `PageProcessor.IsTransient`'e eklenmezse o hata 10 deneme + 10 dk sonra task'ı park ettirebilir. Düğüm tarafındaki paralel listeler için [03](03-node-kume.md) §9.
+- **Handler'lar tekrara dayanıklı olmalı** (en az bir kez). Bir handler `false` dönerse "cell kaybedildi" demektir ve döngü durur; "bu task'ı atla" için `true` dönülür.
+- **Alarm handler'ında `true` dönmek alarmı siler.** Timer/timeout'u kaybetmemek için işlenemeyen durumda istisna at (mevcut `AlarmNotHandledException` kalıbı).
+- **Park'a dikkat**: `FlowAlarmHandler` tanımadığı alarm türü için "yeni sürüm işlesin" diye istisna atar, ama bu istisna geçici sayılmadığından karışık sürümde eski düğüm, arkadaki alarmlar işlenebiliyorsa 10 deneme + 10 dk sonra o alarmı **park eder** (kod incelemesinden çıkarım; test görülmedi). Aynısı `RelayNotRecordedException` için de geçerlidir.
+
+## 10. Bilinen eksikler
+
+- Park edilen task'ları inceleyip yeniden kuyruğa koyan araç yok; kod yorumu "UI ve operatör araçları (Faz 5)" der ([QueueKeys.cs:21](../../src/Seyir.Core/Queues/QueueKeys.cs#L21)). Park kuyruğu türleri yalnızca store'larda anılıyor.
+- **Dispatch sırası** (README): cell başına dispatch kuyruğu sırayla işlenir; ulaşılamayan task queue'nun işleri alarmla ertelenir (1 sn'den 1 dk'ya), aynı task queue'nun sonraki işleri bekleme süresince denenmez (5 sn → 5 dk). Yanıt vermeyen sahip yine de denediği her işte döngüyü peer zaman aşımı (30 sn) kadar tutar.
+- **Relay** kuyruk türü eski sürüm düğümlerce işlenmez (README).
+- Saklama ve journal temizliği zamanlayıcılarla aynı alarm kuyruğunda işlenir: aynı anda çok run'ın süresi dolarsa o cell'in timer'ları gecikebilir (README).
+- Geçici hatalarda ve okuma hatalarında üstel geri çekilme yok; sabit 1 sn (bkz. §3 Geri çekilme).

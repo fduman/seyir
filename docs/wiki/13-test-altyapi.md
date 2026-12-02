@@ -1,0 +1,509 @@
+# 13 — Test altyapısı, benchmark'lar, yük testi ve CI
+
+> **Önce bilinmesi gerekenler** (ayrıntı: [Genel bakış](01-genel-bakis.md))
+>
+> - **SDK, worker, istemci:** Temporal'da uygulama kodu sunucuda değil, uygulamanın kendi sürecinde resmî bir *SDK* ile koşar. *İstemci* workflow başlatır, signal/update gönderir, sonuç bekler; *worker* bir **task queue**'yu (Seyir'de **Lane**) long poll ile dinleyip **workflow task**'ları (Seyir'de **Turn**: workflow kodunu geçmişe göre ilerletip *command* döndürme) ve **activity task**'ları (Seyir'de **Step**: yan etkili işin bir denemesi) yürütür. Seyir'in "Temporal uyumlu" iddiasının kanıtı, bu SDK'ların hiçbir değişiklik olmadan Seyir'e bağlanıp çalışmasıdır; test altyapısının en ağır kısmı bunu sınar.
+> - **History / event:** bir workflow çalıştırmasının (run; Seyir'de **Flow**) olay günlüğü, Seyir'de **Journal**. Worker bunu *replay* eder; bu yüzden sunucunun ürettiği olay dizisi Temporal'ınkiyle **birebir** aynı olmalıdır (features koşusu bunu "geçmiş karşılaştırması" ile denetler).
+> - **Timer, signal, query, update, continue-as-new, child workflow, reset, schedule:** workflow özellikleri; testler bunların her birini hem saf durum makinesi düzeyinde hem SDK ile uçtan uca sınar.
+> - **Namespace** (Seyir'de **Realm**): ad alanı; kayıt zorunlu, `default` hazır.
+> - **Shard** (Seyir'de **Cell**) ve **epoch:** workflow durumunun bölündüğü parça ve sahipliği koruyan sayaç. Küme testleri iki düğümün cell'leri bölüşmesini ve devralmasını sınar.
+> - **Dispatch / alarm / relay / catalog kuyrukları:** Temporal'ın transfer / timer / outbound / visibility task kuyruklarının Seyir karşılıkları (bkz. [Cell ve kuyruklar](04-cell-kuyruklar.md)).
+
+## 1. Özet
+
+Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Seyir.Core.Tests`: durum makinesi, codec, cell context; I/O yok, saat parametre); (2) **motor testleri** (`Seyir.Engine.Tests`: motor, lane'ler, üyelik, iki düğüm, gerçek SQLite store'larıyla, sahte saatle); (3) **adapter sözleşme testleri** (`Seyir.Persistence.Conformance`: her store adapter'ının geçmesi gereken soyut test sınıfları; SQLite her zaman, PostgreSQL Testcontainers ile); (4) **tel uyumu testleri** (`Seyir.Sdk.Tests`: resmî Temporal .NET SDK'sı `SeyirHost` ile kurulan gerçek bir sunucuya bağlanır). Bunlara mimari kurallar (`Seyir.Architecture.Tests`), dış davranış paketleri (`eng/features`: `temporalio/features`; `eng/python-sdk`: Python SDK'nın kendi test paketi), BenchmarkDotNet ölçümleri ve allocation bütçeleri (`bench/Seyir.Benchmarks`, `eng/*benchmark*`), açık döngü yük üreticisi (`bench/Seyir.LoadGen`, `eng/load`) ve tek bir GitHub Actions iş akışı eklenir.
+
+## 2. Dosya haritası
+
+### 2.1 Projeler ve kök dosyalar
+
+| Yol | Satır | Sorumluluk |
+| --- | ---: | --- |
+| [Directory.Build.props](../../Directory.Build.props) | 18 | `net11.0`, `Nullable`, `TreatWarningsAsErrors`, `AnalysisLevel=latest-recommended`, `EnforceCodeStyleInBuild`, `InvariantGlobalization`, server GC + concurrent GC + tiered PGO, merkezi paket sürümleri. |
+| [Directory.Build.targets](../../Directory.Build.targets) | 13 | Test/benchmark olmayan projelere `IsAotCompatible=true`; test projelerine `OutputType=Exe` ve global `using Xunit`. |
+| [Directory.Packages.props](../../Directory.Packages.props) | 32 | Bütün paket sürümleri (xunit.v3 4.0.3, Microsoft.NET.Test.Sdk 18.12.0, Testcontainers.PostgreSql 4.17.0, Temporalio 1.22.0, BenchmarkDotNet 0.15.8, Microsoft.Extensions.TimeProvider.Testing 11.0.1, OpenTelemetry 1.21.0, MudBlazor 9.14.0, Grpc 2.85.0 …). |
+| [global.json](../../global.json) | 4 | SDK `11.0.100` (`latestFeature`), test runner `Microsoft.Testing.Platform`. |
+| [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
+| `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |
+| `tests/Seyir.Core.Tests` | 7 446 | 336 `[Fact]`/`[Theory]`. |
+| `tests/Seyir.Engine.Tests` | 5 228 | 163 test. |
+| `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
+| `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
+| `tests/Seyir.Architecture.Tests` | 104 | 7 test. |
+| `bench/Seyir.Benchmarks` | 881 | BenchmarkDotNet, `Core` ve `Store` kategorileri. |
+| `bench/Seyir.LoadGen` | 865 | Açık döngü yük üreticisi (Temporal .NET SDK). |
+| `eng/` | 616 | Bütçe/karşılaştırma betikleri, features ve python-sdk koşucuları, yük ortamı, proto senkronizasyonu. |
+| [.github/workflows/ci.yml](../../.github/workflows/ci.yml) | 70 | `build-test` (her push/PR) ve `benchmarks` (gece/elle). |
+
+### 2.2 `tests/Seyir.Testing`
+
+| Dosya | Satır | Sorumluluk |
+| --- | ---: | --- |
+| [InMemoryCellLeaseStore.cs](../../tests/Seyir.Testing/InMemoryCellLeaseStore.cs) | 73 | `ICellLeaseStore`'un deterministik bellek içi uygulaması (`Lock` ile); `Row(cell)`, `ForceTakeover(cell, epoch, owner)` (başka düğümün devralmasını taklit). Gerçek adapter'larla **aynı sözleşme paketinden** geçer (`InMemoryCellLeaseStoreTests`). |
+| [FaultInjectingCellLeaseStore.cs](../../tests/Seyir.Testing/FaultInjectingCellLeaseStore.cs) | 67 | Gerçek store'u sarar; `InjectNext(Fault.LostBeforeCommit / LostAfterCommit)` ile `UpdateAsync`'e **belirsiz commit** (`CommitOutcomeUnknownException`) enjekte eder; `BeforeProbe` belirsiz hatadan sonraki çözümleme okumasından (`AssertLeaseAsync`) önce çalışır (arada başka düğümün devralmasını taklit için). Kod yorumu: "Mongo plugin'indeki ders: belirsiz commit asla kira kaybı ya da koşul hatası olarak raporlanmamalı." |
+| [Seyir.Testing.csproj](../../tests/Seyir.Testing/Seyir.Testing.csproj) | 5 | Yalnızca `Seyir.Core`'a bağlı; yorumda "sahte saat" de geçer ama projede saat yardımcısı **yok** — testler doğrudan `Microsoft.Extensions.Time.Testing.FakeTimeProvider` kullanır. |
+
+Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static …TestCancellation;` ile `Ct` (= `TestContext.Current.CancellationToken`, xunit v3) her dosyada kullanılabilir. SDK testlerindeki sürümünde ek olarak `Within(Func<Task> body, int seconds = 120)` vardır: SDK çağrılarının çoğu test belirtecini almadığından gövde süre sınırıyla beklenir, asılı kalan çağrı testi sonsuza dek tutmaz ([TestCancellation.cs](../../tests/Seyir.Sdk.Tests/TestCancellation.cs)).
+
+### 2.3 `tests/Seyir.Core.Tests` (saf çekirdek)
+
+| Dosya | Satır | Kapsam |
+| --- | ---: | --- |
+| `FlowMachineTests.cs` | 930 | Durum makinesinin olay ve task üretimi; saf, saat dışarıdan. |
+| `FlowMachineRetryTests.cs` | 513 | Activity yeniden denemeleri ve dört zaman aşımı; denemeler journal'a yazılmaz. |
+| `FlowMachineStepOperationTests.cs` | 388 | Pause/Unpause/Reset/UpdateActivityOptions. |
+| `FlowMachineSpeculativeTests.cs` | 370 | Spekülatif turn: bellekte açılır, retle atılır, gerekince normal turn'e çevrilir. |
+| `FlowMachineScheduleTests.cs` | 359 | Schedule flow'u: alarm, relay ile başlatma, kapanış izleme. |
+| `FlowMachineRebuildTests.cs` | 350 | Reset'in geçmişten yeniden kurduğu durum = canlı makinenin durumu. |
+| `FlowMachineExternalTests.cs` | 309 | Dış signal ve iptal. |
+| `FlowMachineChildTests.cs` | 286 | Child workflow. |
+| `FlowMachineStickyTests.cs` | 236 | Sticky yürütme. |
+| `FlowMachineWorkflowRetryTests.cs` | 226 | Workflow retry ve cron. |
+| `FlowMachineUpdateTests.cs` | 189 | Update mesajları. |
+| `FlowMachineCancelTests.cs` | 188 | İptal ve sonlandırma. |
+| `FlowMachineContinueAsNewTests.cs` | 185 | Continue-as-new, ilk turn gecikmesi, zincir süresi. |
+| `FlowMachineHeartbeatTests.cs` | 155 | Local activity: turn uzatma ve marker'lar. |
+| `FlowMachineStandaloneTests.cs` | 146 | Standalone activity flow'u. |
+| `CellContextTests.cs` | 411 | Okuma sınırları, kira, drain; `InMemoryCellLeaseStore` + `FaultInjectingCellLeaseStore`, deterministik. |
+| `JournalReaderTests.cs` / `JournalChainTests.cs` | 122 / 61 | Atalı daldan okuma; düğüm başına en yüksek geçerli txn seçimi. |
+| `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
+| `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
+| `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |
+| `Visibility/VisibilityQueryTests.cs` + `TemporalQueryVectors.cs` | 172 + 196 | Sorgu dili; Temporal sunucusunun paylaşılan sorgu çevirici vakalarından türetilmiş `TheoryData` (MIT). |
+| `Visibility/SearchAttributeRegistryTests.cs`, `SearchAttributeSchemaTests.cs` | 169 / 257 | Şema önbelleği, doğrulama mesajları. |
+| `Workers/WorkerRegistryTests.cs` | 148 | Worker heartbeat kaydı. |
+
+### 2.4 `tests/Seyir.Engine.Tests` (motor + gerçek SQLite)
+
+| Dosya | Satır | Kapsam |
+| --- | ---: | --- |
+| `FlowEngineTests.cs` | 1 573 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence. |
+| `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
+| `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
+| `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
+| `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 241 / 180 / 57 | Backlog yazı yolu, lane yönlendirmesi, DescribeTaskQueue. |
+| `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
+| `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
+| `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
+| `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 94 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, Describe üretimi. |
+| `CellRingTests.cs`, `SqliteDatabaseTests.cs` | 45 / 52 | Halka; SQLite yazı bağlantısının hata sonrası yeniden açılması. |
+
+### 2.5 `tests/Seyir.Persistence.Conformance`
+
+| Dosya | Satır | Kapsam |
+| --- | ---: | --- |
+| `StoreSetContract.cs` | 661 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, gelen kutusu, aralık silme). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
+| `CatalogStoreContract.cs` | 345 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
+| `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
+| `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
+| `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
+| `PostgresContracts.cs` | 280 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu ve hata eşlemesi testleri. |
+| `InMemoryContracts.cs` | 10 | `InMemoryCellLeaseStore` da kira sözleşmesinden geçer. |
+| `MigrationRunnerTests.cs` | 178 | Veritabanından bağımsız migration korumaları. |
+
+### 2.6 `tests/Seyir.Sdk.Tests` (resmî .NET SDK ↔ gerçek sunucu)
+
+| Dosya | Satır | Kapsam |
+| --- | ---: | --- |
+| `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
+| `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
+| `UiApiTests.cs`, `UiResetTests.cs` | 362 / 73 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)). |
+| `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
+| `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
+| `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
+| `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
+
+### 2.7 `bench/` ve `eng/`
+
+| Yol | Satır | Sorumluluk |
+| --- | ---: | --- |
+| `bench/Seyir.Benchmarks/Program.cs` | 6 | `BenchmarkSwitcher`; herhangi bir benchmark başarısızsa çıkış kodu 1 (CI sessizce geçmesin). |
+| `bench/Seyir.Benchmarks/BenchData.cs`, `NoopStores.cs` | 140 / 58 | Ortak veri (sabit saat `T0`, realm, komutlar, 7 yazılık `EngineLifecycleAsync`, `WriteEncoder`); hiçbir şey saklamayan store'lar. |
+| `bench/Seyir.Benchmarks/CellRouterBenchmarks.cs`, `CellContextBenchmarks.cs`, `Core/*.cs` | 21–113 | `Core` kategorisi (aşağıda 3.7). |
+| `bench/Seyir.Benchmarks/Store/BenchStore.cs`, `FlowEngineStoreBenchmarks.cs` | 99 / 140 | `Store` kategorisi: SQLite geçici dosya (WAL) ya da PostgreSQL (Testcontainers). |
+| `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`. |
+| `eng/allocation-budget.json`, `eng/check-allocation-budget.sh` | 22 / 41 | Core benchmark'larının bayt/işlem bütçeleri ve denetimi. |
+| `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
+| `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
+| `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 61/25/30/8 | Python SDK test paketi koşucusu. |
+| `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,temporal-dynamicconfig*.yaml}` | 174/13/37/36/16/3+3 | Yük testi ortamı. |
+| `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
+
+## 3. Temel tipler ve sorumlulukları
+
+### 3.1 Test projelerinin kuruluşu
+
+Bütün test projeleri **xunit v3** (`xunit.v3` + `xunit.runner.visualstudio` + `Microsoft.NET.Test.Sdk`) kullanır ve `Directory.Build.targets` sayesinde **çalıştırılabilir uygulamadır** (`OutputType=Exe`); `global.json` test koşucusunu Microsoft.Testing.Platform'a (MTP) çevirir. Test sınıflarında `[Trait]` ya da `Skip` kullanılmıyor (kodda görülmedi); PostgreSQL testleri Docker yoksa **atlanmaz, başarısız olur** ([PostgresContracts.cs:9–11](../../tests/Seyir.Persistence.Conformance/PostgresContracts.cs#L9)) — CI'da her PR'da koşsun diye bilinçli.
+
+Bağımlılıklar:
+
+```mermaid
+flowchart LR
+    T[Seyir.Testing] --> Core[Seyir.Core]
+    CT[Seyir.Core.Tests] --> Core
+    CT --> T
+    ET[Seyir.Engine.Tests] --> Core
+    ET --> Cl[Seyir.Cluster]
+    ET --> F[Seyir.Features]
+    ET --> SQ[Seyir.Persistence.Sqlite]
+    ET --> T
+    PC[Seyir.Persistence.Conformance] --> SQ
+    PC --> PG[Seyir.Persistence.Postgres]
+    PC --> T
+    PC -. Testcontainers .-> D[(Docker)]
+    ST[Seyir.Sdk.Tests] --> S[Seyir.Server]
+    ST --> UI[Seyir.Ui]
+    ST --> P["Seyir.Protocol (alias: global, protocol)"]
+    ST -. Temporalio SDK .-> S
+    ST -. Testcontainers .-> D
+    AT[Seyir.Architecture.Tests] --> S
+```
+
+`Core.Tests`, `Engine.Tests` ve `Conformance` ayrıca `Microsoft.Extensions.TimeProvider.Testing` (FakeTimeProvider) kullanır.
+
+### 3.2 `Seyir.Architecture.Tests` — denetlenen kurallar
+
+[LayerRulesTests.cs](../../tests/Seyir.Architecture.Tests/LayerRulesTests.cs) assembly referans metadata'sına bakar (`Assembly.GetReferencedAssemblies()`; derleyici kullanılmayan referansı metadata'ya yazmaz, bu yüzden denetim "kullanılan" referanslar üzerindedir). Altyapı önekleri: `Npgsql`, `Microsoft.Data.Sqlite`, `Microsoft.AspNetCore`, `Grpc`, `Microsoft.Extensions.Hosting`, `Microsoft.Extensions.Logging`, `OpenTelemetry`.
+
+| Test | Kural |
+| --- | --- |
+| `Core_has_no_infrastructure_dependencies` | `Seyir.Core` hiçbir altyapı önekine bağlı değil ve Seyir assembly'lerinden **en fazla** `Seyir.Protocol`'e bağlı. |
+| `Persistence_abstractions_do_not_know_a_database` | `Seyir.Persistence` (migration çatısı) altyapı bilmez. |
+| `Cluster_does_not_know_a_database_or_host` | `Seyir.Cluster` altyapı bilmez. |
+| `Features_reach_storage_only_through_core_ports` | `Seyir.Features` → `Npgsql`, `Microsoft.Data.Sqlite`, `Seyir.Persistence*`, `OpenTelemetry`, `Seyir.Observability`, `Seyir.Server` yasak (adapter seçimi composition root'un işi). |
+| `Node_types_do_not_depend_on_the_transport` | `Seyir.Features.Node` isim alanındaki tiplerin alan tipleri, metot parametre ve dönüş tipleri `Grpc*` isim alanından olamaz (taşıma hataları uç noktada çevrilir: `NodeUnavailableException` → `Unavailable`). |
+| `Observability_does_not_know_storage_or_transport` | `Seyir.Observability` → veritabanı, `Seyir.Persistence*`, `Grpc`, `Seyir.Features` yasak. |
+| `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
+
+Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için kural yok; `Node_types` kuralı yalnızca imzalara bakar, metot gövdesindeki kullanım yakalanmaz.
+
+### 3.3 `Seyir.Core.Tests` — saf testlerin deseni
+
+`FlowMachine` saf bir durum makinesidir; zaman her işleme parametre olarak verilir (`T0 = 2026-11-28 09:00 UTC`). Tipik test ([FlowMachineTests.cs:17–80](../../tests/Seyir.Core.Tests/FlowMachineTests.cs#L17)): `FlowMachine.Start(request, runId, treeId, T0)` → `TakeChanges()` (başlangıç değişikliklerini at) → `RecordTurnStarted(...)` → `CompleteTurn(started, new TurnCompletion(commands, "worker"), now)` → `TakeChanges()` ile üretilen olay tiplerini, kuyruk görevlerini (dispatch/alarm/relay/catalog) ve durumu doğrula. Komut kurucuları (`ScheduleActivity`, `StartTimer`, `Complete` …) her dosyada küçük statik yardımcılardır.
+
+`CellContextTests` ise async ama deterministiktir: `InMemoryCellLeaseStore` ve `FaultInjectingCellLeaseStore` ile kira devri, belirsiz commit ve okuma sınırları (bekleyen yazının küçük ID'si dispatch okuma sınırını tutar) sınanır; küçük task ID blokları (`TaskIdBlockBits = 2`) blok tükenmesini birkaç yazıda tetikler.
+
+### 3.4 `Seyir.Engine.Tests` — kurulum ve zaman/saat sahteleme
+
+**Kurulum** (her sınıf `IAsyncLifetime`; örnek [FlowEngineTests.cs:21–57](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L21)):
+1. `new SqliteDatabase($"Data Source=engine-{Guid.NewGuid():N};Mode=Memory;Cache=Shared")` — her test örneği kendi adlandırılmış bellek içi veritabanı (paylaşımlı önbellek, aynı süreçteki bağlantılar aynı veritabanını görür).
+2. `MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, LatestVersion, contractGateOpen: true, Ct)` — şema.
+3. Somut SQLite store'ları (`SqliteFlowStore`, `SqliteJournalStore`, `SqliteCellQueueStore`, `SqliteLaneStore` …) — ölçüm sarmalayıcısı yok.
+4. `CellContext.AcquireAsync(cell, leases, () => FlowCodec.Encode(new CellState()), null, Ct)` — tek cell'in kirası.
+5. `new FlowEngine(cell, flows, journal, new FlowEngineOptions { Time = _time })`.
+
+**Zaman sahteleme.** Çekirdek ve Features'ta saat okuyan her bileşen bir `TimeProvider` alır; testler `FakeTimeProvider`'ı (sabit başlangıç, ör. `2026-11-28 09:00 UTC`) şu noktalardan verir:
+
+| Enjeksiyon noktası | Ne sahtelenir | Örnek |
+| --- | --- | --- |
+| `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
+| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:813](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L813): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
+| `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:456–488](../../tests/Seyir.Engine.Tests/LaneTests.cs#L456): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
+| `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
+| `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
+
+İki desen var:
+- **Doğrudan çağırma:** zamanı ilerlet, kuyruktan kaydı oku, işleyiciyi elle çağır. Ör. saklama süresi testi ([FlowEngineTests.cs:315–343](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L315)): alarmın `FireAtTicks`'i `now + 1 sa` mı, `_time.Advance(1 sa)`, sonra `new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct)`. Deterministik; arka plan döngüsü yok.
+- **Gerçek döngü + sahte saat:** işleyici döngüsü `Task.Run` ile koşar, test hem gerçek zamanda kısa beklemeler yapar hem sahte saati ilerletir; sonuç bir üst sınırla (`DateTime.UtcNow.AddSeconds(10)`) beklenir.
+
+Sahte saat **kullanılmayan** yerler: migration (`TimeProvider.System`), `ClusterNodeTests` (iki gerçek `SeyirNode`, `HeartbeatInterval = 100 ms`, `MembershipTtl = 6 sn`, gerçek zamanlı `WaitUntilAsync` yoklaması ve teşhis için `INodeEvents` kaydedici `Diag`), `MembershipStoreContract` (PostgreSQL `clock_timestamp` kullandığı için gerçek saat).
+
+### 3.5 `Seyir.Persistence.Conformance` — sözleşme deseni
+
+Soyut sınıf testleri tanımlar, alt sınıf yalnızca store'u kurar:
+
+```mermaid
+classDiagram
+    class CellLeaseStoreContract {
+        <<abstract>>
+        #CreateStoreAsync() Task~ICellLeaseStore~
+        +New_cell_starts_at_epoch_zero()
+        +Concurrent_updates_with_same_expected_epoch_have_exactly_one_winner()
+    }
+    class StoreSetContract {
+        <<abstract>>
+        #CreateStoresAsync() Task~StoreSet~
+        +InitializeAsync()
+    }
+    class LaneStoreContract {
+        <<abstract>>
+    }
+    class MembershipStoreContract {
+        <<abstract>>
+    }
+    class ClusterSettingsStoreContract {
+        <<abstract>>
+    }
+    class CatalogStoreContract {
+        <<abstract>>
+    }
+    CellLeaseStoreContract <|-- InMemoryCellLeaseStoreTests
+    CellLeaseStoreContract <|-- SqliteCellLeaseStoreTests
+    CellLeaseStoreContract <|-- SqliteFileCellLeaseStoreTests
+    CellLeaseStoreContract <|-- PostgresCellLeaseStoreTests
+    StoreSetContract <|-- SqliteStoreSetTests
+    StoreSetContract <|-- PostgresStoreSetTests
+    LaneStoreContract <|-- SqliteLaneStoreTests
+    LaneStoreContract <|-- PostgresLaneStoreTests
+    MembershipStoreContract <|-- SqliteMembershipStoreTests
+    MembershipStoreContract <|-- PostgresMembershipStoreTests
+    ClusterSettingsStoreContract <|-- SqliteClusterSettingsStoreTests
+    ClusterSettingsStoreContract <|-- PostgresClusterSettingsStoreTests
+    CatalogStoreContract <|-- SqliteCatalogStoreTests
+    CatalogStoreContract <|-- PostgresCatalogStoreTests
+    PostgresCellLeaseStoreTests ..> PostgresFixture : collection fixture
+```
+
+`PostgresFixture.CreateMigratedDatabaseAsync()` her test için yeni bir veritabanı yaratıp migration'ı uygular ([PostgresContracts.cs:22](../../tests/Seyir.Persistence.Conformance/PostgresContracts.cs#L22)); konteyner tüm koleksiyon için bir kez açılır. Aynı xunit koleksiyonundaki sınıflar sırayla koşar.
+
+### 3.6 `Seyir.Sdk.Tests` — gerçek Temporal .NET SDK ile gerçek sunucu
+
+**`TestServer`** ([DotnetSdkTests.cs:698–793](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)):
+- `StartAsync()` = geçici SQLite dosyası (`%TEMP%/seyir-sdk-<guid>.db`) + `FreePort()` ile boş port. Asıl kurulum `SeyirHost.BuildAsync(["--Seyir:Port=…", "--Seyir:InternalPort=<boş port>", "--Seyir:Bind=loopback", "--Seyir:Sqlite:ConnectionString=Data Source=…", ..extra], schemaSteps)` ve `app.StartAsync(Ct)` — yani **üretimdeki composition root'un aynısı**, aynı süreçte.
+- Aşırı yüklemeler ek komut satırı argümanı (`extra`) ve sahte şema adımları (`schemaSteps`) alır: ör. `NamespaceTests` `--Seyir:Testing:NamespaceDeleteGrace=1 --Seyir:Namespaces:PurgeInterval=0.2`; `MetricsTests` `--Seyir:Otlp:Endpoint=http://localhost:1`; `ClusterFormatTests` contract adımı ekler.
+- `ConnectAsync()` → `TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{Port}"))` (namespace `default`; sunucu açılışta kaydeder).
+- `OpenChannel()` → ham `GrpcChannel`; düğüm cell'lerini henüz almamışken dönen `Unavailable`'ı 5 kez yeniden dener (SDK istemcisi de böyle yapar).
+- `Services` → testler `SeyirNode`, `SeyirMetrics` gibi singleton'lara erişir.
+- `DisposeAsync` tekrarlanabilir; `SchemaIncompatibleException`'ı yutar (kendini kapatmış düğüm), SQLite havuzlarını temizler ve `-wal`/`-shm` dahil dosyaları siler.
+
+Tipik test:
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T as xunit testi
+    participant TS as TestServer
+    participant H as SeyirHost.BuildAsync
+    participant C as TemporalClient (Temporalio)
+    participant W as TemporalWorker
+    T->>TS: await using server = TestServer.StartAsync()
+    TS->>H: BuildAsync(--Seyir:Port=boş, --Seyir:Bind=loopback, SQLite geçici dosya)
+    H-->>TS: WebApplication, StartAsync
+    T->>C: server.ConnectAsync() → localhost:port (h2c)
+    T->>W: new TemporalWorker(client, options(TaskQueue).AddWorkflow(...))
+    T->>W: worker.ExecuteAsync(Within(gövde))
+    W->>TS: PollWorkflowTaskQueue / PollActivityTaskQueue (long poll)
+    T->>C: StartWorkflowAsync(RunAsync, WorkflowOptions(id-guid, TaskQueue))
+    C->>TS: StartWorkflowExecution
+    TS-->>W: workflow task
+    W->>TS: RespondWorkflowTaskCompleted (commands)
+    T->>C: handle.SignalAsync / GetResultAsync().WaitAsync(60 sn, Ct)
+    C-->>T: sonuç
+    T->>TS: DisposeAsync (StopAsync, dosyaları sil)
+```
+
+Diğer önemli yardımcılar:
+- **Tip çakışması ve `extern alias protocol`:** `Temporalio` paketi ve `Seyir.Protocol` aynı `Temporalio.Api.*` tiplerini içerir (CS0433). Csproj `Seyir.Protocol`'ü `Aliases="global,protocol"` ile ekler; ham RPC gereken dosyalar `extern alias protocol;` ve `using protocol::Temporalio.Api…` kullanır (ör. `UiApiTests`, `MultiNodeTests`). Alternatif: `Operator` yardımcısı ([VisibilityTests.cs:156](../../tests/Seyir.Sdk.Tests/VisibilityTests.cs#L156)) isteği JSON'dan kurar ve SDK istemcisinin `Connection.WorkflowService`/`OperatorService`'ine reflection ile gönderir; yanıtı JSON döner. `RegisterNamespaceAsync(client, ns)` bunu kullanır.
+- **`MultiNodeTests`** soyut: `StartNodeAsync(nodeId, extra)`'yı alt sınıf verir; `SqliteMultiNodeTests` iki düğümü **aynı SQLite dosyasına**, `PostgresMultiNodeTests` aynı Postgres veritabanına bağlar (`SdkPostgresFixture`, migration'ı sunucu yapar). `NodeArgs` `--Seyir:NodeId` ve `--Seyir:CellCount=8` verir; `SplitAsync` iki düğüm 8 cell'i ayrık bölüşene kadar bekler. Bir senaryoya eklenen `[Fact]` iki veritabanında da koşar.
+- **Süreç geneli dinleyiciler:** `MetricsTests.Recorder` (`MeterListener`, yalnızca kendi sunucusunun `SeyirMetrics.Meter`'ı) ve `SpanRecorder` (`ActivityListener`, testler kendi workflow kimliğiyle süzer). Testler paralel koştuğu için süzme zorunludur.
+- Benzersizlik: workflow ID'leri `$"{prefix}-{Guid.NewGuid():N}"`, namespace'ler `metrics-<guid>` gibi.
+
+### 3.7 `bench/Seyir.Benchmarks`
+
+Bütün sınıflar `[MemoryDiagnoser]` ve `[InProcess]` (kod yorumu: BenchmarkDotNet'in ürettiği ara proje kökteki derleme kurallarını — `TreatWarningsAsErrors` vb. — devralıp kırılmasın).
+
+| Kategori | Sınıf | Ne ölçer |
+| --- | --- | --- |
+| Core | `CellRouterBenchmarks.Route` (2 `FlowId` param) | flow → cell yönlendirmesi (bütçe 0 B) |
+| Core | `CellContextBenchmarks.BeginAndCompleteWrite` | task ID ayırma + bekleyen yazı kaydı + tamamlama |
+| Core | `FlowStateBenchmarks.Load(PendingSteps=1/100)` | önbellekte olmayan flow'un kayıttan kurulması |
+| Core | `FlowLifecycleBenchmarks.Lifecycle` | tek activity'li workflow'un 7 yazısının saf işi (journal bölme, task anahtarı, durum kodlama), store'suz |
+| Core | `JournalCodecBenchmarks.Encode/Decode/Split(EventCount=4/100, PayloadBytes=256)` | journal kodlama |
+| Core | `VisibilityQueryBenchmarks.Parse(Simple/Complex)` | sorgu dili çevirisi |
+| Core | `LaneMatchBenchmarks.SyncMatchAsync/BacklogMatchAsync` | bekleyen poll'a ve backlog'dan eşleşme (bellek içi store) |
+| Core | `MetricsBenchmarks.Rpc/Persistence` | dinleyici bağlıyken metrik maliyeti (0 B) |
+| Core | `FlowEngineBenchmarks.StartAsync/LifecycleAsync` | motorun kendi maliyeti (`NoopStores`) |
+| Store | `FlowEngineStoreWriteBenchmarks.StartWorkflowAsync/LifecycleAsync(Store=Sqlite/Postgres)` | gerçek veritabanıyla yazma yolu; sabit `InvocationCount(1024)`, her iterasyon sonrası dispatch boşaltılır |
+| Store | `FlowEngineStoreReadBenchmarks.ReadHistoryAsync/ReadHistoryColdAsync/ReadDispatchPageAsync` | 500 signal'lık geçmiş okuma (sıcak/soğuk), dispatch sayfası |
+
+"Store" ayrımı **isim alanına** göredir: bütçe ve karşılaştırma betikleri `Namespace` `.Store` ile bitiyorsa Store sayar. `CellRouterBenchmarks` ve `CellContextBenchmarks` `Seyir.Benchmarks` isim alanında ama `Core` kategorisinde.
+
+### 3.8 `bench/Seyir.LoadGen`
+
+Resmî Temporal .NET SDK'sıyla **açık döngü** yük: i'inci workflow `t0 + i / rate` anında başlatılır, öncekilerin bitmesi beklenmez; uçtan uca gecikme planlanan andan ölçülür (coordinated omission yok) ([LoadRunner.cs:9–15](../../bench/Seyir.LoadGen/LoadRunner.cs#L9)). `schedule_lag` yük üreticisinin kendi gecikmesidir. Uçuştaki iş `MaxInFlight`'a ulaşırsa başlatma atlanır ve sayılır; ısınmada planlanan işler rapora girmez.
+
+Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptions.cs](../../bench/Seyir.LoadGen/LoadOptions.cs)):
+
+| Ayar | Varsayılan | Not |
+| --- | --- | --- |
+| `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update` |
+| `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) |
+| `Address` / `Namespace` / `TaskQueue` | `localhost:7233` / `default` / `loadgen-<senaryo>` | |
+| `Rate` / `Rates` | 50 / — | `Rates=50,100,200` doyma taraması; bir basamakta bitmeyen iş kalırsa tarama durur |
+| `Duration` / `Warmup` / `Drain` | 60 sn / 10 sn / 60 sn | `Warmup < Duration` zorunlu |
+| `MaxInFlight`, `PayloadBytes` | 10 000, 256 | |
+| `Timer`, `Signals`, `Children`, `Activities`, `ContinueAsNewEvery`, `Heartbeats`, `HeartbeatInterval`, `Updates` | 1 sn, 5, 5, 50, 20, 10, 100 ms, 3 | senaryo parametreleri |
+| `WorkflowPollers`, `ActivityPollers`, `MaxConcurrentWorkflowTasks`, `MaxConcurrentActivities` | SDK varsayılanı | worker ayarları |
+| `Output`, `OtlpEndpoint`, `RunId`, `Label` | — | JSON rapor dosyası; istemci + SDK metrikleri OTLP'ye |
+
+Çıkış kodu: tek hızda bitmeyen/atlanan/hatalı iş varsa 1; taramada yalnızca hata 1; worker durursa 2. Rapor: işlem başına (`start`, `signal`, `query`, `update`, uçtan uca `workflow`, `schedule_lag`, `activity_schedule_to_start`) p50/p90/p95/p99/p99.9/max; eksik iş varsa yüzdelikler alt sınırdır (`LatencyIsLowerBound`).
+
+## 4. Akışlar
+
+### 4.1 CI (`.github/workflows/ci.yml`)
+
+```mermaid
+flowchart TD
+    E{Tetik} -->|push main, pull_request| BT["build-test (20 dk sınır)"]
+    E -->|schedule 02:17 UTC, workflow_dispatch| BT
+    E -->|schedule, workflow_dispatch| BM["benchmarks (90 dk sınır)"]
+    BT --> R1[dotnet restore Seyir.slnx]
+    R1 --> B1[dotnet build -c Release]
+    B1 --> T1["dotnet test Seyir.slnx -c Release --no-build --logger trx<br/>(SQLite + PostgreSQL, runner Docker'ı Testcontainers'a verir)"]
+    T1 --> A1[test-results artifact]
+    BM --> BL["Önceki gece: gh run list/download -n benchmarks → baseline/ (son 10 gece koşusundan ilki)"]
+    BL --> RB["dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json"]
+    RB --> CB["eng/check-allocation-budget.sh: bütçe aşımı ya da bütçesiz Core benchmark'ı kırar"]
+    CB --> CMP["eng/compare-benchmarks.sh: Core allocation artışı kırar, süre ve Store uyarı"]
+    CMP --> A2[benchmarks artifact]
+```
+
+- Karşılaştırma tabanı main'deki son **gece** koşusunun sonucudur, o koşu başarısız olsa bile: bir gerileme bir kez kırmızı yanar, sonraki gece yeni değer taban olur (kalıcı kırmızı olmaz); bütçe ise her gece zorlanır (yorum, [ci.yml:42–44](../../.github/workflows/ci.yml#L42)).
+- `benchmarks` işi `build-test`'e bağlı değil; gece tetiğinde ikisi birlikte koşar.
+
+### 4.2 Allocation bütçesi ve karşılaştırma
+
+- [check-allocation-budget.sh](../../eng/check-allocation-budget.sh): `*-report-full(-compressed).json` dosyalarını okur; anahtar önce `Tip.Metot(Parametreler)`, yoksa `Tip.Metot`. `Dry` işler atlanır. Store dışında bütçesi olmayan benchmark → **hata** ("BÜTÇE YOK"); bütçede olup sonuçta olmayan → **hata** ("EKSİK"); bellek ölçümü yoksa (`[MemoryDiagnoser]` eksik) hata; `BytesAllocatedPerOperation > bütçe` → hata. Bütçeler 1 Aralık 2026 ölçümünün ~%10 üstü.
+- [compare-benchmarks.sh](../../eng/compare-benchmarks.sh): allocation hem %5'ten hem 64 bayttan fazla artarsa Core'da `::error::` (build kırılır), Store'da `::warning::`; ortalama süre %25'ten fazla artarsa yalnızca uyarı (paylaşımlı CI makinesi gürültülü). Tabloyu `$GITHUB_STEP_SUMMARY`'ye de yazar.
+
+### 4.3 Dış davranış paketleri
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant Dev as Geliştirici
+    participant S as Seyir (host, 7233, --Seyir:Bind=any)
+    participant F as eng/features/run.sh
+    participant C as seyir-features konteyneri (Go + uv + .NET 8)
+    Dev->>S: dotnet run --project src/Seyir.Server -- --Seyir:Bind=any --Seyir:Sqlite:ConnectionString=...
+    Dev->>F: eng/features/run.sh py [feature...]
+    F->>F: docker build eng/features (Dockerfile)
+    F->>C: docker run -v $FEATURES_DIR:/features --add-host host.docker.internal:host-gateway
+    C->>S: go run . run --lang py --server host.docker.internal:7233 --namespace default (feature listesi)
+    S-->>C: workflow'lar koşar, geçmişler referansla karşılaştırılır
+```
+
+- `eng/features/run.sh <py|cs|go> [feature...]`: feature verilmezse `<dil>.txt` listesi (yorum satırları dışarıda). Ortam: `FEATURES_DIR` (varsayılan `~/repos/temporal-features`), `SEYIR_ADDR` (varsayılan `host.docker.internal:7233`). Listeler `temporalio/features` `c11cd88`'e göre; dışarıda kalanlar ve nedenleri dosyalarda (Nexus, dynamic config isteyen varyantlar). Go listesi yalnızca schedule senaryoları. README "geçmiş karşılaştırması açık" der; betikte ayrı bir bayrak **görülmedi** (features koşucusunun varsayılanı olduğu varsayılıyor, doğrulanmadı).
+- `eng/python-sdk/run.sh [pytest argümanları]`: `PYSDK_VERSION` (1.37.0) etiketini `PYSDK_DIR`'e (varsayılan `~/repos/temporal-sdk-python-run`) klonlar, `tests/`'i kopyalar, `uv` ile PyPI tekerleğini ve test bağımlılıklarını kurar (SDK kaynaktan derlenmez: Rust köprüsü), kaynak `pyproject.toml`'un pytest bloğunu `-m 'not requires_local_server'` ile yazar ve `pytest -E $SEYIR_ADDR` koşar. Argümansız: `tests.txt` dosyaları, `deselect.txt` hariç, `PYTEST_WORKERS` (4) paralel; ardından `serial.txt` tek işçide. README: 678 test geçiyor.
+
+### 4.4 Yük testi ortamı
+
+`eng/load/compose.yaml` servisleri: `postgres` (17-alpine, `pg_stat_statements`, `max_connections=200`, host'ta 55432), `seyir` (Dockerfile'dan, PostgreSQL, 7233, OTLP → Aspire, trace örnekleme `SEYIR_TRACE_RATIO` varsayılan %1), `seyir-sqlite` (profil `sqlite`, 7243, `seyir-sqlite` birimi), `temporal-schema` + `temporal` + `temporal-namespace` (profil `temporal`, 7253, `TEMPORAL_VERSION` varsayılan 1.32.2, 16 shard, 100 bağlantı, dinamik ayar boş), `aspire` (Dashboard http://localhost:18888, OTLP host'ta 4317), `omes-worker` (profil `omes`) ve `omes` CLI (profil `omes-cli`). Kaynak sınırları `SEYIR_CPUS`/`SEYIR_MEMORY`/`PG_CPUS`/`PG_MEMORY` (4 / 4g). `eng/load/Dockerfile` sunucuyu `dotnet publish` eder ve `Seyir__Bind=any` verir.
+
+`eng/load/run.sh [postgres|sqlite] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur.
+
+## 5. Durum, invariant'lar ve eşzamanlılık
+
+- **Paralellik:** xunit v3 varsayılanıyla farklı test sınıfları paralel, aynı sınıfın testleri ve aynı koleksiyondaki sınıflar sırayla koşar. Repoda `assembly:` düzeyinde paralellik ayarı yok (görülmedi). Bu yüzden: her test kendi veritabanını (benzersiz bellek içi ad, geçici dosya ya da Postgres `CREATE DATABASE`) ve kendi portunu kullanır; süreç geneli dinleyiciler kendi meter'ı/workflow kimliğiyle süzer.
+- **`FreePort()`** portu dinleyip bırakır; aralıkta başka bir süreç kapabilir (yarış penceresi küçük ama var).
+- **Test belirteci:** `Ct` testin iptalinde bekleyen işleri durdurur; SDK çağrıları belirteç almadığından `Within` (120 sn) ve `GetResultAsync().WaitAsync(60 sn, Ct)` desenleri kullanılır. CI işinin kendi 20 dk sınırı var.
+- **Sahte saat ile gerçek döngü** karıştırılınca (ör. `AlarmProcessor` testi) test hem gerçek `Task.Delay` hem `Advance` yapar ve sonucu gerçek zamanlı bir üst sınırla bekler; yalnızca `Advance` yetmez çünkü döngü kendi iş parçacığında koşar.
+- **SQLite bellek içi veritabanı** en az bir bağlantı açık kaldıkça yaşar; `SqliteDatabase` tek, açık tutulan bir yazı bağlantısı tutar (`SqliteDatabaseTests`), `DisposeAsync` ile kapanır. Dosya tabanlı testler `SqliteConnection.ClearAllPools()` sonrası `""`, `-wal`, `-shm` dosyalarını siler.
+
+## 6. Kalıcılık / diğer alanlarla sınırlar
+
+- Engine ve Conformance testleri adapter store'larını **doğrudan** kurar (ölçüm sarmalayıcısı yok); SDK testleri `SeyirHost` üzerinden kurduğu için Metered sarmalayıcılar, interceptor'lar ve OTel kurulumu da sınanır ([Host/UI](12-host-gozlem-ui.md)).
+- Migration her test kurulumunda `contractGateOpen: true` ile uygulanır (küme kapısı yok); kapı davranışı yalnızca `ClusterFormatTests` ve `MigrationRunnerTests`'te sınanır ([Persistence](10-persistence.md)).
+- `Seyir.Sdk.Tests` arayüz projesine (`Seyir.Ui`) referans verir: arayüzün servis katmanı (`SeyirApi`, `ClusterApi`, `PayloadText` …) gerçek sunucuya karşı burada sınanır.
+- `eng/sync-temporal-api.sh <etiket>` Temporal'ın public API proto'larını (`temporal/`, `nexusannotations/`, `google/api/*.proto`, LICENSE) `protos/temporal` altına kopyalar ve etiketi `protos/TEMPORAL_API_VERSION`'a yazar; proto'lar depoya alınır ki build çevrimdışı tekrarlanabilsin. `Seyir.Protocol.csproj` bunları `protos/temporal/**` (ve `protos/googlerpc/**`) altından derler. Bugün sabitlenen sürüm `v1.64.3`'tür (`protos/TEMPORAL_API_VERSION`; bkz. [Proje yapısı](02-proje-yapisi.md)).
+
+## 7. Yapılandırma ve sınırlar — "nasıl çalıştırırım"
+
+Bu ortamda `dotnet` yüklü değildi; aşağıdaki komutlar README, CI ve betiklerden alınmıştır. xunit v3/MTP süzme seçenekleri repoda örneklenmemiştir, **çalıştırılarak doğrulanmadı**.
+
+```bash
+# Derleme (uyarılar hata; NuGet güvenlik uyarıları da derlemeyi kırar)
+dotnet build Seyir.slnx
+
+# Bütün testler (README). PostgreSQL'li sınıflar (Conformance Postgres*, PostgresMultiNodeTests) Docker ister;
+# Docker yoksa atlanmaz, başarısız olur.
+dotnet test --solution Seyir.slnx
+
+# Tek proje
+dotnet test --project tests/Seyir.Core.Tests
+dotnet test --project tests/Seyir.Engine.Tests
+dotnet test --project tests/Seyir.Persistence.Conformance
+dotnet test --project tests/Seyir.Sdk.Tests
+dotnet test --project tests/Seyir.Architecture.Tests
+
+# Tek sınıf / metot (xunit v3 MTP seçenekleri; doğrulanmadı)
+dotnet test --project tests/Seyir.Core.Tests --filter-class Seyir.Core.Tests.FlowMachineTests
+dotnet test --project tests/Seyir.Sdk.Tests --filter-method "*Workflow_with_an_activity_and_a_signal_completes"
+# Docker'sız: Postgres sınıflarını dışarıda bırak (joker desteği varsayılıyor; doğrulanmadı)
+dotnet test --solution Seyir.slnx --filter-not-class "*Postgres*"
+
+# xunit v3 test projeleri çalıştırılabilir olduğundan doğrudan da koşulabilir (aynı seçenekler)
+dotnet run --project tests/Seyir.Core.Tests
+
+# Benchmark'lar (Release şart)
+dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Core          # Docker gerekmez
+dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Store         # Docker gerekir (Postgres)
+dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*JournalCodec*'
+dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json  # CI'daki koşu
+bash eng/check-allocation-budget.sh BenchmarkDotNet.Artifacts/results
+bash eng/compare-benchmarks.sh <önceki>/results BenchmarkDotNet.Artifacts/results
+
+# Yük üreticisi (çalışan bir sunucuya)
+dotnet run -c Release --project bench/Seyir.LoadGen -- --Scenario=activity --Rate=200 --Duration=00:02:00
+dotnet run -c Release --project bench/Seyir.LoadGen -- --Mode=worker --Scenario=signal   # ayrı süreçte worker
+dotnet run -c Release --project bench/Seyir.LoadGen -- --Mode=load --Scenario=signal --Rates=50,100,200
+
+# Yük ortamı (Docker)
+eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00   # rapor: eng/load/results/
+eng/load/run.sh sqlite --Scenario=timer --Rate=100
+FRESH=1 eng/load/run.sh postgres --Scenario=history
+SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres --Scenario=activity        # Temporal'a (profil temporal)
+eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
+eng/load/pgstat.sh reset && eng/load/pgstat.sh 20                              # pg_stat_statements
+docker compose -f eng/load/compose.yaml --profile sqlite down -v
+
+# Dış davranış paketleri (önce sunucu)
+dotnet run --project src/Seyir.Server -- --Seyir:Bind=any --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-features.db'
+FEATURES_DIR=~/repos/temporal-features eng/features/run.sh py
+eng/features/run.sh cs update/basic signal/basic
+dotnet run --project src/Seyir.Server -- --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-pysdk.db'
+eng/python-sdk/run.sh                                   # varsayılan paket
+eng/python-sdk/run.sh tests/worker/test_workflow.py -k signal
+
+# Temporal API proto'larını yükseltme
+eng/sync-temporal-api.sh v1.x.y
+```
+
+Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel=latest-recommended` + `EnforceCodeStyleInBuild` → test kodunda da analizör uyarısı derlemeyi kırar (kodda bu yüzden `CultureInfo.InvariantCulture`, `ArgumentNullException.ThrowIfNull`, gerekçeli `#pragma warning disable CA…` yaygın). `InvariantGlobalization=true` → kültüre bağlı biçimleme yok.
+
+## 8. Testler — yeni test nereye ve nasıl yazılır
+
+| Değişiklik | Nereye | Nasıl |
+| --- | --- | --- |
+| `FlowMachine` davranışı (yeni komut, olay, zaman aşımı) | `tests/Seyir.Core.Tests/FlowMachine<Konu>Tests.cs` | `FlowMachine.Start(…, T0)`, `TakeChanges()`, işlem, `TakeChanges()` ile olay/görev doğrula. Zaman parametre; I/O yok. |
+| Cell context, kira, okuma sınırları | `CellContextTests.cs` | `InMemoryCellLeaseStore` / `FaultInjectingCellLeaseStore` (`InjectNext`, `BeforeProbe`, `ForceTakeover`). |
+| Motorun store'la etkileşimi, kuyruk işleyicisi, lane | `tests/Seyir.Engine.Tests` | `IAsyncLifetime`'ta bellek içi SQLite + migration + `CellContext.AcquireAsync` + `FlowEngine(..., new FlowEngineOptions { Time = _time })`; zaman için `FakeTimeProvider.Advance`; alarmları kuyruktan okuyup işleyiciyi elle çağır ya da işleyici döngüsünü `QueueProcessorOptions { Time = _time }` ile koştur. |
+| Yeni port metodu ya da yeni adapter | `tests/Seyir.Persistence.Conformance/*Contract.cs` | Testi **soyut sözleşme sınıfına** ekle: SQLite ve Postgres alt sınıfları otomatik koşar. Yeni adapter için her sözleşmeden bir alt sınıf yaz, yalnızca `CreateStore(s)Async`'i uygula. Yeni bir `ICellLeaseStore` sahtesi de sözleşmeden geçmeli (`InMemoryContracts.cs` deseni). |
+| Tel davranışı (yeni RPC, SDK ile uyum) | `tests/Seyir.Sdk.Tests` | `await using var server = await TestServer.StartAsync();`, `server.ConnectAsync()`, gerekirse `TemporalWorker`, gövde `Within(...)`. Benzersiz workflow ID/task queue/namespace. SDK'nın sarmadığı RPC için `extern alias protocol` ya da `Operator.CallWorkflowServiceAsync`. Kayıtlı olmayan namespace kullanacaksan `Operator.RegisterNamespaceAsync`. Ek sunucu ayarı `TestServer.StartAsync(db, port, deleteOnDispose, "--Seyir:…")`. |
+| Küme davranışı (iletim, devralma) | `MultiNodeTests` (soyut) | `[Fact]`'i soyut sınıfa ekle; `StartNodeAsync("node-a")`, `SplitAsync`. SQLite ve Postgres'te koşar. |
+| Metrik/span | `MetricsTests` / `TracingTests` | `Recorder(server.Services.GetRequiredService<SeyirMetrics>().Meter)` / `SpanRecorder`; kendi kimliğinle süz. |
+| Katman kuralı | `LayerRulesTests` | `AssertNoReference(assembly, önekler)`. |
+| Sıcak yol performansı | `bench/Seyir.Benchmarks/Core/` | `[MemoryDiagnoser][InProcess][BenchmarkCategory("Core")]`, isim alanı `Seyir.Benchmarks.Core`; **`eng/allocation-budget.json`'a anahtar ekle** (yoksa gece CI'ı "BÜTÇE YOK" ile kırılır). Store benchmark'ı için isim alanı `Seyir.Benchmarks.Store` (bütçe gerekmez). |
+| Python/features kapsamı | `eng/python-sdk/*.txt`, `eng/features/<dil>.txt` | Dosya ekle ya da nedeniyle `deselect.txt`'e yaz; paralelde çakışanı `serial.txt`'e. |
+
+## 9. Değişiklik yaparken dikkat
+
+- **`SeyirHost.BuildAsync` imzası testlerin kurulumudur:** `TestServer` ona komut satırı argümanı ve `schemaSteps` verir. Yeni zorunlu ayar eklersen `TestServer`'ı da güncelle; açılışta ağır iş eklersen bütün SDK testleri (her test kendi sunucusunu açar) yavaşlar.
+- **Port ayrıntısı:** `TestServer` iç portu da `FreePort()` ile seçer ve `--Seyir:Bind=loopback` verir; `Seyir:Address` vermediği için iç adres `localhost:<iç port>` olur (çok düğümlü testlerde aynı makinede geçerli).
+- **CI test komutu ile README farklı:** CI `dotnet test Seyir.slnx -c Release --no-build --logger "trx" --results-directory TestResults` (konumsal argüman, VSTest `--logger`), README `dotnet test --solution Seyir.slnx`. `global.json` MTP'yi seçtiği için .NET 10+ `dotnet test`'in MTP kipinde konumsal çözüm argümanı ve `--logger` kabul edilmeyebilir; CI'ın bu hâliyle yeşil olup olmadığı bu ortamda **doğrulanamadı**. Değiştirirken ikisini hizalayın.
+- **Bütçe anahtarları:** benchmark sınıfını/metodunu yeniden adlandırmak ya da `[Params]` değeri eklemek bütçe anahtarını değiştirir: eski anahtar "EKSİK", yeni "BÜTÇE YOK" olur, gece CI'ı kırılır. `Tip.Metot` (parametresiz) anahtarı bütün parametre değerlerini kapsar.
+- **Karşılaştırma tabanı** artifact adına (`benchmarks`) ve klasör yapısına (`baseline/results`) bağlıdır; `BenchmarkDotNet.Artifacts` yükleme yolunu değiştirmek karşılaştırmayı sessizce "önceki sonuç yok"a düşürür.
+- **Sahte saat sızıntısı:** yeni bir bileşen `TimeProvider.System`'ı doğrudan kullanırsa motor testlerinde sahtelenemez; seçenek sınıfına `Time` ekleyip oradan okuyun (mevcut desen: `FlowEngineOptions.Time`, `QueueProcessorOptions.Time`, `LaneOptions.Time`, `MembershipOptions.Time`, `SeyirNodeOptions.Time`).
+- **Docker gereksinimi:** `Seyir.Persistence.Conformance` ve `Seyir.Sdk.Tests`'teki Postgres sınıfları ile Store benchmark'ları Docker'sız başarısız olur; yerelde Docker yoksa süzerek koşun (7. bölüm).
+- **`Seyir.Testing.csproj` yorumu** "sahte saat" der ama projede saat yardımcısı yok; yeni paylaşılan yardımcı buraya eklenmeli (yalnızca `Seyir.Core`'a bağlı kalmalı).
+- **`eng/load/run.sh`** git deposu dışında da çalışır ama commit etiketi boş kalır (`seyir=+kirli`; `git rev-parse` hatası yutulur); `eng/features/Dockerfile` .NET 8 SDK'sı kurar (C# harness'ı için), Seyir'in .NET 11'i değil.
+
+## 10. Bilinen eksikler
+
+- Mimari testleri `Seyir.Ui`, `Seyir.Server` ve `Seyir.Protocol`'ü kapsamıyor; `Node_types` kuralı yalnızca imzalara bakıyor.
+- Arayüz Razor bileşenleri için bileşen testi yok (yalnızca servis katmanı).
+- Testlerde `[Trait]` yok: Docker gerektiren testleri kategoriyle ayırmak mümkün değil, sınıf adına göre süzmek gerekiyor.
+- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (`OperatorService.CreateNexusEndpoint` yok), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
+- Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus endpoint'i, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
+- omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
+- README'ye göre Temporal UI'ın batch sayfası (batch işlemleri olmadığı için) hata verir.
