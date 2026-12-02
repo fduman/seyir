@@ -203,4 +203,39 @@ public sealed class LaneBacklogWriteTests
         await Assert.ThrowsAsync<LaneUnavailableException>(() => queued);
         Assert.Equal(["a"], (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser).FlowId));
     }
+
+    [Fact]
+    public async Task Deletes_do_not_wait_for_a_slow_append()
+    {
+        var store = new GatedStore(new StickyLaneStore());
+        using var lane = new Lane(Key, store, new Starter());
+        await lane.OfferAsync(Record("a"), Ct);
+        store.DeleteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.IsType<Started>(await lane.PollAsync(Poll(), LongPoll, Ct)); // silme kapıda
+
+        store.AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var slow = lane.OfferAsync(Record("b"), Ct).AsTask(); // yazar _io'yu tutarak kapıda bekler
+        await WaitForAsync(() => Volatile.Read(ref store.Appends) == 2);
+        store.DeleteGate.SetResult();
+        await WaitForAsync(() => store.ReadAsync(Key, long.MinValue, 10, Ct).AsTask().Result.Count == 0); // "a" yine silinir
+        Assert.False(slow.IsCompleted);
+        store.AppendGate.SetResult();
+        await slow;
+    }
+
+    [Fact]
+    public async Task A_full_append_queue_rejects_new_tasks()
+    {
+        var store = new GatedStore(new StickyLaneStore());
+        using var lane = new Lane(Key, store, new Starter(), new LaneOptions { MaxPendingAppends = 2 });
+        store.AppendGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var writing = lane.OfferAsync(Record("a"), Ct).AsTask(); // yazıma alındı: kuyrukta değil
+        await WaitForAsync(() => Volatile.Read(ref store.Appends) == 1);
+        var queued = new[] { lane.OfferAsync(Record("b"), Ct).AsTask(), lane.OfferAsync(Record("c"), Ct).AsTask() };
+
+        await Assert.ThrowsAsync<LaneBusyException>(() => lane.OfferAsync(Record("d"), Ct).AsTask());
+        store.AppendGate.SetResult();
+        await Task.WhenAll([writing, .. queued]);
+        Assert.Equal(3, (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Count);
+    }
 }

@@ -50,6 +50,10 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
             await lane.OfferAsync(request.Record, context.CancellationToken);
             return new OfferTaskResponse();
         }
+        catch (LaneBusyException ex)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, ex.Message)); // sahip var, yazarı dolu
+        }
         catch (Exception ex) when (IsTransient(ex))
         {
             throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));

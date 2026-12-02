@@ -917,7 +917,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     /// <summary>Belirli task queue'nun sahibine ulaşılamıyor; diğerlerini kaydeder.</summary>
-    private sealed class PartlyUnreachableSink(string deadQueue) : IDispatchSink
+    private sealed class PartlyUnreachableSink(string deadQueue, bool busy = false) : IDispatchSink
     {
         public RecordingSink Delivered { get; } = new();
         public int DeadAttempts;
@@ -927,7 +927,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
             if (record.TaskQueue == deadQueue)
             {
                 Interlocked.Increment(ref DeadAttempts);
-                throw new Seyir.Core.Lanes.LaneUnavailableException("owner unreachable");
+                throw busy ? new Seyir.Core.Lanes.LaneBusyException("writer full") : new Seyir.Core.Lanes.LaneUnavailableException("owner unreachable");
             }
             return Delivered.DispatchAsync(record, ct);
         }
@@ -971,6 +971,31 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(1, await QueueLengthAsync(CellQueueKind.Dispatch));
         await StartTurnAsync(engine, flow);
         Assert.Equal(FlowCallStatus.Stale, (await engine.UpdateAsync(flow, (m, now) => m.DeferDispatch(retry.DispatchRetry.Record, now), Ct)).Status);
+    }
+
+    [Fact]
+    public async Task A_busy_lane_defers_only_the_rejected_task_without_cooling_the_queue_down()
+    {
+        var engine = NewEngine();
+        var sink = new PartlyUnreachableSink("busy", busy: true);
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), Time = _time },
+            engine.DeferDispatchAsync);
+        engine.AfterWrite = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+        await engine.StartAsync(Request("busy-1", "r-b1") with { TaskQueue = "busy" }, Ct);
+        await engine.StartAsync(Request("busy-2", "r-b2") with { TaskQueue = "busy" }, Ct);
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (await QueueLengthAsync(CellQueueKind.Dispatch) > 0 && DateTime.UtcNow < deadline)
+        {
+            await Task.Delay(20, Ct);
+        }
+        await stop.CancelAsync();
+        await loop;
+
+        Assert.Equal(2, sink.DeadAttempts); // ikincisi de denendi: bekleme süresi yok
+        Assert.Equal(2, (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Count(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser).DispatchRetry is not null));
     }
 
     [Fact]

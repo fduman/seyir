@@ -190,6 +190,10 @@ public sealed class DispatchProcessor
             _unreachable.Remove(key);
             return true;
         }
+        catch (Lanes.LaneBusyException)
+        {
+            return false; // yazar dolu: yalnızca bu iş ertelenir, task queue bekleme süresine alınmaz
+        }
         catch (Lanes.LaneUnavailableException)
         {
             int failures = _unreachable.TryGetValue(key, out var previous) ? previous.Failures + 1 : 1;

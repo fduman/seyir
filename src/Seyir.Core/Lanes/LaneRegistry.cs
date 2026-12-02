@@ -73,7 +73,10 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     public async ValueTask<LaneDescription> DescribeAsync(LaneKey key, CancellationToken ct)
     {
         var lane = TryGet(key);
-        long backlog = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountAsync(key, MaxDescribedBacklog, ct);
+        // Teslim edilip arka planda henüz silinmemiş işler sayılmaz (sayımdan önce alınır: arada silinen fazla düşülmez).
+        int undeleted = lane?.UndeletedDeliveries().Count ?? 0;
+        long stored = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountAsync(key, MaxDescribedBacklog, ct);
+        long backlog = Math.Max(0, stored - undeleted);
         return lane?.Describe(backlog) ?? LaneDescription.Empty(backlog);
     }
 

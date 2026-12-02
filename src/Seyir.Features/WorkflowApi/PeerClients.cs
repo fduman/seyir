@@ -211,6 +211,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             throw new StickyUnavailableException(ex.Status.Detail);
         }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        {
+            throw new LaneBusyException(ex.Status.Detail, ex);
+        }
         catch (Exception ex) when (IsUnreachable(ex, ct))
         {
             throw new LaneUnavailableException($"The owner of task queue {record.TaskQueue} is not reachable.", ex);
