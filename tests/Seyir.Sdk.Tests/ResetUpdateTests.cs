@@ -80,3 +80,55 @@ public sealed class ResetCounterWorkflow
         return Task.CompletedTask;
     }
 }
+
+/// <summary>Update'in yerel activity'si: ilk çalışmada devir bitene kadar bekler.</summary>
+public sealed class SpeculativeProbe
+{
+    private int _runs;
+
+    public TaskCompletionSource FirstRun { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    public int Runs => Volatile.Read(ref _runs);
+
+    [Temporalio.Activities.Activity]
+    public async Task<int> HoldAsync(int n)
+    {
+        if (Interlocked.Increment(ref _runs) == 1)
+        {
+            FirstRun.TrySetResult();
+            await Release.Task;
+        }
+        return n;
+    }
+}
+
+[Workflow("HandoverCounterFlow")]
+public sealed class HandoverCounterWorkflow
+{
+    private bool _done;
+
+    [WorkflowQuery]
+    public int Total { get; private set; }
+
+    [WorkflowRun]
+    public async Task<int> RunAsync()
+    {
+        await Workflow.WaitConditionAsync(() => _done);
+        return Total;
+    }
+
+    [WorkflowUpdate]
+    public async Task<int> AddAsync(int n)
+    {
+        Total += await Workflow.ExecuteLocalActivityAsync((SpeculativeProbe p) => p.HoldAsync(n),
+            new LocalActivityOptions { StartToCloseTimeout = TimeSpan.FromSeconds(60) });
+        return Total;
+    }
+
+    [WorkflowSignal]
+    public Task DoneAsync()
+    {
+        _done = true;
+        return Task.CompletedTask;
+    }
+}

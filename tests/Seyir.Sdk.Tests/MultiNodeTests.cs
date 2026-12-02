@@ -1,4 +1,5 @@
 extern alias protocol;
+using Api = protocol::Temporalio.Api;
 using Microsoft.Extensions.DependencyInjection;
 using Seyir.Core;
 using Seyir.Core.Cells;
@@ -366,15 +367,210 @@ public abstract class MultiNodeTests : IAsyncLifetime
         {
             var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "takeover"));
             await WaitForActivityCompletedAsync(handle); // workflow node-b'de, signal bekliyor
+            // Activity sonucunu taşıyan turn worker'ın sticky kuyruğuna gitti ve tamamlandı (kuyruğun lane'i iki düğümden birinde).
+            await WaitForStickyTurnAsync(handle);
 
             await b.DisposeAsync(); // node-b kapanır: cell'leri bırakır ve üyelikten ayrılır
             await WaitUntilAsync(() => nodeA.HostedCells.Count == Cells);
 
+            // Sticky run yeni sahibinde sürer: sticky kuyruk orada açık değilse turn beklemeden normal kuyruğa gider (ScheduleToStart
+            // zaman aşımı yok). Bekleyen sticky işin devri ayrı testte.
             await handle.SignalAsync(wf => wf.GoAsync());
             result = await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct);
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                Assert.Null(e.WorkflowTaskTimedOutEventAttributes);
+            }
         }), Ct);
 
         Assert.Equal("Merhaba Seyir!", result);
+    }
+
+    private static async Task WaitForStickyTurnAsync(WorkflowHandle handle)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < deadline)
+        {
+            long sticky = 0;
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                if (e.WorkflowTaskScheduledEventAttributes?.TaskQueue is { } queue && (int)queue.Kind == 2) // TASK_QUEUE_KIND_STICKY
+                {
+                    sticky = e.EventId;
+                }
+                if (sticky > 0 && e.WorkflowTaskCompletedEventAttributes?.ScheduledEventId == sticky)
+                {
+                    return; // sticky turn tamamlandı: devir sırasında yarım turn yok
+                }
+            }
+            await Task.Delay(100, Ct);
+        }
+        Assert.Fail("no workflow task went to the sticky queue");
+    }
+
+    [Fact]
+    public async Task Pending_sticky_task_moves_to_the_normal_queue_when_the_sticky_lane_owner_leaves()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+
+        // Workflow node-a'da kalır; worker'ın sticky kuyruğunun lane'i node-b'de (ad ona düşecek şekilde seçilir; ham gRPC).
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        var router = new CellRouter(Cells);
+        string id = Enumerable.Range(0, 200).Select(i => $"sticky-raw-{i}").First(x => nodeA.HostedCells.Contains(router.Route(realm, x)));
+        string? sticky = null;
+        for (int i = 0; i < 200 && sticky is null; i++)
+        {
+            string name = $"raw-worker-sticky-{i}";
+            if ((await nodeB.RouteLaneAsync(new LaneKey(realm, name, LaneKind.StickyTurn), Ct)).IsLocal)
+            {
+                sticky = name;
+            }
+        }
+        Assert.NotNull(sticky);
+        const string queue = "sticky-raw";
+        var normal = new Api.TaskQueue.V1.TaskQueue { Name = queue, Kind = Api.Enums.V1.TaskQueueKind.Normal };
+        var stickyQueue = new Api.TaskQueue.V1.TaskQueue { Name = sticky, Kind = Api.Enums.V1.TaskQueueKind.Sticky, NormalName = queue };
+
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var api = new Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
+        async Task<Api.WorkflowService.V1.PollWorkflowTaskQueueResponse?> PollAsync(Api.TaskQueue.V1.TaskQueue taskQueue, TimeSpan within)
+        {
+            var deadline = DateTime.UtcNow + within;
+            while (DateTime.UtcNow < deadline)
+            {
+                try
+                {
+                    var r = await api.PollWorkflowTaskQueueAsync(new Api.WorkflowService.V1.PollWorkflowTaskQueueRequest
+                    {
+                        Namespace = "default", TaskQueue = taskQueue, Identity = "raw-worker",
+                    }, deadline: deadline.ToUniversalTime(), cancellationToken: Ct);
+                    if (r.TaskToken.Length > 0)
+                    {
+                        return r;
+                    }
+                }
+                catch (Grpc.Core.RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.DeadlineExceeded)
+                {
+                    return null;
+                }
+                catch (Grpc.Core.RpcException e) when (e.StatusCode == Grpc.Core.StatusCode.Unavailable)
+                {
+                    await Task.Delay(100, Ct); // ayrılan düğüm halkadan çıkana kadar (SDK'lar da yeniden dener)
+                }
+            }
+            return null;
+        }
+
+        await Within(async () =>
+        {
+            await api.StartWorkflowExecutionAsync(new Api.WorkflowService.V1.StartWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowId = id, WorkflowType = new Api.Common.V1.WorkflowType { Name = "RawFlow" }, TaskQueue = normal,
+                RequestId = Guid.NewGuid().ToString(), Identity = "test",
+                WorkflowTaskTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(60)),
+            }, cancellationToken: Ct);
+            var first = await PollAsync(normal, TimeSpan.FromSeconds(30));
+            Assert.NotNull(first);
+            // Uzun sticky süresi: iş zaman aşımıyla değil devirle normal kuyruğa geçmeli.
+            await api.RespondWorkflowTaskCompletedAsync(new Api.WorkflowService.V1.RespondWorkflowTaskCompletedRequest
+            {
+                Namespace = "default", TaskToken = first!.TaskToken, Identity = "raw-worker",
+                StickyAttributes = new Api.TaskQueue.V1.StickyExecutionAttributes
+                {
+                    WorkerTaskQueue = stickyQueue, ScheduleToStartTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(30)),
+                },
+            }, cancellationToken: Ct);
+            Assert.Null(await PollAsync(stickyQueue, TimeSpan.FromSeconds(1))); // sticky kuyrukta poll görüldü (iş yok)
+
+            await api.SignalWorkflowExecutionAsync(new Api.WorkflowService.V1.SignalWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new Api.Common.V1.WorkflowExecution { WorkflowId = id }, SignalName = "go",
+                Identity = "test", RequestId = Guid.NewGuid().ToString(),
+            }, cancellationToken: Ct);
+            long backlog = 0;
+            for (int i = 0; i < 100 && backlog == 0; i++)
+            {
+                backlog = (await api.DescribeTaskQueueAsync(new Api.WorkflowService.V1.DescribeTaskQueueRequest
+                {
+                    Namespace = "default", TaskQueue = stickyQueue, TaskQueueType = Api.Enums.V1.TaskQueueType.Workflow, ReportStats = true,
+                }, cancellationToken: Ct)).Stats.ApproximateBacklogCount;
+                await Task.Delay(50, Ct);
+            }
+            Assert.Equal(1, backlog); // turn node-b'deki sticky lane'de bekliyor
+
+            await b.DisposeAsync(); // lane sahibi düzgün kapanır: sticky backlog normal kuyruğa teslim edilir
+            var moved = await PollAsync(normal, TimeSpan.FromSeconds(15)); // sticky süresi (30 sn) dolmadan
+            Assert.NotNull(moved);
+            Assert.Contains(moved!.History.Events, e => e.EventType == Api.Enums.V1.EventType.WorkflowExecutionSignaled); // tam geçmiş
+            await api.RespondWorkflowTaskCompletedAsync(new Api.WorkflowService.V1.RespondWorkflowTaskCompletedRequest
+            {
+                Namespace = "default", TaskToken = moved.TaskToken, Identity = "raw-worker",
+                Commands =
+                {
+                    new Api.Command.V1.Command
+                    {
+                        CommandType = Api.Enums.V1.CommandType.CompleteWorkflowExecution,
+                        CompleteWorkflowExecutionCommandAttributes = new Api.Command.V1.CompleteWorkflowExecutionCommandAttributes(),
+                    },
+                },
+            }, cancellationToken: Ct);
+            var history = (await api.GetWorkflowExecutionHistoryAsync(new Api.WorkflowService.V1.GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new Api.Common.V1.WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct)).History.Events;
+            Assert.DoesNotContain(history, e => e.EventType == Api.Enums.V1.EventType.WorkflowTaskTimedOut);
+            Assert.Equal(Api.Enums.V1.EventType.WorkflowExecutionCompleted, history[^1].EventType);
+        });
+    }
+
+    [Fact]
+    public async Task Update_survives_its_owner_leaving_while_the_speculative_task_is_in_flight()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        var router = new CellRouter(Cells);
+        string id = Enumerable.Range(0, 200).Select(i => $"speculative-{i}").First(x => nodeB.HostedCells.Contains(router.Route(realm, x)));
+
+        var client = await a.ConnectAsync();
+        var probe = new SpeculativeProbe();
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions("speculative-handover")
+            .AddWorkflow<HandoverCounterWorkflow>()
+            .AddAllActivities(probe));
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            // Uzun workflow task süresi: devir sürerken SDK turn'ü uzatmasın (uzatma spekülatif turn'ü kalıcı yapardı).
+            var handle = await client.StartWorkflowAsync((HandoverCounterWorkflow wf) => wf.RunAsync(),
+                new WorkflowOptions(id, "speculative-handover") { TaskTimeout = TimeSpan.FromSeconds(60) });
+            await handle.QueryAsync(wf => wf.Total); // ilk turn tamamlandı: update spekülatif turn'le gider
+
+            // Update'in spekülatif turn'ü worker'da (yerel activity sürerken) node-b kapanır: turn kaybolur, istemci yeniden
+            // dener ve update yeni sahibinde (node-a) yeniden işlenir.
+            var update = handle.ExecuteUpdateAsync(wf => wf.AddAsync(7), new WorkflowUpdateOptions { Id = "add-7" });
+            await probe.FirstRun.Task.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+            await b.DisposeAsync();
+            await WaitUntilAsync(() => nodeA.HostedCells.Count == Cells);
+            probe.Release.TrySetResult();
+
+            Assert.Equal(7, await update.WaitAsync(TimeSpan.FromSeconds(60), Ct));
+            Assert.True(probe.Runs >= 2, "update yeniden işlenmedi");
+            await handle.SignalAsync(wf => wf.DoneAsync());
+            Assert.Equal(7, await handle.GetResultAsync().WaitAsync(TimeSpan.FromSeconds(60), Ct));
+            int accepted = 0, completedTurns = 0;
+            await foreach (var e in handle.FetchHistoryEventsAsync())
+            {
+                accepted += e.WorkflowExecutionUpdateAcceptedEventAttributes is not null ? 1 : 0;
+                completedTurns += e.WorkflowTaskCompletedEventAttributes is not null ? 1 : 0;
+                Assert.Null(e.WorkflowTaskTimedOutEventAttributes);
+                Assert.Null(e.WorkflowTaskFailedEventAttributes);
+            }
+            // Kaybolan turn iz bırakmadı: ilk turn, update'in turn'ü ve signal'ın turn'ü.
+            Assert.Equal((1, 3), (accepted, completedTurns));
+        }), Ct);
     }
 
     private static async Task WaitForActivityCompletedAsync(WorkflowHandle handle)
