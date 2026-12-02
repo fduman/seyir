@@ -771,7 +771,15 @@ public sealed class TestServer : IAsyncDisposable
         {
             return;
         }
-        await _app.StopAsync(CancellationToken.None);
+        try
+        {
+            await _app.StopAsync(CancellationToken.None);
+        }
+        catch (Seyir.Persistence.SchemaIncompatibleException)
+        {
+            // Düğüm bilmediği bir şema biçimini görüp kendini kapattı (ClusterFormatTests): beklenen; düğüm servisi
+            // kapanışta bu hatayı yeniden atabilir (izleyici ile katılım sonrası doğrulama yarışır).
+        }
         await _app.DisposeAsync();
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         if (_deleteOnDispose)
