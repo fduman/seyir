@@ -1,0 +1,3 @@
+# Karşılaştırma Temporal sunucusu, eager activity kapalı (TEMPORAL_DYNAMICCONFIG=./temporal-dynamicconfig-noeager.yaml).
+system.enableActivityEagerExecution:
+  - value: false

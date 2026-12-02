@@ -106,6 +106,17 @@ public static class SeyirHost
     {
         var builder = WebApplication.CreateBuilder(args);
         var config = builder.Configuration;
+        // Varsayılan log düzeyleri (ASP.NET Core şablonunun appsettings'i gibi): istek başına "Request starting/finished"
+        // ve "Executing endpoint" satırları yükte saniyede binlerce satır olur; konsol log kuyruğu dolunca istekler
+        // bekler. En alttaki kaynak: appsettings, ortam değişkeni ve komut satırı hepsini geçersiz kılar.
+        config.Sources.Insert(0, new Microsoft.Extensions.Configuration.Memory.MemoryConfigurationSource
+        {
+            InitialData = new Dictionary<string, string?>
+            {
+                ["Logging:LogLevel:Default"] = "Information",
+                ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
+            },
+        });
         string store = config["Seyir:Store"] ?? "sqlite";
         IReadOnlyList<ISchemaStep> steps = schemaSteps ?? (store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps);
 

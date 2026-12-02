@@ -119,7 +119,7 @@ services:
       BIND_ON_IP: 0.0.0.0
       DYNAMIC_CONFIG_FILE_PATH: /etc/temporal/dynamicconfig.yaml
     volumes:
-      - ./temporal-dynamicconfig.yaml:/etc/temporal/dynamicconfig.yaml:ro
+      - ${TEMPORAL_DYNAMICCONFIG:-./temporal-dynamicconfig.yaml}:/etc/temporal/dynamicconfig.yaml:ro
     healthcheck:
       test: ["CMD-SHELL", "nc -z 127.0.0.1 7233 || exit 1"]
       interval: 2s
