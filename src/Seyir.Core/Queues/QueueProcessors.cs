@@ -55,6 +55,19 @@ public sealed record QueueProcessorOptions
     /// <summary>Park için en kısa başarısızlık süresi (kısa bir kesinti task park ettirmesin).</summary>
     public TimeSpan MinParkAge { get; init; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// İşlenen task'ların silinmesi en fazla bu kadar ertelenip tek aralık silmesinde birleştirilir (Temporal: ack seviyesi
+    /// periyodik yazılır). Dayanıklılığa etkisi yok: silinmeden çökülürse yeni sahip bu task'ları yeniden işler, işleyiciler
+    /// tekrara dayanıklıdır (en az bir kez). Sıfır: her sayfadan sonra hemen silinir.
+    /// </summary>
+    public TimeSpan CompleteDelay { get; init; } = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>
+    /// En az bu kadar işlenmiş task birikince <see cref="CompleteDelay"/> beklenmeden silinir (sayfa sonunda denetlenir:
+    /// biriken en fazla CompleteBatch + BatchSize). Biriken silme varken boşta güvence okuması silmeden sonraya kalır.
+    /// </summary>
+    public int CompleteBatch { get; init; } = 128;
+
     /// <summary>Art arda hatalarda en uzun bekleme (geri çekilme ErrorDelay'den başlayıp ikiye katlanır).</summary>
     public TimeSpan MaxErrorDelay { get; init; } = TimeSpan.FromMinutes(1);
 
@@ -323,6 +336,7 @@ internal sealed class ImmediateQueueLoop
         {
             try
             {
+                await _pages.FlushIfDueAsync(ct);
                 var limit = _cell.DispatchReadLimit;
                 if (limit > from && (force || _cell.QueuedHigh(_kind) >= from.TaskId))
                 {
@@ -342,7 +356,8 @@ internal sealed class ImmediateQueueLoop
                     }
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
                 }
-                force = !await _wake.WaitAsync(_options.IdleDelay, _options.Time, ct);
+                // Biriken silmenin süresi dolunca uyanılır; boşa düşmek tek başına silme tetiklemez.
+                force = !await _wake.WaitAsync(_pages.CapWait(_options.IdleDelay), _options.Time, ct) && !_pages.HasPending;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -359,6 +374,7 @@ internal sealed class ImmediateQueueLoop
                 }
             }
         }
+        await _pages.FlushOnExitAsync();
     }
 }
 
@@ -400,11 +416,12 @@ public sealed class AlarmProcessor
         {
             try
             {
+                await _pages.FlushIfDueAsync(ct);
                 var now = _options.Time.GetUtcNow();
                 long high = _cell.QueuedVersion(CellQueueKind.Alarm);
                 if (now < wakeAt && high == seen)
                 {
-                    await _wake.WaitAsync(wakeAt - now, _options.Time, ct);
+                    await _wake.WaitAsync(_pages.CapWait(wakeAt - now), _options.Time, ct);
                     continue;
                 }
                 seen = high;
@@ -430,7 +447,7 @@ public sealed class AlarmProcessor
                 }
                 var wait = await UntilNextAlarmAsync(from, now, ct);
                 wakeAt = now + wait;
-                await _wake.WaitAsync(wait, _options.Time, ct);
+                await _wake.WaitAsync(_pages.CapWait(wait), _options.Time, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -446,6 +463,7 @@ public sealed class AlarmProcessor
                 }
             }
         }
+        await _pages.FlushOnExitAsync();
     }
 
     private ValueTask<bool> HandleAsync(QueuedTask task, CancellationToken ct)
@@ -496,8 +514,12 @@ public sealed class AlarmProcessor
 }
 
 /// <summary>
-/// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Bir task hata verirse işlenen önek silinir ve hata
-/// yeniden atılır (aralık geri çekilmeyle yeniden denenir). Park kararı sistemik hatalardan ayrılır:
+/// Bir sayfanın task'larını sırayla işler ve işlenen öneki siler. Silme ertelenebilir (<see cref="QueueProcessorOptions.CompleteDelay"/>):
+/// işlenmiş ama silinmemiş aralık [_pendingFrom, _pendingTo) bellekte tutulur; okuma döngüsü konumunu ProcessAsync'in
+/// döndürdüğü yerden sürdürdüğü için bu aralık yeniden okunmaz. Değişmez: döngünün konumunun altındaki her task işlendi,
+/// park edildi ya da hiç yoktu; bu yüzden biriken aralık bitişik bir silmeyle yazılabilir. Bir task hata verirse
+/// biriken aralık ve işlenen önek silinir ve hata yeniden atılır (döngü eski konumundan okur; aralık geri çekilmeyle
+/// yeniden denenir). Park kararı sistemik hatalardan ayrılır:
 /// - geçici hatalar (iptal, zaman aşımı, belirsiz commit, sahiplik kaybı, lane ya da flow sahibine ulaşılamaması) sayılmaz;
 /// - bir task en az <see cref="QueueProcessorOptions.MaxTaskAttempts"/> kez ve <see cref="QueueProcessorOptions.MinParkAge"/>
 ///   boyunca başarısız olduysa, arkasındaki task'lar denenir: biri bile başarılıysa sorun o task'tadır ve park edilir
@@ -509,10 +531,78 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     private int _failures;
     private long _firstFailure;
 
+    // İşlenmiş, silinmesi ertelenmiş aralık.
+    private QueueKey? _pendingFrom;
+    private QueueKey _pendingTo;
+    private int _pendingCount;
+    private long _pendingSince;
+
+    public bool HasPending => _pendingFrom is not null;
+
+    /// <summary>Bekleme süresini biriken silmenin son tarihiyle sınırlar.</summary>
+    public TimeSpan CapWait(TimeSpan wait)
+    {
+        if (_pendingFrom is null)
+        {
+            return wait;
+        }
+        var left = options.CompleteDelay - options.Time.GetElapsedTime(_pendingSince);
+        return left <= TimeSpan.Zero ? TimeSpan.Zero : left < wait ? left : wait;
+    }
+
+    /// <summary>Biriken silmenin süresi ya da sayısı dolduysa yazar.</summary>
+    public async ValueTask FlushIfDueAsync(CancellationToken ct)
+    {
+        if (_pendingFrom is not null
+            && (_pendingCount >= options.CompleteBatch || options.Time.GetElapsedTime(_pendingSince) >= options.CompleteDelay))
+        {
+            await FlushAsync(ct);
+        }
+    }
+
+    /// <summary>
+    /// Döngü biterken (cell bırakılıyor ya da düğüm kapanıyor) biriken silme denenir; olmazsa yeni sahip bu task'ları
+    /// yeniden işler (zararsız).
+    /// </summary>
+    public async ValueTask FlushOnExitAsync()
+    {
+        if (_pendingFrom is null || !cell.IsOwned)
+        {
+            return;
+        }
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            await FlushAsync(timeout.Token);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            // Yeniden işleme zararsız.
+        }
+    }
+
+    private async ValueTask FlushAsync(CancellationToken ct)
+    {
+        if (_pendingFrom is { } pendingFrom)
+        {
+            await CompleteAsync(pendingFrom, _pendingTo, ct);
+            _pendingFrom = null;
+            _pendingCount = 0;
+        }
+    }
+
     /// <returns>Yeni başlangıç ve devam edilip edilmeyeceği (false: işleyici cell'i kaybettiğini bildirdi).</returns>
     public async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
         Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct)
     {
+        // Biriken aralık yoksa from'dan başlar; varsa değişmez gereği from'a kadar bitişiktir ve uzatılır.
+        if (_pendingFrom is null)
+        {
+            _pendingFrom = from;
+            _pendingTo = from;
+            _pendingCount = 0;
+            _pendingSince = options.Time.GetTimestamp();
+        }
         var done = from;
         for (int i = 0; i < tasks.Count; i++)
         {
@@ -524,7 +614,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                await CompleteAsync(from, done, ct); // işlenen önek
+                await FlushAsync(ct); // biriken aralık ve işlenen önek (yazılamazsa bellekte kalır)
                 if (IsTransient(ex) || !RecordFailure(task.Key))
                 {
                     throw;
@@ -559,16 +649,40 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
             }
             if (!keepGoing)
             {
-                await CompleteAsync(from, done, ct);
+                await FlushAsync(ct);
                 return (done, false);
             }
             done = After(task.Key);
+            if (done > _pendingTo)
+            {
+                _pendingTo = done; // hata sonrası yeniden okunan task'lar aralığı daraltmaz
+            }
+            _pendingCount++;
             if (_failingKey == task.Key)
             {
                 ResetFailure();
             }
         }
-        await CompleteAsync(from, done, ct);
+        if (_pendingCount == 0)
+        {
+            _pendingFrom = null; // işlenen yok
+            return (done, true);
+        }
+        try
+        {
+            if (options.CompleteDelay <= TimeSpan.Zero)
+            {
+                await FlushAsync(ct);
+            }
+            else
+            {
+                await FlushIfDueAsync(ct);
+            }
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or CellLostException or OperationCanceledException))
+        {
+            // Silme yazılamadı: aralık bellekte kalır, döngü başında yeniden denenir. Konum ilerler; sayfa yeniden işlenmez.
+        }
         return (done, true);
     }
 
