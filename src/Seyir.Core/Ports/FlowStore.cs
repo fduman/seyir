@@ -193,7 +193,7 @@ public sealed record FlowSnapshot(
     /// Step'lerin zamanlama öznitelikleri (input dahil), step'in kendi kaydından ayrı: heartbeat ve deneme değişiklikleri
     /// input'u yeniden yazmaz (Temporal: ActivityInfo input taşımaz, history'den okunur).
     /// </summary>
-    public IReadOnlyDictionary<long, Blob> StepInputs { get; init; } = new Dictionary<long, Blob>();
+    public IReadOnlyDictionary<long, Blob> StepInputs { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 }
 
 /// <summary>
@@ -221,7 +221,7 @@ public sealed record FlowMutation(
     IReadOnlyList<QueuedTask> Tasks)
 {
     /// <summary>Zamanlama öznitelikleri yeni ya da değişmiş step'ler (<see cref="FlowSnapshot.StepInputs"/>).</summary>
-    public IReadOnlyDictionary<long, Blob> UpsertStepInputs { get; init; } = new Dictionary<long, Blob>();
+    public IReadOnlyDictionary<long, Blob> UpsertStepInputs { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 }
 
 /// <summary>Okunan çalıştırma: tam durum + gelen kutusundaki bekleyen kayıtlar (eklenme sırasıyla).</summary>

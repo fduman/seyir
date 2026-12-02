@@ -216,6 +216,7 @@ public sealed partial class FlowMachine
                 // Yalnızca seçenekler saklanır: input ve header step kaydında (her heartbeat'te) yeniden yazılmasın.
                 step.OriginalScheduled ??= WithoutPayloads(previous);
                 step.Scheduled = next;
+                MarkInputChanged(step.ScheduledEventId);
                 RearmStepTimeouts(step, now);
                 ApplyToWaitingAttempt(step, previous, now);
                 if (startDelay)
@@ -452,6 +453,7 @@ public sealed partial class FlowMachine
         restored.Input = step.Scheduled.Input;
         restored.Header = step.Scheduled.Header;
         step.Scheduled = restored;
+        MarkInputChanged(step.ScheduledEventId);
         step.OriginalScheduled = null;
         RearmStepTimeouts(step, now);
     }

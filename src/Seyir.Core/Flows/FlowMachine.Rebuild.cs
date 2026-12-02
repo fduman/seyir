@@ -180,6 +180,7 @@ public sealed partial class FlowMachine
             case EventType.ActivityTaskScheduled:
                 // Bilinçli kayıp: bekleyen step ilk denemeden ve şimdiden yeniden zamanlanır (Temporal: failInflightActivity).
                 _steps[e.EventId] = NewStep(e.EventId, e.ActivityTaskScheduledEventAttributes.Clone(), now);
+                MarkInputChanged(e.EventId);
                 break;
             case EventType.ActivityTaskCancelRequested when _steps.TryGetValue(e.ActivityTaskCancelRequestedEventAttributes.ScheduledEventId, out var canceling):
                 canceling.CancelRequestedEventId = e.EventId;

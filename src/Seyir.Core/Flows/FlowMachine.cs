@@ -399,8 +399,9 @@ public sealed partial class FlowMachine
     private readonly List<HistoryEvent> _newEvents = [];
     private readonly List<HistoryEvent> _newInbox = [];
     private readonly HashSet<long> _upsertSteps = [];
-    // Kalıcı kayıttaki zamanlama öznitelikleri (nesne kimliğiyle): öznitelikler yerinde değiştirilmez, yenisi atanır.
-    private readonly Dictionary<long, ActivityTaskScheduledEventAttributes?> _persistedScheduled;
+    // Zamanlama öznitelikleri (input) kayıttakinden farklı step'ler: yeni step, seçenek değişikliği, eski biçimden okunan.
+    // Öznitelikler yerinde değiştirilmez; step.Scheduled'a atama yapan her yer MarkInputChanged çağırır.
+    private HashSet<long>? _changedInputs;
     private readonly HashSet<long> _deleteSteps = [];
     private readonly HashSet<string> _upsertAlarms = [];
     private readonly HashSet<string> _deleteAlarms = [];
@@ -420,7 +421,7 @@ public sealed partial class FlowMachine
     private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
-        Dictionary<long, LinkInfo> links, List<HistoryEvent> inbox, FlowMachineLimits limits, IReadOnlySet<long>? storedInputs = null)
+        Dictionary<long, LinkInfo> links, List<HistoryEvent> inbox, FlowMachineLimits limits, Func<long, bool>? storedInput = null)
     {
         Info = info;
         NextEventId = nextEventId;
@@ -431,10 +432,18 @@ public sealed partial class FlowMachine
         _limits = limits;
         _unstartedSteps = steps.Values.Count(s => s.StartedTime is null && s.RetryAt is null);
         _backoffSteps = steps.Values.Count(s => s.RetryAt is not null);
-        // storedInputs: zamanlama öznitelikleri ayrı parçada okunmuş step'ler; öbürleri (öznitelikler eski biçimde step
+        // storedInput: zamanlama öznitelikleri ayrı parçada okunmuş step'ler. Öbürleri (öznitelikler eski biçimde step
         // kaydının içinde) ilk yazıda ayrı parçaya taşınır.
-        _persistedScheduled = steps.Where(kv => storedInputs is null || storedInputs.Contains(kv.Key))
-            .ToDictionary(kv => kv.Key, kv => (ActivityTaskScheduledEventAttributes?)kv.Value.Scheduled);
+        if (storedInput is not null)
+        {
+            foreach (var (id, step) in steps)
+            {
+                if (step.Scheduled is not null && !storedInput(id))
+                {
+                    MarkInputChanged(id);
+                }
+            }
+        }
     }
 
     public FlowInfo Info { get; }
@@ -626,7 +635,7 @@ public sealed partial class FlowMachine
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
     public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms,
         IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null, IEnumerable<LinkInfo>? links = null,
-        IReadOnlySet<long>? storedInputs = null)
+        Func<long, bool>? storedInput = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(steps);
@@ -638,7 +647,7 @@ public sealed partial class FlowMachine
             links?.ToDictionary(l => l.InitiatedEventId) ?? [],
             inbox.ToList(),
             limits ?? FlowMachineLimits.Default,
-            storedInputs);
+            storedInput);
     }
 
     // ------------------------------------------------------------------ turn (workflow task)
@@ -1322,26 +1331,24 @@ public sealed partial class FlowMachine
             return FlowChanges.None;
         }
         Info.StateTransitionCount++; // Temporal: her kalıcı geçişte (closeTransaction) bir artar
-        List<long> inputs = [];
-        foreach (long id in _upsertSteps)
+        List<long>? inputs = null;
+        if (_changedInputs is not null)
         {
-            var scheduled = _steps[id].Scheduled;
-            if (!_persistedScheduled.TryGetValue(id, out var persisted) || !ReferenceEquals(persisted, scheduled))
+            foreach (long id in _changedInputs)
             {
-                inputs.Add(id);
-                _persistedScheduled[id] = scheduled; // yazı düşerse makine zaten atılır (sınıf açıklaması)
+                if (_upsertSteps.Contains(id))
+                {
+                    (inputs ??= []).Add(id);
+                }
             }
-        }
-        foreach (long id in _deleteSteps)
-        {
-            _persistedScheduled.Remove(id);
+            _changedInputs.Clear(); // yazı düşerse makine zaten atılır (sınıf açıklaması)
         }
         var changes = new FlowChanges(
             [.. _newEvents], [.. _newInbox], _clearInbox,
             [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _upsertLinks], [.. _deleteLinks], [.. _tasks])
         {
             StateOnly = stateOnly,
-            UpsertStepInputs = inputs,
+            UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
         };
         _inbox.AddRange(_newInbox);
         _newEvents.Clear();
@@ -3444,6 +3451,7 @@ public sealed partial class FlowMachine
         Append(scheduled);
 
         var step = NewStep(scheduled.EventId, attrs, now);
+        MarkInputChanged(step.ScheduledEventId);
         _steps[step.ScheduledEventId] = step;
         _unstartedSteps++;
         _upsertSteps.Add(step.ScheduledEventId);
@@ -3463,6 +3471,9 @@ public sealed partial class FlowMachine
         }
         return step;
     }
+
+    /// <summary>Step'in zamanlama öznitelikleri (input) yeni ya da değişti: sonraki yazıda ayrı parçası da yazılır.</summary>
+    private void MarkInputChanged(long scheduledEventId) => (_changedInputs ??= []).Add(scheduledEventId);
 
     /// <summary>Zamanlanan step'in kaydı (canlı yol ve reset'in yeniden kurması ortak kullanır).</summary>
     private static StepInfo NewStep(long scheduledEventId, ActivityTaskScheduledEventAttributes attrs, DateTimeOffset now) => new()

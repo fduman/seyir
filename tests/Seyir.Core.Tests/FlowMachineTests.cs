@@ -299,6 +299,41 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
+    public void Step_input_is_written_once_and_an_old_format_step_moves_it_to_its_own_part_on_the_first_write()
+    {
+        var m = Started();
+        long started = StartTurn(m);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, Turn(ScheduleActivity("a1")), T0));
+        long id = m.Steps.Keys.Single();
+        var scheduled = m.TakeChanges();
+        Assert.Equal([id], scheduled.UpsertStepInputs);
+        var mutation = FlowCodec.ToMutation(m, scheduled, 1, []);
+        Assert.Null(FlowCodec.Decode(mutation.UpsertSteps[id], StepInfo.Parser).Scheduled);
+        Assert.Equal(m.Steps[id].Scheduled, FlowCodec.Decode(mutation.UpsertStepInputs[id], ActivityTaskScheduledEventAttributes.Parser));
+
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(id, "p", "worker", T0));
+        Assert.Empty(m.TakeChanges().UpsertStepInputs);
+
+        // Eski biçim: öznitelikler step kaydının içinde, ayrı parça yok. Yüklenir; ilk yazı input'u ayrı parçaya taşır.
+        var snapshot = FlowCodec.ToSnapshot(m, []);
+        var legacy = snapshot with
+        {
+            Steps = new Dictionary<long, Blob> { [id] = FlowCodec.Encode(m.Steps[id]) },
+            StepInputs = new Dictionary<long, Blob>(),
+        };
+        var loaded = FlowCodec.Load(new FlowRecord(legacy, []));
+        Assert.Equal(m.Steps[id].Scheduled, loaded.Steps[id].Scheduled);
+        Assert.Equal(FlowOpResult.Ok, loaded.RecordStepHeartbeat(id, null, T0, out _));
+        Assert.Equal([id], loaded.TakeChanges().UpsertStepInputs);
+
+        // Yeni biçimden yüklenen makine heartbeat'te input yazmaz.
+        var current = FlowCodec.Load(new FlowRecord(snapshot, []));
+        Assert.Equal(m.Steps[id].Scheduled, current.Steps[id].Scheduled);
+        Assert.Equal(FlowOpResult.Ok, current.RecordStepHeartbeat(id, null, T0, out _));
+        Assert.Empty(current.TakeChanges().UpsertStepInputs);
+    }
+
+    [Fact]
     public void Oversized_activity_result_is_recorded_as_a_non_retryable_failure()
     {
         var m = StartedWith(new FlowMachineLimits { MaxPayloadBytes = 100 });

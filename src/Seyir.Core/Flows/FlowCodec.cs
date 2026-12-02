@@ -195,7 +195,7 @@ public static class FlowCodec
             tasks)
         {
             JournalTreeId = new Guid(info.JournalTreeId.Span),
-            StepInputs = machine.Steps.Where(kv => kv.Value.Scheduled is not null).ToDictionary(kv => kv.Key, kv => Encode(kv.Value.Scheduled)),
+            StepInputs = EncodeInputs(machine, machine.Steps.Keys),
         };
     }
 
@@ -237,9 +237,21 @@ public static class FlowCodec
             changes.ClearInbox,
             tasks)
         {
-            UpsertStepInputs = changes.UpsertStepInputs.Where(id => machine.Steps[id].Scheduled is not null)
-                .ToDictionary(id => id, id => Encode(machine.Steps[id].Scheduled)),
+            UpsertStepInputs = EncodeInputs(machine, changes.UpsertStepInputs),
         };
+    }
+
+    private static IReadOnlyDictionary<long, Blob> EncodeInputs(FlowMachine machine, IEnumerable<long> ids)
+    {
+        Dictionary<long, Blob>? inputs = null;
+        foreach (long id in ids)
+        {
+            if (machine.Steps[id].Scheduled is { } scheduled)
+            {
+                (inputs ??= [])[id] = Encode(scheduled);
+            }
+        }
+        return inputs ?? (IReadOnlyDictionary<long, Blob>)System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
     }
 
     /// <summary>Step kaydı, zamanlama öznitelikleri (input) olmadan: onlar ayrı parçada (<see cref="FlowSnapshot.StepInputs"/>).</summary>
@@ -286,7 +298,7 @@ public static class FlowCodec
             inbox,
             limits,
             s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)),
-            s.StepInputs.Keys.ToHashSet());
+            s.StepInputs.Count == 0 ? static _ => false : s.StepInputs.ContainsKey);
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>
