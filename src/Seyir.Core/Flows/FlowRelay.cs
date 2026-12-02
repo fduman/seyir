@@ -72,9 +72,13 @@ public static class RelayTarget
             {
                 Delivery.WorkOneofCase.Signal => m.Signal(delivery.Signal.Name, delivery.Signal.Input, delivery.Signal.Header,
                     FlowMachine.ServerIdentity, delivery.RequestId, now, delivery.Source),
+                // Schedule'ın CancelOther/TerminateOther'ı (Temporal: düz RequestCancel/Terminate, scheduler kimliğiyle; dış
+                // kaynak alanları yazılmaz).
+                Delivery.WorkOneofCase.Cancel when IsScheduleSource(delivery) => m.RequestCancel(delivery.Cancel.Reason, SchedulerIdentity(delivery), now),
                 Delivery.WorkOneofCase.Cancel => m.RequestCancel(delivery.Cancel.Reason, FlowMachine.ServerIdentity, now,
                     delivery.SourceInitiatedEventId, delivery.Source),
-                Delivery.WorkOneofCase.Terminate => m.Terminate(delivery.Terminate.Reason, null, FlowMachine.ServerIdentity, now),
+                Delivery.WorkOneofCase.Terminate => m.Terminate(delivery.Terminate.Reason, null,
+                    IsScheduleSource(delivery) ? SchedulerIdentity(delivery) : FlowMachine.ServerIdentity, now),
                 Delivery.WorkOneofCase.ChildClosed => m.RecordChildClosed(delivery.ChildClosed.InitiatedEventId, delivery.Source,
                     delivery.ChildClosed.ChildFirstRunId, delivery.ChildClosed.CloseEvent, now),
                 Delivery.WorkOneofCase.WatchedClosed => m.RecordWatchedClosed(delivery.WatchedClosed.Key, delivery.Source,
@@ -105,6 +109,12 @@ public static class RelayTarget
         return new DeliverResponse { Outcome = outcome };
     }
 
+    private static bool IsScheduleSource(Delivery delivery) => delivery.Source is { } s && FlowMachine.IsScheduleFlowId(s.WorkflowId);
+
+    /// <summary>Temporal'ın scheduler kimliği: temporal-scheduler-&lt;namespace&gt;-&lt;schedule id&gt;.</summary>
+    private static string SchedulerIdentity(Delivery delivery) =>
+        $"temporal-scheduler-{delivery.SourceRealmName}-{FlowMachine.ScheduleIdOf(delivery.Source.WorkflowId)}";
+
     /// <summary>
     /// Schedule'ın workflow'unu başlatır (Temporal: scheduler'ın StartWorkflowExecution'ı, tamamlanma callback'iyle): parent
     /// yok, zincir bitince kapanış schedule'a bildirilir (anahtar: başlatmanın istek kimliği). Çakışma politikası Fail;
@@ -122,7 +132,7 @@ public static class RelayTarget
         };
         var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
             Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero,
-            $"temporal-scheduler-{delivery.SourceRealmName}-{FlowMachine.ScheduleIdOf(delivery.Source.WorkflowId)}", a.Header) // Temporal'ın scheduler kimliği
+            SchedulerIdentity(delivery), a.Header)
         {
             ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
             Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,

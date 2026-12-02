@@ -81,7 +81,10 @@ public sealed class FlowMachineScheduleTests
         var m = Start(Every(TimeSpan.FromMinutes(1)));
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Wake(m.TakeChanges()), T0.AddMinutes(1)));
         var (id, _) = StartLink(m);
-        var initiated = m.TakeChanges().Events.Single(e => e.EventId == id).StartChildWorkflowExecutionInitiatedEventAttributes;
+        Assert.Empty(m.TakeChanges().Events); // schedule geçmişe olay yazmaz (Temporal V2)
+        Assert.True(id < 0);
+        var initiated = m.ScheduleLinkEvent(id)!.StartChildWorkflowExecutionInitiatedEventAttributes;
+        Assert.Equal(WorkflowIdReusePolicy.RejectDuplicate, initiated.WorkflowIdReusePolicy);
         Assert.Equal("report-2026-12-01T09:01:00Z", initiated.WorkflowId);
         Assert.Contains("TemporalScheduledStartTime", initiated.SearchAttributes.IndexedFields.Keys);
         Assert.Equal("\"nightly\"", initiated.SearchAttributes.IndexedFields["TemporalScheduledById"].Data.ToStringUtf8());
@@ -283,5 +286,62 @@ public sealed class FlowMachineScheduleTests
         var reuse = Every(TimeSpan.FromMinutes(1));
         reuse.Action.StartWorkflow.WorkflowIdReusePolicy = WorkflowIdReusePolicy.RejectDuplicate;
         Assert.Throws<Seyir.Core.Schedules.ScheduleSpecException>(() => FlowMachine.NormalizeSchedule(reuse));
+    }
+
+    [Fact]
+    public void Many_actions_and_stops_do_not_grow_the_history()
+    {
+        var m = Start(Every(TimeSpan.FromMinutes(1), ScheduleOverlapPolicy.TerminateOther));
+        long events = m.NextEventId;
+        var at = T0;
+        for (int i = 0; i < 50; i++)
+        {
+            at = at.AddMinutes(1);
+            m.FireAlarm(Wake(m.TakeChanges()), at);
+            foreach (var (id, link) in m.Links.ToArray())
+            {
+                if (link.Kind == LinkKind.ScheduledStart)
+                {
+                    m.RecordScheduledStart(id, DeliverOutcome.Delivered, "run-" + id, at);
+                }
+                else
+                {
+                    Assert.Equal(FlowMachine.TerminateMarker, m.ScheduleLinkEvent(id)!.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes.Reason);
+                    Assert.Equal(FlowOpResult.Ok, m.RecordLinkOutcome(id, DeliverOutcome.Delivered, at));
+                }
+            }
+        }
+        Assert.Equal(events, m.NextEventId);
+        Assert.True(m.Info.Schedule.Info.ActionCount >= 1);
+    }
+
+    [Fact]
+    public void A_start_link_whose_running_entry_is_gone_can_be_dropped()
+    {
+        var m = Start(Every(TimeSpan.FromMinutes(1)));
+        m.FireAlarm(Wake(m.TakeChanges()), T0.AddMinutes(1));
+        var (id, link) = StartLink(m);
+        m.RecordWatchedClosed(link.RequestId, new WorkflowExecution(), "r", Completed("1"), T0.AddMinutes(1));
+        Assert.Null(m.ScheduleLinkEvent(id));
+        Assert.Equal(FlowOpResult.Ok, m.DropScheduleLink(id));
+        Assert.Empty(m.Links);
+    }
+
+    [Fact]
+    public void Delivery_uses_the_current_action_and_does_not_share_its_objects()
+    {
+        var m = Start(Every(TimeSpan.FromMinutes(1)));
+        m.FireAlarm(Wake(m.TakeChanges()), T0.AddMinutes(1));
+        var (id, _) = StartLink(m);
+        var updated = Every(TimeSpan.FromMinutes(1));
+        updated.Action.StartWorkflow.WorkflowType = new WorkflowType { Name = "Report2" };
+        updated.Action.StartWorkflow.Memo = new Memo { Fields = { ["k"] = new Payload() } };
+        Assert.Equal(FlowOpResult.Ok, m.UpdateSchedule(updated, null, null, null, T0.AddMinutes(1)));
+        var attributes = m.ScheduleLinkEvent(id)!.StartChildWorkflowExecutionInitiatedEventAttributes;
+        Assert.Equal("Report2", attributes.WorkflowType.Name);
+        Assert.Equal("report-2026-12-01T09:01:00Z", attributes.WorkflowId); // kimlik başlatma anında sabitlenir
+        attributes.Memo.Fields["upserted"] = new Payload();
+        Assert.Single(m.Info.Schedule.Schedule.Action.StartWorkflow.Memo.Fields);
+        Assert.False(m.Info.Schedule.Schedule.Action.StartWorkflow.SearchAttributes?.IndexedFields.ContainsKey("TemporalScheduledById") ?? false);
     }
 }

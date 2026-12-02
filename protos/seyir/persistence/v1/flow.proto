@@ -222,7 +222,8 @@ message AlarmInfo {
 
 // Başka bir flow'a yönelik, sonucu beklenen iş (Temporal: SignalInfo, RequestCancelInfo) — flow_part, kind = Link,
 // key = initiated_event_id. Girdi, header ve neden burada tutulmaz: teslimde başlatan olaydan okunur. Buradaki alanlar
-// sonuç olayını (Signaled/CancelRequested ya da Failed) yazmaya yeter.
+// sonuç olayını (Signaled/CancelRequested ya da Failed) yazmaya yeter. Schedule geçmişe olay yazmaz: bağlantıları
+// ScheduleState.start_sequence'tan negatif kimliklerle anahtarlanır, "başlatan olay" teslimde durumdan kurulur.
 message LinkInfo {
   int64 initiated_event_id = 1;
   LinkKind kind = 2;
@@ -275,7 +276,7 @@ message ScheduleState {
   temporal.api.failure.v1.Failure continued_failure = 8;
   // Kurulu uyanma alarmının zamanı (eski alarm bayattır).
   google.protobuf.Timestamp wake_time = 9;
-  // Başlatma istek kimliklerinin sırası.
+  // Olaysız relay bağlantılarının kimlik sırası (bağlantı kimliği = -sıra); yalnızca artar, hiç sıfırlanmamalı.
   int64 start_sequence = 10;
   repeated ScheduleBackfill backfills = 11;
 }
@@ -293,7 +294,7 @@ message ScheduleRunningStart {
   temporal.api.common.v1.WorkflowExecution execution = 2;
   google.protobuf.Timestamp nominal_time = 3;
   google.protobuf.Timestamp actual_time = 4;
-  // Başlatan olay (relay bağlantısı); başladığında run kimliği yazılır.
+  // Relay bağlantısının kimliği (negatif; geçmişte olay yoktur).
   int64 initiated_event_id = 5;
   bool started = 6;
   // İptal ya da sonlandırma istendi (CancelOther/TerminateOther).

@@ -382,82 +382,121 @@ public sealed partial class FlowMachine
         {
             running.StopRequested = true;
             // Zincirin güncel run'ı hedeflenir (continue-as-new/retry/cron sonrası da), ilk run'la sınırlı (Temporal: FirstExecutionRunId).
-            var execution = new WorkflowExecution { WorkflowId = running.Execution.WorkflowId };
-            if (policy == ScheduleOverlapPolicy.CancelOther)
-            {
-                var requested = NewEvent(EventType.RequestCancelExternalWorkflowExecutionInitiated, now);
-                requested.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes = new RequestCancelExternalWorkflowExecutionInitiatedEventAttributes
-                {
-                    Namespace = Info.RealmName, NamespaceId = Info.RealmId, WorkflowExecution = execution, Reason = "cancelled by schedule overlap policy",
-                };
-                Append(requested);
-                AddLink(LinkKind.Cancel, requested.EventId, Info.RealmName, Info.RealmId, execution, "", now);
-                _links[requested.EventId].StartedRunId = running.Execution.RunId;
-            }
-            else
-            {
-                var requested = NewEvent(EventType.RequestCancelExternalWorkflowExecutionInitiated, now);
-                requested.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes = new RequestCancelExternalWorkflowExecutionInitiatedEventAttributes
-                {
-                    Namespace = Info.RealmName, NamespaceId = Info.RealmId, WorkflowExecution = execution, Reason = TerminateMarker,
-                };
-                Append(requested);
-                AddLink(LinkKind.Cancel, requested.EventId, Info.RealmName, Info.RealmId, execution, TerminateMarker, now);
-                _links[requested.EventId].StartedRunId = running.Execution.RunId;
-            }
+            long id = NextScheduleLinkId();
+            AddLink(LinkKind.Cancel, id, Info.RealmName, Info.RealmId, new WorkflowExecution { WorkflowId = running.Execution.WorkflowId },
+                policy == ScheduleOverlapPolicy.TerminateOther ? TerminateMarker : CancelMarker, now);
+            _links[id].StartedRunId = running.Execution.RunId;
         }
     }
 
     /// <summary>Sonlandırma isteğini taşıyan iptal bağlantısının işareti (relay teslimi sonlandırmaya çevirir).</summary>
     public const string TerminateMarker = "terminated by schedule overlap policy";
 
+    /// <summary>Schedule'ın iptal isteğinin gerekçesi (Temporal).</summary>
+    public const string CancelMarker = "cancelled by schedule overlap policy";
+
+    /// <summary>
+    /// Schedule'ın relay bağlantı kimliği: schedule geçmişe olay yazmaz (Temporal V2 / CHASM), bağlantılar olay kimliği
+    /// yerine negatif bir sırayla anahtarlanır; teslim kayıttaki durumdan kurulur (<see cref="ScheduleLinkEvent"/>).
+    /// </summary>
+    private long NextScheduleLinkId() => -++ScheduleData.StartSequence;
+
+    /// <summary>Teslimi kurulamayan olaysız bağlantıyı kapatır.</summary>
+    public FlowOpResult DropScheduleLink(long id)
+    {
+        if (!IsSchedule || !IsScheduleLinkId(id) || !_links.ContainsKey(id))
+        {
+            return FlowOpResult.Stale;
+        }
+        RemoveLink(id);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>Olaysız bağlantı mı (schedule).</summary>
+    public static bool IsScheduleLinkId(long id) => id < 0;
+
     private void StartScheduledWorkflow(ScheduleBufferedStart start, ScheduleOverlapPolicy policy, DateTimeOffset now)
     {
         var data = ScheduleData;
-        var action = data.Schedule.Action.StartWorkflow;
         var nominal = start.NominalTime.ToDateTimeOffset();
         string workflowId = data.Schedule.Policies.KeepOriginalWorkflowId
-            ? action.WorkflowId
-            : action.WorkflowId + "-" + nominal.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
-        var attributes = action.SearchAttributes?.Clone() ?? new SearchAttributes();
-        attributes.IndexedFields["TemporalScheduledStartTime"] = JsonPayload(nominal.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), "Datetime");
-        attributes.IndexedFields["TemporalScheduledById"] = JsonPayload(ScheduleId, "Keyword");
-        var initiated = NewEvent(EventType.StartChildWorkflowExecutionInitiated, now);
-        initiated.StartChildWorkflowExecutionInitiatedEventAttributes = new StartChildWorkflowExecutionInitiatedEventAttributes
-        {
-            Namespace = Info.RealmName,
-            NamespaceId = Info.RealmId,
-            WorkflowId = workflowId,
-            WorkflowType = action.WorkflowType,
-            TaskQueue = new TaskQueue { Name = action.TaskQueue.Name, Kind = TaskQueueKind.Normal },
-            Input = action.Input,
-            WorkflowExecutionTimeout = action.WorkflowExecutionTimeout,
-            WorkflowRunTimeout = action.WorkflowRunTimeout,
-            WorkflowTaskTimeout = action.WorkflowTaskTimeout,
-            // Temporal: zamanlanmış başlatmada RejectDuplicate (yinelenen başlatmaya karşı), elle başlatmada AllowDuplicate.
-            WorkflowIdReusePolicy = start.Manual ? WorkflowIdReusePolicy.AllowDuplicate : WorkflowIdReusePolicy.RejectDuplicate,
-            RetryPolicy = action.RetryPolicy,
-            Header = action.Header,
-            Memo = action.Memo,
-            SearchAttributes = attributes,
-            Priority = action.Priority,
-        };
-        initiated.UserMetadata = action.UserMetadata;
-        Append(initiated);
+            ? data.Schedule.Action.StartWorkflow.WorkflowId
+            : data.Schedule.Action.StartWorkflow.WorkflowId + "-" + nominal.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         var execution = new WorkflowExecution { WorkflowId = workflowId };
-        AddLink(LinkKind.ScheduledStart, initiated.EventId, Info.RealmName, Info.RealmId, execution, "", now);
+        long id = NextScheduleLinkId();
+        AddLink(LinkKind.ScheduledStart, id, Info.RealmName, Info.RealmId, execution, "", now);
         data.Running.Add(new ScheduleRunningStart
         {
-            RequestId = _links[initiated.EventId].RequestId,
+            RequestId = _links[id].RequestId,
             Execution = execution.Clone(),
             NominalTime = start.NominalTime,
             ActualTime = Timestamp.FromDateTimeOffset(now),
-            InitiatedEventId = initiated.EventId,
+            InitiatedEventId = id,
             OverlapPolicy = (int)policy,
             Manual = start.Manual,
             ScheduledTime = start.ActualTime,
         });
-        data.StartSequence++;
+    }
+
+    /// <summary>
+    /// Olaysız bağlantının teslimde kullanılacak "başlatan olay"ı (geçmişe yazılmaz): başlatma güncel tanımdan kurulur
+    /// (Temporal V2: Invoker başlatırken schedule'ın o anki eylemini kullanır), iptal/sonlandırma bağlantının işaretinden.
+    /// Bağlantı ya da çalışan kaydı yoksa null.
+    /// </summary>
+    public HistoryEvent? ScheduleLinkEvent(long id)
+    {
+        if (!IsSchedule || !_links.TryGetValue(id, out var link))
+        {
+            return null;
+        }
+        if (link.Kind == LinkKind.Cancel)
+        {
+            return new HistoryEvent
+            {
+                EventId = id,
+                EventType = EventType.RequestCancelExternalWorkflowExecutionInitiated,
+                RequestCancelExternalWorkflowExecutionInitiatedEventAttributes = new RequestCancelExternalWorkflowExecutionInitiatedEventAttributes
+                {
+                    Namespace = Info.RealmName, NamespaceId = Info.RealmId, WorkflowExecution = link.Execution.Clone(), Reason = link.Control,
+                },
+            };
+        }
+        var data = ScheduleData;
+        if (link.Kind != LinkKind.ScheduledStart || data.Running.FirstOrDefault(r => r.InitiatedEventId == id) is not { } running)
+        {
+            return null;
+        }
+        // Kopya: aynı düğümde teslim serileştirilmez, başlatılan workflow'un nesneleri schedule'ın durumunu paylaşmamalı.
+        var action = data.Schedule.Action.StartWorkflow.Clone();
+        var nominal = running.NominalTime.ToDateTimeOffset();
+        var attributes = action.SearchAttributes ?? new SearchAttributes();
+        attributes.IndexedFields["TemporalScheduledStartTime"] = JsonPayload(nominal.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture), "Datetime");
+        attributes.IndexedFields["TemporalScheduledById"] = JsonPayload(ScheduleId, "Keyword");
+        return new HistoryEvent
+        {
+            EventId = id,
+            EventType = EventType.StartChildWorkflowExecutionInitiated,
+            UserMetadata = action.UserMetadata,
+            StartChildWorkflowExecutionInitiatedEventAttributes = new StartChildWorkflowExecutionInitiatedEventAttributes
+            {
+                Namespace = Info.RealmName,
+                NamespaceId = Info.RealmId,
+                WorkflowId = running.Execution.WorkflowId,
+                WorkflowType = action.WorkflowType,
+                TaskQueue = new TaskQueue { Name = action.TaskQueue.Name, Kind = TaskQueueKind.Normal },
+                Input = action.Input,
+                WorkflowExecutionTimeout = action.WorkflowExecutionTimeout,
+                WorkflowRunTimeout = action.WorkflowRunTimeout,
+                WorkflowTaskTimeout = action.WorkflowTaskTimeout,
+                // Temporal: zamanlanmış başlatmada RejectDuplicate (yinelenen başlatmaya karşı), elle başlatmada AllowDuplicate.
+                WorkflowIdReusePolicy = running.Manual ? WorkflowIdReusePolicy.AllowDuplicate : WorkflowIdReusePolicy.RejectDuplicate,
+                RetryPolicy = action.RetryPolicy,
+                Header = action.Header,
+                Memo = action.Memo,
+                SearchAttributes = attributes,
+                Priority = action.Priority,
+            },
+        };
     }
 
     /// <summary>Başlatmaya geçirilecek son sonuç ve hata (Temporal: AllowAll çalışmalarına geçirilmez).</summary>

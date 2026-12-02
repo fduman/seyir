@@ -639,7 +639,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
         IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId, CloseWatcher? Watcher = null,
-        Temporalio.Api.Common.V1.Payloads? LastCompletionResult = null, Temporalio.Api.Failure.V1.Failure? ContinuedFailure = null);
+        Temporalio.Api.Common.V1.Payloads? LastCompletionResult = null, Temporalio.Api.Failure.V1.Failure? ContinuedFailure = null,
+        HistoryEvent? ScheduleEvent = null);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -657,7 +658,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             {
                 return true;
             }
-            initiated = await InitiatedEventAsync(source, work.Link, id, work.End, ct);
+            // Schedule'ın bağlantıları olaysızdır: "başlatan olay" kayıttaki durumdan kurulur.
+            initiated = FlowMachine.IsScheduleLinkId(id) ? work.ScheduleEvent : await InitiatedEventAsync(source, work.Link, id, work.End, ct);
         }
         catch (CellLostException)
         {
@@ -665,7 +667,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         }
         if (initiated is null)
         {
-            return true; // çalıştırma silindi
+            // Schedule: çalışan kaydı artık yok (kapanışı başlatma sonucundan önce yazıldı): bağlantı kapatılır.
+            return !FlowMachine.IsScheduleLinkId(id)
+                || Recorded(await engine.UpdateAsync(source, (m, now) => m.DropScheduleLink(id), ct), record);
         }
 
         var link = work.Link;
@@ -721,7 +725,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         return new Work(link.Clone(), BatchEnd(m, link), m.IsRunning, m.Info.RealmName, m.FirstRunId, FlowMachine.ParentOf(m.Info), children,
             m.Info.RootFlowId, m.Info.RootRunId, m.Info.CloseWatcher?.Clone(),
             link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).LastCompletionResult : null,
-            link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).ContinuedFailure : null);
+            link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).ContinuedFailure : null,
+            FlowMachine.IsScheduleLinkId(id) ? m.ScheduleLinkEvent(id) : null);
     }
 
     /// <summary>

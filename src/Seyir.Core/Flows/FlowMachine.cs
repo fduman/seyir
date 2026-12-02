@@ -1774,6 +1774,10 @@ public sealed partial class FlowMachine
             return FlowOpResult.Stale;
         }
         RemoveLink(initiatedEventId);
+        if (IsSchedule)
+        {
+            return FlowOpResult.Ok; // schedule geçmişe olay yazmaz (CancelOther/TerminateOther sonucu yalnızca bağlantıyı kapatır)
+        }
 
         HistoryEvent e;
         if (link.Kind == LinkKind.Signal && outcome == DeliverOutcome.Delivered)
