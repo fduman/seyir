@@ -67,7 +67,7 @@ Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
 
 var recorder = new LatencyRecorder(meter, options.Scenario);
 using var stopWorker = new CancellationTokenSource();
-using var worker = options.Mode == "load" ? null : new TemporalWorker(client, Scenarios.WorkerOptions(options));
+using var worker = options.Mode is "load" or "verify" ? null : new TemporalWorker(client, Scenarios.WorkerOptions(options));
 if (worker is not null)
 {
     LoadActivities.Recorder = recorder;
@@ -75,7 +75,11 @@ if (worker is not null)
 var workerRun = worker?.ExecuteAsync(stopWorker.Token) ?? Task.CompletedTask;
 
 int exitCode = 0;
-if (options.Mode == "worker")
+if (options.Mode == "verify")
+{
+    exitCode = await Verifier.RunAsync(client, options);
+}
+else if (options.Mode == "worker")
 {
     // Worker ölümcül hatayla durursa süreç asılı kalmasın: Ctrl+C ile ya da worker'ın kendisiyle biter.
     await Task.WhenAny(workerRun, Task.Delay(Timeout.Infinite, stopLoad.Token));

@@ -43,6 +43,13 @@ public sealed class LoadOptions
     /// <summary>timer senaryosu: workflow'un beklediği süre.</summary>
     public TimeSpan Timer { get; set; } = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// Sıfırdan büyükse istemci çağrıları geçici hatalarda (Unavailable, Unknown, DeadlineExceeded, ResourceExhausted)
+    /// bu süre boyunca saniyede bir yeniden denenir; başlatmanın tekrarı "zaten başladı" alırsa var olan workflow'a
+    /// bağlanılır. Çökme testinde her iterasyonun tamamlanması için (eng/load/chaos2.sh); ölçümde kapalı.
+    /// </summary>
+    public TimeSpan RetryFor { get; set; }
+
     /// <summary>signal senaryosu: workflow'un tamamlanmak için beklediği signal sayısı.</summary>
     public int Signals { get; set; } = 5;
 
@@ -82,6 +89,9 @@ public sealed class LoadOptions
     /// <summary>Koşu kimliği: workflow ID öneki ve rapor alanı.</summary>
     public string RunId { get; set; } = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
 
+    /// <summary>--Mode=verify: doğrulanacak workflow sayısı (koşunun Attempted değeri; ID'ler {RunId}-0-{Scenario}-{i}).</summary>
+    public int VerifyCount { get; set; }
+
     /// <summary>Rapora yazılan serbest etiket (ör. depo türü, commit, CPU sınırı).</summary>
     public string? Label { get; set; }
 
@@ -99,9 +109,9 @@ public sealed class LoadOptions
         {
             throw new ArgumentException($"Unknown scenario '{Scenario}'. Known: {string.Join(", ", Scenarios.Names)}.");
         }
-        if (Mode is not ("both" or "worker" or "load"))
+        if (Mode is not ("both" or "worker" or "load" or "verify"))
         {
-            throw new ArgumentException($"Mode must be both, worker or load, not '{Mode}'.");
+            throw new ArgumentException($"Mode must be both, worker, load or verify, not '{Mode}'.");
         }
         if (RateSteps.Any(r => r <= 0) || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
         {

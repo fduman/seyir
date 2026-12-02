@@ -1,0 +1,37 @@
+# Çökme testi için iki düğümlü küme (eng/load/chaos2.sh): compose.yaml'ın üstüne eklenir.
+#   docker compose -f eng/load/compose.yaml -f eng/load/compose.chaos.yaml up -d --build --wait
+# İstemci ve worker'lar seyir'e (7233) bağlanır; seyir2 cell'lerin yaklaşık yarısının sahibidir ve hata enjeksiyonu
+# (docker pause ile zombi sahip, SIGKILL) ona yapılır.
+services:
+  seyir:
+    environment:
+      Seyir__NodeId: n1
+      Seyir__Address: seyir:7234
+      # İki düğüm PostgreSQL'in max_connections'ını (200) aşmasın; inceleme sorgularına yer kalsın.
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=80${SEYIR_PG_EXTRA:-}"
+
+  seyir2:
+    image: seyir-server:load
+    environment:
+      Seyir__NodeId: n2
+      Seyir__Address: seyir2:7234
+      Seyir__Store: postgres
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=80${SEYIR_PG_EXTRA:-}"
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir2
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seyir:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7235:7233"

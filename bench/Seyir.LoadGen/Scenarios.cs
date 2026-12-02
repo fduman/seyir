@@ -62,44 +62,78 @@ public static class Scenarios
     {
         var payload = new byte[o.PayloadBytes];
         var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue);
+        var retry = new Retrier(o.RetryFor);
+        // Başlatma: tekrarında "zaten başladı" önceki denemenin workflow'udur (yalnızca yeniden denemede).
+        async Task<WorkflowHandle<TWf>> StartAsync<TWf>(string id, bool m, Func<Task<WorkflowHandle<TWf>>> start)
+        {
+            bool retried = false;
+            return await Timed(rec, "start", m, () => retry.RunAsync(async () =>
+            {
+                try
+                {
+                    return await start();
+                }
+                catch (Temporalio.Exceptions.WorkflowAlreadyStartedException) when (retried)
+                {
+                    return client.GetWorkflowHandle<TWf>(id);
+                }
+                finally
+                {
+                    retried = true;
+                }
+            }));
+        }
         return o.Scenario switch
         {
             "activity" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
-                await h.GetResultAsync();
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ActivityWorkflow>)await client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "timer" => async (id, m) =>
             {
                 var input = new LoadInput(payload, Interval: o.Timer);
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
-                await h.GetResultAsync();
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<TimerWorkflow>)await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "signal" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Signals)), options(id)));
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<SignalWorkflow>)await client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Signals)), options(id)));
+                var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { client.Options.DataConverter.PayloadConverter.ToPayload(payload) } };
                 for (int i = 0; i < o.Signals; i++)
                 {
-                    await Timed(rec, "signal", m, () => h.SignalAsync(wf => wf.ApproveAsync(payload)));
+                    // SDK'nın signal çağrısı her denemede yeni istek kimliği üretir: yeniden denenen signal sunucu ilkini
+                    // yazmışsa ikinci kez yazılırdı. Ham çağrı sabit kimlikle gider; tekrarı sunucu tekilleştirir
+                    // (doğrulayıcı signal sayısını tam denetler).
+                    var request = new Temporalio.Api.WorkflowService.V1.SignalWorkflowExecutionRequest
+                    {
+                        Namespace = client.Options.Namespace,
+                        WorkflowExecution = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = id },
+                        SignalName = "Approve",
+                        Input = input,
+                        Identity = "loadgen",
+                        RequestId = $"{id}-s{i}",
+                    };
+                    await Timed(rec, "signal", m, () => retry.RunAsync(() => client.Connection.WorkflowService.SignalWorkflowExecutionAsync(request)));
                 }
-                await h.GetResultAsync();
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "child" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Children)), options(id)));
-                await h.GetResultAsync();
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ChildFanOutWorkflow>)await client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Children)), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "history" => async (id, m) =>
             {
                 var input = new LoadInput(payload, o.Activities, o.ContinueAsNewEvery);
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
-                await h.GetResultAsync(followRuns: true);
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<HistoryWorkflow>)await client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync(followRuns: true));
             },
             "heartbeat" => async (id, m) =>
             {
                 var input = new LoadInput(payload, o.Heartbeats, Interval: o.HeartbeatInterval);
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((HeartbeatWorkflow wf) => wf.RunAsync(input), options(id)));
-                await h.GetResultAsync();
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<HeartbeatWorkflow>)await client.StartWorkflowAsync((HeartbeatWorkflow wf) => wf.RunAsync(input), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "update" => async (id, m) =>
             {
@@ -114,6 +148,35 @@ public static class Scenarios
             },
             _ => throw new ArgumentException($"Unknown scenario '{o.Scenario}'."),
         };
+    }
+
+    /// <summary>Geçici istemci hatalarında süre sınırlı yeniden deneme (<see cref="LoadOptions.RetryFor"/>).</summary>
+    private sealed class Retrier(TimeSpan retryFor)
+    {
+        public async Task RunAsync(Func<Task> call) => await RunAsync(async () => { await call(); return true; });
+
+        public async Task<T> RunAsync<T>(Func<Task<T>> call)
+        {
+            long start = Stopwatch.GetTimestamp();
+            while (true)
+            {
+                try
+                {
+                    return await call();
+                }
+                catch (Exception e) when (retryFor > TimeSpan.Zero && IsTransient(e) && Stopwatch.GetElapsedTime(start) < retryFor)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(1));
+                }
+            }
+        }
+
+        private static bool IsTransient(Exception e) =>
+            (e is Temporalio.Exceptions.WorkflowFailedException { InnerException: { } inner } ? inner : e) is Temporalio.Exceptions.RpcException
+            {
+                Code: Temporalio.Exceptions.RpcException.StatusCode.Unavailable or Temporalio.Exceptions.RpcException.StatusCode.Unknown
+                    or Temporalio.Exceptions.RpcException.StatusCode.DeadlineExceeded or Temporalio.Exceptions.RpcException.StatusCode.ResourceExhausted,
+            };
     }
 
     private static async Task<T> Timed<T>(LatencyRecorder rec, string op, bool measured, Func<Task<T>> call)

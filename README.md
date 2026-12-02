@@ -588,6 +588,13 @@ sonra `SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres ...`. Aynı anda yaln�
 `eng/load/omes.sh` aynı yükü Temporal'ın resmî aracı [omes](https://github.com/temporalio/omes) ile verir (Go worker'ı,
 compose ağında; `OMES_SERVER` ile başka sunucuya, ör. aynı makinedeki Temporal'a). Senaryo karşılıkları betiğin başında.
 
+Çökme testi: `eng/load/chaos2.sh [etiket]` iki düğümlü kümede (`eng/load/compose.chaos.yaml`) karışık yük (activity,
+signal, child, continue-as-new, timer) altında zombi sahip (düğüm `docker pause` ile üyelik süresinden uzun dondurulur),
+belirsiz commit (PostgreSQL bağlantıları sonlandırılır), düğüm ve PostgreSQL SIGKILL'i enjekte eder. İstemci geçici
+hatalarda yeniden dener (`--RetryFor`); sonra her workflow'un geçmişi doğrulanır (`--Mode=verify`): olay kimlikleri
+kesintisiz, her activity, timer, workflow task ve child için tek sonuç, signal sayısı tam, SDK replayer'dan geçer, her
+başlatılan ID'nin workflow'u var ve tamamlanmış. Ayrıca açık run, zamanı gelmiş kuyruk görevi ve lane görevi kalmamalı.
+
 ## Çalıştırma
 
 ```bash
