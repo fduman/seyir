@@ -288,6 +288,13 @@ public sealed record FlowMachineLimits
     /// </summary>
     public Func<RealmId, TimeSpan?>? Retention { get; init; }
 
+    /// <summary>
+    /// Zincirde art arda iki run'ın ilk turn'leri arasındaki en kısa süre (Temporal: history.workflowIdReuseMinimalInterval,
+    /// 1 sn; ContinueAsNewMinBackoff): hızla continue-as-new yapan (ya da hemen başarısız olup yeniden denenen) workflow
+    /// sıkı döngüye girmesin. Run bundan kısa sürdüyse ardılın ilk turn'ü aradaki fark kadar bekletilir.
+    /// </summary>
+    public TimeSpan MinRunInterval { get; init; } = TimeSpan.FromSeconds(1);
+
     /// <summary>Bir çalıştırmanın alabileceği en çok farklı update (reddedilenler hariç; Temporal: history.maxTotalUpdates).</summary>
     public int MaxUpdatesPerRun { get; init; } = 2_000;
 
@@ -1651,6 +1658,24 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
+    /// <summary>
+    /// Ardılın ilk turn gecikmesi (Temporal: ContinueAsNewMinBackoff): run'ın ömrü (yürütme zamanından, yoksa başlangıçtan)
+    /// ile istenen gecikme toplamı <see cref="FlowMachineLimits.MinRunInterval"/>'dan kısaysa gecikme aradaki farka çıkar.
+    /// </summary>
+    private TimeSpan? MinRunBackoff(TimeSpan? backoff, DateTimeOffset now)
+    {
+        var lifetime = now - Info.StartTime.ToDateTimeOffset();
+        if (Info.ExecutionTime is { } execution && now - execution.ToDateTimeOffset() is var fromExecution && fromExecution >= TimeSpan.Zero)
+        {
+            lifetime = fromExecution;
+        }
+        if (lifetime < TimeSpan.Zero)
+        {
+            lifetime = TimeSpan.Zero;
+        }
+        return lifetime + (backoff ?? TimeSpan.Zero) < _limits.MinRunInterval ? _limits.MinRunInterval - lifetime : backoff;
+    }
+
     private static Failure TimeoutFailure(TimeoutType type) => new()
     {
         Message = "workflow timeout",
@@ -1666,7 +1691,7 @@ public sealed partial class FlowMachine
         var state = WorkflowRetryState(failure, now, out var backoff);
         if (state == RetryState.InProgress)
         {
-            return (state, Successor(ContinueAsNewInitiator.Retry, Info.Attempt + 1, backoff, failure, lastCompletionResult: null, copyLastCompletion: true));
+            return (state, Successor(ContinueAsNewInitiator.Retry, Info.Attempt + 1, backoff, failure, lastCompletionResult: null, copyLastCompletion: true, now));
         }
         return (state, CronSuccessor(now, failure, lastCompletionResult: null, copyLastCompletion: true));
     }
@@ -1711,7 +1736,7 @@ public sealed partial class FlowMachine
         {
             return null;
         }
-        return Successor(ContinueAsNewInitiator.CronSchedule, attempt: 1, next - now, continuedFailure, lastCompletionResult, copyLastCompletion);
+        return Successor(ContinueAsNewInitiator.CronSchedule, attempt: 1, next - now, continuedFailure, lastCompletionResult, copyLastCompletion, now);
     }
 
     /// <summary>
@@ -1719,14 +1744,14 @@ public sealed partial class FlowMachine
     /// sürer; girdi, header ve search attribute'lar motor tarafından önceki run'ın başlangıç olayından kopyalanır.
     /// </summary>
     private FlowSuccessor Successor(ContinueAsNewInitiator initiator, int attempt, TimeSpan backoff, Failure? failure, Payloads? lastCompletionResult,
-        bool copyLastCompletion)
+        bool copyLastCompletion, DateTimeOffset now)
     {
         var realm = new RealmId(Guid.ParseExact(Info.RealmId, "N"));
         var request = new FlowStartRequest(realm, Info.FlowId, Guid.NewGuid().ToString(), Info.WorkflowType, Info.TaskQueue,
             Input: null, Info.RunTimeout?.ToTimeSpan(), Info.TurnTimeout.ToTimeSpan(), Identity: "")
         {
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
-            FirstTurnDelay = backoff > TimeSpan.Zero ? backoff : null,
+            FirstTurnDelay = MinRunBackoff(backoff > TimeSpan.Zero ? backoff : null, now),
             Memo = Info.Memo,
             // Search attribute'lar motor tarafından başlangıç olayından kopyalanır (Temporal: retry/cron başlangıçtakileri taşır).
             RetryPolicy = Info.RetryPolicy,
@@ -3329,7 +3354,7 @@ public sealed partial class FlowMachine
             a.Input, runTimeout?.ToTimeSpan(), turnTimeout.ToTimeSpan(), Identity: "", a.Header)
         {
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
-            FirstTurnDelay = backoff,
+            FirstTurnDelay = MinRunBackoff(backoff, now),
             Memo = memo,
             SearchAttributes = searchAttributes,
             // Temporal SDK'ları bunları komuta koyar; boşsa zincirinkiler sürer (cron'lu workflow'un continue-as-new'i cron'u kaybetmesin).

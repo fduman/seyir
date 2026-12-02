@@ -444,6 +444,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var first = await engine.StartAsync(Request(), Ct);
         var flow = new FlowRef(Realm, "order-1", first.RunId);
         long started = await StartTurnAsync(engine, flow);
+        _time.Advance(TimeSpan.FromSeconds(2)); // run en kısa aralıktan (1 sn) uzun sürdü: ardılın ilk turn'ü beklemez
         var command = new Command
         {
             CommandType = CommandType.ContinueAsNewWorkflowExecution,
@@ -472,6 +473,29 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         var dispatch = await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, _cell.DispatchReadLimit, 10, Ct);
         Assert.Contains(dispatch.Tasks, t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser).RunId == nextRun.ToString());
+    }
+
+    [Fact]
+    public async Task Continue_as_new_of_a_short_run_delays_the_successors_first_turn()
+    {
+        // Temporal: ContinueAsNewMinBackoff (history.workflowIdReuseMinimalInterval, 1 sn): sıkı continue-as-new döngüsü olmasın.
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        long started = await StartTurnAsync(engine, flow);
+        _time.Advance(TimeSpan.FromMilliseconds(300));
+        var command = new Command
+        {
+            CommandType = CommandType.ContinueAsNewWorkflowExecution,
+            ContinueAsNewWorkflowExecutionCommandAttributes = new ContinueAsNewWorkflowExecutionCommandAttributes(),
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, new TurnCompletion([command], "worker"), now), Ct)).Status);
+        var closing = (await HistoryAsync(engine, flow))[^1].WorkflowExecutionContinuedAsNewEventAttributes;
+        Assert.Null(closing.BackoffStartInterval); // komuttaki gecikme olduğu gibi
+        var next = new FlowRef(Realm, "order-1", Guid.Parse(closing.NewExecutionRunId, System.Globalization.CultureInfo.InvariantCulture));
+        var history = await HistoryAsync(engine, next);
+        Assert.Equal([EventType.WorkflowExecutionStarted], history.Select(e => e.EventType)); // ilk turn bekliyor
+        Assert.Equal(TimeSpan.FromMilliseconds(700), history[0].WorkflowExecutionStartedEventAttributes.FirstWorkflowTaskBackoff.ToTimeSpan());
     }
 
     [Fact]

@@ -362,13 +362,15 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   Ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o ağaç sahipsiz kalır ve düzenli bir temizleyici
   (Temporal: history scavenger; `JournalScavengeInterval`, varsayılan 6 saat) onu siler: yalnızca hiçbir run'ın
   kullanmadığı ve önceki bir kira döneminde (epoch) yazılmış, yani yazısı artık commit edilemeyecek ağaçlar.
-  Bilinen sınır: hızlı continue-as-new döngüsüne asgari bekleme uygulanmaz.
+  Sıkı döngüye karşı (Temporal: `ContinueAsNewMinBackoff`, `history.workflowIdReuseMinimalInterval`): run'ın ömrü
+  (yürütme zamanından) ile istenen gecikmenin toplamı 1 sn'den kısaysa ardılın (continue-as-new, retry ya da cron) ilk
+  turn'ü, ömürden 1 sn'ye kalan süre kadar bekletilir (olaydaki `BackoffStartInterval` komuttaki gibi kalır).
 - **Dış signal ve dış iptal:** `SignalExternalWorkflowExecution` ve `RequestCancelExternalWorkflowExecution` komutları
   ayrı bir relay kuyruğuyla hedefe teslim edilir (hedef başka düğümdeyse iç `Deliver` çağrısıyla). Sonuç olayları
   (`ExternalWorkflowExecutionSignaled`, `...CancelRequested`, `...Failed`) Temporal ile aynıdır: kendine gönderilen,
   kapanmış ya da olmayan workflow'a signal "bulunamadı", kapanmış workflow'a iptal isteği başarılıdır; gönderen
-  kapandıysa iş atılır. Teslim istek kimliğiyle tekilleştirilir. Temporal'ın aksine hedefte kabul edilen signal
-  kimlikleri teslimden sonra silinmez (çalıştırma başına signal sınırıyla sınırlıdır). Yeni kuyruk türü (`Relay`) eski
+  kapandıysa iş atılır. Teslim istek kimliğiyle tekilleştirilir; gönderen teslimi yazdıktan sonra kimlik hedeften silinir
+  (Temporal: `RemoveSignalMutableState`, tek deneme). Yeni kuyruk türü (`Relay`) eski
   sürüm düğümlerce işlenmez: karışık sürümlü kümede kullanılmamalı. Hedefe ulaşılamazsa iş geri çekilmeyle (1 sn'den
   1 dk'ya) yeniden kuyruğa alınır; cell'in öbür teslimleri beklemez. Başka realm'i hedefleyen komutlar Temporal'daki gibi
   varsayılan olarak reddedilir (`AllowCrossRealmCommands`). Aynı turn'de signal gönderip kapanan workflow'un signal'ı

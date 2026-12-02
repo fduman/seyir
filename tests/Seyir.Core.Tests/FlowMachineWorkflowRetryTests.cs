@@ -85,6 +85,29 @@ public sealed class FlowMachineWorkflowRetryTests
         Assert.Null(opened.TakeSuccessor());
     }
 
+    [Theory]
+    [InlineData(200, 0, 1000)]    // kısa geri çekilme, run hemen bitti: gecikme 1 sn - ömür (Temporal gibi geri çekilme eklenmez)
+    [InlineData(200, 500, 500)]   // run'ın ömrü sayılır
+    [InlineData(200, 900, 200)]   // ömür + geri çekilme 1 sn'yi aştı: geri çekilme olduğu gibi
+    public void Short_retry_backoff_is_raised_to_the_minimal_run_interval(int backoffMs, int lifetimeMs, int expectedMs)
+    {
+        // Temporal: ContinueAsNewMinBackoff (history.workflowIdReuseMinimalInterval, 1 sn).
+        var policy = new RetryPolicy { InitialInterval = Duration.FromTimeSpan(TimeSpan.FromMilliseconds(backoffMs)), BackoffCoefficient = 1, MaximumAttempts = 3 };
+        var m = Running(Request() with { RetryPolicy = policy });
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion([Fail()], "w"), T0.AddMilliseconds(lifetimeMs)));
+        Assert.Equal(TimeSpan.FromMilliseconds(expectedMs), m.TakeSuccessor()!.Request.FirstTurnDelay);
+    }
+
+    [Fact]
+    public void Lifetime_counts_from_the_execution_time_after_a_start_delay()
+    {
+        var policy = new RetryPolicy { InitialInterval = Duration.FromTimeSpan(TimeSpan.FromMilliseconds(100)), BackoffCoefficient = 1, MaximumAttempts = 3 };
+        // 5 sn başlatma gecikmesi: ilk turn T0+5 sn'de açılır; run oradan 300 ms sonra başarısız olur.
+        var m = Running(Request() with { RetryPolicy = policy, FirstTurnDelay = TimeSpan.FromSeconds(5) });
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion([Fail()], "w"), T0.AddMilliseconds(5300)));
+        Assert.Equal(TimeSpan.FromMilliseconds(700), m.TakeSuccessor()!.Request.FirstTurnDelay);
+    }
+
     [Fact]
     public void Non_retryable_failure_and_missing_policy_end_the_chain()
     {
