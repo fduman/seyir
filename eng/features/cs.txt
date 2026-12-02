@@ -1,8 +1,8 @@
 # Seyir'e karşı koşulan .NET feature'ları (temporalio/features c11cd88). Dışarıda kalanlar:
 #   nexus/*, needsNexusEndpoint: OperatorService.CreateNexusEndpoint yok.
-#   activity/standalone: standalone activity yok. schedule/*: schedule API'si yok (Faz 5).
 #   worker_shutdown/poll_complete_on_shutdown: varyantları dynamic config ister, yalnızca gömülü dev sunucuyla koşulur.
 activity/basic_no_workflow_timeout activity/cancel_try_cancel activity/shutdown
 client/http_proxy client/http_proxy_auth
 update/activities update/async_accepted update/basic update/basic_async update/client_interceptor update/deduplication
 update/non_durable_reject update/self update/task_failure update/validation_replay update/worker_restart
+schedule/duplicate_error activity/standalone

@@ -1,0 +1,3 @@
+# Seyir'e karşı koşulan Go feature'ları (temporalio/features c11cd88): şimdilik yalnızca schedule'lar (Python ve .NET
+# karşılıkları olmayan senaryolar Go'da var).
+schedule/backfill schedule/basic schedule/cron schedule/duplicate_error schedule/pause schedule/trigger

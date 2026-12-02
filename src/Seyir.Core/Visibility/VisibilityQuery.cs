@@ -170,7 +170,7 @@ public static partial class VisibilityQueries
         foreach (string name in parsed.GroupBy)
         {
             var (column, _) = resolver.Column(name);
-            if (name is not (ExecutionStatus or NamespaceDivision))
+            if (name is not (ExecutionStatus or NamespaceDivision or "TemporalSchedulePaused"))
             {
                 throw NotSupported($"'GROUP BY' clause is not supported for search attribute {name}");
             }

@@ -51,7 +51,7 @@ public sealed partial class FlowMachine
     public static readonly TimeSpan MinCatchupWindow = TimeSpan.FromSeconds(10);
 
     private CompiledScheduleSpec? _compiledSpec;
-    private long _compiledToken;
+    private ScheduleSpec? _compiledFor;
 
     public static string ScheduleFlowId(string scheduleId) => ScheduleFlowPrefix + scheduleId;
 
@@ -65,7 +65,8 @@ public sealed partial class FlowMachine
     public bool IsSchedule => Info.Kind == ScheduleKind;
 
     /// <summary>Jitter tohumu (Temporal: "&lt;namespace id&gt;-&lt;schedule id&gt;").</summary>
-    public static string JitterSeedOf(string realmId, string flowId) => realmId + "-" + ScheduleIdOf(flowId);
+    public static string JitterSeedOf(string realmId, string flowId) =>
+        (Guid.TryParseExact(realmId, "N", out var id) ? id.ToString() : realmId) + "-" + ScheduleIdOf(flowId);
 
     private string JitterSeed => JitterSeedOf(Info.RealmId, Info.FlowId);
 
@@ -92,6 +93,10 @@ public sealed partial class FlowMachine
         if (schedule.State.LimitedActions != (schedule.State.RemainingActions > 0) && !(schedule.State.LimitedActions && schedule.State.RemainingActions == 0))
         {
             throw new ScheduleSpecException("RemainingActions requires LimitedActions");
+        }
+        if (schedule.State.Notes.Length > ScheduleNotesLimit)
+        {
+            throw new ScheduleSpecException("Schedule notes exceeds limit.");
         }
         if (schedule.Action?.StartWorkflow is not { } start)
         {
@@ -161,10 +166,12 @@ public sealed partial class FlowMachine
     {
         get
         {
-            if (_compiledSpec is null || _compiledToken != ScheduleData.ConflictToken)
+            // Tanım nesnesi yalnızca güncellemede (ve yüklemede) değişir: önbellek ona bağlıdır, belirtece değil.
+            var spec = ScheduleData.Schedule.Spec;
+            if (_compiledSpec is null || !ReferenceEquals(_compiledFor, spec))
             {
-                _compiledSpec = CompiledScheduleSpec.Compile(ScheduleData.Schedule.Spec ?? new ScheduleSpec());
-                _compiledToken = ScheduleData.ConflictToken;
+                _compiledSpec = CompiledScheduleSpec.Compile(spec ?? new ScheduleSpec());
+                _compiledFor = spec;
             }
             return _compiledSpec;
         }
@@ -250,6 +257,10 @@ public sealed partial class FlowMachine
         // Sonraki uyanma: takvimdeki sonraki an; fazlası ya da ilerleyebilen backfill kaldıysa hemen. Temporal gibi
         // duraklatılmışken de uyanılır (geçen anlar işlenmiş sayılır, listedeki gelecek zamanlar tazelenir).
         bool backfillReady = data.Backfills.Count > 0 && data.Buffered.Count < ScheduleMaxBuffer / 2;
+        if (data.WakeTime is { } armed && armed.ToDateTimeOffset() <= now)
+        {
+            data.WakeTime = null; // geçmiş uyanma ateşlenmiş ya da kaybolmuştur: yeniden kurulur (fazlası FireScheduleWake'te elenir)
+        }
         DateTimeOffset? wake = more || backfillReady ? now : spec.GetNextTime(JitterSeed, t)?.Next;
         if (wake is { } at)
         {
@@ -539,6 +550,12 @@ public sealed partial class FlowMachine
             running.Started = true;
             running.Execution.RunId = runId;
             RecordAction(running, WorkflowExecutionStatus.Running);
+            if (running.OverlapPolicy == (int)ScheduleOverlapPolicy.AllowAll)
+            {
+                // Temporal: AllowAll çalışmaları başladıktan sonra izlenmez (çalışanlar sınırsız büyümesin); kapanışı yalnızca
+                // son çalışmaların durumunu günceller.
+                data.Running.Remove(running);
+            }
         }
         else
         {
@@ -578,21 +595,25 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Closed;
         }
-        if (!IsSchedule || ScheduleData.Running.FirstOrDefault(r => r.RequestId == key) is not { } running)
+        if (!IsSchedule)
         {
             return FlowOpResult.Stale;
         }
+        if (ScheduleData.Running.FirstOrDefault(r => r.RequestId == key) is not { } running)
+        {
+            // İzlenmeyen (AllowAll) çalışma: yalnızca son çalışmalardaki durumu.
+            var recent = ScheduleData.Info.RecentActions.FirstOrDefault(r => r.StartWorkflowResult?.RunId == firstRunId && firstRunId.Length > 0);
+            if (recent is null)
+            {
+                return FlowOpResult.Stale;
+            }
+            recent.StartWorkflowStatus = StatusOf(closeEvent);
+            _catalogChanged = true;
+            return FlowOpResult.Ok;
+        }
         var data = ScheduleData;
         data.Running.Remove(running);
-        var status = closeEvent.EventType switch
-        {
-            EventType.WorkflowExecutionCompleted => WorkflowExecutionStatus.Completed,
-            EventType.WorkflowExecutionFailed => WorkflowExecutionStatus.Failed,
-            EventType.WorkflowExecutionCanceled => WorkflowExecutionStatus.Canceled,
-            EventType.WorkflowExecutionTerminated => WorkflowExecutionStatus.Terminated,
-            EventType.WorkflowExecutionTimedOut => WorkflowExecutionStatus.TimedOut,
-            _ => WorkflowExecutionStatus.Completed,
-        };
+        var status = StatusOf(closeEvent);
         if (!running.Started)
         {
             // Kapanış başlatma sonucundan önce geldi: başlatma burada kaydedilir (run kimliği zincirin ilk run'ı).
@@ -621,16 +642,28 @@ public sealed partial class FlowMachine
                 && data.Schedule.Policies.PauseOnFailure && !data.Schedule.State.Paused)
             {
                 data.Schedule.State.Paused = true;
-                data.Schedule.State.Notes = status == WorkflowExecutionStatus.Failed
+                data.Schedule.State.Notes = Truncated(status == WorkflowExecutionStatus.Failed
                     ? string.Create(CultureInfo.InvariantCulture,
                         $"paused due to workflow failure: {running.Execution.WorkflowId}: {closeEvent.WorkflowExecutionFailedEventAttributes?.Failure?.Message}")
-                    : string.Create(CultureInfo.InvariantCulture, $"paused due to workflow timeout: {running.Execution.WorkflowId}");
+                    : string.Create(CultureInfo.InvariantCulture, $"paused due to workflow timeout: {running.Execution.WorkflowId}"));
                 data.ConflictToken++;
             }
         }
         ProcessSchedule(now);
         return FlowOpResult.Ok;
     }
+
+    private static string Truncated(string notes) => notes.Length <= ScheduleNotesLimit ? notes : notes[..ScheduleNotesLimit];
+
+    private static WorkflowExecutionStatus StatusOf(HistoryEvent closeEvent) => closeEvent.EventType switch
+    {
+        EventType.WorkflowExecutionCompleted => WorkflowExecutionStatus.Completed,
+        EventType.WorkflowExecutionFailed => WorkflowExecutionStatus.Failed,
+        EventType.WorkflowExecutionCanceled => WorkflowExecutionStatus.Canceled,
+        EventType.WorkflowExecutionTerminated => WorkflowExecutionStatus.Terminated,
+        EventType.WorkflowExecutionTimedOut => WorkflowExecutionStatus.TimedOut,
+        _ => WorkflowExecutionStatus.Completed,
+    };
 
     // ------------------------------------------------------------------ güncelleme ve yama
 
@@ -657,7 +690,7 @@ public sealed partial class FlowMachine
         data.Info.UpdateTime = Timestamp.FromDateTimeOffset(now);
         if (memo is not null)
         {
-            Info.Memo = memo;
+            Info.Memo = memo.Fields.Count > 0 ? memo : null;
         }
         if (searchAttributes is not null)
         {

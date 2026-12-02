@@ -189,7 +189,7 @@ public static class RelayTarget
         }
         var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
             Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero,
-            $"temporal-scheduler-{delivery.SourceRealmName}-{FlowMachine.ScheduleIdOf(delivery.Source.WorkflowId)}", a.Header) // Temporal'ın scheduler kimliği
+            FlowMachine.ServerIdentity, a.Header)
         {
             ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
             Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,

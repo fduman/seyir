@@ -13,7 +13,9 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
   kapandı: etiket `faz-3`.
 - Faz 4 (işletim: features koşusu, metrikler ve trace'ler, görünürlük ve sorgu dili, namespace yönetimi, saklama süresi
   ve silme, Blazor arayüz, yönetim servisi) kapanış incelemesinde. `temporalio/features` Python ve .NET paketleri
-  Seyir'e karşı geçiyor (Nexus, schedule ve standalone activity dışında; ayrıntı `eng/features/`).
+  Seyir'e karşı geçiyor (Nexus dışında; ayrıntı `eng/features/`).
+- Faz 5a (schedule'lar: Temporal'ın takvim motorunun portu, schedule API'si, örtüşme politikaları, backfill) kapanış
+  incelemesinde. `temporalio/features` `schedule/*` senaryoları (Go, Python, .NET) geçiyor.
 
 ## Katmanlar (hafifletilmiş Clean Architecture)
 
@@ -315,6 +317,21 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   zamanlama zincirin bitişini (execution timeout) aşıyorsa yeni run doğmaz. Continue-as-new komutunda retry politikası
   ya da cron boşsa zincirinkiler sürer. Retry/cron ardılının başlangıç olayı tek journal düğümüne sığmazsa önceki hatanın
   ayrıntısı, gerekirse son tamamlanma sonucu kırpılır.
+- **Schedule'lar:** Create, Describe, Update (conflict token), Patch (hemen tetikle, backfill, duraklat/devam), Delete,
+  List, Count ve ListScheduleMatchingTimes. Takvim Temporal'ın kodundan taşındı (`Seyir.Core/Schedules`): yapılandırılmış
+  takvim, aralık (faz kaydırmalı), cron dizesi (Temporal'ın ayrıştırıcısıyla; Describe yapılandırılmış takvim döner),
+  hariç tutulan takvimler, başlangıç/bitiş, jitter (Temporal'ınkiyle aynı değer: FarmHash, tohum
+  `<namespace id>-<schedule id>`) ve IANA saat dilimleri (Go'nun yaz saati davranışıyla). Workflow cron'u Cronos'ta kalır.
+  Schedule turn'süz özel bir flow'dur ve geçmişine olay yazmaz (Temporal V2 / CHASM gibi): başlatmalar ve
+  CancelOther/TerminateOther olaysız relay bağlantılarıyla teslim edilir, başlattığı zincirin kapanışı (continue-as-new
+  boyunca) kapanış izleme ile schedule'a bildirilir. Başlatılan workflow `<id>-<RFC3339 an>` kimliğini,
+  `TemporalScheduledStartTime` ve `TemporalScheduledById` attribute'larını, son tamamlanma sonucunu ve devreden hatayı
+  alır. Örtüşme politikalarının hepsi (AllowAll izlenmez), telafi süresi (varsayılan 1 yıl, en az 10 sn),
+  pause_on_failure, kalan çalışma sayısı, son 10 çalışma ve gelecek 10 zaman (listede 5). Görünürlükte
+  `TemporalScheduler` bölümündedir; listede yalnızca çalışan schedule'lar, `TemporalSchedulePaused` ile süzülebilir.
+  Kümede schedule oluşturmadan önce bütün düğümler bu sürüme yükseltilmiş olmalı (eski düğüm schedule alarmlarını ve
+  teslimlerini tanımaz). Eksikler: çalışma hakkı bitmiş ya da gelecek zamanı kalmamış schedule Temporal gibi 7 gün sonra
+  kapanmaz; `invalid_schedule_error` yazılmaz; saat dilimleri düğümün tz veritabanından çözülür.
 - **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
   heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
 - **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule`, ayrı
@@ -423,7 +440,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   sorgu dilinde, ek olarak `ActivityId` ve `ActivityType`. Workflow RPC'leri ve komutları activity alanına erişemez.
   Eksikler: tamamlanma callback'leri (`completion_callbacks`); listede ve sayımda `PAUSED` durumu (Describe verir,
   liste `RUNNING` gösterir); Describe uzun beklemesi yalnızca seçenek değişikliğinde uyanmaz.
-- **Eksik özellikler:** Nexus; schedule'lar; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
+- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
   workflow pause/unpause. Temporal'ın kendi arayüzüyle bağlantı henüz
   denenmedi. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
@@ -483,12 +500,11 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   düğümlü testler (SQLite ve PostgreSQL): iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca
   devralma, Faz 4 RPC'lerinin (namespace ve search attribute kaydı, sayfalı history, silme) sahibi olmayan düğümden
   çalışması, yönetim servisi.
-- `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK) çalışan bir Seyir'e karşı,
+- `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK; Go'da yalnızca schedule'lar) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
-  update-with-start, replayer, sandbox ...) çalışan bir Seyir'e karşı: 674 test geçiyor. Dışarıda kalanlar
-  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (schedule,
-  worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
+  update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
+  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
   test; gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
   ör. `test_workflow_buffered_metrics_worker_heartbeat`, `-m requires_local_server` ile elle koşulabilir).
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell

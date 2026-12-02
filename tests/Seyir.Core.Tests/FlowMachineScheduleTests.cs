@@ -218,9 +218,11 @@ public sealed class FlowMachineScheduleTests
         // Skip politikalı takvim anı AllowAll çalışmasına rağmen başlar.
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Wake(m.TakeChanges()), T0.AddMinutes(1)));
         Assert.Equal(0, m.Info.Schedule.Info.OverlapSkipped);
-        Assert.Equal(2, m.Info.Schedule.Running.Count);
-        m.RecordWatchedClosed(allowLink.RequestId, new WorkflowExecution(), "run-a", Completed("x"), T0.AddMinutes(1));
+        Assert.Single(m.Info.Schedule.Running); // AllowAll başladıktan sonra izlenmez
+        Assert.Equal(FlowOpResult.Ok, m.RecordWatchedClosed(allowLink.RequestId, new WorkflowExecution(), "run-a", Completed("x"), T0.AddMinutes(1)));
         Assert.Null(m.Info.Schedule.LastCompletionResult);
+        Assert.Equal(WorkflowExecutionStatus.Completed,
+            m.Info.Schedule.Info.RecentActions.Single(r => r.StartWorkflowResult.RunId == "run-a").StartWorkflowStatus);
     }
 
     [Fact]
@@ -343,5 +345,15 @@ public sealed class FlowMachineScheduleTests
         attributes.Memo.Fields["upserted"] = new Payload();
         Assert.Single(m.Info.Schedule.Schedule.Action.StartWorkflow.Memo.Fields);
         Assert.False(m.Info.Schedule.Schedule.Action.StartWorkflow.SearchAttributes?.IndexedFields.ContainsKey("TemporalScheduledById") ?? false);
+    }
+
+    [Fact]
+    public void A_wake_in_the_past_is_rearmed()
+    {
+        var m = Start(Every(TimeSpan.FromMinutes(1)));
+        m.TakeChanges();
+        // Alarm kayboldu: sonraki işlem (ör. yama) uyanmayı yeniden kurar.
+        m.PatchSchedule(new SchedulePatch(), T0.AddMinutes(5));
+        Assert.True(Wake(m.TakeChanges()).ScheduleWake.FireTime.ToDateTimeOffset() > T0.AddMinutes(5));
     }
 }

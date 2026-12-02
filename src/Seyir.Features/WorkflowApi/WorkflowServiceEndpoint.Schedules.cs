@@ -44,7 +44,7 @@ public sealed partial class WorkflowServiceEndpoint
         Require(request.Schedule is not null, "Schedule is required.");
         var schedule = Normalize(request.Schedule!);
         ValidatePatch(request.InitialPatch);
-        Require((request.Memo?.CalculateSize() ?? 0) <= limits.MaxPayloadBytes, "Memo exceeds size limit.");
+        var memo = ScheduleMemo(request.Memo);
         var realm = await RealmAsync(request.Namespace, context, startsWork: true);
         var attributes = await TypedScheduleAttributesAsync(realm, request.SearchAttributes, context);
         await TypeActionAttributesAsync(realm, schedule, context);
@@ -53,7 +53,7 @@ public sealed partial class WorkflowServiceEndpoint
         var start = new FlowStartRequest(realm, flowId, request.RequestId,
             SchedulerWorkflowType, SchedulerTaskQueue, Input: null, RunTimeout: null, TurnTimeout: TimeSpan.Zero, request.Identity)
         {
-            Memo = request.Memo is { Fields.Count: > 0 } ? request.Memo : null,
+            Memo = memo is { Fields.Count: > 0 } ? memo : null,
             SearchAttributes = attributes,
             ReusePolicy = WorkflowIdReusePolicy.AllowDuplicate, // silinmiş schedule'ın kimliği yeniden kullanılabilir
             ConflictPolicy = WorkflowIdConflictPolicy.Fail,
@@ -108,6 +108,29 @@ public sealed partial class WorkflowServiceEndpoint
     private static void RequireTimestamp(Timestamp? value, string field) =>
         Require(value is null || (value.Seconds is >= -62135596800 and <= 253402300799 && value.Nanos is >= 0 and <= 999_999_999),
             $"Invalid schedule: {field} is not a valid timestamp");
+
+    /// <summary>
+    /// Schedule memo'su (Temporal: ReplaceCustomMemo): boş değerler atılır, ayrılmış liste anahtarı ve boyut sınırı
+    /// denetlenir; verilmediyse null (güncellemede değişmez), tümü boşsa boş memo (temizlenir).
+    /// </summary>
+    private Memo? ScheduleMemo(Memo? memo)
+    {
+        if (memo is null)
+        {
+            return null;
+        }
+        Require(!memo.Fields.ContainsKey(CatalogEntries.ScheduleInfoMemoKey), $"Memo key {CatalogEntries.ScheduleInfoMemoKey} is reserved.");
+        Require(memo.CalculateSize() <= node.Options.Engine.MachineLimits.MaxPayloadBytes, "Memo exceeds size limit.");
+        var filtered = new Memo();
+        foreach (var (key, value) in memo.Fields)
+        {
+            if (value is not null && !SearchAttributeSchema.IsEmptyValue(value))
+            {
+                filtered.Fields[key] = value;
+            }
+        }
+        return filtered;
+    }
 
     private Schedule Normalize(Schedule schedule)
     {
@@ -200,10 +223,11 @@ public sealed partial class WorkflowServiceEndpoint
             _ => throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid conflict token.")),
         };
         var (engine, flow) = await ScheduleFlowAsync(request.Namespace, request.ScheduleId, context);
+        var memo = ScheduleMemo(request.Memo);
         var attributes = await TypedScheduleAttributesAsync(flow.Realm, request.SearchAttributes, context);
         await TypeActionAttributesAsync(flow.Realm, schedule, context);
         var result = await engine.UpdateAsync(flow, (m, now) =>
-            m.UpdateSchedule(schedule, token, request.Memo, request.SearchAttributes is null ? null : attributes ?? new SearchAttributes(), now),
+            m.UpdateSchedule(schedule, token, memo, request.SearchAttributes is null ? null : attributes ?? new SearchAttributes(), now),
             context.CancellationToken);
         return result.Status switch
         {
@@ -293,6 +317,7 @@ public sealed partial class WorkflowServiceEndpoint
             }
             var attributes = e.SearchAttributes?.Clone() ?? new SearchAttributes();
             attributes.IndexedFields.Remove(VisibilityQueries.NamespaceDivisionName);
+            attributes.IndexedFields.Remove("TemporalSchedulePaused"); // Temporal: cleanScheduleSearchAttributes
             response.Schedules.Add(new ScheduleListEntry
             {
                 ScheduleId = FlowMachine.ScheduleIdOf(e.Execution.WorkflowId),

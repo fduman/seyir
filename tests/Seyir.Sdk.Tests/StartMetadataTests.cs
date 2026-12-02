@@ -186,6 +186,8 @@ public sealed class StartMetadataTests
             var root = child.History.Events[0].WorkflowExecutionStartedEventAttributes.RootWorkflowExecution;
             Assert.Equal(id, root.WorkflowId);
             Assert.Equal(parent.ResultRunId, root.RunId);
+            // Temporal: child'ı history servisi başlatır (consts.IdentityHistoryService).
+            Assert.Equal("history-service", child.History.Events[0].WorkflowExecutionStartedEventAttributes.Identity);
         }), Ct);
     }
 }

@@ -440,6 +440,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         Require(!string.IsNullOrEmpty(request.WorkflowExecution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
         Require(!string.IsNullOrEmpty(request.RequestId), "RequestId is not set."); // Temporal: errRequestIDNotSet
+        if (FlowMachine.IsSystemFlowId(request.WorkflowExecution!.WorkflowId))
+        {
+            throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")); // schedule ve standalone activity
+        }
         if (request.PostResetOperations.Count > 0)
         {
             throw new RpcException(new Status(StatusCode.Unimplemented, "PostResetOperations are not supported."));

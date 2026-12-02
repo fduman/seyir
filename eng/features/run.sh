@@ -1,7 +1,7 @@
 #!/bin/bash
 # temporalio/features davranış testlerini çalışan bir Seyir sunucusuna karşı koşturur (dış sunucu modu).
 #
-# Kullanım: eng/features/run.sh <py|cs> [feature...]
+# Kullanım: eng/features/run.sh <py|cs|go> [feature...]
 #   Feature verilmezse o dilin varsayılan listesi koşulur (eng/features/<dil>.txt).
 # Ortam:
 #   FEATURES_DIR  temporalio/features checkout'u (varsayılan: ~/repos/temporal-features)
@@ -10,7 +10,7 @@
 #   dotnet run --project src/Seyir.Server -- --Seyir:Bind=any --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-features.db'
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
-lang=${1:?dil gerekli: py ya da cs}; shift
+lang=${1:?dil gerekli: py, cs ya da go}; shift
 features_dir=${FEATURES_DIR:-$HOME/repos/temporal-features}
 addr=${SEYIR_ADDR:-host.docker.internal:7233}
 if [ $# -eq 0 ]; then

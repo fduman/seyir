@@ -14,10 +14,12 @@ public static class CatalogEntries
     public static CatalogEntry Of(FlowMachine m, long version, SearchAttributeSchema schema)
     {
         ArgumentNullException.ThrowIfNull(m);
-        return Of(m.Info, m.NextEventId, version, schema);
+        return Of(m.Info, m.NextEventId, version, schema, m.IsSchedule ? m.CompiledSpec : null);
     }
 
-    public static CatalogEntry Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId, long version, SearchAttributeSchema schema)
+    /// <param name="spec">Schedule'ın derlenmiş tanımı (makinenin önbelleği); verilmezse derlenir.</param>
+    public static CatalogEntry Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId, long version, SearchAttributeSchema schema,
+        Schedules.CompiledScheduleSpec? spec = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(schema);
@@ -42,6 +44,15 @@ public static class CatalogEntries
                 Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
                 Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision : VisibilityQueries.ScheduleDivision) + "\""),
             };
+            if (schedule)
+            {
+                // Temporal: schedule sorgularında izin verilen tek ayrılmış attribute.
+                searchAttributes.IndexedFields["TemporalSchedulePaused"] = new Temporalio.Api.Common.V1.Payload
+                {
+                    Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
+                    Data = Google.Protobuf.ByteString.CopyFromUtf8(info.Schedule?.Schedule?.State?.Paused == true ? "true" : "false"),
+                };
+            }
         }
         if (schedule && info.Schedule is { } state)
         {
@@ -50,7 +61,7 @@ public static class CatalogEntries
             execution.Memo.Fields[ScheduleInfoMemoKey] = new Temporalio.Api.Common.V1.Payload
             {
                 Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("binary/protobuf") },
-                Data = ScheduleListInfoOf(info, state).ToByteString(),
+                Data = ScheduleListInfoOf(info, state, spec).ToByteString(),
             };
         }
         return new CatalogEntry(
@@ -107,7 +118,7 @@ public static class CatalogEntries
     private const int ListActionCount = 5;
 
     private static Temporalio.Api.Schedule.V1.ScheduleListInfo ScheduleListInfoOf(Seyir.Protocol.Persistence.FlowInfo info,
-        Seyir.Protocol.Persistence.ScheduleState state)
+        Seyir.Protocol.Persistence.ScheduleState state, Schedules.CompiledScheduleSpec? compiled)
     {
         var schedule = state.Schedule;
         var list = new Temporalio.Api.Schedule.V1.ScheduleListInfo
@@ -124,7 +135,7 @@ public static class CatalogEntries
         {
             try
             {
-                var spec = Schedules.CompiledScheduleSpec.Compile(schedule.Spec ?? new Temporalio.Api.Schedule.V1.ScheduleSpec());
+                var spec = compiled ?? Schedules.CompiledScheduleSpec.Compile(schedule.Spec ?? new Temporalio.Api.Schedule.V1.ScheduleSpec());
                 var t = state.LastProcessedTime?.ToDateTimeOffset() ?? info.StartTime.ToDateTimeOffset();
                 for (int i = 0; i < future && spec.GetNextTime(FlowMachine.JitterSeedOf(info.RealmId, info.FlowId), t) is { } next; i++)
                 {
