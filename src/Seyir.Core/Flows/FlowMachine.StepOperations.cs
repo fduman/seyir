@@ -213,7 +213,8 @@ public sealed partial class FlowMachine
             else
             {
                 var previous = step.Scheduled;
-                step.OriginalScheduled ??= previous;
+                // Yalnızca seçenekler saklanır: input ve header step kaydında (her heartbeat'te) yeniden yazılmasın.
+                step.OriginalScheduled ??= WithoutPayloads(previous);
                 step.Scheduled = next;
                 RearmStepTimeouts(step, now);
                 ApplyToWaitingAttempt(step, previous, now);
@@ -426,13 +427,31 @@ public sealed partial class FlowMachine
         }
     }
 
+    private static ActivityTaskScheduledEventAttributes WithoutPayloads(ActivityTaskScheduledEventAttributes scheduled)
+    {
+        var (input, header) = (scheduled.Input, scheduled.Header);
+        scheduled.Input = null;
+        scheduled.Header = null;
+        try
+        {
+            return scheduled.Clone();
+        }
+        finally
+        {
+            (scheduled.Input, scheduled.Header) = (input, header);
+        }
+    }
+
     private void RestoreOriginalOptions(StepInfo step, DateTimeOffset now)
     {
         if (step.OriginalScheduled is not { } original)
         {
             return;
         }
-        step.Scheduled = original;
+        var restored = original.Clone();
+        restored.Input = step.Scheduled.Input;
+        restored.Header = step.Scheduled.Header;
+        step.Scheduled = restored;
         step.OriginalScheduled = null;
         RearmStepTimeouts(step, now);
     }

@@ -328,6 +328,28 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Step_inputs_are_a_separate_part_written_once_and_deleted_with_the_step()
+    {
+        var snap = Snapshot("inputs", steps: new() { [1] = B(1), [2] = B(2) }) with { StepInputs = new Dictionary<long, Blob> { [1] = B(101) } };
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        var created = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(new byte[] { 101 }, created.StepInputs[1].Data.ToArray());
+        Assert.Equal(new long[] { 1, 2 }, created.Steps.Keys.Order());
+
+        // Step kaydının yeniden yazılması input'a dokunmaz; yeni input ayrı yazılır; silinen step input'uyla gider.
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, upsertSteps: new() { [1] = B(11), [3] = B(3) }, deleteSteps: [2])
+                with { UpsertStepInputs = new Dictionary<long, Blob> { [3] = B(103) } }), Ct);
+        var updated = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(new byte[] { 11 }, updated.Steps[1].Data.ToArray());
+        Assert.Equal(new long[] { 1, 3 }, updated.StepInputs.Keys.Order());
+        Assert.Equal(new byte[] { 101 }, updated.StepInputs[1].Data.ToArray());
+
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2, deleteSteps: [1])), Ct);
+        Assert.Equal(new long[] { 3 }, (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.StepInputs.Keys);
+    }
+
+    [Fact]
     public async Task Update_mode_must_match_whether_the_run_is_current()
     {
         var snap = Snapshot("mode");

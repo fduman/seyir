@@ -1010,6 +1010,84 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(0, await QueueLengthAsync(CellQueueKind.Dispatch));
     }
 
+    /// <summary>Yazılan mutasyonları kaydeder.</summary>
+    private sealed class RecordingFlowStore(IFlowStore inner) : IFlowStore
+    {
+        public readonly List<FlowMutation> Mutations = [];
+
+        public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) => inner.CreateAsync(request, ct);
+        public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct)
+        {
+            Mutations.Add(request.Mutation);
+            return inner.UpdateAsync(request, ct);
+        }
+        public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => inner.GetAsync(cell, flow, ct);
+        public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) => inner.GetCurrentAsync(cell, realm, flowId, ct);
+        public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) => inner.ListRunsAsync(cell, after, limit, ct);
+        public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) => inner.DeleteRealmRunsAsync(request, ct);
+        public ValueTask<FlowWriteOutcome> DeleteRunAsync(DeleteRunRequest request, CancellationToken ct) => inner.DeleteRunAsync(request, ct);
+        public ValueTask<int> DeleteJournalTreeAsync(CellId cell, Guid tree, int limit, CancellationToken ct) => inner.DeleteJournalTreeAsync(cell, tree, limit, ct);
+        public ValueTask<FlowWriteOutcome> EnqueueAsync(CellId cell, Epoch epoch, IReadOnlyList<QueuedTask> tasks, CancellationToken ct) =>
+            inner.EnqueueAsync(cell, epoch, tasks, ct);
+        public ValueTask<JournalTreeScan> ScanOrphanJournalTreesAsync(CellId cell, Guid? after, long writtenBeforeTxn, int limit, CancellationToken ct) =>
+            inner.ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit, ct);
+    }
+
+    [Fact]
+    public async Task Step_heartbeat_and_start_do_not_rewrite_the_step_input()
+    {
+        var store = new RecordingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        var run = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", run.RunId);
+        long turn = await StartTurnAsync(engine, flow);
+        var input = new Temporalio.Api.Common.V1.Payloads();
+        input.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[4096]) });
+        var schedule = new Command
+        {
+            CommandType = CommandType.ScheduleActivityTask,
+            ScheduleActivityTaskCommandAttributes = new()
+            {
+                ActivityId = "a1",
+                ActivityType = new() { Name = "Act" },
+                TaskQueue = new() { Name = "tq" },
+                Input = input,
+                StartToCloseTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+            },
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(turn, new TurnCompletion([schedule], "worker"), now), Ct)).Status);
+        var scheduled = store.Mutations[^1];
+        long id = Assert.Single(scheduled.UpsertSteps).Key;
+        Assert.Contains(id, scheduled.UpsertStepInputs.Keys);
+        Assert.True(scheduled.UpsertStepInputs[id].Data.Length > 4096);
+        Assert.True(scheduled.UpsertSteps[id].Data.Length < 1024); // step kaydı input taşımaz
+
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepStarted(id, "p-1", "w", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepHeartbeat(id, null, now, out _), Ct)).Status);
+        foreach (var mutation in store.Mutations.TakeLast(2))
+        {
+            Assert.Contains(id, mutation.UpsertSteps.Keys);
+            Assert.Empty(mutation.UpsertStepInputs);
+        }
+
+        // Yeniden yüklenen makinede input yerinde; onun heartbeat'i de input yazmaz.
+        store.Mutations.Clear();
+        var reloaded = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        Assert.Equal(input, await reloaded.ReadAsync(flow, m => m.Steps[id].Scheduled.Input, Ct));
+        Assert.Equal(FlowCallStatus.Ok, (await reloaded.UpdateAsync(flow, (m, now) => m.RecordStepHeartbeat(id, null, now, out _), Ct)).Status);
+        Assert.Empty(Assert.Single(store.Mutations).UpsertStepInputs);
+
+        // Seçenek güncellemesi input'u yeniden yazar; asıl seçenekler step kaydında input'suz saklanır; geri dönüş input'u korur.
+        var options = new Temporalio.Api.Activity.V1.ActivityOptions { TaskQueue = new() { Name = "tq-2" } };
+        Assert.Equal(FlowCallStatus.Ok, (await reloaded.UpdateAsync(flow, (m, now) => m.UpdateStepOptions(new StepSelector("a1"), options, ["task_queue"], false, now, out _), Ct)).Status);
+        var updated = store.Mutations[^1];
+        Assert.Contains(id, updated.UpsertStepInputs.Keys);
+        Assert.True(updated.UpsertSteps[id].Data.Length < 1024);
+        Assert.Equal(FlowCallStatus.Ok, (await reloaded.UpdateAsync(flow, (m, now) => m.UpdateStepOptions(new StepSelector("a1"), options, [], true, now, out _), Ct)).Status);
+        Assert.Equal(input, await NewEngine().ReadAsync(flow, m => m.Steps[id].Scheduled.Input, Ct));
+        Assert.Equal("tq", await NewEngine().ReadAsync(flow, m => m.Steps[id].Scheduled.TaskQueue.Name, Ct));
+    }
+
     [Fact]
     public async Task Deferred_dispatch_of_a_paused_step_is_stale()
     {

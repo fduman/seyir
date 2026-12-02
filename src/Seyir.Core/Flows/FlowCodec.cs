@@ -189,12 +189,13 @@ public static class FlowCodec
             NextEntryId: machine.NextEventId,
             info.LastWriteVersion,
             Encode(info),
-            machine.Steps.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
+            machine.Steps.ToDictionary(kv => kv.Key, kv => EncodeStep(kv.Value)),
             machine.Alarms.ToDictionary(kv => kv.Key, kv => Encode(kv.Value), StringComparer.Ordinal),
             machine.Links.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
             tasks)
         {
             JournalTreeId = new Guid(info.JournalTreeId.Span),
+            StepInputs = machine.Steps.Where(kv => kv.Value.Scheduled is not null).ToDictionary(kv => kv.Key, kv => Encode(kv.Value.Scheduled)),
         };
     }
 
@@ -226,7 +227,7 @@ public static class FlowCodec
             machine.NextEventId,
             info.LastWriteVersion,
             Encode(info),
-            changes.UpsertSteps.ToDictionary(id => id, id => Encode(machine.Steps[id])),
+            changes.UpsertSteps.ToDictionary(id => id, id => EncodeStep(machine.Steps[id])),
             changes.DeleteSteps,
             changes.UpsertAlarms.ToDictionary(id => id, id => Encode(machine.Alarms[id]), StringComparer.Ordinal),
             changes.DeleteAlarms,
@@ -234,7 +235,40 @@ public static class FlowCodec
             changes.DeleteLinks,
             inbox,
             changes.ClearInbox,
-            tasks);
+            tasks)
+        {
+            UpsertStepInputs = changes.UpsertStepInputs.Where(id => machine.Steps[id].Scheduled is not null)
+                .ToDictionary(id => id, id => Encode(machine.Steps[id].Scheduled)),
+        };
+    }
+
+    /// <summary>Step kaydı, zamanlama öznitelikleri (input) olmadan: onlar ayrı parçada (<see cref="FlowSnapshot.StepInputs"/>).</summary>
+    private static Blob EncodeStep(StepInfo step)
+    {
+        var scheduled = step.Scheduled;
+        if (scheduled is null)
+        {
+            return Encode(step);
+        }
+        step.Scheduled = null; // kopyalamadan: makine tek yazarlıdır
+        try
+        {
+            return Encode(step);
+        }
+        finally
+        {
+            step.Scheduled = scheduled;
+        }
+    }
+
+    private static StepInfo DecodeStep(long id, Blob blob, IReadOnlyDictionary<long, Blob> inputs)
+    {
+        var step = Decode(blob, StepInfo.Parser);
+        if (inputs.TryGetValue(id, out var input))
+        {
+            step.Scheduled = Decode(input, ActivityTaskScheduledEventAttributes.Parser);
+        }
+        return step;
     }
 
     /// <summary>Okunan kayıttan makineyi kurar.</summary>
@@ -247,11 +281,12 @@ public static class FlowCodec
         return FlowMachine.Load(
             info,
             s.NextEntryId,
-            s.Steps.Values.Select(b => Decode(b, StepInfo.Parser)),
+            s.Steps.Select(kv => DecodeStep(kv.Key, kv.Value, s.StepInputs)),
             s.Alarms.Values.Select(b => Decode(b, AlarmInfo.Parser)),
             inbox,
             limits,
-            s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)));
+            s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)),
+            s.StepInputs.Keys.ToHashSet());
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>

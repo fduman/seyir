@@ -338,8 +338,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   Kümede schedule oluşturmadan önce bütün düğümler bu sürüme yükseltilmiş olmalı (eski düğüm schedule alarmlarını ve
   teslimlerini tanımaz). Eksikler: çalışma hakkı bitmiş ya da gelecek zamanı kalmamış schedule Temporal gibi 7 gün sonra
   kapanmaz; `invalid_schedule_error` yazılmaz; saat dilimleri düğümün tz veritabanından çözülür.
-- **Heartbeat yazımı:** her heartbeat step kaydının tamamını (input dahil) yeniden yazar; büyük input'lu ve sık
-  heartbeat atan activity'lerde yazma maliyeti yüksektir (performans çalışmasında ele alınacak).
+- **Heartbeat yazımı:** step'in zamanlama öznitelikleri (input, header) step kaydından ayrı bir parçada tutulur ve
+  yalnızca zamanlamada ya da seçenek güncellemesinde yazılır; heartbeat, başlama ve deneme değişiklikleri input'u
+  yeniden yazmaz (Temporal: ActivityInfo input taşımaz). Heartbeat ayrıntısı yine her heartbeat'te yazılır.
 - **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule`, ayrı
   `WorkflowExecutionTimeout` (zincir boyu), `WorkflowIdReusePolicy` (AllowDuplicate, AllowDuplicateFailedOnly,
   RejectDuplicate, eski TerminateIfRunning) ve `WorkflowIdConflictPolicy` (Fail, UseExisting, TerminateExisting;
