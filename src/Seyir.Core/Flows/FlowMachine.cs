@@ -874,9 +874,26 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <remarks>attempt: görev jetonundaki deneme; 0 ise denetlenmez. Önceki denemenin geç gelen yanıtı reddedilir.</remarks>
-    public FlowOpResult CompleteStep(long scheduledEventId, Payloads? result, string identity, DateTimeOffset now, int attempt = 0)
+    /// <remarks>attempt: görev jetonundaki deneme; 0 ise denetlenmez. Önceki denemenin geç gelen yanıtı reddedilir.
+    /// forceStart: kimlikle tamamlama (Temporal: RespondActivityTaskCompletedById); step başlamamışsa (dağıtılmamış ya da
+    /// yeniden deneme beklemesinde) sunucu adına başlatılır, ActivityTaskStarted sonuçla birlikte yazılır.</remarks>
+    public FlowOpResult CompleteStep(long scheduledEventId, Payloads? result, string identity, DateTimeOffset now, int attempt = 0,
+        bool forceStart = false)
     {
+        if (forceStart && IsRunning && _steps.TryGetValue(scheduledEventId, out var unstarted) && unstarted.StartedTime is null
+            && (attempt == 0 || unstarted.Attempt == attempt))
+        {
+            // Temporal: fabricateStartedEvent (istek kimliği boş; duraklatılmış step de tamamlanır, Temporal yalnızca başlamış
+            // olmasına bakar). Bekleyen dağıtım ve geri çekilme alarmı step gidince bayattır.
+            if (unstarted.RetryAt is not null)
+            {
+                LeaveBackoff(unstarted);
+            }
+            unstarted.StartedTime = Timestamp.FromDateTimeOffset(now);
+            unstarted.RequestId = "";
+            unstarted.Identity = identity;
+            _unstartedSteps--;
+        }
         if (!TryGetStartedStep(scheduledEventId, attempt, out var step, out var rejection))
         {
             return rejection;

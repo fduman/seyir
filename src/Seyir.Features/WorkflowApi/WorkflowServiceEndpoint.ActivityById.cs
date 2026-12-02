@@ -10,9 +10,9 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Activity'nin task token yerine kimlikle tamamlanması (Temporal: ...ById; SDK'larda async activity handle'ı
 /// workflow ID + run ID + activity ID ile). Run ID verilmemişse güncel run. Step kimliğiyle aynı işlemde bulunur ve
-/// güncel denemesi tamamlanır. Temporal'dan farkı: CompletedById başlamamış (hiç dağıtılmamış ya da yeniden deneme
-/// beklemesindeki) activity'yi reddeder (NotFound); Temporal yalnızca burada started olayını kendisi yazıp tamamlar.
-/// Failed, Canceled ve Heartbeat ById Temporal'da da başlamamış activity için NotFound döner.
+/// güncel denemesi tamamlanır. CompletedById başlamamış (hiç dağıtılmamış ya da yeniden deneme beklemesindeki) activity'yi
+/// Temporal gibi sunucu adına başlatıp tamamlar (started olayı sonuçla birlikte). Failed, Canceled ve Heartbeat ById
+/// Temporal'da da başlamamış activity için NotFound döner.
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
 {
@@ -24,7 +24,7 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         await UpdateStepByIdAsync(request.Namespace, request.WorkflowId, request.RunId, request.ActivityId, request.Identity,
-            (m, step, now) => m.CompleteStep(step.ScheduledEventId, request.Result, request.Identity, now, step.Attempt), context);
+            (m, step, now) => m.CompleteStep(step.ScheduledEventId, request.Result, request.Identity, now, step.Attempt, forceStart: true), context);
         return new RespondActivityTaskCompletedByIdResponse();
     }
 

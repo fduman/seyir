@@ -351,4 +351,38 @@ public sealed class FlowMachineStepOperationTests
         var started = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskStarted);
         Assert.Equal(2, started.ActivityTaskStartedEventAttributes.Attempt);
     }
+
+    [Fact]
+    public void Completion_by_id_starts_an_unstarted_step_on_the_servers_behalf()
+    {
+        var (m, id) = WithActivity();
+        var result = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("dışarıdan") } } };
+        Assert.Equal(FlowOpResult.Stale, m.CompleteStep(id, result, "client", T0.AddSeconds(1), attempt: 1)); // jetonla: başlamadı
+        Assert.Equal(FlowOpResult.Ok, m.CompleteStep(id, result, "client", T0.AddSeconds(1), attempt: 1, forceStart: true));
+        var events = m.TakeChanges().Events;
+        var started = events.Single(e => e.EventType == EventType.ActivityTaskStarted).ActivityTaskStartedEventAttributes;
+        var completed = events.Single(e => e.EventType == EventType.ActivityTaskCompleted).ActivityTaskCompletedEventAttributes;
+        Assert.Equal(("client", "", 1), (started.Identity, started.RequestId, started.Attempt));
+        Assert.Equal(result, completed.Result);
+        Assert.Empty(m.Steps);
+        Assert.Equal(FlowOpResult.Stale, m.RecordStepStarted(id, "p1", "w", T0.AddSeconds(2), attempt: 1)); // bekleyen dağıtım bayat
+    }
+
+    [Fact]
+    public void Completion_by_id_completes_a_step_waiting_for_its_retry()
+    {
+        var (m, id) = WithActivity();
+        m.RecordStepStarted(id, "p1", "w", T0, attempt: 1);
+        Assert.Equal(FlowOpResult.Ok, m.FailStep(id, AppFailure(), "w", T0.AddSeconds(1), attempt: 1));
+        var retry = SingleAlarm(m.TakeChanges(), a => a.StepRetry is not null);
+        Assert.NotNull(m.Steps[id].RetryAt);
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteStep(id, null, "client", T0.AddSeconds(2), attempt: m.Steps[id].Attempt, forceStart: true));
+        var events = m.TakeChanges().Events;
+        Assert.Equal([EventType.ActivityTaskStarted, EventType.ActivityTaskCompleted], events.Take(2).Select(e => e.EventType));
+        Assert.Equal(2, events[0].ActivityTaskStartedEventAttributes.Attempt);
+        Assert.Equal(0, m.Info.WaitReasons & (int)WaitReason.RetryBackoff); // geri çekilme sayacı da bırakıldı
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(retry, T0.AddSeconds(3))); // geri çekilme alarmı bayat: iş yok
+        Assert.Empty(Dispatches(m.TakeChanges()));
+    }
 }

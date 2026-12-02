@@ -446,8 +446,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   liste `RUNNING` gösterir); Describe uzun beklemesi yalnızca seçenek değişikliğinde uyanmaz.
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
-  sayılır. `RespondActivityTaskCompletedById` başlamamış (yeniden deneme beklemesindeki dahil) activity'yi reddeder;
-  Temporal started olayını kendisi yazıp tamamlar.
+  sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
   schedule-to-start, verilmezse 10 sn, en fazla 30 sn) başlatmazsa `WorkflowTaskTimedOut` (ScheduleToStart) yazılır ve turn normal
