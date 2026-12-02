@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Seyir.Core.Ports;
 using Seyir.Core.Visibility;
 
@@ -31,19 +32,30 @@ public static class CatalogEntries
         DateTimeOffset? close = closed ? info.CloseTime!.ToDateTimeOffset() : null;
         // Standalone activity: kendi kimliğiyle ve bölümüyle (workflow listesinde çıkmaz; ListActivityExecutions bölümü sorgular).
         bool activity = info.Kind == FlowMachine.StandaloneActivityKind;
+        bool schedule = info.Kind == FlowMachine.ScheduleKind;
         var searchAttributes = info.SearchAttributes;
-        if (activity)
+        if (activity || schedule)
         {
             searchAttributes = searchAttributes?.Clone() ?? new Temporalio.Api.Common.V1.SearchAttributes();
             searchAttributes.IndexedFields[VisibilityQueries.NamespaceDivisionName] = new Temporalio.Api.Common.V1.Payload
             {
                 Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
-                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + VisibilityQueries.ActivityDivision + "\""),
+                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision : VisibilityQueries.ScheduleDivision) + "\""),
+            };
+        }
+        if (schedule && info.Schedule is { } state)
+        {
+            // Liste için özet (Temporal: schedule workflow'unun memo'sundaki __temporal_schedule_info).
+            execution.Memo = execution.Memo?.Clone() ?? new Temporalio.Api.Common.V1.Memo();
+            execution.Memo.Fields[ScheduleInfoMemoKey] = new Temporalio.Api.Common.V1.Payload
+            {
+                Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("binary/protobuf") },
+                Data = ScheduleListInfoOf(info, state).ToByteString(),
             };
         }
         return new CatalogEntry(
             new RealmId(Guid.ParseExact(info.RealmId, "N")),
-            activity ? FlowMachine.ActivityIdOf(info.FlowId) : info.FlowId,
+            activity ? FlowMachine.ActivityIdOf(info.FlowId) : schedule ? FlowMachine.ScheduleIdOf(info.FlowId) : info.FlowId,
             Guid.Parse(info.RunId, System.Globalization.CultureInfo.InvariantCulture),
             version,
             info.WorkflowType,
@@ -61,5 +73,70 @@ public static class CatalogEntries
             execution.RootExecution.RunId,
             schema.ToCatalogJson(searchAttributes),
             FlowCodec.Encode(execution));
+    }
+
+    /// <summary>Schedule kaydının memo anahtarı (liste özeti).</summary>
+    public const string ScheduleInfoMemoKey = "__temporal_schedule_info";
+
+    /// <summary>Listedeki tanım (Temporal: saat dilimi verisi çıkarılır, listeler kısaltılır).</summary>
+    private static Temporalio.Api.Schedule.V1.ScheduleSpec? ListSpec(Temporalio.Api.Schedule.V1.ScheduleSpec? spec)
+    {
+        if (spec is null)
+        {
+            return null;
+        }
+        var list = spec.Clone();
+        list.TimezoneData = Google.Protobuf.ByteString.Empty;
+        Truncate(list.StructuredCalendar);
+        Truncate(list.Interval);
+        Truncate(list.ExcludeStructuredCalendar);
+        return list;
+
+        static void Truncate<T>(Google.Protobuf.Collections.RepeatedField<T> items)
+        {
+            while (items.Count > ListSpecItems)
+            {
+                items.RemoveAt(items.Count - 1);
+            }
+        }
+    }
+
+    private const int ListSpecItems = 10;
+
+    /// <summary>Liste kaydındaki son/gelecek çalışma sayısı (Temporal: Recent/FutureActionCountForList).</summary>
+    private const int ListActionCount = 5;
+
+    private static Temporalio.Api.Schedule.V1.ScheduleListInfo ScheduleListInfoOf(Seyir.Protocol.Persistence.FlowInfo info,
+        Seyir.Protocol.Persistence.ScheduleState state)
+    {
+        var schedule = state.Schedule;
+        var list = new Temporalio.Api.Schedule.V1.ScheduleListInfo
+        {
+            Spec = ListSpec(schedule.Spec),
+            WorkflowType = schedule.Action?.StartWorkflow?.WorkflowType,
+            Notes = schedule.State?.Notes ?? "",
+            Paused = schedule.State?.Paused ?? false,
+        };
+        // Temporal: listede son 5 çalışma ve 5 gelecek zaman (duraklatılmışken de), kalan çalışmayla sınırlı
+        list.RecentActions.Add(state.Info.RecentActions.Skip(Math.Max(0, state.Info.RecentActions.Count - ListActionCount)));
+        int future = schedule.State is { LimitedActions: true } ? (int)Math.Min(schedule.State.RemainingActions, ListActionCount) : ListActionCount;
+        if (info.CloseTime is null && future > 0)
+        {
+            try
+            {
+                var spec = Schedules.CompiledScheduleSpec.Compile(schedule.Spec ?? new Temporalio.Api.Schedule.V1.ScheduleSpec());
+                var t = state.LastProcessedTime?.ToDateTimeOffset() ?? info.StartTime.ToDateTimeOffset();
+                for (int i = 0; i < future && spec.GetNextTime(FlowMachine.JitterSeedOf(info.RealmId, info.FlowId), t) is { } next; i++)
+                {
+                    list.FutureActionTimes.Add(Google.Protobuf.WellKnownTypes.Timestamp.FromDateTimeOffset(next.Next));
+                    t = next.Next;
+                }
+            }
+            catch (Schedules.ScheduleSpecException)
+            {
+                // kayıtlı tanım geçerliydi; çözülemezse gelecek zamanlar boş kalır
+            }
+        }
+        return list;
     }
 }

@@ -239,15 +239,16 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private async ValueTask<(FlowEngine Engine, FlowStartRequest Start)> PrepareStartAsync(StartFields f, FlowSignal? signal, ServerCallContext context)
     {
         Require(!string.IsNullOrEmpty(f.WorkflowId), "WorkflowId is required.");
-        Require(!FlowMachine.IsActivityFlowId(f.WorkflowId), "WorkflowId is reserved.");
+        Require(!FlowMachine.IsSystemFlowId(f.WorkflowId), "WorkflowId is reserved.");
         Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes?.IndexedFields.TryGetValue(VisibilityQueries.NamespaceDivisionName, out var division) == true
-            && division.Data.ToStringUtf8().Contains(VisibilityQueries.ActivityDivision, StringComparison.Ordinal))
+            && division.Data.ToStringUtf8() is var value
+            && (value.Contains(VisibilityQueries.ActivityDivision, StringComparison.Ordinal) || value.Contains(VisibilityQueries.ScheduleDivision, StringComparison.Ordinal)))
         {
-            throw new RpcException(new Status(StatusCode.InvalidArgument, "TemporalNamespaceDivision value is reserved for standalone activities."));
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "TemporalNamespaceDivision value is reserved."));
         }
         if (f.SearchAttributes is { IndexedFields.Count: > 0 })
         {
@@ -406,7 +407,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(context);
         var execution = request.WorkflowExecution;
         Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        if (FlowMachine.IsActivityFlowId(execution!.WorkflowId))
+        if (FlowMachine.IsSystemFlowId(execution!.WorkflowId))
         {
             throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
         }
@@ -484,7 +485,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Func<FlowMachine, DateTimeOffset, FlowOpResult> op, ServerCallContext context)
     {
         Require(!string.IsNullOrEmpty(execution?.WorkflowId), "WorkflowExecution.WorkflowId is required.");
-        if (FlowMachine.IsActivityFlowId(execution!.WorkflowId))
+        if (FlowMachine.IsSystemFlowId(execution!.WorkflowId))
         {
             return new FlowCallResult(FlowCallStatus.NotFound); // standalone activity'nin alanı: workflow işlemleri dokunmaz
         }
@@ -1243,7 +1244,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private static async ValueTask<FlowRef> ResolveRunAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution, ServerCallContext context,
         bool standalone = false)
     {
-        if (FlowMachine.IsActivityFlowId(execution.WorkflowId) && !standalone)
+        if ((standalone ? FlowMachine.IsScheduleFlowId(execution.WorkflowId) : FlowMachine.IsSystemFlowId(execution.WorkflowId)))
         {
             throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")); // standalone activity'nin alanı
         }

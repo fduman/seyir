@@ -80,6 +80,17 @@ public sealed record FlowStartRequest(
 
     /// <summary>Standalone activity (Temporal: StartActivityExecution): yürütme turn'süz, tek step'li bir flow'dur.</summary>
     public StandaloneActivity? Activity { get; init; }
+
+    /// <summary>Schedule (Temporal: CreateSchedule): turn'süz bir flow; takvime göre workflow başlatır.</summary>
+    public ScheduleStart? Schedule { get; init; }
+
+    /// <summary>Zincir bitince kapanışın bildirileceği flow (schedule'ın başlattığı workflow).</summary>
+    public CloseWatcher? Watcher { get; init; }
+
+    /// <summary>İlk run'a verilecek önceki sonuç ve hata (schedule'ın başlattığı workflow; Temporal: last_completion_result).</summary>
+    public Payloads? LastCompletionResult { get; init; }
+
+    public Failure? ContinuedFailure { get; init; }
 }
 
 /// <summary>Eager başlatmada ilk turn'ü alacak worker (poll kimliği ve istek kimliği).</summary>
@@ -483,6 +494,7 @@ public sealed partial class FlowMachine
             RootRunId = request.Parent?.RootRunId ?? request.Parent?.RunId ?? "",
             UserMetadata = request.UserMetadata,
             Priority = request.Priority,
+            CloseWatcher = request.Watcher,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
@@ -501,8 +513,8 @@ public sealed partial class FlowMachine
             FirstExecutionRunId = info.FirstRunId,
             ContinuedExecutionRunId = continuation?.PreviousRunId.ToString() ?? "",
             Initiator = continuation?.Initiator ?? ContinueAsNewInitiator.Unspecified,
-            ContinuedFailure = continuation?.ContinuedFailure,
-            LastCompletionResult = continuation?.LastCompletionResult,
+            ContinuedFailure = continuation?.ContinuedFailure ?? request.ContinuedFailure,
+            LastCompletionResult = continuation?.LastCompletionResult ?? request.LastCompletionResult,
             Identity = request.Identity,
             Attempt = info.Attempt,
             WorkflowId = request.FlowId,
@@ -550,6 +562,10 @@ public sealed partial class FlowMachine
         if (request.Activity is { } activity)
         {
             machine.StartStandaloneActivity(activity, now);
+        }
+        else if (request.Schedule is { } schedule)
+        {
+            machine.StartSchedule(schedule, now);
         }
         else if (delay > TimeSpan.Zero)
         {
@@ -977,9 +993,9 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Ok;
         }
-        if (IsStandaloneActivity)
+        if (!HasTurns)
         {
-            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+            return FlowOpResult.Stale; // standalone activity ve schedule'ın turn'ü yok: workflow işlemleri onlara uygulanmaz
         }
         if (!IsRunning)
         {
@@ -1092,9 +1108,9 @@ public sealed partial class FlowMachine
     public FlowOpResult RequestCancel(string reason, string identity, DateTimeOffset now, long externalInitiatedEventId = 0,
         WorkflowExecution? external = null)
     {
-        if (IsStandaloneActivity)
+        if (!HasTurns)
         {
-            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+            return FlowOpResult.Stale; // standalone activity ve schedule'ın turn'ü yok: workflow işlemleri onlara uygulanmaz
         }
         if (!IsRunning)
         {
@@ -1165,6 +1181,7 @@ public sealed partial class FlowMachine
             AlarmRecord.WorkOneofCase.TurnRetry => RetryTurn(record.TurnRetry, now),
             AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
             AlarmRecord.WorkOneofCase.FirstTurn => StartFirstTurn(now),
+            AlarmRecord.WorkOneofCase.ScheduleWake => FireScheduleWake(record.ScheduleWake, now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -1652,6 +1669,7 @@ public sealed partial class FlowMachine
             CronSchedule = Info.CronSchedule,
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
+            Watcher = Info.CloseWatcher,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
@@ -1869,7 +1887,7 @@ public sealed partial class FlowMachine
         {
             return new(bad, "StartChildWorkflowExecutionCommandAttributes is not set on StartChildWorkflowExecutionCommand.");
         }
-        if (IsActivityFlowId(a.WorkflowId))
+        if (IsSystemFlowId(a.WorkflowId))
         {
             return new(bad, "WorkflowId on StartChildWorkflowExecutionCommand is reserved.");
         }
@@ -2140,13 +2158,14 @@ public sealed partial class FlowMachine
     {
         // Reset'in sonlandırdığı run bildirmez: yeni run aynı child olarak sürer (Temporal: IsTerminatedByResetter).
         bool notifyParent = !string.IsNullOrEmpty(Info.ParentFlowId) && _successor?.Request.Continuation is null && !_terminatedByReset;
+        bool notifyWatcher = Info.CloseWatcher is not null && _successor?.Request.Continuation is null && !_terminatedByReset;
         // Başlaması henüz yazılmamış child'lar da: başlatma teslim edilmiş olabilir (child'ın ilk turn'ü başlatmayla açılır).
         bool policies = false;
         foreach (var link in _links.Values)
         {
             policies |= link.Kind == LinkKind.Child && link.ParentClosePolicy != (int)ParentClosePolicy.Abandon;
         }
-        if (!notifyParent && !policies)
+        if (!notifyParent && !notifyWatcher && !policies)
         {
             return;
         }
@@ -2156,6 +2175,7 @@ public sealed partial class FlowMachine
             InitiatedEventId = closeEventId,
             Kind = LinkKind.Close,
             NotifyParent = notifyParent,
+            NotifyWatcher = notifyWatcher,
             RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{closeEventId}"),
             InitiatedEventBatchId = _newEvents.Count > 0 ? _batchFirstEventId : closeEventId,
         };
@@ -2292,7 +2312,7 @@ public sealed partial class FlowMachine
         {
             Append(events);
             // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır. Standalone activity'de turn yok.
-            if (!TurnPending && Info.FirstTurnTime is null && !IsStandaloneActivity)
+            if (!TurnPending && Info.FirstTurnTime is null && HasTurns)
             {
                 ScheduleTurn(now, attempt: 1);
             }
@@ -2982,7 +3002,7 @@ public sealed partial class FlowMachine
         {
             return $"WorkflowId is not set on {command}.";
         }
-        if (IsActivityFlowId(workflowId))
+        if (IsSystemFlowId(workflowId))
         {
             return $"WorkflowId on {command} is reserved.";
         }
@@ -3238,6 +3258,7 @@ public sealed partial class FlowMachine
             CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? Info.CronSchedule : a.CronSchedule,
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
+            Watcher = Info.CloseWatcher,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
@@ -3628,7 +3649,7 @@ public sealed partial class FlowMachine
     {
         _closedNow = true;
         _catalogChanged = true;
-        if (!IsStandaloneActivity) // activity'nin gözlemi step'inki (ActivityClosed)
+        if (HasTurns) // activity ve schedule workflow kapanışı sayılmaz
         {
             _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
                 Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));

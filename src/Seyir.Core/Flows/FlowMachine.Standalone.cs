@@ -31,6 +31,9 @@ public sealed partial class FlowMachine
     /// <summary>Flow kimliğinin activity kimliği (standalone değilse kendisi).</summary>
     public static string ActivityIdOf(string flowId) => IsActivityFlowId(flowId) ? flowId[ActivityFlowPrefix.Length..] : flowId;
 
+    /// <summary>Workflow mu (turn'leri var); standalone activity ve schedule değil.</summary>
+    public bool HasTurns => Info.Kind == 0;
+
     /// <summary>Bu flow bir standalone activity mi.</summary>
     public bool IsStandaloneActivity => Info.Kind == StandaloneActivityKind;
 

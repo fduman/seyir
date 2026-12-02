@@ -100,6 +100,36 @@ public sealed class SearchAttributeSchema
         }
     }
 
+    /// <summary>
+    /// Değerlere tip metadata'sı eklenmiş kopya (Temporal 1.24+: sunucu tipsiz attribute'lara da şemadaki tipi yazar;
+    /// SDK'lar typed attribute'ları bununla çözer). Şemada olmayan ya da boş değerli alanlar olduğu gibi kalır.
+    /// </summary>
+    public SearchAttributes WithTypes(SearchAttributes attributes)
+    {
+        ArgumentNullException.ThrowIfNull(attributes);
+        var typed = attributes.Clone();
+        foreach (var (name, payload) in typed.IndexedFields)
+        {
+            if (!IsEmptyValue(payload) && TryResolve(name, out var type, out _) && TypeName(type) is { } typeName)
+            {
+                payload.Metadata["type"] = Google.Protobuf.ByteString.CopyFromUtf8(typeName);
+            }
+        }
+        return typed;
+    }
+
+    private static string? TypeName(CatalogValueType type) => type switch
+    {
+        CatalogValueType.Keyword => "Keyword",
+        CatalogValueType.KeywordList => "KeywordList",
+        CatalogValueType.Text => "Text",
+        CatalogValueType.Int => "Int",
+        CatalogValueType.Double => "Double",
+        CatalogValueType.Bool => "Bool",
+        CatalogValueType.Datetime => "Datetime",
+        _ => null,
+    };
+
     /// <summary>Yazılabilir attribute'un tipi ve (varsa) sütunu.</summary>
     private bool TryResolve(string name, out CatalogValueType type, out CatalogColumn? column)
     {

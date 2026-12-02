@@ -84,6 +84,28 @@ public static partial class VisibilityQueries
     /// <summary>Standalone activity'lerin görünürlük bölümü (workflow listesine düşmez).</summary>
     public const string ActivityDivision = "__temporal_activity";
 
+    /// <summary>Schedule'ların görünürlük bölümü (Temporal: TemporalScheduler).</summary>
+    public const string ScheduleDivision = "TemporalScheduler";
+
+    /// <summary>ListSchedules/CountSchedules sorgusu: workflow sorgu dili, ek olarak <c>ScheduleId</c>; yalnızca schedule bölümü.</summary>
+    public static VisibilityQuery ParseScheduleQuery(string query, IReadOnlyDictionary<string, CatalogColumn>? customAttributes, DateTimeOffset now)
+    {
+        var aliases = new Dictionary<string, CatalogColumn>(StringComparer.Ordinal) { ["ScheduleId"] = SystemColumns["WorkflowId"] };
+        if (customAttributes is not null)
+        {
+            foreach (var (name, column) in customAttributes)
+            {
+                aliases.TryAdd(name, column);
+            }
+        }
+        var parsed = Parse(query, aliases, now);
+        // Temporal: yalnızca çalışan schedule'lar (silinmiş ya da kapanmış olanın kaydı listelenmez).
+        CatalogFilter division = new CatalogAnd(
+            new CatalogCompare(PredefinedColumns[NamespaceDivision], CatalogOperator.Equal, ScheduleDivision),
+            Parse("ExecutionStatus = 'Running'", aliases, now).Where!);
+        return new VisibilityQuery(parsed.Where is null ? division : new CatalogAnd(parsed.Where, division), parsed.GroupBy, true);
+    }
+
     /// <summary>
     /// ListActivityExecutions/CountActivityExecutions sorgusu: workflow sorgusuyla aynı dil, ek olarak <c>ActivityId</c> ve
     /// <c>ActivityType</c> (kaydın kimlik ve tür sütunları); yalnızca standalone activity bölümü.

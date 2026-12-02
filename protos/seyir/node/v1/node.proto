@@ -9,6 +9,7 @@ option csharp_namespace = "Seyir.Protocol.Node";
 import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/failure/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/query/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
@@ -125,7 +126,24 @@ message Delivery {
     DeliverStart start = 12;
     DeliverChildClosed child_closed = 13;
     DeliverTerminate terminate = 14;
+    DeliverScheduledStart scheduled_start = 18;
+    DeliverWatchedClosed watched_closed = 19;
   }
+}
+
+// Schedule'ın başlattığı workflow: parent yok; zincir bitince kapanış kaynağa (schedule) bildirilir, anahtar request_id.
+message DeliverScheduledStart {
+  temporal.api.history.v1.StartChildWorkflowExecutionInitiatedEventAttributes attributes = 1;
+  temporal.api.sdk.v1.UserMetadata user_metadata = 2;
+  temporal.api.common.v1.Payloads last_completion_result = 3;
+  temporal.api.failure.v1.Failure continued_failure = 4;
+}
+
+// İzlenen zincirin kapanışı (Temporal: tamamlanma callback'i). Hedef izleyenin run'ıdır.
+message DeliverWatchedClosed {
+  string key = 1;
+  string first_run_id = 2;
+  temporal.api.history.v1.HistoryEvent close_event = 3;
 }
 
 // Child workflow başlatma (Temporal: history StartWorkflowExecution, ParentExecutionInfo ile).

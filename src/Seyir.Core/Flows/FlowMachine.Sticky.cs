@@ -39,9 +39,9 @@ public sealed partial class FlowMachine
     /// </summary>
     public FlowOpResult ResetSticky()
     {
-        if (IsStandaloneActivity)
+        if (!HasTurns)
         {
-            return FlowOpResult.Stale; // standalone activity'nin turn'ü yok: workflow işlemleri ona uygulanmaz
+            return FlowOpResult.Stale; // standalone activity ve schedule'ın turn'ü yok: workflow işlemleri onlara uygulanmaz
         }
         if (!IsRunning)
         {

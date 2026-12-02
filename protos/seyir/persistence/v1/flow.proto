@@ -13,6 +13,7 @@ import "temporal/api/activity/v1/message.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/schedule/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/workflow/v1/message.proto";
 
@@ -121,6 +122,11 @@ message FlowInfo {
   string activity_canceled_reason = 53;
   // Standalone activity'nin kapanıştaki step kaydı (Describe: deneme, son başlama, heartbeat ...).
   StepInfo activity_step = 54;
+  // Zincir bitince kapanışın bildirileceği flow (Temporal: tamamlanma callback'i; schedule'ın başlattığı workflow).
+  // Continue-as-new, retry ve cron ardıllarına geçer.
+  CloseWatcher close_watcher = 55;
+  // Schedule'ın durumu (kind = 2).
+  ScheduleState schedule = 56;
 }
 
 message JournalAncestor {
@@ -242,6 +248,70 @@ message LinkInfo {
 
   // Yalnızca CLOSE: zincir bitti, kapanış ebeveyne bildirilecek (continue-as-new, retry ve cron'da false: ardıl bildirir).
   bool notify_parent = 14;
+  // Yalnızca CLOSE: zincir bitti, kapanış close_watcher'a bildirilecek.
+  bool notify_watcher = 15;
+}
+
+// Kapanışı bildirilecek flow ve bildirimin anahtarı (schedule'da başlatmanın istek kimliği).
+message CloseWatcher {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  string key = 4;
+}
+
+// Schedule'ın kalıcı durumu (Temporal: CHASM scheduler'ın Generator/Invoker durumu).
+message ScheduleState {
+  // Tanım (spec yapılandırılmış biçimde) ve eylem.
+  temporal.api.schedule.v1.Schedule schedule = 1;
+  // Sayaçlar, son çalışmalar, oluşturma ve güncelleme zamanı (gelecek zamanlar ve çalışanlar Describe'da hesaplanır).
+  temporal.api.schedule.v1.ScheduleInfo info = 2;
+  int64 conflict_token = 3;
+  // Takvimde işlenen son an (jitter'lı); sonraki anlar bundan sonra aranır.
+  google.protobuf.Timestamp last_processed_time = 4;
+  repeated ScheduleBufferedStart buffered = 5;
+  repeated ScheduleRunningStart running = 6;
+  temporal.api.common.v1.Payloads last_completion_result = 7;
+  temporal.api.failure.v1.Failure continued_failure = 8;
+  // Kurulu uyanma alarmının zamanı (eski alarm bayattır).
+  google.protobuf.Timestamp wake_time = 9;
+  // Başlatma istek kimliklerinin sırası.
+  int64 start_sequence = 10;
+  repeated ScheduleBackfill backfills = 11;
+}
+
+message ScheduleBufferedStart {
+  google.protobuf.Timestamp nominal_time = 1;
+  google.protobuf.Timestamp actual_time = 2;
+  int32 overlap_policy = 3;
+  // Elle tetikleme ya da backfill (telafi süresi ve kalan çalışma sınırı uygulanmaz).
+  bool manual = 4;
+}
+
+message ScheduleRunningStart {
+  string request_id = 1;
+  temporal.api.common.v1.WorkflowExecution execution = 2;
+  google.protobuf.Timestamp nominal_time = 3;
+  google.protobuf.Timestamp actual_time = 4;
+  // Başlatan olay (relay bağlantısı); başladığında run kimliği yazılır.
+  int64 initiated_event_id = 5;
+  bool started = 6;
+  // İptal ya da sonlandırma istendi (CancelOther/TerminateOther).
+  bool stop_requested = 7;
+  // Çözülmüş örtüşme politikası (temporal.api.enums.v1.ScheduleOverlapPolicy): AllowAll çalışmaları örtüşmeye, son
+  // sonuç/hata devrine ve pause_on_failure'a katılmaz (Temporal: DontTrackOverlapping).
+  int32 overlap_policy = 8;
+  bool manual = 9;
+  // Jitter'lı zamanlanmış an (son çalışmaların schedule_time'ı).
+  google.protobuf.Timestamp scheduled_time = 10;
+}
+
+message ScheduleBackfill {
+  google.protobuf.Timestamp start_time = 1;
+  google.protobuf.Timestamp end_time = 2;
+  int32 overlap_policy = 3;
+  // İşlenen son an.
+  google.protobuf.Timestamp cursor = 4;
 }
 
 // LinkInfo türleri. CLOSE: run kapandı; ebeveyne bildirim ve child'lara kapanış politikası bekliyor (key = kapanış olayı).
@@ -251,6 +321,8 @@ enum LinkKind {
   LINK_KIND_CANCEL = 2;
   LINK_KIND_CHILD = 3;
   LINK_KIND_CLOSE = 4;
+  // Schedule'ın başlattığı workflow (başlatan olay StartChildWorkflowExecutionInitiated taşır; parent yok, kapanışı bildirilir).
+  LINK_KIND_SCHEDULED_START = 5;
 }
 
 // Relay kuyruğu kaydı: başka bir flow'a teslim edilecek iş (kaynak run ve onun LinkInfo'su).
@@ -313,6 +385,7 @@ message AlarmRecord {
     RelayRetry relay_retry = 17;
     RetentionExpiry retention = 18;
     JournalCleanup journal_cleanup = 19;
+    ScheduleWake schedule_wake = 20;
   }
 }
 
@@ -395,4 +468,9 @@ message CellState {
   // Silinen namespace'lerin realm kimlikleri (16 bayt): bu cell'de bu realm'lere bir daha yazılmaz ve okunmaz. Kira
   // yenilemesiyle (epoch artarak) yazılır; sonraki her sahip devralır.
   repeated bytes closed_realms = 4;
+}
+
+// Schedule'ın uyanması: takvimdeki anlar ve bekleyen başlatmalar işlenir.
+message ScheduleWake {
+  google.protobuf.Timestamp fire_time = 1;
 }

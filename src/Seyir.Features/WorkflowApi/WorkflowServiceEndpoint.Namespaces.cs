@@ -198,6 +198,7 @@ public sealed partial class WorkflowServiceEndpoint
             // Seyir'in desteklediği ad alanı yetenekleri (SDK'lar buna göre özellik açar: eager başlatma, update aşamaları).
             Capabilities = new NamespaceInfo.Types.Capabilities { SyncUpdate = true, AsyncUpdate = true, EagerWorkflowStart = true, WorkerHeartbeats = true,
                 StandaloneActivities = true, StandaloneActivityStartDelay = true, StandaloneActivityOperatorCommands = true },
+            SupportsSchedules = true,
         };
         foreach (var (key, value) in record.Data)
         {

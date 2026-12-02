@@ -1,15 +1,6 @@
 # Seyir'de bilerek olmayan özellikleri ya da yalnızca gömülü dev sunucuyla koşulabilenleri isteyen testler.
 # Biçim: <test kimliği>  # neden
-# schedule'lar (Faz 5)
-tests/test_client.py::test_schedule_backfill
-tests/test_client.py::test_schedule_basics
-tests/test_client.py::test_schedule_calendar_spec_defaults
-tests/test_client.py::test_schedule_last_completion_result
-tests/test_client.py::test_schedule_search_attribute_update
-tests/test_client.py::test_schedule_trigger_immediately
-tests/test_client.py::test_schedule_workflow_search_attribute_update
 tests/worker/test_workflow.py::test_workflow_headers_with_codec
-tests/worker/test_extstore.py::test_store_metadata_schedule_action
 # worker deployment ve versioning
 tests/worker/test_worker.py::test_child_workflows_can_use_versioning_override
 tests/worker/test_worker.py::test_continue_as_new_with_ramping_version

@@ -638,7 +638,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 
     /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
-        IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId);
+        IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId, CloseWatcher? Watcher = null,
+        Temporalio.Api.Common.V1.Payloads? LastCompletionResult = null, Temporalio.Api.Failure.V1.Failure? ContinuedFailure = null);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -692,9 +693,12 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         }
 
         var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
-        return Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind == LinkKind.Child && response.Outcome == DeliverOutcome.Delivered
-            ? m.RecordChildStarted(id, response.RunId, header, now)
-            : m.RecordLinkOutcome(id, response.Outcome, now), ct), record);
+        return Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind switch
+        {
+            LinkKind.ScheduledStart => m.RecordScheduledStart(id, response.Outcome, response.RunId, now),
+            LinkKind.Child when response.Outcome == DeliverOutcome.Delivered => m.RecordChildStarted(id, response.RunId, header, now),
+            _ => m.RecordLinkOutcome(id, response.Outcome, now),
+        }, ct), record);
     }
 
     private static Work? Snapshot(FlowMachine m, long id)
@@ -715,7 +719,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             }
         }
         return new Work(link.Clone(), BatchEnd(m, link), m.IsRunning, m.Info.RealmName, m.FirstRunId, FlowMachine.ParentOf(m.Info), children,
-            m.Info.RootFlowId, m.Info.RootRunId);
+            m.Info.RootFlowId, m.Info.RootRunId, m.Info.CloseWatcher?.Clone(),
+            link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).LastCompletionResult : null,
+            link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).ContinuedFailure : null);
     }
 
     /// <summary>
@@ -744,6 +750,20 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
                     CloseEvent = closeEvent,
                 },
             }, ct); // ebeveyn kapanmış ya da yoksa bildirim atılır (Temporal ile aynı)
+        }
+        if (work.Link.NotifyWatcher && work.Watcher is { } watcher)
+        {
+            await transport.DeliverAsync(new Delivery
+            {
+                RealmId = watcher.RealmId,
+                FlowId = watcher.FlowId,
+                RunId = watcher.RunId,
+                Source = self,
+                SourceRealmId = source.Realm.ToString(),
+                SourceRealmName = work.RealmName,
+                RequestId = work.Link.RequestId + ":watch",
+                WatchedClosed = new DeliverWatchedClosed { Key = watcher.Key, FirstRunId = work.FirstRunId, CloseEvent = closeEvent },
+            }, ct); // izleyen kapanmış ya da yoksa bildirim atılır
         }
         const int parallelism = 16;
         for (int i = 0; i < work.Children.Count; i += parallelism)
@@ -831,6 +851,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             RealmId = link.NamespaceId,
             FlowId = link.Execution.WorkflowId,
             RunId = link.Execution.RunId,
+            // Schedule'ın CancelOther/TerminateOther'ı: zincirin güncel run'ı, ilk run'la sınırlı.
+            FirstRunId = link.Kind == LinkKind.Cancel ? link.StartedRunId : "",
             Source = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() },
             SourceInitiatedEventId = link.InitiatedEventId,
             SourceRealmId = source.Realm.ToString(),
@@ -847,7 +869,25 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         else if (initiated.RequestCancelExternalWorkflowExecutionInitiatedEventAttributes is { } cancel)
         {
             delivery.ChildWorkflowOnly = cancel.ChildWorkflowOnly;
-            delivery.Cancel = new DeliverCancel { Reason = cancel.Reason };
+            if (link.Control == FlowMachine.TerminateMarker)
+            {
+                delivery.Terminate = new DeliverTerminate { Reason = cancel.Reason }; // schedule'ın TerminateOther politikası
+            }
+            else
+            {
+                delivery.Cancel = new DeliverCancel { Reason = cancel.Reason };
+            }
+        }
+        else if (initiated.StartChildWorkflowExecutionInitiatedEventAttributes is { } scheduled && link.Kind == LinkKind.ScheduledStart)
+        {
+            delivery.RunId = "";
+            delivery.ScheduledStart = new DeliverScheduledStart
+            {
+                Attributes = scheduled,
+                UserMetadata = initiated.UserMetadata,
+                LastCompletionResult = work.LastCompletionResult,
+                ContinuedFailure = work.ContinuedFailure,
+            };
         }
         else if (initiated.StartChildWorkflowExecutionInitiatedEventAttributes is { } start)
         {

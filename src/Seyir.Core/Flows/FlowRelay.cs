@@ -1,5 +1,6 @@
 using System.Globalization;
 using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
 using Temporalio.Api.Enums.V1;
 
 namespace Seyir.Core.Flows;
@@ -43,6 +44,10 @@ public static class RelayTarget
         {
             return await StartChildAsync(engine, realm, delivery, ct);
         }
+        if (delivery.WorkCase == Delivery.WorkOneofCase.ScheduledStart)
+        {
+            return await StartScheduledAsync(engine, realm, delivery, ct);
+        }
 
         bool Guard(FlowMachine m, out FlowOpResult refused)
         {
@@ -72,6 +77,8 @@ public static class RelayTarget
                 Delivery.WorkOneofCase.Terminate => m.Terminate(delivery.Terminate.Reason, null, FlowMachine.ServerIdentity, now),
                 Delivery.WorkOneofCase.ChildClosed => m.RecordChildClosed(delivery.ChildClosed.InitiatedEventId, delivery.Source,
                     delivery.ChildClosed.ChildFirstRunId, delivery.ChildClosed.CloseEvent, now),
+                Delivery.WorkOneofCase.WatchedClosed => m.RecordWatchedClosed(delivery.WatchedClosed.Key, delivery.Source,
+                    delivery.WatchedClosed.FirstRunId, delivery.WatchedClosed.CloseEvent, now),
                 _ => FlowOpResult.Invalid,
             };
         }
@@ -85,7 +92,8 @@ public static class RelayTarget
         {
             FlowCallStatus.Ok => DeliverOutcome.Delivered,
             // Kapanmış hedef: signal ve child kapanışı "bulunamadı"; iptal ve sonlandırmanın yapacağı bir şey kalmadı.
-            FlowCallStatus.Closed => isSignal || delivery.WorkCase == Delivery.WorkOneofCase.ChildClosed ? DeliverOutcome.NotFound : DeliverOutcome.Delivered,
+            FlowCallStatus.Closed => isSignal || delivery.WorkCase is Delivery.WorkOneofCase.ChildClosed or Delivery.WorkOneofCase.WatchedClosed
+                ? DeliverOutcome.NotFound : DeliverOutcome.Delivered,
             FlowCallStatus.NotFound or FlowCallStatus.Stale => DeliverOutcome.NotFound,
             FlowCallStatus.Invalid when isSignal => DeliverOutcome.SignalLimitExceeded, // Temporal: InvalidArgument -> SignalCountLimitExceeded
             FlowCallStatus.Invalid => DeliverOutcome.NotFound, // düğümler arası farklı sınırlar: yeniden denemek düzeltmez
@@ -95,6 +103,57 @@ public static class RelayTarget
             _ => throw new InvalidOperationException($"Delivery to {delivery.FlowId} failed: {result.Status}."),
         };
         return new DeliverResponse { Outcome = outcome };
+    }
+
+    /// <summary>
+    /// Schedule'ın workflow'unu başlatır (Temporal: scheduler'ın StartWorkflowExecution'ı, tamamlanma callback'iyle): parent
+    /// yok, zincir bitince kapanış schedule'a bildirilir (anahtar: başlatmanın istek kimliği). Çakışma politikası Fail;
+    /// yeniden denenen başlatma aynı run'ı döner.
+    /// </summary>
+    private static async ValueTask<DeliverResponse> StartScheduledAsync(FlowEngine engine, RealmId realm, Delivery delivery, CancellationToken ct)
+    {
+        var start = delivery.ScheduledStart;
+        var a = start.Attributes;
+        static TimeSpan? Positive(Google.Protobuf.WellKnownTypes.Duration? d) =>
+            d is not null && d.ToTimeSpan() is var t && t > TimeSpan.Zero ? t : null;
+        var watcher = new CloseWatcher
+        {
+            RealmId = delivery.SourceRealmId, FlowId = delivery.Source.WorkflowId, RunId = delivery.Source.RunId, Key = delivery.RequestId,
+        };
+        var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
+            Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero,
+            $"temporal-scheduler-{delivery.SourceRealmName}-{FlowMachine.ScheduleIdOf(delivery.Source.WorkflowId)}", a.Header) // Temporal'ın scheduler kimliği
+        {
+            ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
+            Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,
+            SearchAttributes = a.SearchAttributes is { IndexedFields.Count: > 0 } ? a.SearchAttributes : null,
+            RetryPolicy = a.RetryPolicy,
+            CronSchedule = string.IsNullOrEmpty(a.CronSchedule) ? null : a.CronSchedule,
+            ReusePolicy = a.WorkflowIdReusePolicy,
+            ConflictPolicy = WorkflowIdConflictPolicy.Fail,
+            RealmName = a.Namespace,
+            UserMetadata = start.UserMetadata,
+            Priority = a.Priority,
+            Watcher = watcher,
+            LastCompletionResult = start.LastCompletionResult,
+            ContinuedFailure = start.ContinuedFailure,
+        };
+        var result = await engine.StartAsync(request, ct);
+        if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected
+            && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, result.RunId), m =>
+                m.Info.CloseWatcher is { } w && w.FlowId == watcher.FlowId && w.Key == watcher.Key ? m.FirstRunId : null, ct) is { } firstRun)
+        {
+            return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = firstRun }; // bu başlatmanın kendisi
+        }
+        return result.Status switch
+        {
+            FlowCallStatus.Ok => new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = result.RunId.ToString() },
+            FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected => new DeliverResponse { Outcome = DeliverOutcome.AlreadyStarted },
+            FlowCallStatus.LimitExceeded or FlowCallStatus.CellLost or FlowCallStatus.Conflict =>
+                throw new RelayUnavailableException($"Scheduled workflow {a.WorkflowId} cannot be started yet: {result.Status}."),
+            // Kalıcı hata (geçersiz istek, ad alanı yok): başlatma atlanır, schedule'ın çalışanlar listesi tıkanmaz.
+            _ => new DeliverResponse { Outcome = DeliverOutcome.NotFound },
+        };
     }
 
     /// <summary>
@@ -119,7 +178,8 @@ public static class RelayTarget
             conflict = WorkflowIdConflictPolicy.TerminateExisting;
         }
         var request = new FlowStartRequest(realm, a.WorkflowId, delivery.RequestId, a.WorkflowType.Name, a.TaskQueue.Name, a.Input,
-            Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero, FlowMachine.ServerIdentity, a.Header)
+            Positive(a.WorkflowRunTimeout), Positive(a.WorkflowTaskTimeout) ?? TimeSpan.Zero,
+            $"temporal-scheduler-{delivery.SourceRealmName}-{FlowMachine.ScheduleIdOf(delivery.Source.WorkflowId)}", a.Header) // Temporal'ın scheduler kimliği
         {
             ExecutionTimeout = Positive(a.WorkflowExecutionTimeout),
             Memo = a.Memo is { Fields.Count: > 0 } ? a.Memo : null,
