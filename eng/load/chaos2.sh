@@ -14,6 +14,8 @@
 # 3 dk'ya kadar yeniden dener (--RetryFor): her iterasyon tamamlanmalı, her ID'nin workflow'u bulunmalı.
 #
 # Kullanım: eng/load/chaos2.sh [etiket]   (çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/ dizini)
+# Çıkış kodu 0 yalnızca bütün kapılar geçerse: iterasyonların hepsi tamamlandı, açık run, zamanı gelmiş kuyruk görevi ve
+# lane görevi yok, run sayısı beklenene eşit (yinelenen run yok), geçmiş doğrulaması temiz.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
@@ -61,15 +63,27 @@ now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
     python3 -c "import json,sys; r=json.load(open('$dir/$s.json'))[0]; print('$s', r['Attempted'], r['Started'], r['Completed'], r['Failed'], r['Incomplete'], r['Errors'])" 2>&1
   done
   echo "--- çalışan run (0 olmalı)"
-  q "SELECT count(*) FROM flow_run WHERE status <> 2" 2>&1
+  running=$(q "SELECT count(*) FROM flow_run WHERE status <> 2" 2>&1); echo "$running"
   q "SELECT status, count(*) FROM flow_run GROUP BY 1 ORDER BY 1"
   echo "--- zamanı gelmiş kuyruk görevi (0 olmalı) ve gelecek alarmlar"
   q "SELECT queue_kind, fire_at <= $now_ticks AS due, count(*) FROM cell_queue GROUP BY 1, 2 ORDER BY 1, 2"
+  due=$(q "SELECT count(*) FROM cell_queue WHERE fire_at <= $now_ticks" 2>&1)
   echo "--- lane görevi (0 olmalı)"
-  q "SELECT count(*) FROM lane_task"
+  lane=$(q "SELECT count(*) FROM lane_task" 2>&1); echo "$lane"
+  echo "--- run sayısı (beklenen: activity + signal + child x (1 + 5) + history x 4 + timer)"
+  runs=$(q "SELECT count(*) FROM flow_run" 2>&1)
+  expected=$(python3 -c "
+import json
+n = {s: json.load(open('$dir/' + s + '.json'))[0]['Attempted'] for s in ['activity', 'signal', 'child', 'history', 'timer']}
+print(n['activity'] + n['signal'] + n['child'] * 6 + n['history'] * 4 + n['timer'])")
+  echo "runs=$runs expected=$expected"
+  failed=$(python3 -c "
+import json
+print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
   echo "--- kuyruk işleyici hataları (istisna türüne göre)"
   for n in seyir seyir2; do
-    docker logs seyir-load-$n-1 2>&1 | grep -A1 "queue processing failed" | grep -oE "^[A-Za-z.]+(Exception|Error)" | sort | uniq -c | sed "s/^/$n /"
+    docker logs seyir-load-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \
+      | grep -oE '^[A-Za-z.]+(Exception|Error)( \(0x[0-9A-Fa-f]+\))?(: [0-9A-Z]{5})?' | sed -E 's/ \(0x[0-9A-Fa-f]+\)//' | sort | uniq -c | sed "s/^/$n /"
     docker logs seyir-load-$n-1 2>&1 | grep -c "parked" | sed "s/^/$n parked-log-lines /"
   done
 
@@ -83,5 +97,14 @@ now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
     grep -E "^verify|^SORUN" $dir/verify-$s.log | head -20
   done
   echo "verify-exit=$verify_exit"
+  result=0
+  [ "$failed" = 0 ] || { echo "KAPI: başarısız ya da bitmeyen iterasyon $failed"; result=1; }
+  [ "$running" = 0 ] || { echo "KAPI: açık run $running"; result=1; }
+  [ "$due" = 0 ] || { echo "KAPI: zamanı gelmiş kuyruk görevi $due"; result=1; }
+  [ "$lane" = 0 ] || { echo "KAPI: lane görevi $lane"; result=1; }
+  [ "$runs" = "$expected" ] || { echo "KAPI: run sayısı $runs, beklenen $expected"; result=1; }
+  [ "$verify_exit" = 0 ] || { echo "KAPI: geçmiş doğrulaması"; result=1; }
+  echo "chaos-result=$result"
 } > "$out" 2>&1
 echo done >> "$out"
+grep -q "^chaos-result=0" "$out"

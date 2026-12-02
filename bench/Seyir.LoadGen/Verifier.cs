@@ -30,7 +30,7 @@ public static class Verifier
         await Parallel.ForEachAsync(Enumerable.Range(0, o.VerifyCount), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, ct) =>
         {
             string id = $"{o.RunId}-0-{o.Scenario}-{i}";
-            var chain = await ChainAsync(client, id);
+            var chain = await ChainAsync(client, id, problems);
             if (chain is null)
             {
                 Interlocked.Increment(ref missing);
@@ -42,7 +42,7 @@ public static class Verifier
                 foreach (var started in chain.SelectMany(h => h.Events).Where(e => e.ChildWorkflowExecutionStartedEventAttributes is not null))
                 {
                     var childId = started.ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.WorkflowId;
-                    var child = await ChainAsync(client, childId);
+                    var child = await ChainAsync(client, childId, problems);
                     if (child is null)
                     {
                         problems.Add($"{childId}: child'ın geçmişi yok");
@@ -93,8 +93,11 @@ public static class Verifier
         await Task.CompletedTask;
     }
 
-    /// <summary>Zincirin run'ları, ilkinden sonuncusuna; workflow yoksa null.</summary>
-    private static async Task<List<WorkflowHistory>?> ChainAsync(ITemporalClient client, string id)
+    /// <summary>
+    /// Zincirin run'ları, ilkinden sonuncusuna; workflow yoksa null. Zincirin ortasında bir run bulunamazsa sorundur
+    /// (koşu saklama süresinden kısa: silinmiş olamaz).
+    /// </summary>
+    private static async Task<List<WorkflowHistory>?> ChainAsync(ITemporalClient client, string id, ConcurrentBag<string> problems)
     {
         var chain = new List<WorkflowHistory>();
         string? runId = null;
@@ -107,7 +110,11 @@ public static class Verifier
             }
             catch (RpcException e) when (e.Code == RpcException.StatusCode.NotFound)
             {
-                return chain.Count == 0 ? null : chain; // önceki run saklama süresiyle silinmiş olabilir
+                if (chain.Count > 0)
+                {
+                    problems.Add($"{id}: zincirdeki önceki run {runId} bulunamadı");
+                }
+                return chain.Count == 0 ? null : chain;
             }
             chain.Insert(0, history);
             var previous = history.Events.FirstOrDefault()?.WorkflowExecutionStartedEventAttributes?.ContinuedExecutionRunId;

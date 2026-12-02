@@ -61,7 +61,14 @@ public static class Scenarios
     public static Func<string, bool, Task> Iteration(ITemporalClient client, LoadOptions o, LatencyRecorder rec)
     {
         var payload = new byte[o.PayloadBytes];
-        var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue);
+        // Yeniden denemede başlatmanın tekrarı yeni istek kimliği taşır: ilk deneme commit edilip workflow tamamlandıysa
+        // varsayılan politika ikinci bir run başlatırdı. Kapalı ID'nin yeniden kullanımı reddedilir, tekrar "zaten başladı" alır.
+        var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue)
+        {
+            IdReusePolicy = o.RetryFor > TimeSpan.Zero
+                ? Temporalio.Api.Enums.V1.WorkflowIdReusePolicy.RejectDuplicate
+                : Temporalio.Api.Enums.V1.WorkflowIdReusePolicy.AllowDuplicate,
+        };
         var retry = new Retrier(o.RetryFor);
         // Başlatma: tekrarında "zaten başladı" önceki denemenin workflow'udur (yalnızca yeniden denemede).
         async Task<WorkflowHandle<TWf>> StartAsync<TWf>(string id, bool m, Func<Task<WorkflowHandle<TWf>>> start)
