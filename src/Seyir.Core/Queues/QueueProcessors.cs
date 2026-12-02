@@ -785,13 +785,20 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
     /// </summary>
     public const int JournalCleanupBatchesPerAlarm = 5;
 
+    /// <summary>Bu sürümün tanımadığı alarm türü bu kadar sonraya ertelenir (yeni sürüm işlesin).</summary>
+    public static readonly TimeSpan UnknownAlarmDelay = TimeSpan.FromMinutes(1);
+
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
         if (record.WorkCase == AlarmRecord.WorkOneofCase.None)
         {
-            // Bu sürümün tanımadığı alarm türü (daha yeni bir düğüm yazdı): silinmez, yeni sürüm işlesin.
-            throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} has a kind this server does not know.");
+            // Bu sürümün tanımadığı alarm türü (karışık sürümlü kümede daha yeni bir düğüm yazdı). Hata atılsaydı sıralı
+            // kuyrukta cell'in arkasındaki bütün alarmlar beklerdi, sonunda alarm park edilir ve yeni sürüm onu hiç
+            // işlemezdi. Bunun yerine aynı kayıt (bilinmeyen alanlarıyla) ertelenip yeniden yazılır, bu kopya silinir:
+            // kuyruk akar, cell yeni sürümlü bir düğüme geçince alarm en çok bir erteleme süresi gecikmeyle işlenir.
+            // Jitter: aynı anda ertelenen alarmlar aynı dakikaya yığılmasın.
+            return await engine.EnqueueAlarmAsync(record, ct, UnknownAlarmDelay + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 10_000)));
         }
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         switch (record.WorkCase)

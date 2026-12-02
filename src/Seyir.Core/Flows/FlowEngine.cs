@@ -1774,17 +1774,18 @@ public sealed partial class FlowEngine
         _flows.DeleteJournalTreeAsync(_cell.Cell, tree, PurgeBatchJournalNodes, ct);
 
     /// <summary>
-    /// Run'a bağlı olmayan bir alarmı şimdiye yazar (büyük journal ağacının silinmesinin devamı: alarm kuyruğu sırası
-    /// öbür alarmlara geçer, iş kalıcı kalır). true: yazıldı; false: cell kaybedildi.
+    /// Run'a bağlı olmayan bir alarmı şimdiye (ya da <paramref name="delay"/> sonraya) yazar: büyük journal ağacının
+    /// silinmesinin devamı, bu sürümün tanımadığı alarmın ertelenmesi. Alarm kuyruğu sırası öbür alarmlara geçer, iş kalıcı
+    /// kalır (kayıt bilinmeyen alanlarıyla yeniden yazılır). true: yazıldı; false: cell kaybedildi.
     /// </summary>
-    public async ValueTask<bool> EnqueueAlarmAsync(Protocol.Persistence.AlarmRecord record, CancellationToken ct)
+    public async ValueTask<bool> EnqueueAlarmAsync(Protocol.Persistence.AlarmRecord record, CancellationToken ct, TimeSpan delay = default)
     {
         ArgumentNullException.ThrowIfNull(record);
         for (int attempt = 0; attempt < 3; attempt++)
         {
-            var now = _options.Time.GetUtcNow();
-            PendingTask[] tasks = [new(Queues.CellQueueKind.Alarm, now, record)];
-            var ticket = await _cell.BeginWriteAsync(tasks.Length, now, ct);
+            var fireAt = _options.Time.GetUtcNow() + delay;
+            PendingTask[] tasks = [new(Queues.CellQueueKind.Alarm, fireAt, record)];
+            var ticket = await _cell.BeginWriteAsync(tasks.Length, fireAt, ct);
             if (ticket is not { } t)
             {
                 return false;

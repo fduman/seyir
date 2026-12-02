@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Microsoft.Extensions.Time.Testing;
 using Seyir.Core;
 using Seyir.Core.Cells;
@@ -824,6 +825,26 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         Assert.False(_cell.IsOwned);
         Assert.Equal(1, await QueueLengthAsync(CellQueueKind.Alarm));
+    }
+
+    [Fact]
+    public async Task An_alarm_of_an_unknown_kind_is_postponed_with_its_content_instead_of_blocking_or_parking()
+    {
+        // Karışık sürümlü kümede daha yeni bir düğümün yazdığı alarm türü: bu sürüm onu tanımaz. Kuyruğu tıkamamalı ve park
+        // edilmemeli; aynı içerikle (bilinmeyen alanı korunarak) ertelenir ki yeni sürüm işlesin.
+        var engine = NewEngine();
+        var known = new AlarmRecord { RealmId = Realm.ToString(), FlowId = "order-1", RunId = Guid.NewGuid().ToString() };
+        byte[] unknownField = [0xB8, 0x3E, 0x2A]; // alan 999, varint 42
+        var bytes = known.ToByteArray().Concat(unknownField).ToArray();
+        var record = AlarmRecord.Parser.ParseFrom(bytes);
+        Assert.Equal(AlarmRecord.WorkOneofCase.None, record.WorkCase);
+
+        Assert.True(await new FlowAlarmHandler(engine).HandleAsync(record, Ct));
+
+        var queued = Assert.Single((await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 10, Ct)).Tasks);
+        var delay = TimeSpan.FromTicks(queued.Key.FireAtTicks - _time.GetUtcNow().UtcTicks);
+        Assert.InRange(delay, FlowAlarmHandler.UnknownAlarmDelay, FlowAlarmHandler.UnknownAlarmDelay + TimeSpan.FromSeconds(10));
+        Assert.Equal(bytes, FlowCodec.Decode(queued.Payload, AlarmRecord.Parser).ToByteArray()); // bilinmeyen alan korundu
     }
 
     private sealed class AlwaysHandled : IAlarmHandler
