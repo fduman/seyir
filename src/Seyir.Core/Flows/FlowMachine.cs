@@ -788,6 +788,10 @@ public sealed partial class FlowMachine
         {
             ApplyMessage(message, completion, now);
         }
+        if (IsRunning && !completion.ForceNewTurn)
+        {
+            RejectUnprocessedInHistory(turn.StartedEventId);
+        }
 
         bool hadBuffered = FlushInbox();
         if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))

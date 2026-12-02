@@ -32,21 +32,24 @@ public sealed partial class FlowMachine
     /// (başlamamışsa önce sunucu adına başlatılır) ResetWorkflow nedeniyle başarısız yazılır, base'in R'den sonraki signal'ları yeniden uygulanır ve yeni turn ilk
     /// denemeyle zamanlanır. <paramref name="reapply"/> sırayla uygulanır: signal'lar ve (yalnızca base'den) devralınan
     /// child'ların R'den sonraki olayları (Temporal: reapplyChildEvents; başlama, başlatılamama, kapanış). Kaydı olmayan ya da
-    /// başka bir child'a ait olaylar ve diğer türler atlanır.
+    /// başka bir child'a ait olaylar ve diğer türler atlanır. Update'ler (kabul edilmiş ya da geçmişe yazılmış istekler)
+    /// yeni run'a UpdateAdmitted olarak yazılır (Temporal: origin REAPPLY); runner onları yeniden işler.
     /// </summary>
     public void CompleteReset(Guid baseRunId, string reason, IEnumerable<HistoryEvent> reapply, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(reapply);
         ResetBaseRunId = baseRunId;
         var turn = Info.Turn ?? throw new InvalidOperationException("A rebuilt run must have a workflow task.");
-        var events = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null || IsChildEvent(e)).ToList();
+        var events = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null || IsChildEvent(e) || ReappliedUpdate(e) is not null).ToList();
         int signalCount = events.Count(e => e.WorkflowExecutionSignaledEventAttributes is not null);
+        int updateCount = events.Select(ReappliedUpdate).Where(r => r is not null).Select(r => r!.Meta.UpdateId).Distinct(StringComparer.Ordinal).Count();
         // Sınırı aşan reset reddedilir: yoksa yeni run doğduğu yazıda sonlandırılırdı (Temporal bunu denetlemez). Child
         // kapanışından önce yazılabilecek Started için iki olay sayılır.
         if (Info.SignalCount + signalCount > _limits.MaxSignalsPerRun
-            || NextEventId - 1 + signalCount + 2 * (events.Count - signalCount) + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
+            || Info.Updates.Count + updateCount > _limits.MaxUpdatesPerRun
+            || NextEventId - 1 + events.Count + (events.Count - signalCount - updateCount) + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
         {
-            throw new ResetRefusedException("Reapplying the events after the reset point would exceed the run's signal or history limit.");
+            throw new ResetRefusedException("Reapplying the events after the reset point would exceed the run's signal, update or history limit.");
         }
         if (turn.StartedEventId == 0)
         {
@@ -81,6 +84,11 @@ public sealed partial class FlowMachine
         {
             foreach (var e in events)
             {
+                if (ReappliedUpdate(e) is { } update)
+                {
+                    AdmitUpdateInHistory(update, UpdateAdmittedEventOrigin.Reapply, now);
+                    continue;
+                }
                 if (e.WorkflowExecutionSignaledEventAttributes is not { } s)
                 {
                     ReapplyChildEvent(e, now);
@@ -138,6 +146,13 @@ public sealed partial class FlowMachine
         _resetSuccessor = null;
         return next;
     }
+
+    /// <summary>
+    /// Reset'te yeniden uygulanan update'in isteği (Temporal: reapplyEvents): UpdateAdmitted'in, ya da isteği taşıyan
+    /// UpdateAccepted'in (taşımıyorsa önünde UpdateAdmitted vardır, o uygulanır). İkisi de yeni run'a UpdateAdmitted olur.
+    /// </summary>
+    internal static Temporalio.Api.Update.V1.Request? ReappliedUpdate(HistoryEvent e) =>
+        e.WorkflowExecutionUpdateAdmittedEventAttributes?.Request ?? e.WorkflowExecutionUpdateAcceptedEventAttributes?.AcceptedRequest;
 
     /// <summary>Reset'te yeniden uygulanan child olayı (Temporal: reapplyChildEvents'in türleri).</summary>
     internal static bool IsChildEvent(HistoryEvent e) => e.EventType is EventType.StartChildWorkflowExecutionFailed

@@ -428,8 +428,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>
     /// Reset (Temporal: ResetWorkflowExecution): yeni run base'in geçmişinden turn sonu olayında çatallanır, güncel run
-    /// çalışıyorsa sonlandırılır. Signal'lar yeniden uygulanır (ResetReapplyType None ya da Signal hariç tutulmadıkça);
-    /// update'lerin yeniden uygulanması ve reset sonrası işlemler henüz yok.
+    /// çalışıyorsa sonlandırılır. Signal'lar ve update'ler yeniden uygulanır (ResetReapplyType ya da ExcludeTypes hariç
+    /// tutmadıkça); reset sonrası işlemler henüz yok.
     /// </summary>
     public override Task<ResetWorkflowExecutionResponse> ResetWorkflowExecution(ResetWorkflowExecutionRequest request, ServerCallContext context) =>
         RoutedAsync(context, () => ResetWorkflowExecutionLocalAsync(request, context), (client, options) => client.ResetWorkflowExecutionAsync(request, options));
@@ -452,12 +452,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var execution = request.WorkflowExecution!;
         var engine = await EngineAsync(realm, execution.WorkflowId, context);
 #pragma warning disable CS0612 // ResetReapplyType Temporal'da kullanımdan kalktı; eski istemciler yine gönderiyor
+        // Temporal: GetResetReapplyExcludeTypes (SIGNAL türü update'i, NONE ikisini de hariç tutar).
         bool reapplySignals = request.ResetReapplyType != ResetReapplyType.None
             && !request.ResetReapplyExcludeTypes.Contains(ResetReapplyExcludeType.Signal);
+        bool reapplyUpdates = request.ResetReapplyType is not (ResetReapplyType.None or ResetReapplyType.Signal)
+            && !request.ResetReapplyExcludeTypes.Contains(ResetReapplyExcludeType.Update);
 #pragma warning restore CS0612
         var result = await engine.ResetAsync(new FlowResetRequest(realm, execution.WorkflowId,
             string.IsNullOrEmpty(execution.RunId) ? null : ParseRunId(execution.RunId), request.WorkflowTaskFinishEventId,
-            request.Reason, request.RequestId, reapplySignals), context.CancellationToken);
+            request.Reason, request.RequestId, reapplySignals, reapplyUpdates), context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new ResetWorkflowExecutionResponse { RunId = result.RunId.ToString() },

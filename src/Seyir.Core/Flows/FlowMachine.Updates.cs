@@ -29,7 +29,7 @@ public sealed partial class FlowMachine
 
     private readonly List<UpdateMessageOutcome> _updateOutcomes = [];
 
-    /// <summary>Kabul edilmiş update'ler (kimlik → olay işaretçileri).</summary>
+    /// <summary>Kabul edilmiş ya da isteği geçmişe yazılmış update'ler (kimlik → olay işaretçileri).</summary>
     public IReadOnlyDictionary<string, UpdateRecord> Updates => Info.Updates;
 
     /// <summary>Son <see cref="CompleteTurn"/>'ün update mesajlarının sonuçları (sırayla).</summary>
@@ -135,8 +135,8 @@ public sealed partial class FlowMachine
         foreach (var m in order)
         {
             string id = m.ProtocolInstanceId;
-            bool known = completion.InFlightUpdates.ContainsKey(id);
-            bool alreadyAccepted = Info.Updates.ContainsKey(id) || accepted.Contains(id);
+            bool known = completion.InFlightUpdates.ContainsKey(id) || IsAdmittedInHistory(id);
+            bool alreadyAccepted = (Info.Updates.TryGetValue(id, out var existing) && existing.AcceptedEventId > 0) || accepted.Contains(id);
             if (m.Body.Is(Acceptance.Descriptor))
             {
                 var a = m.Body.Unpack<Acceptance>();
@@ -174,7 +174,7 @@ public sealed partial class FlowMachine
                 {
                     return new(BadUpdateMessage, $"invalid Response for update {id}: meta.update_id and outcome are required");
                 }
-                bool open = accepted.Contains(id) || (Info.Updates.TryGetValue(id, out var record) && record.CompletedEventId == 0);
+                bool open = accepted.Contains(id) || (Info.Updates.TryGetValue(id, out var record) && record.AcceptedEventId > 0 && record.CompletedEventId == 0);
                 if (!open || !completed.Add(id))
                 {
                     return new(BadUpdateMessage, $"invalid state transition attempted for Update {id}: received Response message");
@@ -189,6 +189,56 @@ public sealed partial class FlowMachine
 
         static TurnRejection NotFound(string id) => new(BadUpdateMessage,
             $"update {id} wasn't found on the server. This is most likely a transient error which will be resolved automatically by retries");
+    }
+
+    /// <summary>
+    /// Turn'den önce geçmişe yazılmış ama runner'ın ne kabul ne ret ettiği update'ler reddedilir (Temporal: Send isteği nil
+    /// olanı da sent yapar, RejectUnprocessed onu UnprocessedUpdate ile reddeder; ör. olayı tanımayan eski worker ya da
+    /// zincirleme reset'te replay edilen ret). Uzatılan turn'de atlanır.
+    /// </summary>
+    private void RejectUnprocessedInHistory(long turnStartedEventId)
+    {
+        List<string>? unprocessed = null;
+        foreach (var (id, record) in Info.Updates)
+        {
+            if (record.AdmittedEventId > 0 && record.AcceptedEventId == 0 && record.AdmittedEventId < turnStartedEventId)
+            {
+                (unprocessed ??= []).Add(id);
+            }
+        }
+        foreach (string id in unprocessed ?? [])
+        {
+            Info.Updates.Remove(id);
+            _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: FlowUpdates.UnprocessedUpdateFailure()));
+        }
+    }
+
+    /// <summary>Geçmişe yazılmış, kabul bekleyen update sayısı (bekleyen update sınırına sayılır).</summary>
+    public int AdmittedInHistoryCount => Info.Updates.Values.Count(r => r.AdmittedEventId > 0 && r.AcceptedEventId == 0);
+
+    /// <summary>İsteği geçmişe yazılmış, henüz kabul edilmemiş update (WorkflowExecutionUpdateAdmitted).</summary>
+    public bool IsAdmittedInHistory(string updateId) =>
+        Info.Updates.TryGetValue(updateId, out var record) && record.AdmittedEventId > 0 && record.AcceptedEventId == 0;
+
+    /// <summary>
+    /// İsteği geçmişe yazar (Temporal: AddWorkflowExecutionUpdateAdmittedEvent; reset'in yeniden uygulaması). Runner isteği
+    /// olaydan okur; aynı kimlikli kayıt varsa yazılmaz.
+    /// </summary>
+    private void AdmitUpdateInHistory(Request request, UpdateAdmittedEventOrigin origin, DateTimeOffset now)
+    {
+        string id = request.Meta.UpdateId;
+        if (Info.Updates.ContainsKey(id))
+        {
+            return;
+        }
+        var e = NewEvent(EventType.WorkflowExecutionUpdateAdmitted, now);
+        e.WorkflowExecutionUpdateAdmittedEventAttributes = new Temporalio.Api.History.V1.WorkflowExecutionUpdateAdmittedEventAttributes
+        {
+            Request = request,
+            Origin = origin,
+        };
+        Append(e);
+        Info.Updates[id] = new UpdateRecord { AdmittedEventId = e.EventId };
     }
 
     /// <summary>Update isteğinin doğrulaması (Temporal: validateRequestMsg); geçerliyse null.</summary>
@@ -208,6 +258,10 @@ public sealed partial class FlowMachine
         string id = message.ProtocolInstanceId;
         if (message.Body.Is(Rejection.Descriptor))
         {
+            if (IsAdmittedInHistory(id))
+            {
+                Info.Updates.Remove(id); // geçmişteki istek reddedildi: kaydı kalmaz (olay yok, Temporal ile aynı)
+            }
             _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: message.Body.Unpack<Rejection>().Failure));
             return;
         }
@@ -218,7 +272,9 @@ public sealed partial class FlowMachine
         if (message.Body.Is(Acceptance.Descriptor))
         {
             var a = message.Body.Unpack<Acceptance>();
-            var request = completion.InFlightUpdates.TryGetValue(id, out var known) ? known : a.AcceptedRequest;
+            // Geçmişe yazılmış istek kabul olayına yeniden yazılmaz (Temporal: UpdateAdmitted'den sonra AcceptedRequest boş).
+            bool inHistory = IsAdmittedInHistory(id);
+            var request = inHistory ? null : completion.InFlightUpdates.TryGetValue(id, out var known) ? known : a.AcceptedRequest;
             var e = NewEvent(EventType.WorkflowExecutionUpdateAccepted, now);
             e.WorkflowExecutionUpdateAcceptedEventAttributes = new Temporalio.Api.History.V1.WorkflowExecutionUpdateAcceptedEventAttributes
             {
@@ -228,7 +284,14 @@ public sealed partial class FlowMachine
                 AcceptedRequest = request,
             };
             Append(e);
-            Info.Updates[id] = new UpdateRecord { AcceptedEventId = e.EventId };
+            if (inHistory)
+            {
+                Info.Updates[id].AcceptedEventId = e.EventId;
+            }
+            else
+            {
+                Info.Updates[id] = new UpdateRecord { AcceptedEventId = e.EventId };
+            }
             _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Accepted, e.EventId));
             return;
         }

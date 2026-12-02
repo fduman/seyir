@@ -8,6 +8,9 @@ using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
+using Temporalio.Api.Protocol.V1;
+using Temporalio.Api.Update.V1;
+using Any = Google.Protobuf.WellKnownTypes.Any;
 
 namespace Seyir.Engine.Tests;
 
@@ -251,5 +254,103 @@ public sealed class FlowResetTests : IAsyncLifetime
         Assert.Equal(FlowCallStatus.Invalid, reset.Status);
         Assert.False(string.IsNullOrEmpty(reset.Error));
         Assert.Equal(flow.RunId, (await _engine.GetCurrentAsync(Realm, flow.FlowId, Ct))!.RunId);
+    }
+
+    private static Request UpdateRequest(string id) => new()
+    {
+        Meta = new Meta { UpdateId = id, Identity = "client" },
+        Input = new Input { Name = "SetName", Args = new Temporalio.Api.Common.V1.Payloads() },
+    };
+
+    private static Message Accept(string id, long sequencing, Request? request = null) => new()
+    {
+        Id = $"{id}/accept", ProtocolInstanceId = id,
+        Body = Any.Pack(new Acceptance { AcceptedRequestMessageId = FlowMachine.UpdateRequestMessageId(id), AcceptedRequestSequencingEventId = sequencing, AcceptedRequest = request }),
+    };
+
+    private static Message Respond(string id) => new()
+    {
+        Id = $"{id}/complete", ProtocolInstanceId = id,
+        Body = Any.Pack(new Response { Meta = new Meta { UpdateId = id }, Outcome = new Outcome { Success = new Temporalio.Api.Common.V1.Payloads() } }),
+    };
+
+    /// <summary>1 Started, 2-4 turn, 5 Signaled, 6-8 turn (u1 kabul edilip tamamlanır: 9 Accepted, 10 Completed).</summary>
+    private async Task<FlowRef> RunWithAnUpdateAsync(string flowId)
+    {
+        var flow = await StartAsync(flowId);
+        await CompleteTurnAsync(flow);
+        await SignalAsync(flow, "sig-1");
+        await StartTurnAsync(flow);
+        long started = await _engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);
+        var completion = new TurnCompletion([], "worker") { Messages = [Accept("u1", 6, UpdateRequest("u1")), Respond("u1")] };
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started, completion, now), Ct)).Status);
+        return flow;
+    }
+
+    [Fact]
+    public async Task Updates_after_the_reset_point_are_admitted_into_the_new_run_and_its_worker_completes_them()
+    {
+        var flow = await RunWithAnUpdateAsync("order-u1");
+        Assert.Equal(EventType.WorkflowExecutionUpdateAccepted, (await HistoryAsync(flow))[8].EventType);
+
+        var reset = await ResetAsync(flow, 8);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        var newRun = flow with { RunId = reset.RunId };
+        var history = await HistoryAsync(newRun);
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowExecutionUpdateAdmitted, EventType.WorkflowTaskScheduled],
+            history.Skip(7).Select(e => e.EventType));
+        var admitted = history[8].WorkflowExecutionUpdateAdmittedEventAttributes;
+        Assert.Equal(("u1", "SetName", UpdateAdmittedEventOrigin.Reapply), (admitted.Request.Meta.UpdateId, admitted.Request.Input.Name, admitted.Origin));
+
+        // İstemci aynı update'i bekler: istek geçmişte, mesaj gönderilmez.
+        var found = await _engine.FindUpdateAsync(newRun, "u1", Ct);
+        Assert.Equal((UpdateAdmissionKind.Pending, FlowUpdateStage.InHistory), (found.Kind, found.Update!.Stage));
+
+        // Runner isteği olaydan okuyup kabul eder: kabul olayı isteği yeniden taşımaz.
+        await StartTurnAsync(newRun);
+        long started = await _engine.ReadAsync(newRun, m => m.Info.Turn.StartedEventId, Ct);
+        var completion = new TurnCompletion([], "worker") { Messages = [Accept("u1", 9), Respond("u1")] };
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.CompleteTurnAsync(newRun, started, completion, null, Ct)).Status);
+        var accepted = (await HistoryAsync(newRun)).Single(e => e.EventType == EventType.WorkflowExecutionUpdateAccepted).WorkflowExecutionUpdateAcceptedEventAttributes;
+        Assert.Null(accepted.AcceptedRequest);
+        Assert.NotNull((await found.Update.Outcome.WaitAsync(TimeSpan.FromSeconds(5), Ct)).Success);
+        Assert.Equal((9L, true), await _engine.ReadAsync(newRun, m => (m.Updates["u1"].AdmittedEventId, m.Updates["u1"].CompletedEventId > 0), Ct));
+    }
+
+    [Fact]
+    public async Task Updates_are_not_reapplied_when_excluded_and_a_rejected_admitted_update_leaves_no_record()
+    {
+        var flow = await RunWithAnUpdateAsync("order-u2");
+        var excluded = await _engine.ResetAsync(new FlowResetRequest(Realm, flow.FlowId, flow.RunId, 8, "r", "reset-x", ReapplyUpdates: false), Ct);
+        Assert.DoesNotContain(await HistoryAsync(flow with { RunId = excluded.RunId }), e => e.EventType == EventType.WorkflowExecutionUpdateAdmitted);
+
+        var reset = await ResetAsync(flow, 8, requestId: "reset-y");
+        var newRun = flow with { RunId = reset.RunId };
+        await StartTurnAsync(newRun);
+        long started = await _engine.ReadAsync(newRun, m => m.Info.Turn.StartedEventId, Ct);
+        var reject = new Message
+        {
+            Id = "u1/reject", ProtocolInstanceId = "u1",
+            Body = Any.Pack(new Rejection { RejectedRequestMessageId = "u1/request", Failure = new Temporalio.Api.Failure.V1.Failure { Message = "hayır" } }),
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.CompleteTurnAsync(newRun, started, new TurnCompletion([], "worker") { Messages = [reject] }, null, Ct)).Status);
+        Assert.False(await _engine.ReadAsync(newRun, m => m.Updates.ContainsKey("u1"), Ct));
+    }
+
+    [Fact]
+    public async Task Admitted_update_the_runner_ignores_is_rejected_as_unprocessed()
+    {
+        var flow = await RunWithAnUpdateAsync("order-u3");
+        var newRun = flow with { RunId = (await ResetAsync(flow, 8)).RunId };
+        var found = await _engine.FindUpdateAsync(newRun, "u1", Ct);
+        Assert.Equal(UpdateAdmissionKind.Pending, found.Kind);
+
+        // Olayı tanımayan runner turn'ü mesajsız tamamlar (Temporal: RejectUnprocessed).
+        await StartTurnAsync(newRun);
+        long started = await _engine.ReadAsync(newRun, m => m.Info.Turn.StartedEventId, Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.CompleteTurnAsync(newRun, started, new TurnCompletion([], "worker"), null, Ct)).Status);
+        var rejection = await found.Update!.Accepted.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Equal("UnprocessedUpdate", rejection!.ApplicationFailureInfo.Type);
+        Assert.Equal(UpdateAdmissionKind.NotFound, (await _engine.FindUpdateAsync(newRun, "u1", Ct)).Kind);
     }
 }

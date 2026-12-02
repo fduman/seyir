@@ -476,8 +476,12 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   run'sa yazılır. R'den sonra başlatılmış child'lar (ve güncel run base değilse onun child'ları) Temporal'dan farklı olarak
   yetim kalmaz, sonlanan run'ın kapanış politikasını alır (Temporal bunları sonlandırıp yeniden başlatmayı amaçlar, o
   kayıt doldurulmuyor).
-  Henüz yok: update'lerin yeniden uygulanması (base'deki update'ler yeni run'a geçmez; `ResetReapplyType`'ın update
-  seçeneği yok sayılır), reset sonrası işlemler.
+  Update'ler de yeniden uygulanır (`ResetReapplyType` `Signal`/`None` ya da `ResetReapplyExcludeTypes` `Update`
+  hariç tutmadıkça): base'in (ve continue-as-new zincirinin) R'den sonra kabul ettiği ya da geçmişe yazdığı istekler
+  yeni run'a `WorkflowExecutionUpdateAdmitted` (origin `REAPPLY`) olarak yazılır; runner isteği olaydan okur (mesaj
+  gönderilmez), kabul olayı isteği yeniden taşımaz, reddedilirse kaydı kalmaz; istemci aynı kimlikle sonucu bekleyebilir.
+  Güncel run'ın kabul edilmemiş (bellekteki) update'leri yeniden uygulanmaz, kapanışla iptal edilir (Temporal ile aynı).
+  Henüz yok: reset sonrası işlemler.
 - **Kademeli yükseltme:** şema değişiklikleri expand/contract adımlarıyla gelir. Expand adımları eski düğümler canlıyken
   de uygulanır; contract adımı kümedeki bütün canlı düğümler yeni sürümü bildiğinde uygulanır: eski düğümler ayrılınca
   (düğümler bunu 30 sn'de bir denetler, `Seyir:Migration:WatchInterval`, `hh:mm:ss`; eski üye üst üste üç denetimde

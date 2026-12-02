@@ -15,6 +15,12 @@ public enum FlowUpdateStage : byte
 
     /// <summary>Runner kabul etti (WorkflowExecutionUpdateAccepted yazıldı); sonuç bekleniyor.</summary>
     Accepted,
+
+    /// <summary>
+    /// İsteği geçmişte (WorkflowExecutionUpdateAdmitted, ör. reset'in yeniden uygulaması): runner onu olaydan okur, mesaj
+    /// gönderilmez; kabul ya da ret bekleniyor.
+    /// </summary>
+    InHistory,
 }
 
 /// <summary>Update'in beklenmeden biten hâli (Temporal: update iptal nedenleri ve hataları).</summary>
@@ -193,12 +199,15 @@ internal sealed class FlowUpdates
         }
     }
 
-    /// <summary>Sonucu beklenen (kabul edilmemiş ya da kabul edilip sonuçlanmamış) update sayısı.</summary>
+    /// <summary>
+    /// Sonucu beklenen (kabul edilmemiş ya da kabul edilip sonuçlanmamış) update sayısı. İsteği geçmişte olanlar sayılmaz:
+    /// run'ın kaydından ayrıca sayılır (bekleyeni olmasa da).
+    /// </summary>
     public int InFlight(FlowRef flow)
     {
         lock (_lock)
         {
-            return _byFlow.TryGetValue(flow, out var map) ? map.Count : 0;
+            return _byFlow.TryGetValue(flow, out var map) ? map.Values.Count(u => u.Stage != FlowUpdateStage.InHistory) : 0;
         }
     }
 

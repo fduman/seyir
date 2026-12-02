@@ -104,7 +104,8 @@ public sealed partial class FlowMachine
     /// yok (Temporal: yeni olay geldiyse workflow task spekülatif olamaz).
     /// </summary>
     private bool CanOpenSpeculative => IsRunning && Info.Turn is null && !IsWaitingFirstTurn && Info.LastCompletedTurnStartedId > 0
-        && _inbox.Count == 0 && !HasPendingChanges;
+        && _inbox.Count == 0 && !HasPendingChanges
+        && AdmittedInHistoryCount == 0; // geçmişteki update'in reddi (kayıt silinir) atılabilecek turn'de kalmamalı
 
     private bool HasPendingChanges => _newEvents.Count > 0 || _newInbox.Count > 0 || _clearInbox || _upsertSteps.Count > 0 || _deleteSteps.Count > 0
         || _upsertAlarms.Count > 0 || _deleteAlarms.Count > 0 || _upsertLinks.Count > 0 || _deleteLinks.Count > 0 || _tasks.Count > 0;

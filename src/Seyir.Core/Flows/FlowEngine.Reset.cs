@@ -8,9 +8,11 @@ namespace Seyir.Core.Flows;
 /// Reset isteği (Temporal: ResetWorkflowExecution). <see cref="BaseRunId"/> verilmemişse güncel run. <see cref="FinishEventId"/>:
 /// base'in bir turn sonu olayı (WorkflowTaskCompleted, Failed, TimedOut); yeni run bu olaydan önceki geçmişi paylaşır.
 /// <see cref="ReapplySignals"/>: base'in bu noktadan sonraki signal'ları yeni run'a yeniden uygulanır.
+/// <see cref="ReapplyUpdates"/>: base'in bu noktadan sonra kabul ettiği ya da geçmişe yazdığı update'ler yeni run'a
+/// UpdateAdmitted olarak yazılır (Temporal: RESET_REAPPLY_EXCLUDE_TYPE_UPDATE hariç tutmazsa).
 /// </summary>
 public sealed record FlowResetRequest(RealmId Realm, string FlowId, Guid? BaseRunId, long FinishEventId, string Reason, string RequestId,
-    bool ReapplySignals = true);
+    bool ReapplySignals = true, bool ReapplyUpdates = true);
 
 /// <summary><see cref="RunId"/>: yeni (ya da tekrarlanan istekte önceki) run. <see cref="Error"/>: reddin nedeni.</summary>
 public readonly record struct FlowResetResult(FlowCallStatus Status, Guid RunId = default, string? Error = null);
@@ -87,13 +89,14 @@ public sealed partial class FlowEngine
             // hepsi, güncel run'a kadar (Temporal: reapplyContinueAsNewWorkflowEvents).
             var after = new List<HistoryEvent>();
             long currentNext = baseIsCurrent ? snapshot.NextEventId : -1; // zincir güncel run'a ulaştıysa onun ucu
-            if (!request.ReapplySignals && snapshot.NextEventId > finish)
+            bool chain = request.ReapplySignals || request.ReapplyUpdates;
+            if (!chain && snapshot.NextEventId > finish)
             {
                 // Devralınan child'ların base'deki olayları her durumda (yeni run'ın kaydıyla eşleşenler uygulanır).
                 after.AddRange((await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
                     .Where(IsChildEvent));
             }
-            if (request.ReapplySignals)
+            if (chain)
             {
                 var runInfo = snapshot.Info;
                 long from = finish, to = snapshot.NextEventId;
@@ -101,7 +104,7 @@ public sealed partial class FlowEngine
                 {
                     var events = await JournalReader.ReadAsync(_journal, _cell.Cell, JournalLocation.Of(runInfo), from, to, ct);
                     // Child olayları yalnızca base'den: sonraki run'ların başlatan olay kimlikleri yeni run'ınkilerle çakışabilir.
-                    after.AddRange(events.Where(e => e.EventType == EventType.WorkflowExecutionSignaled || (hop == 0 && IsChildEvent(e))));
+                    after.AddRange(events.Where(e => Reapplied(request, e) || (hop == 0 && IsChildEvent(e))));
                     if (Guid.Parse(runInfo.RunId) == current.RunId || hop >= MaxReapplyChain
                         || events.LastOrDefault()?.WorkflowExecutionContinuedAsNewEventAttributes?.NewExecutionRunId is not { Length: > 0 } nextRun)
                     {
@@ -142,6 +145,7 @@ public sealed partial class FlowEngine
                     IReadOnlyList<HistoryEvent> reapply = currentNext >= 0
                         ? [.. after, .. m.BufferedEvents.Where(e => (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
                             || (baseIsCurrent && IsChildEvent(e)))]
+                        // (Güncel run'ın bellekteki update'leri yeniden uygulanmaz, kapanışla iptal edilir: Temporal ile aynı.)
                         : after;
                     next.CompleteReset(baseRun, request.Reason, reapply, now);
                 }
@@ -172,4 +176,9 @@ public sealed partial class FlowEngine
     }
 
     private static bool IsChildEvent(HistoryEvent e) => FlowMachine.IsChildEvent(e);
+
+    /// <summary>İstekte hariç tutulmamış signal ya da update olayı.</summary>
+    private static bool Reapplied(FlowResetRequest request, HistoryEvent e) =>
+        (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
+        || (request.ReapplyUpdates && FlowMachine.ReappliedUpdate(e) is not null);
 }

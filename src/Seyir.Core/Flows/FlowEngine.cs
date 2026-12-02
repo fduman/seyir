@@ -527,7 +527,7 @@ public sealed partial class FlowEngine
                 {
                     // Temporal: önce tamamlanmış update'e bakılır (run kapanmış olsa da sonucu döner, başlatma yok).
                     var recorded = await ReadAsync(currentRef, m => m.Updates.TryGetValue(updateId!, out var r) ? r.Clone() : null, ct);
-                    knownUpdate = recorded is not null; // kabul edilmiş ama kaydı bellekte olmayan update de bu run'a gider
+                    knownUpdate = recorded is not null; // kabul edilmiş (ya da isteği geçmişte) ama kaydı bellekte olmayan update de bu run'a gider
                     if (recorded is { CompletedEventId: > 0 } completed)
                     {
                         return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus),
@@ -1205,13 +1205,17 @@ public sealed partial class FlowEngine
         }
         if (m.Updates.TryGetValue(id, out var record))
         {
+            if (record.AcceptedEventId == 0 && !m.IsRunning)
+            {
+                return new UpdateAdmission(UpdateAdmissionKind.Closed); // geçmişteki istek kabul edilmeden run kapandı
+            }
             if (record.CompletedEventId > 0 || !m.IsRunning)
             {
                 return new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: record.Clone(), RunClosed: !m.IsRunning);
             }
             ThrowIfLost();
-            // Kabul edilmiş ama kaydı bellekte olmayan (motor yeniden yüklendi) update: sonucunu beklemek için kayıt.
-            return new UpdateAdmission(UpdateAdmissionKind.Pending, _updates.Add(flow, id, null, FlowUpdateStage.Accepted, record.AcceptedEventId));
+            // Kaydı bellekte olmayan (motor yeniden yüklendi ya da istek geçmişte) update: sonucunu beklemek için kayıt.
+            return new UpdateAdmission(UpdateAdmissionKind.Pending, PendingOf(flow, id, record));
         }
         if (!m.IsRunning)
         {
@@ -1222,7 +1226,7 @@ public sealed partial class FlowEngine
             return new UpdateAdmission(UpdateAdmissionKind.NotReady);
         }
         var limits = _options.MachineLimits;
-        int inFlight = _updates.InFlight(flow);
+        int inFlight = _updates.InFlight(flow) + m.AdmittedInHistoryCount; // Temporal: geçmiştekiler de registry'de
         if (inFlight >= limits.MaxInFlightUpdates)
         {
             return new UpdateAdmission(UpdateAdmissionKind.InFlightLimit);
@@ -1231,7 +1235,7 @@ public sealed partial class FlowEngine
         {
             return new UpdateAdmission(UpdateAdmissionKind.InFlightSizeLimit);
         }
-        // Kabul edilmişler run'ın kaydında; bellekteki kabul edilmemişler onlara eklenir (iki kez sayılmaz).
+        // Kabul edilmişler ve isteği geçmişte olanlar run'ın kaydında; bellekteki kabul edilmemişler onlara eklenir (iki kez sayılmaz).
         if (m.Updates.Count + _updates.Unaccepted(flow).Count >= limits.MaxUpdatesPerRun)
         {
             return new UpdateAdmission(UpdateAdmissionKind.TotalLimit);
@@ -1240,6 +1244,10 @@ public sealed partial class FlowEngine
         var update = _updates.Add(flow, id, request.Clone(), FlowUpdateStage.Admitted);
         return new UpdateAdmission(UpdateAdmissionKind.Pending, update, NeedsTurn: m.Info.Turn is null && !m.IsWaitingFirstTurn);
     }
+
+    private FlowUpdate PendingOf(FlowRef flow, string id, Protocol.Persistence.UpdateRecord record) => record.AcceptedEventId > 0
+        ? _updates.Add(flow, id, null, FlowUpdateStage.Accepted, record.AcceptedEventId)
+        : _updates.Add(flow, id, null, FlowUpdateStage.InHistory);
 
     /// <summary>
     /// Bekleyen ya da kabul edilmiş update (Temporal: PollWorkflowExecutionUpdate'in Find'ı): bellekteki kaydı, yoksa
@@ -1252,7 +1260,7 @@ public sealed partial class FlowEngine
             {
                 return new UpdateAdmission(UpdateAdmissionKind.Pending, pending);
             }
-            if (!m.Updates.TryGetValue(id, out var record))
+            if (!m.Updates.TryGetValue(id, out var record) || (record.AcceptedEventId == 0 && !m.IsRunning))
             {
                 return new UpdateAdmission(UpdateAdmissionKind.NotFound);
             }
@@ -1261,7 +1269,7 @@ public sealed partial class FlowEngine
                 return new UpdateAdmission(UpdateAdmissionKind.Recorded, Record: record.Clone(), RunClosed: !m.IsRunning);
             }
             ThrowIfLost();
-            return new UpdateAdmission(UpdateAdmissionKind.Pending, _updates.Add(flow, id, null, FlowUpdateStage.Accepted, record.AcceptedEventId));
+            return new UpdateAdmission(UpdateAdmissionKind.Pending, PendingOf(flow, id, record));
         }, ct) ?? new UpdateAdmission(UpdateAdmissionKind.NotFound);
 
     /// <summary>

@@ -154,6 +154,9 @@ message UpdateRecord {
   int64 completed_event_id = 2;
   // Tamamlanma olayının yazısının ilk olayı (journal düğümü buradan okunur).
   int64 completed_batch_id = 3;
+  // Geçmişe yazılmış istek (WorkflowExecutionUpdateAdmitted; ör. reset'in yeniden uygulaması). accepted_event_id 0 ise
+  // update kabul bekliyor: runner isteği olaydan okur, mesaj gönderilmez (Temporal: UpdateInfo.admission).
+  int64 admitted_event_id = 4;
 }
 
 message TurnInfo {

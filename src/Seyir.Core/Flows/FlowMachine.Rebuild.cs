@@ -284,8 +284,19 @@ public sealed partial class FlowMachine
             case EventType.WorkflowExecutionCancelRequested:
                 Info.CancelRequested = true;
                 break;
+            case EventType.WorkflowExecutionUpdateAdmitted:
+                Info.Updates[e.WorkflowExecutionUpdateAdmittedEventAttributes.Request.Meta.UpdateId] = new UpdateRecord { AdmittedEventId = e.EventId };
+                break;
             case EventType.WorkflowExecutionUpdateAccepted:
-                Info.Updates[e.WorkflowExecutionUpdateAcceptedEventAttributes.ProtocolInstanceId] = new UpdateRecord { AcceptedEventId = e.EventId };
+                string acceptedId = e.WorkflowExecutionUpdateAcceptedEventAttributes.ProtocolInstanceId;
+                if (Info.Updates.TryGetValue(acceptedId, out var admitted))
+                {
+                    admitted.AcceptedEventId = e.EventId;
+                }
+                else
+                {
+                    Info.Updates[acceptedId] = new UpdateRecord { AcceptedEventId = e.EventId };
+                }
                 break;
             case EventType.WorkflowExecutionUpdateCompleted
                 when Info.Updates.TryGetValue(e.WorkflowExecutionUpdateCompletedEventAttributes.Meta.UpdateId, out var update):
