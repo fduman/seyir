@@ -18,12 +18,20 @@ public readonly record struct ScheduleTime(DateTimeOffset Nominal, DateTimeOffse
 public sealed class CompiledScheduleSpec
 {
     /// <summary>Hariç tutulanlar yüzünden sonraki anı ararken en çok deneme (aşarsa "çok fazla hariç tutma").</summary>
-    public const int MaxIterations = 1_000_000;
+    public const int MaxIterations = 100_000;
 
-    private static readonly ConcurrentDictionary<string, TimeZoneInfo?> ZoneCache = new(StringComparer.Ordinal);
+    /// <summary>Önbellekteki en çok saat dilimi (adlar istemciden gelir).</summary>
+    private const int MaxCachedZones = 1000;
+
+    /// <summary>Takvimin son yılından sonrası (2101-01-01 UTC).</summary>
+    private static readonly long PastMaxYear = new DateTimeOffset(ScheduleCalendar.MaxYear + 1, 1, 1, 0, 0, 0, TimeSpan.Zero).ToUnixTimeSeconds();
+
+    private static readonly ConcurrentDictionary<string, TimeZoneInfo> ZoneCache = new(StringComparer.Ordinal);
 
     private readonly ScheduleCalendar[] _calendars;
     private readonly ScheduleCalendar[] _excludes;
+    private readonly (long Interval, long Phase)[] _intervals;
+    private readonly TimeSpan _jitter;
 
     private CompiledScheduleSpec(ScheduleSpec canonical, TimeZoneInfo tz)
     {
@@ -31,7 +39,15 @@ public sealed class CompiledScheduleSpec
         TimeZone = tz;
         _calendars = [.. canonical.StructuredCalendar.Select(c => new ScheduleCalendar(c, tz))];
         _excludes = [.. canonical.ExcludeStructuredCalendar.Select(c => new ScheduleCalendar(c, tz))];
+        _intervals = [.. canonical.Interval.Select(iv => (Math.Max(Seconds(iv.Interval), 1), Math.Max(Seconds(iv.Phase), 0)))];
+        _jitter = TimeSpan.FromSeconds(Math.Max(Seconds(canonical.Jitter), 0)) + TimeSpan.FromTicks(Math.Max(canonical.Jitter?.Nanos ?? 0, 0) / 100);
     }
+
+    /// <summary>Süre protosunun saniyesi; bozuk (normalleşmemiş) değer ScheduleSpecException.</summary>
+    private static long Seconds(Duration? d) =>
+        d is null ? 0 : d.Nanos is > -1_000_000_000 and < 1_000_000_000 && (d.Seconds == 0 || Math.Sign(d.Seconds) * Math.Sign(d.Nanos) >= 0)
+            ? d.Seconds
+            : throw new ScheduleSpecException("invalid duration");
 
     /// <summary>Yapılandırılmış biçim: metin takvimler ve cron metinleri çevrilmiş, saat dilimi cron'dan alınmış.</summary>
     public ScheduleSpec Canonical { get; }
@@ -128,6 +144,7 @@ public sealed class CompiledScheduleSpec
         {
             Validate(interval);
         }
+        _ = Seconds(spec.Jitter);
         return spec;
     }
 
@@ -159,7 +176,7 @@ public sealed class CompiledScheduleSpec
         Check(cal.Month, "Month", 1, 12);
         Check(cal.Year, "Year", ScheduleCalendar.MinYear, ScheduleCalendar.MaxYear);
         Check(cal.DayOfWeek, "DayOfWeek", 0, 6);
-        if (cal.Comment.Length > ScheduleCalendar.MaxCommentLength)
+        if (System.Text.Encoding.UTF8.GetByteCount(cal.Comment) > ScheduleCalendar.MaxCommentLength)
         {
             errors.Add("comment is too long");
         }
@@ -171,17 +188,17 @@ public sealed class CompiledScheduleSpec
 
     private static void Validate(IntervalSpec interval)
     {
-        var every = interval.Interval?.ToTimeSpan() ?? TimeSpan.Zero;
-        var phase = interval.Phase?.ToTimeSpan() ?? TimeSpan.Zero;
-        if (every < TimeSpan.FromSeconds(1))
+        long every = Seconds(interval.Interval), phase = Seconds(interval.Phase);
+        int everyNanos = interval.Interval?.Nanos ?? 0, phaseNanos = interval.Phase?.Nanos ?? 0;
+        if (every < 1)
         {
             throw new ScheduleSpecException("interval is too small");
         }
-        if (phase < TimeSpan.Zero)
+        if (phase < 0 || phaseNanos < 0)
         {
             throw new ScheduleSpecException("phase is negative");
         }
-        if (phase >= every)
+        if (phase > every || (phase == every && phaseNanos >= everyNanos))
         {
             throw new ScheduleSpecException("phase cannot be greater than Interval");
         }
@@ -199,15 +216,20 @@ public sealed class CompiledScheduleSpec
         {
             return TimeZoneInfo.Utc;
         }
-        var zone = ZoneCache.GetOrAdd(name, static n =>
+        if (ZoneCache.TryGetValue(name, out var cached))
         {
-            if (n == "Local")
-            {
-                return TimeZoneInfo.Local;
-            }
-            return TimeZoneInfo.TryFindSystemTimeZoneById(n, out var found) ? found : null;
-        });
-        return zone ?? throw new ScheduleSpecException($"unknown time zone {name}");
+            return cached;
+        }
+        // Yalnızca IANA adları (Go istemcileri Windows adlarını yükleyemez); "Local" sunucuya bağlı olduğundan kabul edilmez.
+        if (!TimeZoneInfo.TryFindSystemTimeZoneById(name, out var found) || !found.HasIanaId)
+        {
+            throw new ScheduleSpecException($"unknown time zone {name}");
+        }
+        if (ZoneCache.Count < MaxCachedZones)
+        {
+            ZoneCache.TryAdd(name, found);
+        }
+        return found;
     }
 
     /// <summary>
@@ -217,7 +239,7 @@ public sealed class CompiledScheduleSpec
     /// <exception cref="ScheduleSpecException">Hariç tutmalar yüzünden arama sınırı aşıldı.</exception>
     public ScheduleTime? GetNextTime(string jitterSeed, DateTimeOffset after)
     {
-        long afterUnix = after.ToUnixTimeSeconds();
+        long afterUnix = Math.Max(after.ToUnixTimeSeconds(), 0);
         if (Canonical.StartTime is { } startTime)
         {
             // Başlangıçtan önceyse hemen öncesine atla (aralığın ilk saniyesi eşleşiyorsa o da dönebilsin).
@@ -233,14 +255,14 @@ public sealed class CompiledScheduleSpec
                 throw new ScheduleSpecException("the schedule calendar specification has too many exclusions. Please modify the specification.");
             }
             nominal = RawNextTime(afterUnix);
-            if (nominal is not { } n || (endUnix is { } end && n > end) || DateTimeOffset.FromUnixTimeSeconds(n).Year > ScheduleCalendar.MaxYear)
+            if (nominal is not { } n || (endUnix is { } end && n > end) || n >= PastMaxYear)
             {
                 return null;
             }
             afterUnix = n;
         }
         long nominalUnix = nominal.Value;
-        var maxJitter = Canonical.Jitter?.ToTimeSpan() ?? TimeSpan.Zero;
+        var maxJitter = _jitter;
         // Jitter bir sonraki nominal anı geçmesin.
         if (RawNextTime(nominalUnix) is { } following && TimeSpan.FromSeconds(following - nominalUnix) < maxJitter)
         {
@@ -260,23 +282,29 @@ public sealed class CompiledScheduleSpec
                 min = next;
             }
         }
-        foreach (var iv in Canonical.Interval)
+        foreach (var (interval, phase) in _intervals)
         {
-            long interval = Math.Max((long)(iv.Interval?.ToTimeSpan().TotalSeconds ?? 0), 1);
-            long phase = Math.Max((long)(iv.Phase?.ToTimeSpan().TotalSeconds ?? 0), 0);
-            long next = (FloorDiv(after - phase, interval) + 1) * interval + phase;
+            // Go gibi sıfıra doğru kesen bölme (Temporal'la aynı sonuç için; negatif değerde de).
+            long next = (((after - phase) / interval) + 1) * interval + phase;
             if (next < min)
             {
                 min = next;
             }
         }
-        return min == long.MaxValue ? null : min;
+        return min == long.MaxValue || min >= PastMaxYear ? (min == long.MaxValue ? null : PastMaxYear) : min;
     }
 
-    /// <summary>Go'nun tamsayı bölmesi sıfıra doğru keser; Temporal'la aynı sonuç için o kullanılır.</summary>
-    private static long FloorDiv(long a, long b) => a / b;
-
-    private bool Excluded(long unix) => _excludes.Any(e => e.Matches(unix));
+    private bool Excluded(long unix)
+    {
+        foreach (var exclude in _excludes)
+        {
+            if (exclude.Matches(unix))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
 
     /// <summary>
     /// Deterministik jitter (Temporal: addJitter): nominal anın Go ikili biçimi + tohumun FarmHash parmak izi, en çok

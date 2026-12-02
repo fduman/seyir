@@ -6,13 +6,19 @@ using Range = Temporalio.Api.Schedule.V1.Range;
 namespace Seyir.Core.Schedules;
 
 /// <summary>Geçersiz schedule tanımı (Temporal: InvalidArgument).</summary>
-public sealed class ScheduleSpecException(string message) : Exception(message)
+public sealed class ScheduleSpecException : Exception
 {
+    public ScheduleSpecException(string message) : base(message)
+    {
+    }
+
     public ScheduleSpecException() : this("invalid schedule spec")
     {
     }
 
-    public ScheduleSpecException(string message, Exception inner) : this(message) => _ = inner;
+    public ScheduleSpecException(string message, Exception inner) : base(message, inner)
+    {
+    }
 }
 
 /// <summary>
@@ -47,12 +53,12 @@ internal sealed class ScheduleCalendar
     {
         _tz = tz;
         _year = YearMatcher(cal.Year);
-        _month = Bits(cal.Month);
-        _dayOfMonth = Bits(cal.DayOfMonth);
-        _dayOfWeek = Bits(cal.DayOfWeek);
-        _hour = Bits(cal.Hour);
-        _minute = Bits(cal.Minute);
-        _second = Bits(cal.Second);
+        _month = Bits(cal.Month, 12);
+        _dayOfMonth = Bits(cal.DayOfMonth, 31);
+        _dayOfWeek = Bits(cal.DayOfWeek, 6);
+        _hour = Bits(cal.Hour, 23);
+        _minute = Bits(cal.Minute, 59);
+        _second = Bits(cal.Second, 59);
     }
 
     private static bool Has(ulong bits, int v) => v is >= 0 and < 64 && ((1UL << v) & bits) != 0;
@@ -310,7 +316,7 @@ internal sealed class ScheduleCalendar
         string rest = c[(space + 1)..];
         int slash = rest.IndexOf('/', StringComparison.Ordinal);
         var interval = new IntervalSpec { Interval = Duration.FromTimeSpan(ParseDuration(slash < 0 ? rest : rest[..slash])) };
-        if (slash >= 0)
+        if (slash >= 0 && slash < rest.Length - 1) // Temporal: boş faz yok sayılır
         {
             interval.Phase = Duration.FromTimeSpan(ParseDuration(rest[(slash + 1)..]));
         }
@@ -318,9 +324,12 @@ internal sealed class ScheduleCalendar
     }
 
     /// <summary>Go süre biçimi, gün birimiyle (Temporal: timestamp.ParseDuration): "1h30m", "5d", "1.5h".</summary>
+    /// <summary>Go süresinin üst sınırı (int64 nanosaniye, ~292 yıl).</summary>
+    private const double MaxDurationTicks = long.MaxValue / 100.0;
+
     internal static TimeSpan ParseDuration(string text)
     {
-        string s = text.Trim();
+        string s = text; // Go gibi boşluk kırpılmaz
         if (s.Length == 0)
         {
             throw new ScheduleSpecException($"invalid duration \"{text}\"");
@@ -329,6 +338,10 @@ internal sealed class ScheduleCalendar
         if (s[0] is '-' or '+')
         {
             s = s[1..];
+        }
+        if (s.Length == 0)
+        {
+            throw new ScheduleSpecException($"invalid duration \"{text}\"");
         }
         if (s == "0")
         {
@@ -365,7 +378,7 @@ internal sealed class ScheduleCalendar
             };
             ticks += value * unit;
         }
-        if (ticks > TimeSpan.MaxValue.Ticks)
+        if (ticks > MaxDurationTicks)
         {
             throw new ScheduleSpecException($"invalid duration \"{text}\"");
         }
@@ -507,10 +520,10 @@ internal sealed class ScheduleCalendar
         return value >= min && value <= max;
     }
 
-    private static ulong Bits(IEnumerable<Range> ranges)
+    private static ulong Bits(IEnumerable<Range> ranges, int max)
     {
         ulong bits = 0;
-        foreach (int v in Values(ranges))
+        foreach (int v in Values(ranges, max))
         {
             if (v is >= 0 and < 64)
             {
@@ -526,15 +539,16 @@ internal sealed class ScheduleCalendar
         {
             return static _ => true; // yıl: boş liste hepsi demek
         }
-        var years = Values(ranges).ToHashSet();
+        var years = Values(ranges, MaxYear).ToHashSet();
         return years.Contains;
     }
 
-    private static IEnumerable<int> Values(IEnumerable<Range> ranges)
+    /// <summary>Aralıkların değerleri, alanın üst sınırında kesilerek (doğrulanmamış hariç tutma takvimi bellek tüketmesin).</summary>
+    private static IEnumerable<int> Values(IEnumerable<Range> ranges, int max)
     {
         foreach (var r in ranges)
         {
-            int start = r.Start, end = r.End, step = r.Step;
+            int start = Math.Max(r.Start, 0), end = Math.Min(r.End, max), step = r.Step;
             if (step <= 0)
             {
                 step = 1;
@@ -564,25 +578,24 @@ internal static class Zones
     public static DateTime Local(long unix, TimeZoneInfo tz) =>
         TimeZoneInfo.ConvertTimeFromUtc(DateTime.UnixEpoch.AddSeconds(unix), tz);
 
-    /// <summary>Yerel tarih-saatin unix saniyesi; saat 24 gibi taşan değerler sonraki güne normalleşir.</summary>
+    /// <summary>
+    /// Yerel tarih-saatin unix saniyesi; saat 24 gibi taşan değerler sonraki güne normalleşir. Go'nun time.Date
+    /// algoritması: duvar saati UTC sayılıp o andaki ofset alınır, sonuç o ofsetin dönemine düşmüyorsa sonucun ofseti
+    /// kullanılır (ofset sıfırsa düzeltme yok). Böylece atlanan ve tekrarlanan saatler Go'daki gibi çözülür.
+    /// </summary>
     public static long Unix(int y, int mo, int d, int h, int m, int s, TimeZoneInfo tz)
     {
-        var local = new DateTime(y, mo, d, 0, 0, 0, DateTimeKind.Unspecified).AddHours(h).AddMinutes(m).AddSeconds(s);
-        TimeSpan offset;
-        if (tz.IsAmbiguousTime(local))
+        var wall = new DateTime(y, mo, d, 0, 0, 0, DateTimeKind.Utc).AddHours(h).AddMinutes(m).AddSeconds(s);
+        var offset = tz.GetUtcOffset(wall);
+        if (offset != TimeSpan.Zero)
         {
-            offset = tz.GetAmbiguousTimeOffsets(local).Max();
+            var utc = wall - offset;
+            var actual = tz.GetUtcOffset(utc);
+            if (actual != offset)
+            {
+                offset = actual;
+            }
         }
-        else if (tz.IsInvalidTime(local))
-        {
-            var before = tz.GetUtcOffset(local.AddHours(-3));
-            var after = tz.GetUtcOffset(local.AddHours(3));
-            offset = before > after ? before : after;
-        }
-        else
-        {
-            offset = tz.GetUtcOffset(local);
-        }
-        return (long)(local - offset - DateTime.UnixEpoch).TotalSeconds;
+        return (long)(wall - offset - DateTime.UnixEpoch).TotalSeconds;
     }
 }

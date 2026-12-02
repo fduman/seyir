@@ -440,4 +440,85 @@ public sealed class ScheduleSpecTests
         Assert.Equal(TimeSpan.FromMinutes(90), ScheduleCalendar.ParseDuration("1.5h"));
         Assert.Throws<ScheduleSpecException>(() => ScheduleCalendar.ParseDuration("5x"));
     }
+
+    // ------------------------------------------------------------------ Go'dan üretilmiş beklenen değerler (go1.24)
+
+    [Theory]
+    [InlineData(25, 3118436904u)]
+    [InlineData(40, 747738409u)]
+    [InlineData(41, 4193485880u)]
+    [InlineData(100, 682500367u)]
+    public void Farmhash_long_inputs_match_go(int length, uint expected)
+    {
+        var bytes = new byte[length];
+        for (int i = 0; i < length; i++)
+        {
+            bytes[i] = (byte)(i * 7 + 3);
+        }
+        Assert.Equal(expected, FarmHash.Fingerprint32(bytes));
+    }
+
+    [Theory]
+    [InlineData("Europe/Berlin", 2022, 3, 27, 2, 30, 1648344600L)]
+    [InlineData("Europe/Berlin", 2022, 10, 30, 2, 30, 1667093400L)]
+    [InlineData("Australia/Sydney", 2022, 10, 2, 2, 30, 1664641800L)]
+    [InlineData("Australia/Sydney", 2022, 4, 3, 2, 30, 1648917000L)]
+    [InlineData("Australia/Lord_Howe", 2022, 10, 2, 2, 15, 1664639100L)]
+    [InlineData("Australia/Lord_Howe", 2022, 4, 3, 1, 45, 1648912500L)]
+    [InlineData("Europe/London", 2022, 3, 27, 1, 30, 1648344600L)]
+    [InlineData("Europe/London", 2022, 10, 30, 1, 30, 1667093400L)]
+    [InlineData("US/Pacific", 2022, 3, 13, 2, 30, 1647163800L)]
+    [InlineData("US/Pacific", 2022, 11, 6, 1, 30, 1667723400L)]
+    [InlineData("America/Sao_Paulo", 2018, 11, 4, 0, 30, 1541298600L)]
+    [InlineData("America/Sao_Paulo", 2019, 2, 16, 23, 30, 1550367000L)]
+    public void Skipped_and_repeated_local_times_resolve_like_go_time_date(string zone, int y, int mo, int d, int h, int mi, long expected)
+    {
+        Assert.Equal(expected, Zones.Unix(y, mo, d, h, mi, 0, TimeZoneInfo.FindSystemTimeZoneById(zone)));
+    }
+
+    [Fact]
+    public void Calendar_next_in_eastern_zones_matches_temporal()
+    {
+        var berlin = Calendar(new CalendarSpec { Minute = "*/30", Hour = "*" }, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"));
+        long t = Zones.Unix(2022, 10, 30, 0, 50, 0, TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin"));
+        // Temporal (Go) tekrarlanan saatte 02:30 CEST ve 02:00 CET'i atlar; aynı sıra.
+        foreach (long expected in new[] { 1667084400L, 1667086200L, 1667088000L, 1667093400L, 1667095200L, 1667097000L, 1667098800L, 1667100600L })
+        {
+            t = berlin.Next(t)!.Value;
+            Assert.Equal(expected, t);
+        }
+        var lordHowe = TimeZoneInfo.FindSystemTimeZoneById("Australia/Lord_Howe");
+        var cc = Calendar(new CalendarSpec { Minute = "15", Hour = "2" }, lordHowe);
+        t = Zones.Unix(2022, 10, 1, 12, 0, 0, lordHowe);
+        foreach (long expected in new[] { 1664639100L, 1664723700L, 1664810100L }) // 30 dk'lık atlamada 02:15 → 02:45
+        {
+            t = cc.Next(t)!.Value;
+            Assert.Equal(expected, t);
+        }
+    }
+
+    [Fact]
+    public void Day_of_week_one_to_seven_matches_temporal_parity()
+    {
+        // Temporal'da "1-7" (ve "mon-7") Pazar'ı içermez: 1-6 olur. Birebir uyum için aynı.
+        Assert.Equal([new Range { Start = 1, End = 6 }], ScheduleCalendar.Parse(new CalendarSpec { DayOfWeek = "1-7" }).DayOfWeek);
+    }
+
+    [Fact]
+    public void Unvalidated_exclude_ranges_are_clamped_and_bad_durations_rejected()
+    {
+        var spec = new ScheduleSpec
+        {
+            Interval = { Every(TimeSpan.FromHours(1)) },
+            ExcludeStructuredCalendar = { new StructuredCalendarSpec { Year = { new Range { Start = int.MinValue, End = int.MaxValue } } } },
+        };
+        Assert.NotNull(CompiledScheduleSpec.Compile(spec));
+        Assert.Throws<ScheduleSpecException>(() => CompiledScheduleSpec.Compile(new ScheduleSpec
+        {
+            Interval = { new IntervalSpec { Interval = new Duration { Seconds = 60, Nanos = -5 } } },
+        }));
+        Assert.Throws<ScheduleSpecException>(() => CompiledScheduleSpec.Compile(new ScheduleSpec { TimezoneName = "Local" }));
+        Assert.Throws<ScheduleSpecException>(() => ScheduleCalendar.ParseDuration("-"));
+        Assert.Null(ScheduleCalendar.ParseCron("@every 5m/").Interval!.Phase);
+    }
 }
