@@ -132,8 +132,12 @@ public sealed class FlowRelayTests : IAsyncLifetime
 
         // Kuyruk aynı kaydı yeniden işlerse (silinmeden önce cell el değiştirdi) hiçbir şey ikinci kez yazılmaz.
         Assert.True(await handler.HandleAsync(record, Ct));
-        Assert.Equal(1, transport.Deliveries);
+        Assert.Equal(2, transport.Deliveries); // signal ve teslimden sonra kimliğin silinmesi
         Assert.Single(await HistoryAsync(receiver), e => e.EventType == EventType.WorkflowExecutionSignaled);
+        // Teslim yazıldıktan sonra hedefteki tekilleştirme kaydı silindi (Temporal: RemoveSignalMutableState).
+        // Kalıcı: kayıt store'dan yeniden yüklenince de yok.
+        var fresh = new FlowEngine(_cell, _flows, _journal, new FlowEngineOptions { Time = _time });
+        Assert.Empty((await fresh.ReadAsync(receiver, m => m.Info.SignalRequestIds.ToList(), Ct))!);
     }
 
     [Fact]
@@ -258,7 +262,7 @@ public sealed class FlowRelayTests : IAsyncLifetime
         await loop;
 
         Assert.Empty(await RelayQueueAsync()); // işlendi ve silindi
-        Assert.Equal(1, transport.Attempts);
+        Assert.Equal(2, transport.Attempts); // signal ve teslimden sonra kimliğin silinmesi
         Assert.Contains(await HistoryAsync(sender), e => e.EventType == EventType.ExternalWorkflowExecutionSignaled);
     }
 

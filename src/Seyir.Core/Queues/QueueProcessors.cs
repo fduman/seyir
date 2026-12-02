@@ -698,12 +698,29 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         }
 
         var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
-        return Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind switch
+        bool recorded = Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind switch
         {
             LinkKind.ScheduledStart => m.RecordScheduledStart(id, response.Outcome, response.RunId, now),
             LinkKind.Child when response.Outcome == DeliverOutcome.Delivered => m.RecordChildStarted(id, response.RunId, header, now),
             _ => m.RecordLinkOutcome(id, response.Outcome, now),
         }, ct), record);
+        if (recorded && link.Kind == LinkKind.Signal && response.Outcome == DeliverOutcome.Delivered)
+        {
+            // Teslim yazıldı, tekrar teslim olmayacak: hedefteki tekilleştirme kaydı silinir (Temporal: RemoveSignalMutableState;
+            // tek deneme, her hata yok sayılır, kimlik kalır; Temporal'da da). Temporal'daki açık burada da var: ağda gecikmiş
+            // ilk teslim silmeden sonra ulaşırsa signal ikinci kez yazılır.
+            try
+            {
+                var forget = DeliveryOf(source, work, link, initiated);
+                forget.ForgetSignal = new DeliverForgetSignal();
+                await transport.DeliverAsync(forget, ct);
+            }
+            catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+            {
+                // Sonuç yazıldı; kimliğin silinememesi yalnızca yer kaplar.
+            }
+        }
+        return recorded;
     }
 
     /// <summary>

@@ -131,6 +131,7 @@ message Delivery {
     DeliverScheduledStart scheduled_start = 18;
     DeliverWatchedClosed watched_closed = 19;
     DeliverVerifyChild verify_child = 21;
+    DeliverForgetSignal forget_signal = 22;
   }
 }
 
@@ -147,6 +148,11 @@ message DeliverWatchedClosed {
   string key = 1;
   string first_run_id = 2;
   temporal.api.history.v1.HistoryEvent close_event = 3;
+}
+
+// Teslim edilmiş signal'ın istek kimliği hedeften silinir (Temporal: RemoveSignalMutableState); kimlik request_id'dedir.
+// Gönderen sonucu yazdıktan sonra: tekrar teslim artık olmayacağı için tekilleştirme kaydı gerekmez.
+message DeliverForgetSignal {
 }
 
 // Reset run'ının devraldığı başlamış child'ın canlılığı: zincir (first_run_id) kapanmışsa kapanış olayı döner (base
