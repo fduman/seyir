@@ -38,7 +38,8 @@ replay'inde ortaya çıkar.
 5. `FlowCallStatus` ve istisnaları gRPC durumuna eşle. Hata metinleri Temporal'ınkiyle aynı olsun (SDK'lar mesaj
    önekine bakabilir). Zengin hata ayrıntısı gerekiyorsa trailer'a ekle.
 6. Workflow'a özgü bir işlemse standalone activity ve schedule flow'larında `Stale` dönmeli (`HasTurns`,
-   `IsSystemFlowId`).
+   `IsSystemFlowId`). Endpoint kimliği `ResolveRunAsync`/`UpdateExecutionAsync` üzerinden ya da başta kendisi denetlemeli;
+   yoksa `Stale` genel eşlemede `Internal`'a düşer.
 7. Metrik: operation adı RPC adından otomatik gelir. OperatorService/AdminService ise `OperationOf` önekini kontrol et.
 8. Test: `tests/Seyir.Sdk.Tests` altında gerçek Temporal .NET SDK'sıyla bir test. İki düğümde de çalışmalıysa
    `MultiNodeTests`.
@@ -69,9 +70,9 @@ replay'inde ortaya çıkar.
 2. `FlowMachine.FireAlarm` switch'i ve bayatlık denetimi (deneme / olay ID / `FireTime`).
 3. `QueueProcessors.TaskTypeOf` eşlemesi. Eklenmezse span adı `SeyirUnknownTimer` olur ([12](12-host-gozlem-ui.md)).
    Not: `ScheduleWake` bugün bu eşlemede yok.
-4. Karışık sürümlü kümede eski düğüm yeni alarmı tanımaz ve `AlarmNotHandledException` atar. Bu istisna geçici
-   sayılmadığı için alarm park edilebilir ([04](04-cell-kuyruklar.md)). Yeni tür, bütün düğümler yükseltildikten sonra
-   kullanılmalı ya da bir contract/format kapısının arkasına konmalı.
+4. Karışık sürümlü kümede eski düğüm yeni alarmı tanımaz; içeriğiyle yaklaşık 1 dk erteler (kuyruk tıkanmaz, park
+   edilmez, [04](04-cell-kuyruklar.md)). Yani alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez. Zamanlaması
+   önemli bir tür bütün düğümler yükseltildikten sonra kullanılmalı ya da bir contract/format kapısının arkasına konmalı.
 
 ### Yeni bir relay iş türü (flow'dan flow'a teslim)
 
@@ -187,9 +188,8 @@ Wiki yazılırken kodda göze çarpan, düzeltilmesi düşünülebilecek noktala
 
 | Konu | Ayrıntı | Sayfa |
 | --- | --- | --- |
-| `SignalWorkflowExecution` sistem flow'una | Schedule ya da standalone activity kimliğine signal gelirse çekirdek `Stale` döner. Switch'te bu dal olmadığı için istemci `Internal "Unexpected result: Stale."` alır; beklenen `NotFound`. | [11](11-api.md) |
 | `ScheduleWake` span adı | `TaskTypeOf`'ta yok → `queue.Execute/SeyirUnknownTimer` | [12](12-host-gozlem-ui.md) |
-| Tanınmayan alarm/relay park edilebilir | `AlarmNotHandledException`, `RelayNotRecordedException` geçici sayılmıyor | [04](04-cell-kuyruklar.md) |
+| Tanınmayan dispatch/relay kaydı kuyruğu tıkar, park edilebilir | Alarm `134fa87` ile ertelenir; dispatch'te tanınmayan `work` `LaneRegistry.KeyOf`'ta `ArgumentException`, relay'de `RelayNotRecordedException` geçici sayılmıyor | [04](04-cell-kuyruklar.md) |
 | Yavaş store, lane'in yerel ya da uzak olmasına göre farklı davranıyor | Yerelde `StoreWriteTimeout` → geçici, yeniden dene. Uzakta → `LaneUnavailableException` → task queue bekleme süresine alınır. | [07](07-lanes-workers.md) |
 | Bayat okuma penceresi | `FlowEngine.ReadAsync` yalnızca bellekteki `IsOwned`'a bakar; devri fark etmemiş eski sahip önbellekten okuyabilir | [04](04-cell-kuyruklar.md) |
 | Geç signal çift yazımı | Saat kayması 10 sn'yi ya da continue-as-new sayısı 8'i aşarsa | [06](06-flow-ozellikler.md) |

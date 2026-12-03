@@ -197,7 +197,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:524](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L524)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:309](../../src/Seyir.Server/SeyirHost.cs#L309)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:319](../../src/Seyir.Server/SeyirHost.cs#L319)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -297,7 +297,7 @@ sequenceDiagram
 Önemli noktalar:
 - **Devralma "kapma"dır**: `CellContext.AcquireAsync` kayıttaki epoch'u okuyup bir artırır; eski sahibin rızası gerekmez. Cell kirasının süresi yoktur ve periyodik olarak yenilenmez; düğümün canlılığı üyelik TTL'iyle anlaşılır. Eski sahibin bundan sonraki her fence'li yazısı (flow, kuyruk silme, park, realm kapatma) reddedilir ve eski sahip cell'i bırakır. Ayrıntı [04](04-cell-kuyruklar.md).
 - Eski sahip **yeniden kapmasın** diye üç önlem vardır: (1) kira yenilemesi beklenen epoch olarak her zaman *bellekteki* değeri kullanır, kayıttakini değil (yenileme yeni sahipten çalamaz); (2) kayıptan sonra `CellHost` `RetryDelay` = max(2×heartbeat, 500 ms) = varsayılan 4 sn bekler; (3) `ShouldOwn` her denemede ve devralma kapısı alındıktan sonra yeniden sorulur. (2) bir zamanlama sezgisidir: görüntüsü bu sürede yakınsamayan bir düğüm cell'i geri kapabilir; doğruluk yine epoch fence'le korunur, yalnızca boşa yazı reddi olur.
-- Eski sahipte bu pencerede yapılan istekler: yazılar `CellLost`/`CellLostException` döner, uç nokta `Unavailable` çevirir ([WorkflowServiceEndpoint.cs:1448](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1448)), SDK yeniden dener. Bellekte bekleyen query ve kabul edilmemiş update'ler serbest bırakılır; istemci `Unavailable` alır (README "Bilinen eksikler").
+- Eski sahipte bu pencerede yapılan istekler: yazılar `CellLost`/`CellLostException` döner, uç nokta `Unavailable` çevirir ([WorkflowServiceEndpoint.cs:1464](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1464)), SDK yeniden dener. Bellekte bekleyen query ve kabul edilmemiş update'ler serbest bırakılır; istemci `Unavailable` alır (README "Bilinen eksikler").
 - Kuyruklar: yeni sahibin işleyicileri `QueueKey.Min`'den, zorunlu okumayla başlar; eski sahibin silemediği her şey yeniden işlenir (en az bir kez; işleyiciler tekrara dayanıklıdır).
 - Lane'ler ayrı halka anahtarlarıyla ayrı el değiştirir; `LaneController` yerel olmayanları kapatır, kalanları `Refresh` eder.
 
@@ -305,8 +305,8 @@ sequenceDiagram
 
 | İstek türü | Anahtar | Sahip | Yanlış düğüme gelirse |
 | --- | --- | --- | --- |
-| Flow'a bağlı SDK RPC'leri (Start, Signal, Describe, Respond*, History…) | `CellRouter.Route(realm, flowId)` → cell | `CellController`'da host'u olan düğüm (halkaya göre) | `EngineForAsync` → `CellNotOwnedException(owner)` → `ForwardToOwnerException` → `PeerClients.ForwardAsync` ([WorkflowServiceEndpoint.cs:1412](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1412)). Adres yoksa ya da istek zaten iletilmişse `Unavailable` (iç adres istemciye sızmaz). |
-| Poll (workflow/activity) | `LanePartitions.KeyOf(realm, taskQueue, kind, partition)` | `CellRing.OwnerOf(LaneKey)` | Bölüm ilk düğümde seçilir, `seyir-partition` başlığıyla sahibe iletilir ([WorkflowServiceEndpoint.cs:1249](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1249)). Sahip bilinmiyorsa ya da istek zaten iletilmişse 1 sn bekleyip **boş** yanıt (SDK yeniden poll eder). Düğüm drain'deyse hemen boş. |
+| Flow'a bağlı SDK RPC'leri (Start, Signal, Describe, Respond*, History…) | `CellRouter.Route(realm, flowId)` → cell | `CellController`'da host'u olan düğüm (halkaya göre) | `EngineForAsync` → `CellNotOwnedException(owner)` → `ForwardToOwnerException` → `PeerClients.ForwardAsync` ([WorkflowServiceEndpoint.cs:1428](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1428)). Adres yoksa ya da istek zaten iletilmişse `Unavailable` (iç adres istemciye sızmaz). |
+| Poll (workflow/activity) | `LanePartitions.KeyOf(realm, taskQueue, kind, partition)` | `CellRing.OwnerOf(LaneKey)` | Bölüm ilk düğümde seçilir, `seyir-partition` başlığıyla sahibe iletilir ([WorkflowServiceEndpoint.cs:1265](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1265)). Sahip bilinmiyorsa ya da istek zaten iletilmişse 1 sn bekleyip **boş** yanıt (SDK yeniden poll eder). Düğüm drain'deyse hemen boş. |
 | Dispatch (cell → lane) | dispatch kaydından `LaneRegistry.KeyOf` | lane sahibi | `RoutedDispatchSink` → `peers.OfferAsync` → `NodeServiceEndpoint.OfferTask`; alıcı sahip değilse `Unavailable` → `LaneUnavailableException` → task queue bekleme süresine, iş alarmla ertelenir ([04](04-cell-kuyruklar.md)). |
 | İş başlatma (lane → flow) | kayıttan `FlowRef` → cell | cell sahibi | `FlowTaskStarter` yerel motoru (`EngineIfRunning`) dener; yoksa `StartRemoteAsync` ([SeyirNode.cs:322](../../src/Seyir.Features/Node/SeyirNode.cs#L322)) → `peers.StartAsync` → `NodeServiceEndpoint.StartTask`. Sahip bilinmiyor ya da cell burada devralınıyorsa `TaskStartUnavailableException`: iş lane backlog'unda kalır. |
 | Relay (dış signal/iptal, child başlatma, kapanış bildirimi) | `Delivery.RealmId` + `FlowId` → cell | hedef cell sahibi | Düğümdeki `DeliverAsync` ([SeyirNode.cs:341](../../src/Seyir.Features/Node/SeyirNode.cs#L341)): yerel host varsa motorda uygula (devralınıyorsa `RelayUnavailableException`), yoksa `peers.DeliverAsync`. Geçici hatada kaynak run'da `DeferLink` (geri çekilmeli yeniden deneme). |
@@ -375,7 +375,7 @@ sequenceDiagram
     Note over M: Diğerleri sonraki heartbeat'te halkayı günceller ve devralır
 ```
 
-Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L400)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:350](../../src/Seyir.Server/SeyirHost.cs#L350)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L400)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:360](../../src/Seyir.Server/SeyirHost.cs#L360)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 
@@ -417,7 +417,7 @@ stateDiagram-v2
 | `NamespacePurger` | `ICatalogStore`, `ILaneStore`, motor üzerinden `IFlowStore` | Temizlik turlarında |
 
 Kim çağırır:
-- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:261](../../src/Seyir.Server/SeyirHost.cs#L261)).
+- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:271](../../src/Seyir.Server/SeyirHost.cs#L271)).
 - `WorkflowServiceEndpoint` (ve partial'ları) `EngineForAsync`, `RouteLaneAsync`, `LanesAsync`, `IsDraining`, `Draining`, `Namespaces`, `Workers`'ı kullanır; `AdminServiceEndpoint`/`ClusterDescriber` `Snapshot()` ve `DescribeNodeAsync`'i.
 - Mimari kural: `Node/` taşıma katmanını bilmez; gRPC'ye çeviri uç noktalardadır (`tests/Seyir.Architecture.Tests/LayerRulesTests.cs`).
 

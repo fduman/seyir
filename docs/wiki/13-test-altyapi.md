@@ -121,12 +121,13 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `bench/Seyir.Benchmarks/BenchData.cs`, `NoopStores.cs` | 140 / 58 | Ortak veri (sabit saat `T0`, realm, komutlar, 7 yazılık `EngineLifecycleAsync`, `WriteEncoder`); hiçbir şey saklamayan store'lar. |
 | `bench/Seyir.Benchmarks/CellRouterBenchmarks.cs`, `CellContextBenchmarks.cs`, `Core/*.cs` | 21–113 | `Core` kategorisi (aşağıda 3.7). |
 | `bench/Seyir.Benchmarks/Store/BenchStore.cs`, `FlowEngineStoreBenchmarks.cs` | 99 / 140 | `Store` kategorisi: SQLite geçici dosya (WAL) ya da PostgreSQL (Testcontainers). |
-| `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`. |
+| `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`, `Verifier` (geçmiş doğrulaması). |
 | `eng/allocation-budget.json`, `eng/check-allocation-budget.sh` | 22 / 41 | Core benchmark'larının bayt/işlem bütçeleri ve denetimi. |
 | `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
 | `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
 | `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 61/25/30/8 | Python SDK test paketi koşucusu. |
 | `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,temporal-dynamicconfig*.yaml}` | 174/13/37/36/16/3+3 | Yük testi ortamı. |
+| `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
 | `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
 
 ## 3. Temel tipler ve sorumlulukları
@@ -185,7 +186,7 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 
 ### 3.4 `Seyir.Engine.Tests` — kurulum ve zaman/saat sahteleme
 
-**Kurulum** (her sınıf `IAsyncLifetime`; örnek [FlowEngineTests.cs:21–57](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L21)):
+**Kurulum** (her sınıf `IAsyncLifetime`; örnek [FlowEngineTests.cs:22–58](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L22)):
 1. `new SqliteDatabase($"Data Source=engine-{Guid.NewGuid():N};Mode=Memory;Cache=Shared")` — her test örneği kendi adlandırılmış bellek içi veritabanı (paylaşımlı önbellek, aynı süreçteki bağlantılar aynı veritabanını görür).
 2. `MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, LatestVersion, contractGateOpen: true, Ct)` — şema.
 3. Somut SQLite store'ları (`SqliteFlowStore`, `SqliteJournalStore`, `SqliteCellQueueStore`, `SqliteLaneStore` …) — ölçüm sarmalayıcısı yok.
@@ -197,13 +198,13 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | Enjeksiyon noktası | Ne sahtelenir | Örnek |
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
-| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:813](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L813): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
+| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:814](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L814): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
 | `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:456–488](../../tests/Seyir.Engine.Tests/LaneTests.cs#L456): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
 
 İki desen var:
-- **Doğrudan çağırma:** zamanı ilerlet, kuyruktan kaydı oku, işleyiciyi elle çağır. Ör. saklama süresi testi ([FlowEngineTests.cs:315–343](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L315)): alarmın `FireAtTicks`'i `now + 1 sa` mı, `_time.Advance(1 sa)`, sonra `new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct)`. Deterministik; arka plan döngüsü yok.
+- **Doğrudan çağırma:** zamanı ilerlet, kuyruktan kaydı oku, işleyiciyi elle çağır. Ör. saklama süresi testi ([FlowEngineTests.cs:316–344](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L316)): alarmın `FireAtTicks`'i `now + 1 sa` mı, `_time.Advance(1 sa)`, sonra `new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct)`. Deterministik; arka plan döngüsü yok.
 - **Gerçek döngü + sahte saat:** işleyici döngüsü `Task.Run` ile koşar, test hem gerçek zamanda kısa beklemeler yapar hem sahte saati ilerletir; sonuç bir üst sınırla (`DateTime.UtcNow.AddSeconds(10)`) beklenir.
 
 Sahte saat **kullanılmayan** yerler: migration (`TimeProvider.System`), `ClusterNodeTests` (iki gerçek `SeyirNode`, `HeartbeatInterval = 100 ms`, `MembershipTtl = 6 sn`, gerçek zamanlı `WaitUntilAsync` yoklaması ve teşhis için `INodeEvents` kaydedici `Diag`), `MembershipStoreContract` (PostgreSQL `clock_timestamp` kullandığı için gerçek saat).
@@ -327,7 +328,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | Ayar | Varsayılan | Not |
 | --- | --- | --- |
 | `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update` |
-| `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) |
+| `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) / `verify` (geçmiş doğrulaması, §4.5) |
 | `Address` / `Namespace` / `TaskQueue` | `localhost:7233` / `default` / `loadgen-<senaryo>` | |
 | `Rate` / `Rates` | 50 / — | `Rates=50,100,200` doyma taraması; bir basamakta bitmeyen iş kalırsa tarama durur |
 | `Duration` / `Warmup` / `Drain` | 60 sn / 10 sn / 60 sn | `Warmup < Duration` zorunlu |
@@ -335,6 +336,8 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | `Timer`, `Signals`, `Children`, `Activities`, `ContinueAsNewEvery`, `Heartbeats`, `HeartbeatInterval`, `Updates` | 1 sn, 5, 5, 50, 20, 10, 100 ms, 3 | senaryo parametreleri |
 | `WorkflowPollers`, `ActivityPollers`, `MaxConcurrentWorkflowTasks`, `MaxConcurrentActivities` | SDK varsayılanı | worker ayarları |
 | `Output`, `OtlpEndpoint`, `RunId`, `Label` | — | JSON rapor dosyası; istemci + SDK metrikleri OTLP'ye |
+| `RetryFor` | 0 (kapalı) | Geçici istemci hatalarında (`Unavailable`, `Unknown`, `DeadlineExceeded`, `ResourceExhausted`) saniyede bir yeniden deneme süresi. Açıkken başlatma `RejectDuplicate` politikasıyla gider (tekrar "zaten başladı" alır ve var olana bağlanır, ikinci run doğmaz); signal'lar sabit istek kimliğiyle ham `SignalWorkflowExecution` çağrısıyla gider (tekrarını sunucu tekilleştirir). Çökme testi içindir, ölçümde kapalı. |
+| `VerifyCount` | 0 | `Mode=verify`: doğrulanacak iterasyon sayısı (raporun `Attempted` değeri) |
 
 Çıkış kodu: tek hızda bitmeyen/atlanan/hatalı iş varsa 1; taramada yalnızca hata 1; worker durursa 2. Rapor: işlem başına (`start`, `signal`, `query`, `update`, uçtan uca `workflow`, `schedule_lag`, `activity_schedule_to_start`) p50/p90/p95/p99/p99.9/max; eksik iş varsa yüzdelikler alt sınırdır (`LatencyIsLowerBound`).
 
@@ -391,6 +394,47 @@ sequenceDiagram
 `eng/load/compose.yaml` servisleri: `postgres` (17-alpine, `pg_stat_statements`, `max_connections=200`, host'ta 55432), `seyir` (Dockerfile'dan, PostgreSQL, 7233, OTLP → Aspire, trace örnekleme `SEYIR_TRACE_RATIO` varsayılan %1), `seyir-sqlite` (profil `sqlite`, 7243, `seyir-sqlite` birimi), `temporal-schema` + `temporal` + `temporal-namespace` (profil `temporal`, 7253, `TEMPORAL_VERSION` varsayılan 1.32.2, 16 shard, 100 bağlantı, dinamik ayar boş), `aspire` (Dashboard http://localhost:18888, OTLP host'ta 4317), `omes-worker` (profil `omes`) ve `omes` CLI (profil `omes-cli`). Kaynak sınırları `SEYIR_CPUS`/`SEYIR_MEMORY`/`PG_CPUS`/`PG_MEMORY` (4 / 4g). `eng/load/Dockerfile` sunucuyu `dotnet publish` eder ve `Seyir__Bind=any` verir.
 
 `eng/load/run.sh [postgres|sqlite] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur.
+
+### 4.5 Çökme testi (`eng/load/chaos2.sh`)
+
+`eng/load/compose.chaos.yaml`, `compose.yaml`'ın üstüne ikinci bir Seyir düğümü (`seyir2`, host'ta 7235) ekler; iki düğüm
+`Seyir:NodeId`/`Seyir:Address` ile küme olur, düğüm başına bağlantı havuzu 80 (`max_connections=200` aşılmasın). İstemci ve
+worker'lar `seyir`'e (7233) bağlanır; `seyir2` cell'lerin yaklaşık yarısının sahibidir.
+
+`chaos2.sh [etiket]` LoadGen'i derleyip beş senaryoyu paralel 2 dk koşturur (activity 40/sn, signal 15/sn, child 5/sn × 5,
+history 5/sn × 20 activity / 5'te continue-as-new, timer 20/sn; hepsi `--RetryFor=00:03:00`) ve şu hataları enjekte eder:
+
+| An (sn) | Hata | Ne sınar |
+| --- | --- | --- |
+| 25 | `seyir2` 25 sn `docker pause` | Üyelik süresi (10 sn) dolar, cell'ler `seyir`'e geçer; çözülünce kira kaybını henüz bilmeyen zombi sahip |
+| 65 | Seyir'in PostgreSQL bağlantıları 10 sn boyunca saniyede bir `pg_terminate_backend` | Kopan bağlantı, yarım transaction'lar. Commit'in kendisini pratikte yakalamaz: "commit oldu, yanıt kayboldu" durumunu üretmez |
+| 90 | `seyir2` SIGKILL, 5 sn sonra başlar | Düğüm çökmesi, devralma |
+| 110 | PostgreSQL SIGKILL, hemen başlar | Çökme kurtarması (sayfa önbelleği kalır; fsync dayanıklılığını sınamaz) |
+| 140 | `seyir2` 20 sn `docker pause` | İkinci zombi penceresi |
+
+Yük bitince 30 sn beklenir, sonra **kapılar** denetlenir; betik yalnızca hepsi geçerse 0 ile çıkar (`chaos-result=0`):
+bütün iterasyonlar tamamlandı (`Failed + Incomplete = 0`), açık run yok, zamanı gelmiş kuyruk görevi yok (yalnızca gelecek
+tarihli saklama alarmları kalır), `lane_task` boş, `flow_run` sayısı beklenene eşit (activity + signal + child × 6 +
+history × 4 + timer: yinelenen run yok) ve geçmiş doğrulaması temiz. Ayrıca iki düğümün kuyruk işleyici hataları
+istisna türü ve SQLSTATE'e göre sayılır (bilgi amaçlı).
+
+**Geçmiş doğrulaması** (`--Mode=verify`, [Verifier.cs](../../bench/Seyir.LoadGen/Verifier.cs)): her `{RunId}-0-{Scenario}-{i}`
+için zincir son run'dan `ContinuedExecutionRunId` ile geriye okunur (child senaryosunda child'ların zinciri de) ve:
+olay kimlikleri 1'den kesintisiz; son run `WorkflowExecutionCompleted`, öncekiler `ContinuedAsNew` ile kapanmış; her
+activity ve child için en çok bir başlama ve tam bir sonuç, her timer için tam bir `TimerFired`/`TimerCanceled`, her
+workflow task için en çok bir başlama ve bir sonuç (sonuç zorunlu değil); signal senaryosunda zincir boyunca signal sayısı
+tam `--Signals`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
+bulunamayan ID ve zincirin ortasında bulunamayan run sorundur.
+
+Kör noktalar (Fable incelemesi, düzeltilmedi): ileri zincir bağı (`NewExecutionRunId`) ve aynı ID'de ikinci bağımsız zincir
+denetlenmez (run sayısı kapısı bunu toplamda yakalar); history senaryosunda run ve activity sayısı tek tek denetlenmez;
+child geçmişi başlatma olayındaki run kimliğiyle değil ID ile okunur; timer'ın erken ateşlenmesi ve workflow sonucu
+denetlenmez; zombinin reddedilen yazısı sayılmaz (zombi penceresinin gerçekten yazı denediği kanıtlanmaz); istemciler
+yalnızca `seyir`'e bağlıdır, giriş düğümü çökmez.
+
+Ölçülen (`chaos2c`/`chaos2d`, 2026-12-03): 10.200 workflow, 15.000 run, sorun 0. Donan düğümün cell'leri 11-12 sn'de
+devralınır; bu pencerede SDK'nın varsayılan 10 sn yeniden denemesi bazı istemci çağrılarını düşürür (`RetryFor` olmadan
+koşuda iterasyonların yaklaşık %10'u).
 
 ## 5. Durum, invariant'lar ve eşzamanlılık
 
@@ -456,6 +500,7 @@ SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres --Scenario=activity        # 
 eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
 eng/load/pgstat.sh reset && eng/load/pgstat.sh 20                              # pg_stat_statements
 docker compose -f eng/load/compose.yaml --profile sqlite down -v
+eng/load/chaos2.sh chaos1                                                         # çökme testi (§4.5); çıkış 0 = kapılar geçti
 
 # Dış davranış paketleri (önce sunucu)
 dotnet run --project src/Seyir.Server -- --Seyir:Bind=any --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-features.db'
