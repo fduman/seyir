@@ -35,6 +35,8 @@ public sealed class LaneDescribeTests
         Assert.Equal(time.GetUtcNow(), described.Pollers[0].LastAccess);
         Assert.Equal(7, described.BacklogCount);
         Assert.Equal(0, described.DispatchRate);
+        // Teşhis: son poll'dan beri geçen süre; iş verilmediği için son verme yok, bekleyen poll yok (süre sıfırdı).
+        Assert.Equal((0, TimeSpan.Zero, (TimeSpan?)null), (described.WaitingPollers, described.SinceLastPoll, described.SinceLastDispatch));
 
         time.Advance(TimeSpan.FromMinutes(5)); // w1'in son poll'u 5 dk 1 sn önce
         Assert.Equal(["w2"], lane.Describe(0).Pollers.Select(p => p.Identity));
@@ -53,5 +55,37 @@ public sealed class LaneDescribeTests
             time.Advance(TimeSpan.FromSeconds(1));
         }
         Assert.Equal(["w3", "w1"], lane.Describe(0).Pollers.Select(p => p.Identity));
+    }
+
+    [Fact]
+    public async Task Waiting_pollers_and_the_time_since_the_last_poll_are_observed()
+    {
+        var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 1, 9, 0, 0, TimeSpan.Zero));
+        using var lane = new Lane(Key, new StickyLaneStore(), new NoStarter(), new LaneOptions { Time = time });
+        Assert.Equal((0, (TimeSpan?)null, 0L), (lane.Describe(0).WaitingPollers, lane.Describe(0).SinceLastPoll, lane.Describe(0).BusyTotal));
+
+        using var stop = new CancellationTokenSource();
+        var waiting = lane.PollAsync(new PollRequest("w1", Guid.NewGuid().ToString()), TimeSpan.FromMinutes(5), stop.Token).AsTask();
+        await WaitForAsync(() => lane.Describe(0).WaitingPollers == 1);
+        time.Advance(TimeSpan.FromSeconds(90));
+        Assert.Equal(TimeSpan.FromSeconds(90), lane.Describe(0).SinceLastPoll);
+        await stop.CancelAsync();
+        try
+        {
+            Assert.Null(await waiting);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        Assert.Equal(0, lane.Describe(0).WaitingPollers);
+    }
+
+    private static async Task WaitForAsync(Func<bool> condition)
+    {
+        for (int i = 0; i < 500 && !condition(); i++)
+        {
+            await Task.Delay(10, Ct);
+        }
+        Assert.True(condition());
     }
 }

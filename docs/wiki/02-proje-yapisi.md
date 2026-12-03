@@ -97,8 +97,9 @@ Bu test, derlenmiş assembly'lerin referanslarına bakar. Kurallardan biri çiğ
 | `Ports/` | Bütün store ve olay arayüzleri | [10](10-persistence.md) |
 | `SeyirTracing.cs` | `ActivitySource` ve span adları | [12](12-host-gozlem-ui.md) |
 
-`Seyir.Features` iki klasörden oluşur. `Node/` düğümün kendisidir (cell'leri barındırma, lane yönlendirme, namespace
-temizliği; bkz. [03](03-node-kume.md)). `WorkflowApi/` ise gRPC servis uygulamalarıdır (bkz. [11](11-api.md)).
+`Seyir.Features` üç klasörden oluşur. `Node/` düğümün kendisidir (cell'leri barındırma, lane yönlendirme, namespace
+temizliği; bkz. [03](03-node-kume.md)). `WorkflowApi/` gRPC servis uygulamalarıdır (bkz. [11](11-api.md)). `Diagnostics/`
+yönetim servisinin teşhisidir (gözlem toplama ve kurallar; bkz. [11](11-api.md#diagnosetaskqueue-adminserviceendpointcs)).
 
 ## Proto'lar
 
@@ -107,8 +108,8 @@ temizliği; bkz. [03](03-node-kume.md)). `WorkflowApi/` ise gRPC servis uygulama
 | `protos/temporal/` | Temporal'ın public API proto'ları (MIT). Sürüm `protos/TEMPORAL_API_VERSION` dosyasında (bugün `v1.64.3`; `WorkflowService`'te 123 RPC). | `WorkflowService`, `OperatorService` sunucu taban sınıfları ve mesajları |
 | `protos/googlerpc/` | `google.rpc.Status` | Zengin gRPC hata ayrıntıları (ör. `WorkflowExecutionAlreadyStartedFailure`) |
 | `protos/seyir/persistence/v1/flow.proto` (506 satır) | Flow'un kalıcı kayıt biçimi (durum, step, timer, …) | Store'lara yazılan ikili kayıtlar, bkz. [10](10-persistence.md) |
-| `protos/seyir/node/v1/node.proto` (279 satır) | Düğümler arası iç servis `seyir.node.v1.NodeService` | İç port, bkz. [03](03-node-kume.md), [11](11-api.md) |
-| `protos/seyir/admin/v1/admin.proto` | `seyir.admin.v1.AdminService` (`DescribeCluster`) | UI'nin küme sayfası |
+| `protos/seyir/node/v1/node.proto` (294 satır) | Düğümler arası iç servis `seyir.node.v1.NodeService` | İç port, bkz. [03](03-node-kume.md), [11](11-api.md) |
+| `protos/seyir/admin/v1/admin.proto` | `seyir.admin.v1.AdminService` (`DescribeCluster`, `DiagnoseTaskQueue`) | UI'nin küme sayfası ve task queue teşhisi |
 | `protos/seyir/wire/v1/task_token.proto` | Worker'a verilen görev jetonunun (task token) içeriği | Poll yanıtları, `Respond*` çağrıları |
 
 Temporal proto'larını yeni bir sürüme taşımak için `eng/sync-temporal-api.sh <etiket>` kullanılır.

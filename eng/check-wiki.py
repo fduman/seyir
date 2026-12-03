@@ -58,6 +58,7 @@ MAP = [
     ("src/Seyir.Features/WorkflowApi/PeerClients.cs", ["03", "11"]),
     ("src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs", ["03", "11"]),
     ("src/Seyir.Features/WorkflowApi/", ["11"]),
+    ("src/Seyir.Features/Diagnostics/", ["07", "11"]),
     ("src/Seyir.Server/", ["12"]),
     ("src/Seyir.Observability/", ["12"]),
     ("src/Seyir.Ui/", ["12"]),

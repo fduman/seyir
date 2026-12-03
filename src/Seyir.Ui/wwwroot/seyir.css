@@ -319,6 +319,11 @@ table.sy-mini th { text-align: left; color: var(--sy-text-3); font-weight: 500; 
 table.sy-mini td { padding: 5px 6px; border-bottom: 1px solid var(--sy-border); }
 table.sy-mini tr:last-child td { border-bottom: 0; }
 
+.sy-ok-line { display: flex; align-items: center; gap: 6px; color: var(--sy-ok); font-size: var(--sy-fs-sm); margin-bottom: 12px; }
+.sy-finding__scope { font-weight: 400; }
+.sy-finding__rec { margin-top: 6px; color: var(--sy-text); }
+.sy-finding__evidence { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+
 /* MudBlazor bileşenleri (geçiş süresince kalan sayfalar) Seyir yüzeyinde dursun. */
 .mud-main-content { padding-top: 0 !important; }
 .mud-button-root { text-transform: none !important; letter-spacing: 0 !important; font-weight: 500 !important; }

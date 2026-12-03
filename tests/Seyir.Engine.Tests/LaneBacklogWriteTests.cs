@@ -234,6 +234,9 @@ public sealed class LaneBacklogWriteTests
         var queued = new[] { lane.OfferAsync(Record("b"), Ct).AsTask(), lane.OfferAsync(Record("c"), Ct).AsTask() };
 
         await Assert.ThrowsAsync<LaneBusyException>(() => lane.OfferAsync(Record("d"), Ct).AsTask());
+        var described = lane.Describe(0); // teşhis: reddedilen iş sayılır
+        Assert.Equal(1, described.BusyTotal);
+        Assert.True(described.BusyRate > 0);
         store.AppendGate.SetResult();
         await Task.WhenAll([writing, .. queued]);
         Assert.Equal(3, (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Count);

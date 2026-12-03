@@ -24,6 +24,14 @@ public sealed class ClusterApi(AdminService.AdminServiceClient admin, TimeSpan? 
     public async Task<DescribeClusterResponse> DescribeAsync(CancellationToken ct) =>
         await admin.DescribeClusterAsync(new DescribeClusterRequest(), deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
 
+    /// <summary>
+    /// Task queue teşhisi (<c>DiagnoseTaskQueue</c>): bulgular sunucuda üretilir, arayüz kural taşımaz. Sunucu bu RPC'yi
+    /// tanımıyorsa (eski sürüm) Unimplemented yükselir; çağıran teşhisi gizler.
+    /// </summary>
+    public async Task<DiagnoseTaskQueueResponse> DiagnoseTaskQueueAsync(string ns, string taskQueue, CancellationToken ct) =>
+        await admin.DiagnoseTaskQueueAsync(new DiagnoseTaskQueueRequest { Namespace = ns, TaskQueue = taskQueue },
+            deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
+
     public static CellHealth HealthOf(CellInfo cell)
     {
         ArgumentNullException.ThrowIfNull(cell);

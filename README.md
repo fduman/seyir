@@ -290,8 +290,10 @@ gösterilen olaylardakiler); signal'ların yeniden uygulanması seçilebilir; wo
 sonlandırılır. Silme yalnızca gösterilen run'ı siler.
 
 Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir;
-yalnızca okur. Küme sayfası Seyir yönetim servisini (`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca
-okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
+yalnızca okur. Task queue sayfası sunucunun teşhisini gösterir (`seyir.admin.v1.AdminService/DiagnoseTaskQueue`): görevler bekliyor
+ama dinleyen worker yok, worker'lar görülüyor ama iş istemiyor (slotlar dolu ya da takılmış), worker'lar yetişemiyor, kuyruğun yazma
+sırası doldu gibi bulgular kanıtı ve önerisiyle; kurallar sunucuda çalışır. Küme sayfası Seyir yönetim servisini
+(`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
 tutan düğüm(ler) ile epoch'u (devirde kirayı bırakmakta olan eski sahip de görünür), uygulanmış şema sürümü ve küme biçim
 düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar (`NodeService/DescribeNode`, 3 sn, aynı anda en çok 16 üye); cevap
 vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir süreç (aynı adla yeniden başlamış ya da adres

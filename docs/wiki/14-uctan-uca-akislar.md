@@ -57,11 +57,11 @@ sequenceDiagram
 | --- | --- |
 | Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L143) |
 | Store seçimi | [SeyirHost.cs:158](../../src/Seyir.Server/SeyirHost.cs#L158) (`Seyir:Store`: `sqlite` / `postgres`) |
-| Migration | [SeyirHost.cs:319](../../src/Seyir.Server/SeyirHost.cs#L319), iki geçiş: [SeyirHost.cs:422–473](../../src/Seyir.Server/SeyirHost.cs#L432) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L297) (şema doğrulama temsilcisi [SeyirHost.cs:320](../../src/Seyir.Server/SeyirHost.cs#L320)) |
-| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:360](../../src/Seyir.Server/SeyirHost.cs#L360)) |
-| Default namespace | [SeyirHost.cs:365](../../src/Seyir.Server/SeyirHost.cs#L365) |
-| Servis eşlemeleri | [SeyirHost.cs:364–369](../../src/Seyir.Server/SeyirHost.cs#L374) |
+| Migration | [SeyirHost.cs:320](../../src/Seyir.Server/SeyirHost.cs#L320), iki geçiş: [SeyirHost.cs:433–484](../../src/Seyir.Server/SeyirHost.cs#L433) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L297) (şema doğrulama temsilcisi [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L321)) |
+| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:361](../../src/Seyir.Server/SeyirHost.cs#L361)) |
+| Default namespace | [SeyirHost.cs:366](../../src/Seyir.Server/SeyirHost.cs#L366) |
+| Servis eşlemeleri | [SeyirHost.cs:375–380](../../src/Seyir.Server/SeyirHost.cs#L375) |
 
 ## 2. Her RPC'nin ortak girişi ve yönlendirme
 
@@ -178,7 +178,7 @@ sequenceDiagram
 | İşleyici | [`DispatchProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L119) (`DispatchAsync` L167) |
 | Yönlendirme | [`RoutedDispatchSink.DispatchAsync`](../../src/Seyir.Features/Node/LaneRouting.cs#L55) |
 | Uzak teklif | [`PeerClients.OfferAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L202) → [`NodeServiceEndpoint.OfferTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L24) |
-| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L384), backlog yazısı [Lane.cs:823](../../src/Seyir.Core/Lanes/Lane.cs#L823) |
+| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L394), backlog yazısı [Lane.cs:836](../../src/Seyir.Core/Lanes/Lane.cs#L836) |
 
 Lane sahibine ulaşılamazsa iş, run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle yeniden dağıtılır
 (`FlowMachine.DeferDispatch`, [06](06-flow-ozellikler.md)). Böylece cell'in diğer task queue'lara giden işleri
@@ -215,7 +215,7 @@ sequenceDiagram
 | --- | --- |
 | RPC | [`PollWorkflowTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L546) → `PollLaneAsync` (L1237) → `PollAsync` (L1270) |
 | Lane sahibi | [`SeyirNode.RouteLane`](../../src/Seyir.Features/Node/SeyirNode.cs#L212) |
-| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L597) |
+| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L607) |
 | Başlatıcı | [`FlowTaskStarter.TryStartAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63) → `StartTurnAsync` (L98) |
 | Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L224) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L63) |
 | Makine | [`FlowMachine.RecordTurnStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L659) |

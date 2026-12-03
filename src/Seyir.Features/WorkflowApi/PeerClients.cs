@@ -347,6 +347,13 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
     public async Task<DescribeNodeResponse> DescribeNodeAsync(string address, TimeSpan timeout, CancellationToken ct) =>
         await PeerOf(address).Node.DescribeNodeAsync(new DescribeNodeRequest(), InternalCall(timeout, ct));
 
+    /// <summary>
+    /// <paramref name="address"/>'teki düğümdeki lane'in teşhis gözlemi (yönetim servisinin task queue teşhisi). Hatalar
+    /// olduğu gibi yükselir; çağıran bölümü gözlenemedi sayar.
+    /// </summary>
+    public async Task<DescribeLaneResponse> DescribeLaneAsync(string address, DescribeLaneRequest request, TimeSpan timeout, CancellationToken ct) =>
+        await PeerOf(address).Node.DescribeLaneAsync(request, InternalCall(timeout, ct));
+
     /// <summary>İç çağrı seçenekleri: süre sınırı, iptal ve iletildi işareti (karşı taraf yeniden iletmez).</summary>
     private CallOptions InternalCall(TimeSpan timeout, CancellationToken ct) =>
         new(_internalHeaders, DateTime.UtcNow + timeout, ct);

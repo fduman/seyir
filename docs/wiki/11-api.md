@@ -66,8 +66,10 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `List/Count/ScanWorkflowExecutions`, `GetSearchAttributes`, görünürlük sayfa jetonu. |
 | [….Workers.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs) | 196 | Worker heartbeat kaydı RPC'leri (kayıt sahibine yönlendirme). |
 | [OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | Temporal OperatorService: search attribute ekle/kaldır/listele, `DeleteNamespace`. |
-| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 237 | `seyir.admin.v1.AdminService/DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü). |
-| [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs) | 250 | `seyir.node.v1.NodeService`: `OfferTask`, `StartTask`, `Deliver`, `OfferQuery`, `ReadQueryHistory`, `DescribeNode`. |
+| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 244 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`. |
+| [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 122 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
+| [Diagnostics/TaskQueueRules.cs](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs) | 127 | Teşhis kuralları (saf): bölüm gözlemlerinden Türkçe bulgular. |
+| [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs) | 270 | `seyir.node.v1.NodeService`: `OfferTask`, `StartTask`, `Deliver`, `OfferQuery`, `ReadQueryHistory`, `DescribeNode`, `DescribeLane`. |
 | [PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs) | 395 | Düğüm başına paylaşılan `GrpcChannel`; SDK isteklerinin iletimi (`ForwardAsync`), iç servis istemcisi (`IPeerNodes`), iç port/iletim işaretleri. |
 | [FlowDescription.cs](../../src/Seyir.Features/WorkflowApi/FlowDescription.cs) | 126 | `DescribeWorkflowExecutionResponse`'un `FlowMachine`'den kurulması (bekleyen activity/child/workflow task). |
 | [IndexedTypes.cs](../../src/Seyir.Features/WorkflowApi/IndexedTypes.cs) | 31 | `CatalogValueType` ↔ Temporal `IndexedValueType`. |
@@ -75,7 +77,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:374–379](../../src/Seyir.Server/SeyirHost.cs#L374) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:375–380](../../src/Seyir.Server/SeyirHost.cs#L375) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -472,9 +474,9 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 
 ## AdminService (Seyir'e özgü)
 
-`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:19](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L19)) —
+`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:26](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L26)) —
 SDK portunda, kimlik doğrulamasız, **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
-küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:40](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L40)):
+küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:47](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L47)):
 
 ```mermaid
 sequenceDiagram
@@ -506,12 +508,30 @@ sequenceDiagram
 - Kayıt "bu süreç mi" kararı ad + oturum kimliğiyle verilir (aynı adla yeniden başlamış süreç başkadır).
 - Paylaşılan iş `Activity.Current = null` ile başlar: ilk çağıranın trace'ine bağlanmaz.
 
+### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:19](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L19))
+
+Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md), F2). Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
+
+- [TaskQueueDiagnostics.DiagnoseAsync](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs#L26): ad geçersizse `InvalidArgument`; namespace `mustExist: true` ile çözülür (teşhis namespace kaydetmez, kayıtsızsa `NotFound`). Workflow (`Turn`) ve activity (`Step`) türünün her bölümü için lane yönlendirilir: bu düğümdeyse `LaneRegistry.DescribeAsync` (lane açılmaz; açık değilse yalnızca store'daki backlog), başka düğümdeyse iç porttan `NodeService/DescribeLane` (3 sn). Sahibi bilinmeyen, el değiştiren (`hosted=false`) ya da ulaşılamayan bölüm `observed=false` ve `error` ile döner; teşhis başarısız olmaz, bulgu olur.
+- [TaskQueueRules.Evaluate](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs#L24): aynı türün bölümleri toplanır (backlog, hızlar, bekleyen poll toplamı; poller kimlikleri tekilleştirilir; son poll'dan beri geçen süre bölümlerin en küçüğü). Kurallar (eşikler sabit):
+
+| Kod | Önem | Koşul | Öneri özeti |
+| --- | --- | --- | --- |
+| `task_queue.no_worker` | kritik | backlog > 0, son 5 dk'da poller yok | Worker başlat; task queue adını (büyük/küçük harf) ve namespace'i kontrol et; activity türünde activity'leri kaydet |
+| `task_queue.pollers_stalled` | kritik | backlog > 0, poller görülmüş, bekleyen poll yok, son poll'dan beri > 75 sn (`StalePoll`: SDK long poll'u ≈70 sn) | Slotlar dolu, worker takılmış ya da kapanmış olabilir |
+| `task_queue.falling_behind` | uyarı | backlog ≥ 20, bekleyen poll yok, eklenme hızı > verilme hızı × 1,1 | Worker/slot/poller artır |
+| `task_queue.lane_busy` | uyarı | son 30 sn'de `LaneBusyException` ile ertelenen iş var | Veritabanı yazma gecikmesi; tek bölüm sınırı |
+| `task_queue.idle_pollers` | bilgi | ≥ 50 bekleyen poll, verilme < 0,1/sn, backlog yok | Poller sayısı düşürülebilir |
+| `task_queue.partition_unobserved` | uyarı | bölüm gözlenemedi | Küme sayfasında sahibi kontrol et |
+
+  Bulgular önem sırasına göre döner; metinler Türkçedir, `code` kararlıdır, `evidence` sinyal/değer/eşik taşır. Sticky ıskası ve slot bilgisi (worker heartbeat'i) bu turda kullanılmaz (.NET SDK 1.22 heartbeat göndermez).
+
 ## NodeService (iç servis)
 
 [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs), sözleşme [node.proto](../../protos/seyir/node/v1/node.proto).
-Her RPC önce `RequireInternal` (iç port değilse `PermissionDenied`, [:235](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L235)).
+Her RPC önce `RequireInternal` (iç port değilse `PermissionDenied`, [:255](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L255)).
 Bu düğüm istenen lane'in ya da cell'in sahibi değilse iş **yapılmaz**, `Unavailable` döner; çağıran işi kuyrukta tutup yeniden dener
-(burada bir daha iletilmez). Geçici sayılan istisnalar (`IsTransient`, [:247](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L247)):
+(burada bir daha iletilmez). Geçici sayılan istisnalar (`IsTransient`, [:267](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L267)):
 `CellNotOwned`, `NodeUnavailable`, `CellLost`, `LaneLost`, `LaneUnavailable`, `TaskStartUnavailable`, `Timeout`,
 `CommitOutcomeUnknown`, `OperationCanceled`, `RelayUnavailable` → `Unavailable`. Çağıran taraf `PeerClients`'tir.
 
@@ -522,7 +542,8 @@ Bu düğüm istenen lane'in ya da cell'in sahibi değilse iş **yapılmaz**, `Un
 | `Deliver(Delivery)` | [:100](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L100) | history signal/cancel/terminate/start/`RecordChildExecutionCompleted` iç yolları | Relay işini hedef cell'de `RelayTarget.ApplyAsync` ile uygular: `signal`, `cancel`, `terminate`, `start` (child), `scheduled_start`, `child_closed`, `watched_closed`, `verify_child`, `forget_signal` (artık gönderilmez, yok sayılır). | `DeliverAsync`, 10 sn; ulaşılamaz → `RelayUnavailableException`; bilinmeyen sonuç `InvalidOperationException`. |
 | `OfferQuery(realm, task_queue, partition, QueryTask)` | [:123](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L123) | matching `QueryWorkflow` | Query'yi lane'deki poller'a verir ve cevabı bekler (kalıcı değil). `NoRecentPoller` → `FailedPrecondition`, sınır → `ResourceExhausted`, iptal → `DeadlineExceeded`. | `QueryAsync`: kodları geri istisnalara çevirir; diğer RpcException'lar iç metin sızmasın diye `Internal`. |
 | `ReadQueryHistory(realm, flow, run)` | [:170](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L170) | matching'in query için history okuması | Query görevi poller'a verilirken run'ın bütün history'sini flow sahibinden okur; run yoksa `found=false`. | `ReadQueryHistoryAsync` (iptal = 30 sn sınır). |
-| `DescribeNode()` | [:199](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L199) | — | Düğüm adı, oturum, hazır/kapanıyor, üyelik tazeliği, tuttuğu cell'ler ve epoch'ları (`ClusterDescriber.ToWire`). | `DescribeNodeAsync` (3 sn). |
+| `DescribeLane(realm, task_queue, kind, partition)` | [:200](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L200) | — | Lane'in teşhis gözlemi (`DiagnoseTaskQueue` için); bu düğüm sahibi değilse `hosted=false` (lane açılmaz). | `DescribeLaneAsync` (3 sn). |
+| `DescribeNode()` | [:219](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L219) | — | Düğüm adı, oturum, hazır/kapanıyor, üyelik tazeliği, tuttuğu cell'ler ve epoch'ları (`ClusterDescriber.ToWire`). | `DescribeNodeAsync` (3 sn). |
 
 `PeerClients` ayrıntıları ([PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs)): adres başına tek `GrpcChannel`
 (`Lazy` ile yarışsız), `EnableMultipleHttp2Connections`, keep-alive ping 30 sn, bağlantı 5 sn, mesaj sınırı 64 MB. Üyelikten çıkan
@@ -583,6 +604,7 @@ sayılıp yükselir (park kararına girer).
 | [UpdateWithStartTests.cs](../../tests/Seyir.Sdk.Tests/UpdateWithStartTests.cs) | `ExecuteMultiOperation`: yeni run, UseExisting/Fail, kapanmış run, TerminateExisting, kayıtlı sonuç. |
 | [HistoryPagingTests.cs](../../tests/Seyir.Sdk.Tests/HistoryPagingTests.cs) | İleri/ters sayfalar, workflow task geçmiş devamı, bozuk jeton. |
 | [AdminServiceTests.cs](../../tests/Seyir.Sdk.Tests/AdminServiceTests.cs) | Ulaşılamayan üye ve başka süreç durumları. |
+| [TaskQueueDiagnosticsTests.cs](../../tests/Seyir.Sdk.Tests/TaskQueueDiagnosticsTests.cs) | Teşhis kuralları (saf) ve gerçek sunucuda worker'sız task queue; `MultiNodeTests.Task_queue_diagnosis_reads_a_lane_owned_by_another_node` uzak bölümü. |
 | `TaskQueueTests`, `WorkerHeartbeatTests`, `VisibilityTests`, `NamespaceTests`, `DeleteWorkflowTests`, `ActivityOperationsTests`, `StandaloneActivityTests`, `ScheduleTests`, `StartMetadataTests`, `ClusterInfoTests`, `ClusterFormatTests`, `ResetChildTests`, `ResetUpdateTests`, `TracingTests`, `MetricsTests`, `UiApiTests`, `UiViewTests`, `UiHistoryTests`, `UiScreensTests` | İlgili RPC grupları (Seyir.Sdk.Tests). |
 | [tests/Seyir.Engine.Tests/FlowDescriptionTests.cs](../../tests/Seyir.Engine.Tests/FlowDescriptionTests.cs) | `FlowDescription`. |
 | `eng/features/`, `eng/python-sdk/` | `temporalio/features` (Python, .NET, Go schedule) ve Python SDK'nın 678 testi Seyir'e karşı (Docker). |

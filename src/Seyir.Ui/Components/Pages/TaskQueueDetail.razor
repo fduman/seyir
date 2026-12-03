@@ -3,6 +3,7 @@
 @using Temporalio.Api.Enums.V1
 @inject SeyirApi Api
 @inject UiClock Clock
+@inject ClusterApi Cluster
 
 <PageTitle>@Name · Task queue · Seyir</PageTitle>
 
@@ -28,6 +29,8 @@
 {
     <Banner Kind="error" Title="Task queue okunamadı">@_error</Banner>
 }
+
+<Findings Items="_findings" Healthy="Teşhis: sorun bulunmadı." />
 
 <div class="sy-grid2">
     @foreach (var (type, title, hint) in Kinds)
@@ -101,6 +104,7 @@
     private CancellationTokenSource? _auto;
     private Dictionary<TaskQueueType, TaskQueueKindView> _views = [];
     private IReadOnlyList<Temporalio.Api.Worker.V1.WorkerHeartbeat>? _workers;
+    private IReadOnlyList<Seyir.Protocol.Admin.Finding>? _findings; // null: sunucu teşhisi desteklemiyor ya da okunamadı
     private DateTimeOffset? _loadedAt;
     private string? _error;
     private bool _loading;
@@ -129,6 +133,7 @@
             var workflowTask = Api.DescribeTaskQueueAsync(Namespace, Name, TaskQueueType.Workflow, ct);
             var activityTask = Api.DescribeTaskQueueAsync(Namespace, Name, TaskQueueType.Activity, ct);
             var workersTask = Api.ListWorkersAsync(Namespace, $"TaskQueue = {WorkflowFilter.Quote(Name)}", ct);
+            var diagnosisTask = Cluster.DiagnoseTaskQueueAsync(Namespace, Name, ct);
             var views = new Dictionary<TaskQueueType, TaskQueueKindView>
             {
                 [TaskQueueType.Workflow] = await workflowTask,
@@ -142,6 +147,14 @@
             catch (RpcException) when (!ct.IsCancellationRequested)
             {
                 _workers ??= []; // heartbeat kaydı okunamazsa kuyruk gözlemi yine gösterilir
+            }
+            try
+            {
+                _findings = (await diagnosisTask).Findings;
+            }
+            catch (RpcException) when (!ct.IsCancellationRequested)
+            {
+                _findings = null; // teşhis yoksa (eski sunucu, geçici hata) gözlem yine gösterilir
             }
             _loadedAt = Clock.Now;
         }

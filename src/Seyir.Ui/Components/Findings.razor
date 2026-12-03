@@ -1,0 +1,49 @@
+@* Sunucunun teşhis bulguları (DiagnoseTaskQueue ve sonraki teşhis RPC'leri): ne oluyor, neye dayanarak, ne yapılmalı. *@
+@using Seyir.Protocol.Admin
+
+@if (Items is null)
+{
+    return;
+}
+@if (Items.Count == 0)
+{
+    <div class="sy-ok-line"><Icon Name="check" Size="14" /> @Healthy</div>
+}
+@foreach (var f in Items)
+{
+    <div class="sy-banner sy-banner--@Kind(f.Severity) sy-finding" role="@(f.Severity == FindingSeverity.Critical ? "alert" : "status")">
+        <Icon Name="@(f.Severity switch { FindingSeverity.Critical => "error", FindingSeverity.Warning => "alert", _ => "info" })" Size="17" />
+        <div class="sy-banner__body">
+            <div class="sy-banner__title">@f.Title <span class="sy-dim sy-finding__scope">· @f.Scope</span></div>
+            <div class="sy-banner__text">@f.Detail</div>
+            @if (!string.IsNullOrEmpty(f.Recommendation))
+            {
+                <div class="sy-finding__rec"><b>Öneri:</b> @f.Recommendation</div>
+            }
+            @if (f.Evidence.Count > 0)
+            {
+                <div class="sy-finding__evidence">
+                    @foreach (var e in f.Evidence)
+                    {
+                        <span class="sy-badge" title="@(string.IsNullOrEmpty(e.Threshold) ? "" : $"eşik {e.Threshold}")">@e.Signal: @e.Value</span>
+                    }
+                    <span class="sy-dim sy-mono" title="Bulgu kodu">@f.Code</span>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    /// <summary>Bulgular; null ise (henüz okunmadı ya da sunucu desteklemiyor) hiçbir şey gösterilmez.</summary>
+    [Parameter] public IReadOnlyList<Finding>? Items { get; set; }
+
+    [Parameter] public string Healthy { get; set; } = "Sorun bulunmadı.";
+
+    private static string Kind(FindingSeverity severity) => severity switch
+    {
+        FindingSeverity.Critical => "error",
+        FindingSeverity.Warning => "warn",
+        _ => "info",
+    };
+}

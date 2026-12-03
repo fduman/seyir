@@ -10,12 +10,19 @@ using Seyir.Protocol.Node;
 namespace Seyir.Features.WorkflowApi;
 
 /// <summary>
-/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; işi <see cref="ClusterDescriber"/>
-/// yapar (cevabı kısa süre paylaşır).
+/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; küme görüntüsünü <see cref="ClusterDescriber"/>
+/// (cevabı kısa süre paylaşır), task queue teşhisini <see cref="Diagnostics.TaskQueueDiagnostics"/> yapar.
 /// </summary>
 /// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
-public sealed class AdminServiceEndpoint(ClusterDescriber describer) : AdminService.AdminServiceBase
+public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues) : AdminService.AdminServiceBase
 {
+    public override Task<DiagnoseTaskQueueResponse> DiagnoseTaskQueue(DiagnoseTaskQueueRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        return taskQueues.DiagnoseAsync(request.Namespace, request.TaskQueue, context.CancellationToken);
+    }
+
     public override async Task<DescribeClusterResponse> DescribeCluster(DescribeClusterRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

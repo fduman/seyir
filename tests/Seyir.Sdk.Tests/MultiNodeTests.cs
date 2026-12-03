@@ -207,6 +207,45 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Task_queue_diagnosis_reads_a_lane_owned_by_another_node()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, _) = await SplitAsync(a, b);
+        var realm = RealmNames.IdOf(RealmNames.Default);
+        string? queue = null;
+        string? owner = null;
+        for (int i = 0; queue is null && i < 200; i++)
+        {
+            string candidate = $"diagnose-{i}";
+            if ((await nodeA.RouteLaneAsync(LanePartitions.KeyOf(realm, candidate, LaneKind.Turn, 0), Ct)).OwnerAddress is { } address)
+            {
+                (queue, owner) = (candidate, address);
+            }
+        }
+        Assert.NotNull(queue);
+
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{a.Port}") { Identity = "remote-worker" });
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue!).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            Seyir.Protocol.Admin.LanePart part;
+            do
+            {
+                await Task.Delay(100, Ct);
+                var diagnosed = await admin.DiagnoseTaskQueueAsync(new Seyir.Protocol.Admin.DiagnoseTaskQueueRequest { Namespace = "default", TaskQueue = queue! },
+                    cancellationToken: Ct);
+                part = diagnosed.Parts.Single(p => p.Kind == Seyir.Protocol.Admin.TaskKind.Workflow);
+            }
+            while (!part.Observed || part.Stats.Pollers.Count == 0);
+            Assert.Equal(owner, part.Owner); // iç porttan DescribeLane ile sahibinden okundu
+            Assert.Equal("remote-worker", Assert.Single(part.Stats.Pollers).Identity);
+        }), Ct);
+    }
+
+    [Fact]
     public async Task Queries_reach_workers_when_the_task_queue_and_the_flows_live_on_different_nodes()
     {
         await using var a = await StartNodeAsync("node-a");

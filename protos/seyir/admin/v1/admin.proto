@@ -7,6 +7,7 @@ package seyir.admin.v1;
 
 option csharp_namespace = "Seyir.Protocol.Admin";
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 
 service AdminService {
@@ -14,6 +15,95 @@ service AdminService {
   // üyelere iç porttan sorar; cevap vermeyen üye "ulaşılamadı" olarak döner (çağrı başarısız olmaz). Cevap kısa bir
   // süre (≈1 sn) paylaşılır: art arda çağrılar her üyeye yeniden sormaz.
   rpc DescribeCluster(DescribeClusterRequest) returns (DescribeClusterResponse);
+
+  // Task queue teşhisi: workflow ve activity bölümlerinin (lane) gözlemi sahibi olan düğümlerden (iç porttan
+  // DescribeLane) toplanır, kurallar cevaplayan düğümde çalışır. Bulguların metinleri Türkçedir (arayüz içindir);
+  // code alanı kararlıdır. Kayıtsız namespace NotFound döner (teşhis namespace kaydetmez).
+  rpc DiagnoseTaskQueue(DiagnoseTaskQueueRequest) returns (DiagnoseTaskQueueResponse);
+}
+
+message DiagnoseTaskQueueRequest {
+  string namespace = 1;
+  string task_queue = 2;
+}
+
+message DiagnoseTaskQueueResponse {
+  string answered_by = 1;
+  google.protobuf.Timestamp time = 2;
+  // Önem sırasına göre (kritik önce); sorun yoksa boş.
+  repeated Finding findings = 3;
+  // Her tür ve bölüm için gözlem.
+  repeated LanePart parts = 4;
+}
+
+enum TaskKind {
+  TASK_KIND_UNSPECIFIED = 0;
+  // Workflow task'ları (Temporal: TASK_QUEUE_TYPE_WORKFLOW).
+  TASK_KIND_WORKFLOW = 1;
+  // Activity task'ları (Temporal: TASK_QUEUE_TYPE_ACTIVITY).
+  TASK_KIND_ACTIVITY = 2;
+}
+
+message LanePart {
+  TaskKind kind = 1;
+  int32 partition = 2;
+  // Bölümün sahibi olan düğüm (iç adres); bilinmiyorsa boş.
+  string owner = 3;
+  // false: sahibine ulaşılamadı, sahibi henüz bilinmiyor ya da bölüm el değiştiriyor (ayrıntı error'da).
+  bool observed = 4;
+  string error = 5;
+  LaneStats stats = 6;
+}
+
+// Bir lane'in (task queue bölümü) gözlemi. Süreler lane'in bu düğümde açılmasından beri sayılır.
+message LaneStats {
+  int64 backlog_count = 1;
+  // Son 30 saniyenin ortalaması, saniye başına.
+  double add_rate = 2;
+  double dispatch_rate = 3;
+  // Şu an iş bekleyen (long poll'daki) poll sayısı.
+  int32 waiting_pollers = 4;
+  // Son 5 dakikada poll eden worker'lar (en yeni başta).
+  repeated LanePoller pollers = 5;
+  // Son poll'un başlangıcından bu yana; hiç poll olmadıysa boş.
+  google.protobuf.Duration since_last_poll = 6;
+  // Son verilen işten bu yana; hiç iş verilmediyse boş.
+  google.protobuf.Duration since_last_dispatch = 7;
+  // Yazma kuyruğu dolu olduğu için reddedilen işler: son 30 sn'nin hızı ve toplam.
+  double busy_rate = 8;
+  int64 busy_total = 9;
+}
+
+message LanePoller {
+  string identity = 1;
+  google.protobuf.Timestamp last_access = 2;
+}
+
+enum FindingSeverity {
+  FINDING_SEVERITY_UNSPECIFIED = 0;
+  FINDING_SEVERITY_INFO = 1;
+  FINDING_SEVERITY_WARNING = 2;
+  FINDING_SEVERITY_CRITICAL = 3;
+}
+
+// Bir teşhis bulgusu: ne oluyor, neye dayanarak, ne yapılmalı.
+message Finding {
+  // Kararlı kimlik (ör. "task_queue.no_worker").
+  string code = 1;
+  FindingSeverity severity = 2;
+  // Bulgunun kapsamı (ör. "Activity görevleri").
+  string scope = 3;
+  string title = 4;
+  string detail = 5;
+  string recommendation = 6;
+  repeated Evidence evidence = 7;
+}
+
+message Evidence {
+  string signal = 1;
+  string value = 2;
+  // Kuralın eşiği (yoksa boş).
+  string threshold = 3;
 }
 
 message DescribeClusterRequest {}

@@ -81,7 +81,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
 | `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
-| `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 241 / 180 / 57 | Backlog yazı yolu, lane yönlendirmesi, DescribeTaskQueue. |
+| `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 244 / 180 / 91 | Backlog yazı yolu, lane yönlendirmesi, DescribeTaskQueue ve teşhis gözlemi (bekleyen poll, son poll, reddedilen iş). |
 | `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
 | `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
@@ -107,7 +107,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | --- | ---: | --- |
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
 | `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
-| `UiApiTests.cs`, `UiResetTests.cs` | 362 / 73 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)). |
+| `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
+| `TaskQueueDiagnosticsTests.cs` | 108 | Task queue teşhis kuralları ve yönetim servisinin `DiagnoseTaskQueue`'su ([API](11-api.md)). |
 | `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |

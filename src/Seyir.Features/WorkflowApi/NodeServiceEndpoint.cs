@@ -196,6 +196,26 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         }
     }
 
+    /// <summary>Lane'in teşhis gözlemi; bu düğüm lane'in sahibi değilse <c>hosted=false</c> (lane burada açılmaz).</summary>
+    public override async Task<DescribeLaneResponse> DescribeLane(DescribeLaneRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || !LanePartitions.IsValidName(request.TaskQueue)
+            || !LanePartitions.IsValidPartition(request.Partition))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "RealmId, TaskQueue and Partition must be valid."));
+        }
+        var key = LanePartitions.KeyOf(new Core.RealmId(realm), request.TaskQueue, Diagnostics.TaskQueueDiagnostics.LaneKindOf(request.Kind), request.Partition);
+        if (!(await node.RouteLaneAsync(key, context.CancellationToken)).IsLocal)
+        {
+            return new DescribeLaneResponse { Hosted = false };
+        }
+        var lane = await (await node.LanesAsync(context.CancellationToken)).DescribeAsync(key, context.CancellationToken);
+        return new DescribeLaneResponse { Hosted = true, Stats = Diagnostics.TaskQueueDiagnostics.ToWire(lane) };
+    }
+
     public override Task<DescribeNodeResponse> DescribeNode(DescribeNodeRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

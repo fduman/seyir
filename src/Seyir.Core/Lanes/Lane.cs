@@ -127,9 +127,12 @@ public sealed record LanePoller(string Identity, DateTimeOffset LastAccess, doub
 
 /// <summary>
 /// Bir lane'in gözlemi (Temporal: DescribeTaskQueue): yakın zamanda poll eden worker'lar, store'daki iş sayısı (en çok
-/// bir üst sınıra kadar sayılır) ve son 30 saniyenin eklenen ve verilen iş hızları.
+/// bir üst sınıra kadar sayılır) ve son 30 saniyenin eklenen ve verilen iş hızları. Teşhis için ayrıca: şu an iş bekleyen
+/// poll sayısı, son poll'dan ve son verilen işten bu yana geçen süre (lane bu düğümde açıldığından beri hiç olmadıysa
+/// null) ve yazma kuyruğu dolduğu için reddedilen işler (<see cref="LaneBusyException"/>; son 30 sn'nin hızı ve toplam).
 /// </summary>
-public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long BacklogCount, double AddRate, double DispatchRate)
+public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long BacklogCount, double AddRate, double DispatchRate,
+    int WaitingPollers = 0, TimeSpan? SinceLastPoll = null, TimeSpan? SinceLastDispatch = null, double BusyRate = 0, long BusyTotal = 0)
 {
     public static LaneDescription Empty(long backlog) => new([], backlog, 0, 0);
 }
@@ -207,11 +210,14 @@ public sealed class Lane : IDisposable
     private readonly List<(DispatchRecord Record, TaskCompletionSource Done)> _appends = []; // yazılmayı bekleyen işler
     private bool _appending; // bir çağıran bekleyen işleri yazıyor
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
+    private long _lastDispatch = long.MinValue; // son verilen işin anı (gözlem için); hiç yoksa MinValue
+    private long _busyTotal; // yazma kuyruğu dolu olduğu için reddedilen işler (gözlem için)
     // Kimlik başına son poll, en yeni başta (Temporal: pollerHistory). Sınır dolunca ve süresi geçenler sondan atılır.
     private readonly Dictionary<string, LinkedListNode<PollerSeen>> _pollers = [];
     private readonly LinkedList<PollerSeen> _pollerOrder = new();
     private readonly RateWindow _added;
     private readonly RateWindow _dispatched;
+    private readonly RateWindow _busy;
     private readonly long _created;
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
@@ -236,6 +242,7 @@ public sealed class Lane : IDisposable
         _created = _options.Time.GetTimestamp();
         _added = new RateWindow(_options.Time);
         _dispatched = new RateWindow(_options.Time);
+        _busy = new RateWindow(_options.Time);
     }
 
     /// <summary>
@@ -250,7 +257,10 @@ public sealed class Lane : IDisposable
             long now = time.GetTimestamp();
             ForgetExpiredPollersLocked(now);
             var pollers = _pollerOrder.Select(p => new LanePoller(p.Identity, p.At, p.Rate)).ToList();
-            return new LaneDescription(pollers, backlogCount, _added.Rate(now), _dispatched.Rate(now));
+            return new LaneDescription(pollers, backlogCount, _added.Rate(now), _dispatched.Rate(now), _waiters.Count,
+                _lastPoll == long.MinValue ? null : time.GetElapsedTime(_lastPoll, now),
+                _lastDispatch == long.MinValue ? null : time.GetElapsedTime(_lastDispatch, now),
+                _busy.Rate(now), _busyTotal);
         }
     }
 
@@ -601,7 +611,8 @@ public sealed class Lane : IDisposable
         {
             lock (_lock)
             {
-                _dispatched.Add(_options.Time.GetTimestamp());
+                _lastDispatch = _options.Time.GetTimestamp();
+                _dispatched.Add(_lastDispatch);
             }
         }
         return started;
@@ -759,6 +770,8 @@ public sealed class Lane : IDisposable
         {
             if (_appends.Count >= _options.MaxPendingAppends)
             {
+                _busy.Add(_options.Time.GetTimestamp());
+                _busyTotal++;
                 throw new LaneBusyException($"Lane {_key} has {_appends.Count} tasks waiting to be written; try again later.");
             }
             _appends.Add(entry);

@@ -14,6 +14,7 @@ import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/query/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
+import "seyir/admin/v1/admin.proto";
 
 service NodeService {
   // Dispatch kaydını lane'in sahibine teslim eder (Temporal: matching AddWorkflowTask / AddActivityTask). Yanıt
@@ -39,6 +40,20 @@ service NodeService {
 
   // Düğümün kendi durumu: tuttuğu cell'ler ve epoch'ları (yönetim servisinin DescribeCluster'ı için). Yalnızca okur.
   rpc DescribeNode(DescribeNodeRequest) returns (DescribeNodeResponse);
+  // Bir lane'in teşhis gözlemi (yönetim servisinin DiagnoseTaskQueue'su). Lane bu düğümde değilse hosted=false.
+  rpc DescribeLane(DescribeLaneRequest) returns (DescribeLaneResponse);
+}
+
+message DescribeLaneRequest {
+  string realm_id = 1;
+  string task_queue = 2;
+  seyir.admin.v1.TaskKind kind = 3;
+  int32 partition = 4;
+}
+
+message DescribeLaneResponse {
+  bool hosted = 1;
+  seyir.admin.v1.LaneStats stats = 2;
 }
 
 message DescribeNodeRequest {}
