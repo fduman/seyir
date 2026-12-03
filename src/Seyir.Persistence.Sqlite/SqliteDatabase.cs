@@ -16,9 +16,12 @@ public sealed class SqliteDatabase : IAsyncDisposable
     private readonly SqliteConnection? _keepAlive;
     private SqliteConnection? _writer; // yalnızca _writeGate altında
     private bool _disposed; // yalnızca _writeGate altında
+    private readonly Seyir.Core.NodeCounters _counters;
 
-    public SqliteDatabase(string connectionString)
+    /// <param name="counters">Yazar kapısında bekleme buraya sayılır (küme analizi); verilmezse kimse okumaz.</param>
+    public SqliteDatabase(string connectionString, Seyir.Core.NodeCounters? counters = null)
     {
+        _counters = counters ?? new();
         // Yabancı anahtarlar her bağlantıda: sürücü açılışta uygular (her açılışta ayrı bir PRAGMA komutu gerekmez).
         _connectionString = new SqliteConnectionStringBuilder(connectionString) { ForeignKeys = true }.ToString();
 
@@ -58,7 +61,9 @@ public sealed class SqliteDatabase : IAsyncDisposable
     /// </summary>
     public async ValueTask<T> WriteAsync<T>(Func<SqliteConnection, SqliteTransaction, CancellationToken, ValueTask<T>> work, CancellationToken ct)
     {
+        long waitStarted = System.Diagnostics.Stopwatch.GetTimestamp();
         await _writeGate.WaitAsync(ct).ConfigureAwait(false);
+        _counters.SqliteWriterWaited(System.Diagnostics.Stopwatch.GetElapsedTime(waitStarted));
         try
         {
             ObjectDisposedException.ThrowIf(_disposed, this);

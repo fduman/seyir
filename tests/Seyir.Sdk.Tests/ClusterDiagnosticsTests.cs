@@ -52,6 +52,29 @@ public sealed class ClusterDiagnosticsTests
     }
 
     [Fact]
+    public void The_monitor_reads_the_nodes_internal_counters()
+    {
+        using var services = Metrics();
+        var counters = new Seyir.Core.NodeCounters();
+        counters.WriteTicketWaited(TimeSpan.FromSeconds(1)); // kurulumdan önceki değer aralığa girmez
+        using var monitor = new NodeLoadMonitor(services.GetRequiredService<IMeterFactory>(), counters: counters);
+        var empty = monitor.Collect();
+        Assert.Equal((0d, 0L, (double?)null), (empty.WriteWaitAvgMs, empty.FlowCacheHits, empty.SqliteWriteWaitAvgMs));
+
+        counters.WriteTicketWaited(TimeSpan.FromMilliseconds(10));
+        counters.WriteTicketWaited(TimeSpan.FromMilliseconds(30));
+        counters.FlowCacheLookup(hit: false);
+        counters.FlowCacheEvicted(2);
+        counters.SqliteWriterWaited(TimeSpan.FromMilliseconds(4));
+        var sample = monitor.Collect();
+        Assert.Equal(20, sample.WriteWaitAvgMs, 3);
+        Assert.Equal((0L, 1L, 2L), (sample.FlowCacheHits, sample.FlowCacheMisses, sample.FlowCacheEvictions));
+        Assert.Equal(4, sample.SqliteWriteWaitAvgMs!.Value, 3);
+        Assert.Equal(0, monitor.Collect().SqliteWriteWaitAvgMs); // SQLite deposu: yazı olmayan aralıkta sıfır, boş değil
+        Assert.Equal((0d, ""), (sample.QueueBehindMs, sample.QueueBehindKind)); // düğüm verilmedi
+    }
+
+    [Fact]
     public void The_monitor_keeps_the_last_ten_minutes()
     {
         using var services = Metrics();
@@ -141,6 +164,28 @@ public sealed class ClusterDiagnosticsTests
     }
 
     [Fact]
+    public void Queue_write_sqlite_and_cache_signals_are_reported()
+    {
+        var cluster = Cluster(Healthy("a"));
+        LoadSample Behind(double ms) => Sample(s => (s.QueueBehindMs, s.QueueBehindKind, s.QueueBehindCell) = (ms, "alarm", 3));
+        Assert.Empty(Evaluate(cluster, Load("a", Behind(10), Behind(4000), Behind(20))));
+        var finding = Assert.Single(ClusterRules.Evaluate(cluster, [Load("a", Behind(10), Behind(6000), Behind(9000))]));
+        Assert.Equal(("node.queue_behind", FindingSeverity.Warning), (finding.Code, finding.Severity));
+        Assert.Contains("timer", finding.Detail, StringComparison.Ordinal);
+        Assert.Equal([("node.queue_behind", FindingSeverity.Critical)], Evaluate(cluster, Load("a", Behind(70_000), Behind(75_000), Behind(80_000))));
+
+        Assert.Equal([("node.write_wait", FindingSeverity.Warning)],
+            Evaluate(cluster, Load("a", Sample(s => s.WriteWaitAvgMs = 30), Sample(s => s.SlowWriteWaits = 6), Sample())));
+        Assert.Equal([("node.sqlite_writer_busy", FindingSeverity.Warning)],
+            Evaluate(cluster, Load("a", Sample(s => s.SqliteWriteWaitAvgMs = 25), Sample(s => s.SqliteWriteWaitAvgMs = 40), Sample(s => s.SqliteWriteWaitAvgMs = 1))));
+
+        LoadSample Cache(long hits, long misses, long evictions) => Sample(s => (s.FlowCacheHits, s.FlowCacheMisses, s.FlowCacheEvictions) = (hits, misses, evictions));
+        Assert.Empty(Evaluate(cluster, Load("a", Cache(10, 30, 0), Cache(10, 30, 0), Cache(10, 30, 0)))); // atma yok: ilk yükleme
+        Assert.Empty(Evaluate(cluster, Load("a", Cache(90, 5, 1), Cache(90, 5, 1), Cache(90, 5, 1)))); // ıska az
+        Assert.Equal([("node.flow_cache_churn", FindingSeverity.Warning)], Evaluate(cluster, Load("a", Cache(30, 20, 10), Cache(30, 20, 10), Cache(30, 20, 0))));
+    }
+
+    [Fact]
     public void Membership_and_cell_problems_are_reported()
     {
         var down = new MemberInfo { NodeId = "b", Address = "b:1", Reachability = Reachability.Unreachable, UnreachableDetail = "Unavailable" };
@@ -170,6 +215,7 @@ public sealed class ClusterDiagnosticsTests
         Assert.True(node.Observed);
         Assert.NotEmpty(node.Samples);
         Assert.True(node.Samples[^1].HasHttpConnections); // Kestrel meter'ı bu host'unki
+        Assert.True(node.Samples[^1].HasSqliteWriteWaitAvgMs); // test sunucusu SQLite deposunda; sayaçlar düğümünkü
         Assert.DoesNotContain(analysis.Findings, f => f.Severity == FindingSeverity.Critical);
     }
 }

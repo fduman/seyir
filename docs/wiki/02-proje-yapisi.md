@@ -109,7 +109,7 @@ yönetim servisinin teşhisidir (gözlem toplama ve kurallar; bkz. [11](11-api.m
 | `protos/googlerpc/` | `google.rpc.Status` | Zengin gRPC hata ayrıntıları (ör. `WorkflowExecutionAlreadyStartedFailure`) |
 | `protos/seyir/persistence/v1/flow.proto` (506 satır) | Flow'un kalıcı kayıt biçimi (durum, step, timer, …) | Store'lara yazılan ikili kayıtlar, bkz. [10](10-persistence.md) |
 | `protos/seyir/node/v1/node.proto` (294 satır) | Düğümler arası iç servis `seyir.node.v1.NodeService` | İç port, bkz. [03](03-node-kume.md), [11](11-api.md) |
-| `protos/seyir/admin/v1/admin.proto` | `seyir.admin.v1.AdminService` (`DescribeCluster`, `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`) | UI'nin küme sayfası, task queue ve workflow teşhisi, küme darboğaz analizi |
+| `protos/seyir/admin/v1/admin.proto` | `seyir.admin.v1.AdminService` (`DescribeCluster`, `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`) | UI'nin küme sayfası, task queue ve workflow teşhisi, küme darboğaz analizi (düğüm yük örnekleri: süreç, Seyir metrikleri, Npgsql, Kestrel ve iç sinyaller) |
 | `protos/seyir/wire/v1/task_token.proto` | Worker'a verilen görev jetonunun (task token) içeriği | Poll yanıtları, `Respond*` çağrıları |
 
 Temporal proto'larını yeni bir sürüme taşımak için `eng/sync-temporal-api.sh <etiket>` kullanılır.

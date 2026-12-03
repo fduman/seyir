@@ -201,7 +201,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   lane'leri `Remove` ile kapatır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe gider), kalanlarda
   `Lane.Refresh()` çağırır (epoch yeniden alınır: arada başka düğüm devraldıysa o fence'lenir; backlog store'dan yeniden
   okunur). Görüntü değişmese de her 10 sn'de (`LaneRecheckInterval`,
-  [SeyirNode.cs:516](../../src/Seyir.Features/Node/SeyirNode.cs#L516)) `Lane.Recheck()` store'u epoch'a dokunmadan
+  [SeyirNode.cs:516](../../src/Seyir.Features/Node/SeyirNode.cs#L533)) `Lane.Recheck()` store'u epoch'a dokunmadan
   yeniden okutur: bayat halkalı bir düğümün o arada yazdığı iş boşta beklemesin.
 
 ### 4.2 Teklif: sync match ya da backlog
@@ -277,7 +277,7 @@ erteler (`_defer`, run'ın kaydına alarm) ve task queue'yu bekleme süresine (c
 Kapsadığı: yazarda `_io` beklemesi + epoch alma + `AppendAsync`; silicide `CompleteAsync` ve epoch tutmayınca sıfırlamak
 için `_io` beklemesi. Kapsamadığı: işin `_appends` kuyruğundaki beklemesi. Süre dolarsa partideki çağıranlar
 `OperationCanceledException` alır; dispatch bunu geçici sayar ve yeniden dener
-([QueueProcessors.cs:700](../../src/Seyir.Core/Queues/QueueProcessors.cs#L700)). Yazı aslında commit olmuşsa iş iki kez
+([QueueProcessors.cs:700](../../src/Seyir.Core/Queues/QueueProcessors.cs#L746)). Yazı aslında commit olmuşsa iş iki kez
 backlog'a girebilir; ikinci teslim flow'da bayat çıkar ve silinir (aşağıda §4.5).
 
 ### 4.4 Poll: bekleme, backlog'dan okuma ve teslim
@@ -370,7 +370,7 @@ sequenceDiagram
 ```
 
 - [TryStartAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63): `engineFor(flow)` bu düğümde çalışan motoru verirse
-  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:322](../../src/Seyir.Features/Node/SeyirNode.cs#L322))
+  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:322](../../src/Seyir.Features/Node/SeyirNode.cs#L339))
   halkadan flow'un cell sahibini bulur ve `peers.StartAsync` çağırır. Sahip bilinmiyorsa ya da cell bu düğümde
   devralınıyorsa `TaskStartUnavailableException`: iş backlog'da kalır.
 - Turn ([StartTurnAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L100)): `FlowMachine.RecordTurnStarted` idempotenttir:

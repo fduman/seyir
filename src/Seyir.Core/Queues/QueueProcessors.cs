@@ -248,6 +248,9 @@ public sealed class DispatchProcessor
         (record.RealmId, queue, record.WorkCase == DispatchRecord.WorkOneofCase.Step);
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
+    /// <summary>İşleyici ne kadar geride (yazılmış ama işlenmemiş iş varken geçen süre).</summary>
+    public QueueLag Lag => _loop.Lag;
+
     public void Notify() => _loop.Notify();
 
     public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
@@ -277,6 +280,9 @@ public sealed class RelayProcessor
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
+    /// <summary>İşleyici ne kadar geride (yazılmış ama işlenmemiş iş varken geçen süre).</summary>
+    public QueueLag Lag => _loop.Lag;
+
     public void Notify() => _loop.Notify();
 
     public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
@@ -304,6 +310,9 @@ public sealed class CatalogProcessor
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
+    /// <summary>İşleyici ne kadar geride (yazılmış ama işlenmemiş iş varken geçen süre).</summary>
+    public QueueLag Lag => _loop.Lag;
+
     public void Notify() => _loop.Notify();
 
     public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
@@ -320,6 +329,8 @@ internal sealed class ImmediateQueueLoop
     private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
 
+    public QueueLag Lag { get; }
+
     public ImmediateQueueLoop(CellContext cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions? options,
         Func<QueuedTask, CancellationToken, ValueTask<bool>> handle)
     {
@@ -330,11 +341,24 @@ internal sealed class ImmediateQueueLoop
         _handle = handle;
         _options = options ?? new QueueProcessorOptions();
         _pages = new PageProcessor(cell, queue, kind, _options);
+        Lag = new QueueLag(_options.Time);
     }
 
     public void Notify() => _wake.Set();
 
     public async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            await LoopAsync(ct);
+        }
+        finally
+        {
+            Lag.Idle();
+        }
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
         // Zorunlu okuma: ilk tur (önceki sahibin task'ları), süre dolumu, dolu sayfanın devamı ve hata sonrası. Bildirimle
@@ -352,6 +376,7 @@ internal sealed class ImmediateQueueLoop
                     force = page.NextKey is not null; // dolu sayfa: devamı bildirimsiz de okunur
                     if (page.Tasks.Count > 0)
                     {
+                        Lag.Busy();
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from, task => _handle(task, ct), ct);
                         if (!keepGoing)
                         {
@@ -365,6 +390,7 @@ internal sealed class ImmediateQueueLoop
                     from = limit; // sınırın altındaki her şey commit edildi ya da hiç yazılmadı
                 }
                 // Biriken silmenin süresi dolunca uyanılır; boşa düşmek tek başına silme tetiklemez.
+                Lag.Idle();
                 force = !await _wake.WaitAsync(_pages.CapWait(_options.IdleDelay), _options.Time, ct) && !_pages.HasPending;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -374,6 +400,7 @@ internal sealed class ImmediateQueueLoop
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 force = true;
+                Lag.Busy(); // hata sonrası geri çekilme de geride kalmaktır
                 // Aynı aralık yeniden işlenir (en az bir kez).
                 _options.Events.QueueProcessorFailed(_cell.Cell, _kind, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
@@ -408,12 +435,28 @@ public sealed class AlarmProcessor
         _handler = handler;
         _options = options ?? new QueueProcessorOptions();
         _pages = new PageProcessor(cell, queue, CellQueueKind.Alarm, _options);
+        Lag = new QueueLag(_options.Time);
     }
+
+    /// <summary>İşleyici ne kadar geride: zamanı gelmiş alarmları işlemeye başladığından ya da ilk alarmın zamanından beri.</summary>
+    public QueueLag Lag { get; }
 
     /// <summary>Yeni bir yazı commit edildi (yeni ve belki daha erken bir alarm).</summary>
     public void Notify() => _wake.Set();
 
     public async Task RunAsync(CancellationToken ct)
+    {
+        try
+        {
+            await LoopAsync(ct);
+        }
+        finally
+        {
+            Lag.Idle();
+        }
+    }
+
+    private async Task LoopAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
         // Planlanan uyanma ve o kararı verirken görülen alarm sayacı (CellContext.QueuedVersion). Alarm yazmayan bir
@@ -443,6 +486,7 @@ public sealed class AlarmProcessor
                     var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, limit, _options.BatchSize, ct);
                     if (page.Tasks.Count > 0)
                     {
+                        Lag.Busy(page.Tasks[0].Key.FireAtTicks);
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from,
                             task => HandleAsync(task, ct), ct);
                         if (!keepGoing)
@@ -454,6 +498,7 @@ public sealed class AlarmProcessor
                     from = limit;
                 }
                 var wait = await UntilNextAlarmAsync(from, now, ct);
+                Lag.Idle();
                 wakeAt = now + wait;
                 await _wake.WaitAsync(_pages.CapWait(wait), _options.Time, ct);
             }
@@ -464,6 +509,7 @@ public sealed class AlarmProcessor
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
                 wakeAt = DateTimeOffset.MinValue;
+                Lag.Busy();
                 _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Alarm, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
                 {
@@ -750,6 +796,52 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     }
 
     private static QueueKey After(QueueKey key) => new(key.FireAtTicks, key.TaskId + 1);
+}
+
+/// <summary>
+/// Bir kuyruk işleyicisinin ne kadar geride olduğu (küme analizi): işlenecek iş görüldüğünden (ya da işlenen ilk alarmın
+/// zamanından) bu yana geçen süre; işleyici boşa düşünce sıfırlanır. Sağlıklı bir işleyicide milisaniyelerdir; hata
+/// sonrası geri çekilme, yavaş işleyici ya da biriken iş bu süreyi büyütür. İşleyici döngüsü yazar, okuyan herhangi bir
+/// thread olabilir.
+/// </summary>
+public sealed class QueueLag(TimeProvider time)
+{
+    private long _since; // iş görüldüğü an (zaman damgası); 0: boşta
+    private long _dueTicks; // işlenen ilk alarmın zamanı (UTC tick); 0: yok
+
+    public void Busy(long dueTicks = 0)
+    {
+        if (Volatile.Read(ref _since) == 0)
+        {
+            Volatile.Write(ref _since, Math.Max(1, time.GetTimestamp()));
+        }
+        if (dueTicks > 0 && Volatile.Read(ref _dueTicks) == 0)
+        {
+            Volatile.Write(ref _dueTicks, dueTicks);
+        }
+    }
+
+    public void Idle()
+    {
+        Volatile.Write(ref _since, 0);
+        Volatile.Write(ref _dueTicks, 0);
+    }
+
+    public TimeSpan Behind
+    {
+        get
+        {
+            long since = Volatile.Read(ref _since);
+            if (since == 0)
+            {
+                return TimeSpan.Zero;
+            }
+            var busy = time.GetElapsedTime(since);
+            long due = Volatile.Read(ref _dueTicks);
+            var overdue = due > 0 ? time.GetUtcNow() - new DateTimeOffset(due, TimeSpan.Zero) : TimeSpan.Zero;
+            return busy > overdue ? busy : overdue;
+        }
+    }
 }
 
 internal static class QueueProcessorDelay

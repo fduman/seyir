@@ -109,7 +109,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
 | `TaskQueueDiagnosticsTests.cs`, `WorkflowDiagnosticsTests.cs` | 108 / 161 | Task queue ve workflow teşhis kuralları, yönetim servisinin `DiagnoseTaskQueue` ve `DiagnoseWorkflow`'u ([API](11-api.md)). |
-| `ClusterDiagnosticsTests.cs` | 175 | Yük örnekleyicisi, küme darboğaz kuralları ve yönetim servisinin `AnalyzeCluster`'ı ([API](11-api.md)). |
+| `ClusterDiagnosticsTests.cs` | 221 | Yük örnekleyicisi, küme darboğaz kuralları ve yönetim servisinin `AnalyzeCluster`'ı ([API](11-api.md)). |
 | `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
@@ -398,6 +398,8 @@ sequenceDiagram
 `eng/load/compose.yaml` servisleri: `postgres` (17-alpine, `pg_stat_statements`, `max_connections=200`, host'ta 55432), `seyir` (Dockerfile'dan, PostgreSQL, 7233, OTLP → Aspire, trace örnekleme `SEYIR_TRACE_RATIO` varsayılan %1), `seyir-sqlite` (profil `sqlite`, 7243, `seyir-sqlite` birimi), `temporal-schema` + `temporal` + `temporal-namespace` (profil `temporal`, 7253, `TEMPORAL_VERSION` varsayılan 1.32.2, 16 shard, 100 bağlantı, dinamik ayar boş), `aspire` (Dashboard http://localhost:18888, OTLP host'ta 4317), `omes-worker` (profil `omes`) ve `omes` CLI (profil `omes-cli`). Kaynak sınırları `SEYIR_CPUS`/`SEYIR_MEMORY`/`PG_CPUS`/`PG_MEMORY` (4 / 4g). `eng/load/Dockerfile` sunucuyu `dotnet publish` eder ve `Seyir__Bind=any` verir.
 
 `eng/load/run.sh [postgres|sqlite] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur.
+
+Küme analizinin kuralları hata oluşturularak doğrulanır: `eng/load/diagnose/run.sh <senaryo>` (baseline, pool, pause, sqlite, cache) ayrı bir docker projesinde (`seyir-diag`, port 7333/7343) Seyir'i senaryonun ayarıyla kaldırır, yük verir ve `eng/load/diagnose/watch.cs` ile `AnalyzeCluster`'ı 5 sn'de bir okur; çıktı `eng/load/results/diagnose-*.log`. Beklenen bulgular betiğin başında yazılı.
 
 ### 4.5 Çökme testi (`eng/load/chaos2.sh`)
 

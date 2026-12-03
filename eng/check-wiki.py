@@ -40,6 +40,7 @@ MAP = [
     ("src/Seyir.Core/Cells/", ["04"]),
     ("src/Seyir.Core/Queues/", ["04"]),
     ("src/Seyir.Core/Identity.cs", ["04", "01"]),
+    ("src/Seyir.Core/NodeCounters.cs", ["04", "05"]),
     ("src/Seyir.Core/Lanes/", ["07"]),
     ("src/Seyir.Core/Workers/", ["07"]),
     ("src/Seyir.Core/Visibility/", ["08"]),

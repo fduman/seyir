@@ -43,6 +43,9 @@ message AnalyzeClusterResponse {
   // Önem sırasına göre (kritik önce); sorun yoksa boş.
   repeated Finding findings = 3;
   repeated NodeLoad nodes = 4;
+  // Analizin dayandığı küme görüntüsü (DescribeCluster'ın cevabı). Üyelik okunamazsa (ör. veritabanına ulaşılamıyor) yalnızca
+  // cevaplayan düğümü içerir ve bulgulara cluster.view_unavailable eklenir: analiz en çok gerektiği anda da cevap verir.
+  DescribeClusterResponse cluster = 5;
 }
 
 message NodeLoad {
@@ -92,6 +95,20 @@ message LoadSample {
   optional double http_connections = 26;
   optional double http_queued_requests = 27;
   optional double http_queued_connections = 28;
+  // Cell yazılarının bilet (task ID ayırma, kira yenilemesi) beklemesi: ortalama ve 100 ms'yi aşanların sayısı.
+  double write_wait_avg_ms = 29;
+  int64 slow_write_waits = 30;
+  // Flow motoru önbelleği: bulunan, veritabanından yeniden kurulan ve önbellek dolduğu için atılan flow'lar.
+  int64 flow_cache_hits = 31;
+  int64 flow_cache_misses = 32;
+  int64 flow_cache_evictions = 33;
+  // SQLite'ın tek yazar kapısı (SQLite deposunda): yazı hızı ve kapıda ortalama bekleme.
+  optional double sqlite_writes_per_second = 34;
+  optional double sqlite_write_wait_avg_ms = 35;
+  // En geride olan kuyruk işleyicisi: ne kadar geride, hangi kuyruk (dispatch, alarm, relay, catalog) ve cell.
+  double queue_behind_ms = 36;
+  string queue_behind_kind = 37;
+  int32 queue_behind_cell = 38;
 }
 
 message DiagnoseWorkflowRequest {

@@ -26,6 +26,9 @@ public sealed record CellContextOptions
 
     /// <summary>Kira yenileme hataları buraya bildirilir (log ve metrik).</summary>
     public INodeEvents Events { get; init; } = NullNodeEvents.Instance;
+
+    /// <summary>Yazı bileti beklemesi buraya sayılır (küme analizi).</summary>
+    public NodeCounters Counters { get; init; } = new();
 }
 
 /// <summary>
@@ -219,7 +222,14 @@ public sealed class CellContext : IAsyncDisposable
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(taskCount, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(taskCount, 1 << _options.TaskIdBlockBits);
+        long started = _options.Time.GetTimestamp();
+        var ticket = await ReserveAsync(taskCount, earliestAlarm, ct);
+        _options.Counters.WriteTicketWaited(_options.Time.GetElapsedTime(started));
+        return ticket;
+    }
 
+    private async ValueTask<WriteTicket?> ReserveAsync(int taskCount, DateTimeOffset? earliestAlarm, CancellationToken ct)
+    {
         await _gate.WaitAsync(ct);
         try
         {

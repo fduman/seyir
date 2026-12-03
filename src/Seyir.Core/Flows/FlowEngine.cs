@@ -12,6 +12,9 @@ public sealed record FlowEngineOptions
     /// <summary>Bellekte tutulan en fazla flow (LRU değil, boşta olanlar atılır).</summary>
     public int MaxCachedFlows { get; init; } = 10_000;
 
+    /// <summary>Önbellek isabetleri, ıskaları ve atmalar buraya sayılır (küme analizi; düğümün bütün motorları paylaşır).</summary>
+    public NodeCounters Counters { get; init; } = new();
+
     /// <summary>Tek bir journal düğümünün (bir yazının olayları) en büyük boyutu.</summary>
     /// <summary>
     /// Tek journal düğümünün en büyük boyutu. Tek bir olay bundan büyükse yazı reddedilir (LimitExceeded), bu yüzden
@@ -787,6 +790,10 @@ public sealed partial class FlowEngine
                         return new FlowCallResult(FlowCallStatus.NotFound);
                     }
                     bool cached = entry.Machine is not null;
+                    if (attempt == 0)
+                    {
+                        _options.Counters.FlowCacheLookup(cached);
+                    }
                     if (!cached && !await LoadAsync(entry, flow, ct))
                     {
                         return new FlowCallResult(FlowCallStatus.NotFound);
@@ -2039,13 +2046,16 @@ public sealed partial class FlowEngine
             }
         }
         idle.Sort(static (a, b) => a.Running != b.Running ? a.Running.CompareTo(b.Running) : a.LastUsed.CompareTo(b.LastUsed));
+        int evicted = 0;
         for (int i = 0; i < idle.Count && i < excess; i++)
         {
             if (_entries.Remove(idle[i].Key, out var removed))
             {
                 removed.Dispose();
+                evicted++;
             }
         }
+        _options.Counters.FlowCacheEvicted(evicted);
     }
 
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>

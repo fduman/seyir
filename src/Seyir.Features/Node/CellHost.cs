@@ -49,6 +49,7 @@ public sealed class CellHost : IAsyncDisposable
     private volatile TaskCompletionSource<FlowEngine> _ready = NewReady();
     private volatile FlowEngine? _engine;
     private volatile CellContext? _context;
+    private volatile (CellQueueKind Kind, QueueLag Lag)[]? _lags;
 
     public CellHost(CellId cell, CellHostServices services)
     {
@@ -148,7 +149,7 @@ public sealed class CellHost : IAsyncDisposable
                 return null;
             }
             return await CellContext.AcquireAsync(Cell, _services.Leases, () => FlowCodec.Encode(new CellState()),
-                new CellContextOptions { Time = _services.Time, Events = _services.Events }, stop);
+                new CellContextOptions { Time = _services.Time, Events = _services.Events, Counters = _services.Engine.Counters }, stop);
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !stop.IsCancellationRequested)
         {
@@ -172,6 +173,7 @@ public sealed class CellHost : IAsyncDisposable
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             var catalog = new CatalogProcessor(cell, _services.Queue,
                 _services.Catalog is { } store ? new FlowCatalogHandler(engine, store, SearchAttributeRegistryOf(store)) : DiscardCatalogHandler.Instance, queues);
+            _lags = [(CellQueueKind.Dispatch, dispatch.Lag), (CellQueueKind.Alarm, alarms.Lag), (CellQueueKind.Relay, relay.Lag), (CellQueueKind.Catalog, catalog.Lag)];
             engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
             engine.AfterWrite = () =>
             {
@@ -218,6 +220,10 @@ public sealed class CellHost : IAsyncDisposable
     }
 
     /// <summary>Motoru geri çeker: yeni istekler yeniden devralınmayı bekler. Birden çok kez çağrılabilir.</summary>
+    /// <summary>Kuyruk işleyicilerinin ne kadar geride olduğu (küme analizi); cell çalışmıyorsa boş.</summary>
+    public IReadOnlyList<(CellQueueKind Kind, TimeSpan Behind)> QueueLags() =>
+        _lags is { } lags && IsRunning ? [.. lags.Select(l => (l.Kind, l.Lag.Behind))] : [];
+
     private void Unpublish()
     {
         if (_engine is null && _context is null)

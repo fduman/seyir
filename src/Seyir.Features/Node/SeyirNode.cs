@@ -250,6 +250,23 @@ public sealed class SeyirNode(
             runtime.Router.CellCount, cells, runtime.Membership.View.Ring);
     }
 
+    /// <summary>Kuyruk işleyicileri arasında en geride olanı (küme analizi); hiçbiri geride değilse null.</summary>
+    public (CellQueueKind Kind, CellId Cell, TimeSpan Behind)? WorstQueueLag()
+    {
+        (CellQueueKind, CellId, TimeSpan)? worst = null;
+        foreach (var (host, _) in _runtime?.Cells.Hosts() ?? [])
+        {
+            foreach (var (kind, behind) in host.QueueLags())
+            {
+                if (behind > TimeSpan.Zero && (worst is null || behind > worst.Value.Item3))
+                {
+                    worst = (kind, host.Cell, behind);
+                }
+            }
+        }
+        return worst;
+    }
+
     /// <summary>Bu düğümde çalışan cell'ler.</summary>
     public IReadOnlyList<CellId> HostedCells => _runtime?.Cells.HostedCells() ?? [];
 

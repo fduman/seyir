@@ -127,12 +127,12 @@ Tuttuğu durum:
 - Düğüm geneli bellek içi kayıtlar: `Namespaces` (`NamespaceRegistry`), `SearchAttributes`, `Workers` (worker heartbeat'leri; bir namespace'inki `WorkerRegistryLane` anahtarının halkadaki sahibinde tutulur, [SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L166)).
 
 Önemli üyeler:
-- `EngineForAsync(realm, flowId)` ([SeyirNode.cs:260](../../src/Seyir.Features/Node/SeyirNode.cs#L260)): flow → cell (`CellRouter`), cell'in host'u bu düğümdeyse motoru döner (devralma sürüyorsa en çok `HostWaitTimeout` = 5 sn bekler, sonra `NodeUnavailableException` → istemci yeniden dener). Host yoksa `CellNotOwnedException(cell, ownerAddress)`; halka cell'i bu düğüme veriyor ama host henüz yoksa adres **null**'dur (kendine iletme döngüsü olmasın).
+- `EngineForAsync(realm, flowId)` ([SeyirNode.cs:260](../../src/Seyir.Features/Node/SeyirNode.cs#L277)): flow → cell (`CellRouter`), cell'in host'u bu düğümdeyse motoru döner (devralma sürüyorsa en çok `HostWaitTimeout` = 5 sn bekler, sonra `NodeUnavailableException` → istemci yeniden dener). Host yoksa `CellNotOwnedException(cell, ownerAddress)`; halka cell'i bu düğüme veriyor ama host henüz yoksa adres **null**'dur (kendine iletme döngüsü olmasın).
 - `RouteLaneAsync(lane)` / `RouteLane` ([SeyirNode.cs:212](../../src/Seyir.Features/Node/SeyirNode.cs#L212)): halkadaki sahip başka düğümse `LaneRoute.Remote(adres)`; bu düğümse yalnızca üyelik tazeyse ve düğüm canlı üyeler arasındaysa `Local`, değilse `Unknown` (lane'i yeni sahibinin elinden kapmamak için).
 - `BeginDrain()` ([SeyirNode.cs:187](../../src/Seyir.Features/Node/SeyirNode.cs#L187)): kapanışın ilk adımı; bkz. Akış 4.5.
 - `ClusterIdAsync`: `cluster_id` küme ayarı (ilk soran yazar).
 - `Snapshot()` / `HostedCells` / `LiveAddresses`: yönetim servisi ve `PeerClients` için salt okunur görüntüler.
-- `MaxCellCount = 16_384` ([SeyirNode.cs:295](../../src/Seyir.Features/Node/SeyirNode.cs#L295)).
+- `MaxCellCount = 16_384` ([SeyirNode.cs:295](../../src/Seyir.Features/Node/SeyirNode.cs#L312)).
 
 ### `CellController` ([CellController.cs:13](../../src/Seyir.Features/Node/CellController.cs#L13))
 
@@ -142,13 +142,13 @@ Temporal'ın shard controller'ı. `Dictionary<CellId, CellHost>` ve durdurulmakt
 
 Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Kurucu hemen `Task.Run(RunAsync)` başlatır. Durum: `_engine`, `_context` (volatile), `_ready` (motoru bekleyen istekler için TCS, her kayıpta yenisiyle değiştirilir), `_stop` CTS.
 
-- `RunAsync` ([CellHost.cs:89](../../src/Seyir.Features/Node/CellHost.cs#L89)): sonsuz döngü. `ShouldOwn(cell)` değilse `RetryDelay` bekle; değilse `AcquireAsync`. Devralma null dönerse (yarış kaybı ya da veritabanı hatası) üstel geri çekilme (`RetryDelay`'den başlayıp ikiye katlanır, en çok `MaxBackoff` = 30 sn). Başarılıysa `CellAcquired` olayı ve `RunOwnedAsync`. Kira kaybıyla dönerse önce `RetryDelay` kadar bekler: *diğer düğümlerin görüntüsü yakınsasın, cell yeni sahibinin elinden geri kapılmasın* ([CellHost.cs:114](../../src/Seyir.Features/Node/CellHost.cs#L114)). Beklenmeyen istisna host'u öldürmez (ölü host cell'i sahiplenip hiçbir şey çalıştırmazdı).
-- `AcquireAsync` ([CellHost.cs:139](../../src/Seyir.Features/Node/CellHost.cs#L139)): düğüm geneli `AcquireGate` semaforunu (en çok 4 eşzamanlı devralma, Temporal: `AcquireShardConcurrency`) alır, **kapı alındıktan sonra** `ShouldOwn`'u yeniden sorar (beklerken görüntü değişmiş olabilir), sonra `CellContext.AcquireAsync` (epoch'u bir artırır; ayrıntı [04](04-cell-kuyruklar.md)).
-- `RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L164)): her devralmada **yeni** bir `FlowEngine` (boş önbellekle) ve dört işleyici kurar: `DispatchProcessor` (erteleyicisi `engine.DeferDispatchAsync`), `AlarmProcessor` (`FlowAlarmHandler`), `RelayProcessor` (`FlowRelayHandler` + düğümün relay taşıyıcısı), `CatalogProcessor` (`FlowCatalogHandler` ya da katalog yoksa `DiscardCatalogHandler`). `engine.DirectDispatch` spekülatif turn için dispatch sink'ine bağlanır; `engine.AfterWrite` dört işleyicinin `Notify()`'ını çağırır. Sonra motor yayımlanır (`_ready.TrySetResult`). `Task.WhenAny(işleyiciler, cell.Released)` ile cell bırakılana ya da işleyiciler bitene kadar bekler; ardından **önce** `Unpublish()` (kaybedilmiş motor kimseye verilmesin), bellekteki query ve update bekleyenleri serbest bırakılır (`ReleaseQueries`/`ReleaseUpdates`: yeni sahipte yeniden denensinler), sonra işleyiciler iptal edilip beklenir. `await using (cell)` çıkışında `CellContext.DisposeAsync` çağrılır.
+- `RunAsync` ([CellHost.cs:89](../../src/Seyir.Features/Node/CellHost.cs#L90)): sonsuz döngü. `ShouldOwn(cell)` değilse `RetryDelay` bekle; değilse `AcquireAsync`. Devralma null dönerse (yarış kaybı ya da veritabanı hatası) üstel geri çekilme (`RetryDelay`'den başlayıp ikiye katlanır, en çok `MaxBackoff` = 30 sn). Başarılıysa `CellAcquired` olayı ve `RunOwnedAsync`. Kira kaybıyla dönerse önce `RetryDelay` kadar bekler: *diğer düğümlerin görüntüsü yakınsasın, cell yeni sahibinin elinden geri kapılmasın* ([CellHost.cs:114](../../src/Seyir.Features/Node/CellHost.cs#L115)). Beklenmeyen istisna host'u öldürmez (ölü host cell'i sahiplenip hiçbir şey çalıştırmazdı).
+- `AcquireAsync` ([CellHost.cs:139](../../src/Seyir.Features/Node/CellHost.cs#L140)): düğüm geneli `AcquireGate` semaforunu (en çok 4 eşzamanlı devralma, Temporal: `AcquireShardConcurrency`) alır, **kapı alındıktan sonra** `ShouldOwn`'u yeniden sorar (beklerken görüntü değişmiş olabilir), sonra `CellContext.AcquireAsync` (epoch'u bir artırır; ayrıntı [04](04-cell-kuyruklar.md)).
+- `RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L165)): her devralmada **yeni** bir `FlowEngine` (boş önbellekle) ve dört işleyici kurar: `DispatchProcessor` (erteleyicisi `engine.DeferDispatchAsync`), `AlarmProcessor` (`FlowAlarmHandler`), `RelayProcessor` (`FlowRelayHandler` + düğümün relay taşıyıcısı), `CatalogProcessor` (`FlowCatalogHandler` ya da katalog yoksa `DiscardCatalogHandler`). `engine.DirectDispatch` spekülatif turn için dispatch sink'ine bağlanır; `engine.AfterWrite` dört işleyicinin `Notify()`'ını çağırır. Sonra motor yayımlanır (`_ready.TrySetResult`). `Task.WhenAny(işleyiciler, cell.Released)` ile cell bırakılana ya da işleyiciler bitene kadar bekler; ardından **önce** `Unpublish()` (kaybedilmiş motor kimseye verilmesin), bellekteki query ve update bekleyenleri serbest bırakılır (`ReleaseQueries`/`ReleaseUpdates`: yeni sahipte yeniden denensinler), sonra işleyiciler iptal edilip beklenir. `await using (cell)` çıkışında `CellContext.DisposeAsync` çağrılır.
 - `EngineAsync` / `EngineIfRunning` / `RunningEpoch` / `IsRunning`: istek yolları ve yönetim görüntüsü için.
 - `StopAsync` / `DisposeAsync`: `_stop` iptal, `_run` beklenir; istisna fırlatmaz.
 
-> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L570)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
+> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L580)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
 
 ### `CellRing` ([CellRing.cs:24](../../src/Seyir.Cluster/Membership/CellRing.cs#L24))
 
@@ -197,7 +197,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L325)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L333)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -221,7 +221,7 @@ Her adım `IsolatedAsync` ile sarılır: bir namespace'in/cell'in hatası `Names
 
 ### 4.1 Düğüm açılışı
 
-`ExecuteAsync` ([SeyirNode.cs:297](../../src/Seyir.Features/Node/SeyirNode.cs#L297)):
+`ExecuteAsync` ([SeyirNode.cs:297](../../src/Seyir.Features/Node/SeyirNode.cs#L314)):
 
 ```mermaid
 sequenceDiagram
@@ -258,12 +258,12 @@ sequenceDiagram
 ```
 
 Ayrıntılar:
-- `ReadCellCountAsync` ([:529](../../src/Seyir.Features/Node/SeyirNode.cs#L529)): seçenek 1..16384 dışındaysa yazmadan `ClusterConfigurationException` (geçersiz değer küme ayarına yazılsaydı bütün düğümler kalıcı olarak başlamazdı). Veritabanı hatasında 1 sn'den 30 sn'ye geri çekilir. Kayıtlı değer bozuksa düğüm başlamaz. **Mevcut kümede kayıtlı değer geçerlidir**, seçenek yok sayılır.
-- `ShouldOwn(cell)` ([:314](../../src/Seyir.Features/Node/SeyirNode.cs#L314)) = şema doğrulandı ∧ `agent.IsFresh` ∧ `View.SelfLive` ∧ halka sahibi bu düğüm. `CellHost` her devralma denemesinden önce bunu sorar.
+- `ReadCellCountAsync` ([:529](../../src/Seyir.Features/Node/SeyirNode.cs#L546)): seçenek 1..16384 dışındaysa yazmadan `ClusterConfigurationException` (geçersiz değer küme ayarına yazılsaydı bütün düğümler kalıcı olarak başlamazdı). Veritabanı hatasında 1 sn'den 30 sn'ye geri çekilir. Kayıtlı değer bozuksa düğüm başlamaz. **Mevcut kümede kayıtlı değer geçerlidir**, seçenek yok sayılır.
+- `ShouldOwn(cell)` ([:314](../../src/Seyir.Features/Node/SeyirNode.cs#L331)) = şema doğrulandı ∧ `agent.IsFresh` ∧ `View.SelfLive` ∧ halka sahibi bu düğüm. `CellHost` her devralma denemesinden önce bunu sorar.
 - Lane'ler cell host'larından önce kurulur; `controller` bir `StrongBox` içinde, denetleyici kurulana kadar hiçbir host çalışmaz.
-- `VerifySchemaAfterJoinAsync` ([:491](../../src/Seyir.Features/Node/SeyirNode.cs#L491)): üyelik kaydı tazelenince şemayı migration kilidi altında yeniden denetler; geçerse `schemaVerified = true`. Tazelik kaybolursa bayrak `false` olur ve tazelik dönünce yeniden denetlenir: o arada başka bir düğüm bu düğümü canlı görmeyip contract adımı uygulamış olabilir. Uyumsuzlukta istisna düğümü durdurur.
+- `VerifySchemaAfterJoinAsync` ([:491](../../src/Seyir.Features/Node/SeyirNode.cs#L508)): üyelik kaydı tazelenince şemayı migration kilidi altında yeniden denetler; geçerse `schemaVerified = true`. Tazelik kaybolursa bayrak `false` olur ve tazelik dönünce yeniden denetlenir: o arada başka bir düğüm bu düğümü canlı görmeyip contract adımı uygulamış olabilir. Uyumsuzlukta istisna düğümü durdurur.
 - İlk başarılı heartbeat'e kadar `View.Version == 0`: `CellController` hiçbir şey yapmaz, `RouteLane` `Unknown` döner (halka boş).
-- Heartbeat döngüsü kendiliğinden biterse (aynı adla daha yeni süreç) `MembershipSupersededException` atılır; `BackgroundService` hatası uygulamayı durdurur ([:396](../../src/Seyir.Features/Node/SeyirNode.cs#L396)).
+- Heartbeat döngüsü kendiliğinden biterse (aynı adla daha yeni süreç) `MembershipSupersededException` atılır; `BackgroundService` hatası uygulamayı durdurur ([:396](../../src/Seyir.Features/Node/SeyirNode.cs#L413)).
 - Ayrıca: `NamespacePurger` (katalog varsa) ve journal scavenger (`JournalScavengeInterval`, varsayılan 6 sa, %10 rastgele kayma; sahip olunan her motorda `ScavengeJournalAsync`) başlatılır.
 
 ### 4.2 Cell sahipliğinin edinilmesi ve devri (yeniden dengeleme)
@@ -308,8 +308,8 @@ sequenceDiagram
 | Flow'a bağlı SDK RPC'leri (Start, Signal, Describe, Respond*, History…) | `CellRouter.Route(realm, flowId)` → cell | `CellController`'da host'u olan düğüm (halkaya göre) | `EngineForAsync` → `CellNotOwnedException(owner)` → `ForwardToOwnerException` → `PeerClients.ForwardAsync` ([WorkflowServiceEndpoint.cs:1428](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1428)). Adres yoksa ya da istek zaten iletilmişse `Unavailable` (iç adres istemciye sızmaz). |
 | Poll (workflow/activity) | `LanePartitions.KeyOf(realm, taskQueue, kind, partition)` | `CellRing.OwnerOf(LaneKey)` | Bölüm ilk düğümde seçilir, `seyir-partition` başlığıyla sahibe iletilir ([WorkflowServiceEndpoint.cs:1265](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1265)). Sahip bilinmiyorsa ya da istek zaten iletilmişse 1 sn bekleyip **boş** yanıt (SDK yeniden poll eder). Düğüm drain'deyse hemen boş. |
 | Dispatch (cell → lane) | dispatch kaydından `LaneRegistry.KeyOf` | lane sahibi | `RoutedDispatchSink` → `peers.OfferAsync` → `NodeServiceEndpoint.OfferTask`; alıcı sahip değilse `Unavailable` → `LaneUnavailableException` → task queue bekleme süresine, iş alarmla ertelenir ([04](04-cell-kuyruklar.md)). |
-| İş başlatma (lane → flow) | kayıttan `FlowRef` → cell | cell sahibi | `FlowTaskStarter` yerel motoru (`EngineIfRunning`) dener; yoksa `StartRemoteAsync` ([SeyirNode.cs:322](../../src/Seyir.Features/Node/SeyirNode.cs#L322)) → `peers.StartAsync` → `NodeServiceEndpoint.StartTask`. Sahip bilinmiyor ya da cell burada devralınıyorsa `TaskStartUnavailableException`: iş lane backlog'unda kalır. |
-| Relay (dış signal/iptal, child başlatma, kapanış bildirimi) | `Delivery.RealmId` + `FlowId` → cell | hedef cell sahibi | Düğümdeki `DeliverAsync` ([SeyirNode.cs:341](../../src/Seyir.Features/Node/SeyirNode.cs#L341)): yerel host varsa motorda uygula (devralınıyorsa `RelayUnavailableException`), yoksa `peers.DeliverAsync`. Geçici hatada kaynak run'da `DeferLink` (geri çekilmeli yeniden deneme). |
+| İş başlatma (lane → flow) | kayıttan `FlowRef` → cell | cell sahibi | `FlowTaskStarter` yerel motoru (`EngineIfRunning`) dener; yoksa `StartRemoteAsync` ([SeyirNode.cs:322](../../src/Seyir.Features/Node/SeyirNode.cs#L339)) → `peers.StartAsync` → `NodeServiceEndpoint.StartTask`. Sahip bilinmiyor ya da cell burada devralınıyorsa `TaskStartUnavailableException`: iş lane backlog'unda kalır. |
+| Relay (dış signal/iptal, child başlatma, kapanış bildirimi) | `Delivery.RealmId` + `FlowId` → cell | hedef cell sahibi | Düğümdeki `DeliverAsync` ([SeyirNode.cs:341](../../src/Seyir.Features/Node/SeyirNode.cs#L358)): yerel host varsa motorda uygula (devralınıyorsa `RelayUnavailableException`), yoksa `peers.DeliverAsync`. Geçici hatada kaynak run'da `DeferLink` (geri çekilmeli yeniden deneme). |
 | Worker heartbeat / worker kaydı | `SeyirNode.WorkerRegistryLane(realm)` (lane açılmaz) | o anahtarın halka sahibi | İletilir. |
 | Query | lane anahtarı (sticky ya da normal) | lane sahibi | `PeerClients.QueryAsync` → `OfferQuery`; history flow sahibinden `ReadQueryHistory` ile. Ayrıntı [06](06-flow-ozellikler.md), [11](11-api.md). |
 
@@ -347,7 +347,7 @@ sequenceDiagram
 
 - B'nin heartbeat'leri başarısız olur; `IsFresh` son başarılı turun başlangıcından `Ttl` sonra `false` olur. `MembershipWatch` her 2 sn'de `Reconcile(view, fresh: false)` çağırır → `CellController` **bütün** cell'leri bırakır, `LaneController` bütün lane'leri kapatır, `RouteLane` `Unknown` döner.
 - `_lastSuccess` yazıdan önceki zamanı tuttuğu için B'nin kendi tazeliği genellikle veritabanındaki kaydından önce biter. Yine de saatler/duraklamalar yüzünden çakışma olursa yazıları epoch fence ayırır.
-- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:822](../../src/Seyir.Core/Flows/FlowEngine.cs#L822)); genel okumalar için böyle bir yoklama görülmedi.
+- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:822](../../src/Seyir.Core/Flows/FlowEngine.cs#L829)); genel okumalar için böyle bir yoklama görülmedi.
 - B yeniden ulaşınca heartbeat yazar; aynı oturum olduğu için kabul edilir, tazelik döner, `VerifySchemaAfterJoin` yeniden çalışır, cell'ler halkaya göre yeniden alınır.
 - Aynı `NodeId` ile yeni bir süreç başlatıldıysa eski sürecin heartbeat'i `false` döner → eski süreç `MembershipSupersededException` ile kapanır.
 
@@ -375,7 +375,7 @@ sequenceDiagram
     Note over M: Diğerleri sonraki heartbeat'te halkayı günceller ve devralır
 ```
 
-Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L400)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:362](../../src/Seyir.Server/SeyirHost.cs#L366)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L417)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:362](../../src/Seyir.Server/SeyirHost.cs#L374)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 
@@ -417,7 +417,7 @@ stateDiagram-v2
 | `NamespacePurger` | `ICatalogStore`, `ILaneStore`, motor üzerinden `IFlowStore` | Temizlik turlarında |
 
 Kim çağırır:
-- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:271](../../src/Seyir.Server/SeyirHost.cs#L271)).
+- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:271](../../src/Seyir.Server/SeyirHost.cs#L279)).
 - `WorkflowServiceEndpoint` (ve partial'ları) `EngineForAsync`, `RouteLaneAsync`, `LanesAsync`, `IsDraining`, `Draining`, `Namespaces`, `Workers`'ı kullanır; `AdminServiceEndpoint`/`ClusterDescriber` `Snapshot()` ve `DescribeNodeAsync`'i.
 - Mimari kural: `Node/` taşıma katmanını bilmez; gRPC'ye çeviri uç noktalardadır (`tests/Seyir.Architecture.Tests/LayerRulesTests.cs`).
 

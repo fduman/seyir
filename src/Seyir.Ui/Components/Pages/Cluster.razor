@@ -176,6 +176,16 @@
             ["node.schedule_to_start_high", "node.task_errors", "node.tasks_parked"], _ => true),
         new("GC duraklaması", "Zamanın GC duraklamasında geçen yüzdesi.", s => s.GcPausePercent, Pct,
             s => $"{Num(s.AllocatedMbPerSecond)} MB/sn ayırma", _ => 10, ["node.gc_pressure"], _ => true),
+        new("Kuyruk gecikmesi", "En geride olan kuyruk işleyicisinin (dispatch, alarm, relay, catalog) yazılan işlere yetişemediği süre.",
+            s => s.QueueBehindMs, Ms, s => s.QueueBehindMs > 0 ? $"{s.QueueBehindKind} · cell {s.QueueBehindCell}" : "yetişiyor", _ => 1000,
+            ["node.queue_behind"], _ => true),
+        new("Flow önbelleği", "Önbellekte bulunan flow'ların oranı (gerisi veritabanından yeniden kuruldu).",
+            s => s.FlowCacheHits + s.FlowCacheMisses > 0 ? 100.0 * s.FlowCacheHits / (s.FlowCacheHits + s.FlowCacheMisses) : null, Pct,
+            s => s.FlowCacheEvictions > 0 ? $"{s.FlowCacheEvictions} atıldı" : $"{s.FlowCacheMisses} yeniden kurma", _ => 100, ["node.flow_cache_churn"], _ => true),
+        new("Yazı bileti beklemesi", "Cell yazılarının başlamadan önce (task ID ayırma, kira yenilemesi) ortalama beklemesi.",
+            s => s.WriteWaitAvgMs, Ms, s => s.SlowWriteWaits > 0 ? $"{s.SlowWriteWaits} yazı > 100 ms" : "", _ => 10, ["node.write_wait"], _ => true),
+        new("SQLite yazarı", "SQLite'ın tek yazar kapısında ortalama bekleme.", s => s.HasSqliteWriteWaitAvgMs ? s.SqliteWriteWaitAvgMs : null, Ms,
+            s => $"{Num(s.SqliteWritesPerSecond)} yazı/sn", _ => 10, ["node.sqlite_writer_busy"], samples => samples.Any(s => s.HasSqliteWriteWaitAvgMs)),
         new("Bellek", "Sürecin çalışma kümesi.", s => s.WorkingSetMb, v => $"{Num(v)} MB",
             s => s.Gen2Collections > 0 ? $"{s.Gen2Collections} gen2 GC" : "", _ => 0, [], _ => true),
         new("DB havuzu", "Npgsql bağlantı havuzunda kullanımdaki bağlantılar.", s => s.HasDbConnectionsUsed ? s.DbConnectionsUsed : null,
@@ -218,17 +228,18 @@
         var ct = _disposed.Token;
         try
         {
-            var analysisTask = Api.AnalyzeAsync(ct);
-            var cluster = await Api.DescribeAsync(ct);
+            // Analiz küme görüntüsünü de taşır (üyelik okunamasa bile cevap verir); desteklemeyen ya da hata veren sunucuda
+            // yalnızca küme görüntüsü okunur.
             AnalyzeClusterResponse? analysis;
             try
             {
-                analysis = await analysisTask;
+                analysis = await Api.AnalyzeAsync(ct);
             }
             catch (RpcException) when (!ct.IsCancellationRequested)
             {
-                analysis = null; // eski sunucu ya da geçici hata: küme görüntüsü yine gösterilir
+                analysis = null;
             }
+            var cluster = analysis?.Cluster ?? await Api.DescribeAsync(ct);
             if (generation != _generation)
             {
                 return;

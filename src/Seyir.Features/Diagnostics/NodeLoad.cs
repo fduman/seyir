@@ -40,6 +40,16 @@ public sealed class NodeLoadSample
     public double? HttpConnections { get; init; }
     public double? HttpQueuedRequests { get; init; }
     public double? HttpQueuedConnections { get; init; }
+    public double WriteWaitAvgMs { get; init; }
+    public long SlowWriteWaits { get; init; }
+    public long FlowCacheHits { get; init; }
+    public long FlowCacheMisses { get; init; }
+    public long FlowCacheEvictions { get; init; }
+    public double? SqliteWritesPerSecond { get; init; }
+    public double? SqliteWriteWaitAvgMs { get; init; }
+    public double QueueBehindMs { get; init; }
+    public string QueueBehindKind { get; init; } = "";
+    public int QueueBehindCell { get; init; }
 }
 
 /// <summary>
@@ -112,6 +122,9 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
 
     private readonly IMeterFactory _factory;
     private readonly TimeProvider _time;
+    private readonly Core.NodeCounters? _counters;
+    private readonly Node.SeyirNode? _node;
+    private Core.NodeCountersSnapshot _prevCounters;
     private readonly MeterListener _listener = new();
     private readonly Lock _sampleLock = new();
     private readonly Lock _ringLock = new();
@@ -144,11 +157,15 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     private long _probeStart; // bekleyen sondanın başlangıcı; 0: bekleyen yok
     private double _probeLastMs;
 
-    public NodeLoadMonitor(IMeterFactory factory, TimeProvider? time = null)
+    /// <param name="counters">Düğümün iç sayaçları (cell yazı bileti, flow cache, SQLite yazarı); verilmezse bu alanlar sıfır.</param>
+    /// <param name="node">Kuyruk işleyicilerinin gecikmesi için; verilmezse sıfır.</param>
+    public NodeLoadMonitor(IMeterFactory factory, TimeProvider? time = null, Core.NodeCounters? counters = null, Node.SeyirNode? node = null)
     {
         ArgumentNullException.ThrowIfNull(factory);
         _factory = factory;
         _time = time ?? TimeProvider.System;
+        _counters = counters;
+        _node = node;
         _listener.InstrumentPublished = Publish;
         _listener.SetMeasurementEventCallback<long>((i, v, tags, state) => Record(i, (Target)state!, v, tags));
         _listener.SetMeasurementEventCallback<int>((i, v, tags, state) => Record(i, (Target)state!, v, tags));
@@ -347,6 +364,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
         _prevPause = GC.GetTotalPauseDuration();
         _prevGen2 = GC.CollectionCount(2);
         _prevContentions = Monitor.LockContentionCount;
+        _prevCounters = _counters?.Read() ?? default;
         _ = ProbeDelay(_prevAt);
     }
 
@@ -366,6 +384,9 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
             (_obsDbUsed, _obsDbMax, _obsDbPending, _obsDbTimeouts, _obsDbTimeoutsSeen) = (0, 0, 0, 0, false);
             _listener.RecordObservableInstruments();
 
+            var counters = _counters?.Read() ?? default;
+            var c = counters - _prevCounters;
+            var lag = _node?.WorstQueueLag();
             var rpc = _rpc.Drain();
             var store = _store.Drain();
             var scheduleToStart = _scheduleToStart.Drain();
@@ -410,7 +431,18 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 HttpConnections = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpConnections)) : null,
                 HttpQueuedRequests = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpQueuedRequests)) : null,
                 HttpQueuedConnections = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpQueuedConnections)) : null,
+                WriteWaitAvgMs = c.WriteWaits > 0 ? TimeSpan.FromTicks(c.WriteWaitTicks).TotalMilliseconds / c.WriteWaits : 0,
+                SlowWriteWaits = Math.Max(0, c.SlowWriteWaits),
+                FlowCacheHits = Math.Max(0, c.FlowCacheHits),
+                FlowCacheMisses = Math.Max(0, c.FlowCacheMisses),
+                FlowCacheEvictions = Math.Max(0, c.FlowCacheEvictions),
+                SqliteWritesPerSecond = counters.SqliteWrites > 0 ? c.SqliteWrites / seconds : null,
+                SqliteWriteWaitAvgMs = counters.SqliteWrites > 0 ? (c.SqliteWrites > 0 ? TimeSpan.FromTicks(c.SqliteWaitTicks).TotalMilliseconds / c.SqliteWrites : 0) : null,
+                QueueBehindMs = lag?.Behind.TotalMilliseconds ?? 0,
+                QueueBehindKind = lag is { } l ? l.Kind.ToString().ToLowerInvariant() : "",
+                QueueBehindCell = lag?.Cell.Value ?? 0,
             };
+            _prevCounters = counters;
             (_prevAt, _prevCpu, _prevAllocated, _prevPause, _prevGen2, _prevContentions) = (now, cpu, allocated, pause, gen2, contentions);
             return sample;
         }

@@ -115,7 +115,7 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
             throw new RpcException(new Status(StatusCode.Unavailable, "Membership could not be read; retry."));
         }
 
-        var described = await Task.WhenAll(records.Select(r => IsSelf(r, self) ? Task.FromResult(ToMember(self)) : AskAsync(r, ct)));
+        var described = await Task.WhenAll(records.Select(r => IsSelf(r, self) ? Task.FromResult(MemberOf(self)) : AskAsync(r, ct)));
         var response = new DescribeClusterResponse
         {
             AnsweredBy = self.NodeId,
@@ -143,7 +143,7 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
         if (!records.Any(r => IsSelf(r, self)))
         {
             // Bu düğümün kaydı canlı listede yok (üyelik bayat ya da yerine geçilmiş): yine de kendi durumunu göster.
-            var member = ToMember(self);
+            var member = MemberOf(self);
             member.NodeId = self.NodeId;
             member.Address = node.Options.Address;
             member.SchemaVersion = node.Options.SchemaVersion;
@@ -195,7 +195,8 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
         return response;
     }
 
-    private static MemberInfo ToMember(NodeSnapshot snapshot) => ToMember(ToWire(snapshot));
+    /// <summary>Düğümün kendi görüntüsü, üye biçiminde (üyelik kaydının alanları boş).</summary>
+    public static MemberInfo MemberOf(NodeSnapshot snapshot) => ToMember(ToWire(snapshot));
 
     private static MemberInfo ToMember(DescribeNodeResponse node)
     {

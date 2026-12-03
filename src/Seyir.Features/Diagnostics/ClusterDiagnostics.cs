@@ -11,26 +11,48 @@ namespace Seyir.Features.Diagnostics;
 /// her ulaşılabilir üyenin yük örnekleri iç porttan (<c>DescribeLoad</c>; bu düğüm için doğrudan
 /// <see cref="NodeLoadMonitor"/>). Kurallar <see cref="ClusterRules"/>. Yükü okunamayan üye analizi başarısız kılmaz.
 /// </summary>
-public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients peers, NodeLoadMonitor monitor, TimeProvider? time = null)
+public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients peers, NodeLoadMonitor monitor, Node.SeyirNode node, TimeProvider? time = null)
 {
     private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(3);
+
+    /// <summary>Küme görüntüsü bu sürede gelmezse yalnızca bu düğümün görüntüsüyle devam edilir (veritabanı yanıt vermiyor olabilir).</summary>
+    public static readonly TimeSpan ViewTimeout = TimeSpan.FromSeconds(4);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     public async Task<AnalyzeClusterResponse> AnalyzeAsync(int maxSamples, CancellationToken ct)
     {
         DescribeClusterResponse cluster;
+        string? viewError = null;
         try
         {
-            cluster = await describer.DescribeAsync(ct);
+            using var view = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            view.CancelAfter(ViewTimeout);
+            cluster = await describer.DescribeAsync(view.Token);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is RpcException or OperationCanceledException)
         {
-            throw new RpcException(new Status(StatusCode.Unavailable, "Cluster view timed out; retry."));
+            // Üyelik veritabanından okunur: veritabanı yanıt vermiyorsa analiz bu düğümün kendi görüntüsü ve yüküyle sürer.
+            viewError = ex is RpcException rpc ? rpc.Status.Detail : $"{ViewTimeout.TotalSeconds:0} sn içinde gelmedi";
+            cluster = SelfView();
         }
         var loads = await Task.WhenAll(cluster.Members.Select(m => LoadOfAsync(cluster, m, ct)));
-        var response = new AnalyzeClusterResponse { AnsweredBy = cluster.AnsweredBy, Time = Timestamp.FromDateTimeOffset(_time.GetUtcNow()) };
+        var response = new AnalyzeClusterResponse { AnsweredBy = cluster.AnsweredBy, Time = Timestamp.FromDateTimeOffset(_time.GetUtcNow()), Cluster = cluster };
+        if (viewError is not null)
+        {
+            var finding = new Finding
+            {
+                Code = "cluster.view_unavailable", Severity = FindingSeverity.Warning, Scope = "Küme", NodeId = "",
+                Title = "Küme görüntüsü okunamadı",
+                Detail = $"Üyelik kayıtları okunamadı ({viewError}); yalnızca bu düğüm ({cluster.AnsweredBy}) gösteriliyor.",
+                Recommendation = "Üyelik veritabanından okunur: veritabanı bulgularına bakın. Diğer düğümlerin durumu bilinmiyor.",
+            };
+            response.Findings.Add(finding);
+        }
         response.Findings.AddRange(ClusterRules.Evaluate(cluster, loads));
+        var ordered = response.Findings.OrderByDescending(f => f.Severity).ToList();
+        response.Findings.Clear();
+        response.Findings.AddRange(ordered);
         foreach (var load in loads)
         {
             if (maxSamples > 0 && load.Samples.Count > maxSamples)
@@ -42,6 +64,21 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
             response.Nodes.Add(load);
         }
         return response;
+    }
+
+    /// <summary>Yalnızca bu düğümün görüntüsü (üyelik okunamadığında); cell'ler ve halka bilinmiyor.</summary>
+    private DescribeClusterResponse SelfView()
+    {
+        var self = node.Snapshot();
+        var member = ClusterDescriber.MemberOf(self);
+        member.NodeId = self.NodeId;
+        member.Address = node.Options.Address;
+        member.SchemaVersion = node.Options.SchemaVersion;
+        member.Listed = true; // bilinmiyor: üyelik okunamadı (bayat üyelik bulgusu MembershipFresh'ten gelir)
+        return new DescribeClusterResponse
+        {
+            AnsweredBy = self.NodeId, CellCount = self.CellCount, Time = Timestamp.FromDateTimeOffset(_time.GetUtcNow()), Members = { member },
+        };
     }
 
     private async Task<NodeLoad> LoadOfAsync(DescribeClusterResponse cluster, MemberInfo member, CancellationToken ct)
@@ -104,7 +141,23 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
             StoreErrors = s.StoreErrors,
             TaskErrors = s.TaskErrors,
             ParkedTasks = s.ParkedTasks,
+            WriteWaitAvgMs = s.WriteWaitAvgMs,
+            SlowWriteWaits = s.SlowWriteWaits,
+            FlowCacheHits = s.FlowCacheHits,
+            FlowCacheMisses = s.FlowCacheMisses,
+            FlowCacheEvictions = s.FlowCacheEvictions,
+            QueueBehindMs = s.QueueBehindMs,
+            QueueBehindKind = s.QueueBehindKind,
+            QueueBehindCell = s.QueueBehindCell,
         };
+        if (s.SqliteWritesPerSecond is { } sqliteWrites)
+        {
+            wire.SqliteWritesPerSecond = sqliteWrites;
+        }
+        if (s.SqliteWriteWaitAvgMs is { } sqliteWait)
+        {
+            wire.SqliteWriteWaitAvgMs = sqliteWait;
+        }
         if (s.RpcP95Ms is { } rpc)
         {
             wire.RpcP95Ms = rpc;

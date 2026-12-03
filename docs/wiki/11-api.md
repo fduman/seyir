@@ -66,11 +66,11 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `List/Count/ScanWorkflowExecutions`, `GetSearchAttributes`, görünürlük sayfa jetonu. |
 | [….Workers.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs) | 196 | Worker heartbeat kaydı RPC'leri (kayıt sahibine yönlendirme). |
 | [OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | Temporal OperatorService: search attribute ekle/kaldır/listele, `DeleteNamespace`. |
-| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 257 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`. |
+| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 258 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`. |
 | [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 122 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
-| [Diagnostics/NodeLoad.cs](../../src/Seyir.Features/Diagnostics/NodeLoad.cs) | 507 | Düğümün sürekli açık yük örnekleyicisi (`NodeLoadMonitor`, 5 sn'de bir, son 10 dk bellekte) ve örnek tipi. |
-| [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 150 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
-| [Diagnostics/ClusterRules.cs](../../src/Seyir.Features/Diagnostics/ClusterRules.cs) | 281 | Küme darboğaz kuralları (saf): üyelik, cell ve düğüm yükü bulguları. |
+| [Diagnostics/NodeLoad.cs](../../src/Seyir.Features/Diagnostics/NodeLoad.cs) | 539 | Düğümün sürekli açık yük örnekleyicisi (`NodeLoadMonitor`, 5 sn'de bir, son 10 dk bellekte) ve örnek tipi. |
+| [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 203 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
+| [Diagnostics/ClusterRules.cs](../../src/Seyir.Features/Diagnostics/ClusterRules.cs) | 351 | Küme darboğaz kuralları (saf): üyelik, cell ve düğüm yükü bulguları. |
 | [Diagnostics/WorkflowDiagnostics.cs](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs) | 82 | Workflow teşhisi: ayrıntı ve son olaylar Temporal API işleyicileriyle okunur, gereken task queue'lar teşhis edilir. |
 | [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 280 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
 | [Diagnostics/TaskQueueRules.cs](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs) | 127 | Teşhis kuralları (saf): bölüm gözlemlerinden Türkçe bulgular. |
@@ -82,7 +82,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L380) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L388) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -205,7 +205,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 
 ### Hata eşleme (Core → gRPC)
 
-Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:81](../../src/Seyir.Core/Flows/FlowEngine.cs#L81)); handler'lar bunu bağlama göre çevirir:
+Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:81](../../src/Seyir.Core/Flows/FlowEngine.cs#L84)); handler'lar bunu bağlama göre çevirir:
 
 | Core sonucu / istisna | Genel eşleme (`Failure`, [:1520](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1520)) | Bağlama özgü |
 | --- | --- | --- |
@@ -557,9 +557,9 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 
 Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına döndürülecek en yeni örnek; 0 hepsi; kurallar her zaman bütün örneklere bakar).
 
-- [NodeLoadMonitor](../../src/Seyir.Features/Diagnostics/NodeLoad.cs#L56) her düğümde sürekli açık (hosted service, kendi thread'i): 5 sn'de bir örnek, son 120 örnek (10 dk) bellekte. Kaynaklar: işlemci (`Environment.CpuUsage`), çalışma kümesi, ayırma hızı, GC duraklaması ve gen2 (`GC`), thread pool kuyruğu ve thread sayısı, kilit çekişmesi; **thread pool gecikmesi** her örnekte thread pool'a konan bir sondanın başlama gecikmesidir (sonda bekliyorsa yaşı: tıkanma örnekleme thread'ini durdurmaz). Bir `MeterListener` bu host'un `IMeterFactory`'sinden gelen `Seyir` meter'ını (`service_latency` long poll'lar hariç, `service_errors`, `service_errors_resource_exhausted`, `persistence_*` ve `visibility_persistence_*` süre ve hataları, `task_schedule_to_start_latency`, `task_errors`, `task_terminal_failures`) ve Kestrel'i (`kestrel.active_connections`, `queued_requests`, `queued_connections`), süreç genelindeki `Npgsql` meter'ını (`db.client.connection.count` `used`, `.max`, `.npgsql.pending_requests`, `.npgsql.timeouts`) okur. p95 değerleri kendi kovalarından (1 ms – 60 sn), aralıktaki en büyük değerle sınırlı; aralıkta 5'ten az ölçüm varsa boş.
-- [ClusterDiagnostics.AnalyzeAsync](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs#L20): `ClusterDescriber` görüntüsü (≈1 sn paylaşılır), cevaplayan düğümün yükü doğrudan, diğer ulaşılabilir üyelerinki iç porttan `DescribeLoad` (3 sn); okunamayan üye `observed=false` ve hatasıyla döner.
-- [ClusterRules.Evaluate](../../src/Seyir.Features/Diagnostics/ClusterRules.cs#L27): yük kuralları son 3 örneğe bakar ve koşulun en az 2'sinde sağlanmasını ister (tek sıçrama bulgu üretmez); bulgunun `node_id`'si düğümdür.
+- [NodeLoadMonitor](../../src/Seyir.Features/Diagnostics/NodeLoad.cs#L56) her düğümde sürekli açık (hosted service, kendi thread'i): 5 sn'de bir örnek, son 120 örnek (10 dk) bellekte. Kaynaklar: işlemci (`Environment.CpuUsage`), çalışma kümesi, ayırma hızı, GC duraklaması ve gen2 (`GC`), thread pool kuyruğu ve thread sayısı, kilit çekişmesi; **thread pool gecikmesi** her örnekte thread pool'a konan bir sondanın başlama gecikmesidir (sonda bekliyorsa yaşı: tıkanma örnekleme thread'ini durdurmaz). Bir `MeterListener` bu host'un `IMeterFactory`'sinden gelen `Seyir` meter'ını (`service_latency` long poll'lar hariç, `service_errors`, `service_errors_resource_exhausted`, `persistence_*` ve `visibility_persistence_*` süre ve hataları, `task_schedule_to_start_latency`, `task_errors`, `task_terminal_failures`) ve Kestrel'i (`kestrel.active_connections`, `queued_requests`, `queued_connections`), süreç genelindeki `Npgsql` meter'ını (`db.client.connection.count` `used`, `.max`, `.npgsql.pending_requests`, `.npgsql.timeouts`) okur. p95 değerleri kendi kovalarından (1 ms – 60 sn), aralıktaki en büyük değerle sınırlı; aralıkta 5'ten az ölçüm varsa boş. İç sinyaller: düğümün `NodeCounters`'ı (cell yazı bileti beklemesi, flow cache isabet/ıska/atma, SQLite yazar kapısında bekleme; kümülatif, örnekleyici farkını alır) ve `SeyirNode.WorstQueueLag` (en geride kuyruk işleyicisi, türü ve cell'i; [04](04-cell-kuyruklar.md)).
+- [ClusterDiagnostics.AnalyzeAsync](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs#L20): `ClusterDescriber` görüntüsü (≈1 sn paylaşılır), cevaplayan düğümün yükü doğrudan, diğer ulaşılabilir üyelerinki iç porttan `DescribeLoad` (3 sn); okunamayan üye `observed=false` ve hatasıyla döner. Üyelik veritabanından okunduğundan küme görüntüsü 4 sn'de gelmezse ya da okunamazsa (`ClusterDiagnostics.ViewTimeout`) analiz yalnızca bu düğümün görüntüsü ve yüküyle sürer ve `cluster.view_unavailable` ekler: veritabanı yanıt vermezken de cevap verir. Cevap dayandığı küme görüntüsünü de taşır (`cluster`); arayüz tek çağrıyla yetinir.
+- [ClusterRules.Evaluate](../../src/Seyir.Features/Diagnostics/ClusterRules.cs#L27): yük kuralları son 3 örneğe bakar ve koşulun en az 2'sinde sağlanmasını ister (tek sıçrama bulgu üretmez); metin ve kanıtlar pencerenin en kötü örneğinden (son örnek düzelmiş olabilir); bulgunun `node_id`'si düğümdür.
 
 | Kod | Önem | Koşul |
 | --- | --- | --- |
@@ -577,7 +577,14 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 | `node.rpc_slow` / `node.schedule_to_start_high` | uyarı | RPC p95 ≥ 500 ms / schedule-to-start p95 ≥ 1 sn |
 | `node.tasks_parked` | kritik | bellekteki bütün örneklerde (10 dk) park edilen task |
 | `node.http_queued` | uyarı | Kestrel'de kuyrukta istek ya da bağlantı |
+| `node.queue_behind` | uyarı ≥ 5 sn, kritik ≥ 1 dk | en geride kuyruk işleyicisi (kuyruğa göre etki metni: dispatch, alarm, relay, catalog) |
+| `node.write_wait` | uyarı | cell yazı bileti beklemesi ortalama ≥ 20 ms ya da aralıkta ≥ 5 yazı 100 ms'yi aşmış |
+| `node.sqlite_writer_busy` | uyarı | SQLite yazar kapısında ortalama bekleme ≥ 20 ms |
+| `node.flow_cache_churn` | uyarı | pencerede atma var, ≥ 50 erişim ve ıska oranı ≥ %20 |
+| `cluster.view_unavailable` | uyarı | üyelik okunamadı; yalnızca bu düğüm |
 | `node.load_unobserved` | bilgi | ulaşılabilir üyenin yükü okunamadı (eski sürüm) |
+
+  **Doğrulama** ([eng/load/diagnose/run.sh](../../eng/load/diagnose/run.sh), ayrı docker projesi): bağlantı havuzu 3 → `node.db_pool_exhausted` (işlenen 142 → 46 workflow/sn); PostgreSQL 25 sn duraklatma → `node.store_slow` (kritik), `node.db_pool_exhausted` (kritik, zaman aşımları), `node.queue_behind` (≈30 sn), `node.store_errors`, `node.task_errors`, `cluster.membership_stale`, `cluster.view_unavailable` (analiz duraklama boyunca cevap verdi); SQLite'a 300/sn → `node.sqlite_writer_busy` (32 ms) ve `node.queue_behind`; `MaxCachedFlows=10` → `node.flow_cache_churn`. Thread pool tıkanması yük altında oluşturulmadı (Seyir zaman uyumsuz çalışır); kural birim testiyle sınanır. Npgsql'in `pending_requests` enstrümanı denemelerde hep 0 geldi (doğrulanmadı: neden); havuz kuralı kullanım oranına da bakar.
 
   Npgsql'in meter'ı süreç geneldir: aynı süreçte birden çok sunucu (testler) havuzlarını birlikte görür. Örnekleyici yalnızca son 10 dakikayı bilir; daha uzun geçmiş için OTLP metrikleri.
 

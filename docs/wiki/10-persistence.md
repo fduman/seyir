@@ -78,7 +78,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Core/Ports/FlowObserver.cs`, `NodeEvents.cs` | 35 / 97 | Gözlem port'ları (persistence değil; [12-host-gozlem-ui.md](12-host-gozlem-ui.md)) |
 | `src/Seyir.Persistence/MigrationRunner.cs` | 200 | `ISchemaStep`, `ISchemaSession`, `MigrationPhase`, `MigrationRunner`, `SchemaIncompatibleException` |
 | `src/Seyir.Persistence/EmbeddedSqlSteps.cs` | 86 | Gömülü `Schema/NNNN_ad.sql` kaynaklarından `SqlStep` üretimi, checksum, `_notx`/`contract_` ad kuralları |
-| `src/Seyir.Persistence.Sqlite/SqliteDatabase.cs` | 138 | Tek yazar kapısı, WAL, yazı bağlantısı |
+| `src/Seyir.Persistence.Sqlite/SqliteDatabase.cs` | 143 | Tek yazar kapısı (bekleme `NodeCounters`'a), WAL, yazı bağlantısı |
 | `src/Seyir.Persistence.Sqlite/SqliteSchema.cs` | 99 | SQLite adımları ve `SqliteSchemaSession` |
 | `src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs` | 593 | `IFlowStore` + `SqliteBlobs` yardımcıları |
 | `src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs` | 186 | `IJournalStore`, `ICellQueueStore` |
@@ -162,15 +162,15 @@ classDiagram
 - **`CommitOutcomeUnknownException`:** Commit gönderildi ama cevabı alınamadı (zaman aşımı, bağlantı kopması, iptal).
   Asla koşul hatası olarak raporlanmaz; çağıran veritabanını yeniden okuyarak karar verir. Örn. `CellContext` kira
   güncellemesinde (epoch artırma; periyodik değil, bkz. [04-cell-kuyruklar.md](04-cell-kuyruklar.md)) bu istisnayı yakalayıp `AssertLeaseAsync(cell, next, owner)` ile "yazım işledi mi"yi sorar
-  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L432)). Bu yüzden kira kaydı **epoch + sahip jetonu**
+  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L442)). Bu yüzden kira kaydı **epoch + sahip jetonu**
   (`owner_token`) taşır: araya giren başka bir düğümün aynı epoch'a geçişi bizimki sanılmasın
   ([StoreContracts.cs](../../src/Seyir.Core/Ports/StoreContracts.cs#L17)). Yalnızca PostgreSQL adapter'ı atar
   (`PostgresErrors`, [PostgresCellLeaseStore.cs](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L98));
   SQLite süreç içidir ve commit'i iptal edilemez kılar, bu yüzden sonucu hep bilir
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
-  [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L72)).
+  [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L730)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L733)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
@@ -240,7 +240,7 @@ Veri tipleri:
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Düğümler flow transaction'ından **önce** ve ayrı transaction'larda yazılır
-  ([FlowEngine.cs:1592](../../src/Seyir.Core/Flows/FlowEngine.cs#L1592)). Flow yazısı başarısız olursa düğümler
+  ([FlowEngine.cs:1592](../../src/Seyir.Core/Flows/FlowEngine.cs#L1599)). Flow yazısı başarısız olursa düğümler
   "sahipsiz" kalır; okumada `JournalChain.Select` onları eler, sonra scavenger siler.
 - `AppendAsync`: aynı (düğüm, txn) **aynı içerikle** ikinci kez yazılırsa sessizce kabul (belirsiz commit sonrası tekrar);
   farklı içerikse `JournalConflictException`. Uygulama: `INSERT ... ON CONFLICT DO NOTHING`, etkilenen satır yoksa mevcut
@@ -308,7 +308,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1278](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1278)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1278](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1370)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
 | `CountAsync(CatalogCountRequest)` | Toplam ya da `GROUP BY` (yalnızca bilinen sütun). |
@@ -591,7 +591,7 @@ sequenceDiagram
 Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
-  delinmesin"); yalnızca `StateTooLargeException` hariç ([FlowEngine.cs:1544](../../src/Seyir.Core/Flows/FlowEngine.cs#L1544)).
+  delinmesin"); yalnızca `StateTooLargeException` hariç ([FlowEngine.cs:1544](../../src/Seyir.Core/Flows/FlowEngine.cs#L1551)).
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşul okumaları (epoch `FOR SHARE`, run ve current
   `FOR UPDATE`, reset tabanı `FOR SHARE`) ve bütün yazılar tek `NpgsqlBatch`'te gider. Koşul tutmazsa istemci `ROLLBACK`,
   tutarsa `COMMIT` gönderir. Yazılar koşullardan sonra çalıştığı için anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata
@@ -609,6 +609,7 @@ Ayrıntılar:
 - Current işaretçisi asla koşulsuz yazılmaz: taşıma `UPDATE ... WHERE run_id = önceki`. SQLite'ta taşıma 1 satırı
   değiştirmezse `InvalidOperationException` ("Current run changed inside a write transaction") atılır; tek yazar kilidi
   nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L451)).
+- SQLite'ın tek yazar kapısında beklenen süre ([SqliteDatabase.cs:62](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L62)) düğümün `NodeCounters`'ına yazılır (composition root verir); küme analizi bundan `node.sqlite_writer_busy` bulgusunu üretir.
 - SQLite'ta her yazı `SqliteDatabase.WriteAsync` içinde `BEGIN IMMEDIATE` transaction'ıdır; koşullar tek tek okunur ama
   tek yazar olduğundan transaction boyunca değişmez ([SqliteFlowStore.cs:7](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L7)).
 
@@ -659,11 +660,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L325), iki geçişli `MigrateAsync`
-[SeyirHost.cs:434](../../src/Seyir.Server/SeyirHost.cs#L438), izleyici [SeyirHost.cs:493](../../src/Seyir.Server/SeyirHost.cs#L497),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L570). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L333), iki geçişli `MigrateAsync`
+[SeyirHost.cs:434](../../src/Seyir.Server/SeyirHost.cs#L446), izleyici [SeyirHost.cs:493](../../src/Seyir.Server/SeyirHost.cs#L505),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L578). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L326)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L323)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -928,7 +929,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:158](../../src/Seyir.Server/SeyirHost.cs#L158))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:299](../../src/Seyir.Server/SeyirHost.cs#L303)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:299](../../src/Seyir.Server/SeyirHost.cs#L311)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

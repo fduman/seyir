@@ -161,7 +161,8 @@ public static class SeyirHost
         switch (store)
         {
             case "sqlite":
-                builder.Services.AddSingleton(_ => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db"));
+                builder.Services.AddSingleton(sp => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db",
+                    sp.GetRequiredService<Seyir.Core.NodeCounters>()));
                 AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
                     SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                 break;
@@ -229,6 +230,12 @@ public static class SeyirHost
                 ? int.TryParse(cellText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cells) && cells > 0
                     ? cells : throw new InvalidOperationException($"Seyir:CellCount must be a positive integer, not '{cellText}'.")
                 : nodeOptions.CellCount,
+            // Cell başına bellekte tutulan flow sayısı (Temporal: history.cacheMaxSize); küme analizinin flow cache bulgusu bunu önerir.
+            Engine = config["Seyir:Engine:MaxCachedFlows"] is { } cachedText
+                ? int.TryParse(cachedText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 1_000_000
+                    ? nodeOptions.Engine with { MaxCachedFlows = cached }
+                    : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 1000000, not '{cachedText}'.")
+                : nodeOptions.Engine,
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
@@ -253,7 +260,7 @@ public static class SeyirHost
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
         {
-            Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>() },
+            Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Seyir.Core.NodeCounters>() },
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
         });
         var format = new ClusterFormat(steps
@@ -267,6 +274,7 @@ public static class SeyirHost
             BreakdownByTaskQueue = breakdownByTaskQueue,
         });
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
+        builder.Services.AddSingleton<Seyir.Core.NodeCounters>(); // iç sayaçlar: cell yazı bileti, flow cache, SQLite yazarı (küme analizi)
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
         builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses,
             new TracingClientInterceptor()));

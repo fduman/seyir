@@ -23,6 +23,13 @@ public static class ClusterRules
     public const double RpcSlowMs = 500;
     public const double ScheduleToStartSlowMs = 1_000;
     public const double DbPoolBusyRatio = 0.9;
+    public const double QueueBehindWarnMs = 5_000;
+    public const double QueueBehindCriticalMs = 60_000;
+    public const double WriteWaitWarnMs = 20;
+    public const long SlowWriteWaitsWarn = 5;
+    public const double SqliteWaitWarnMs = 20;
+    public const double FlowCacheMissRatio = 0.2;
+    public const long FlowCacheMinLookups = 50;
 
     public static IReadOnlyList<Finding> Evaluate(DescribeClusterResponse cluster, IReadOnlyList<NodeLoad> loads)
     {
@@ -141,40 +148,42 @@ public static class ClusterRules
         {
             return;
         }
-        var last = w[^1];
-
         if (Hits(w, s => s.ThreadPoolDelayMs >= ThreadPoolDelayWarnMs))
         {
+            var x = Worst(w, s => s.ThreadPoolDelayMs); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             bool critical = Hits(w, s => s.ThreadPoolDelayMs >= ThreadPoolDelayCriticalMs);
             findings.Add(Make("node.thread_pool_starved", critical ? FindingSeverity.Critical : FindingSeverity.Warning, node,
                 "Thread pool tıkanmış",
                 $"Thread pool'a konan bir işin başlaması {Ms(Max(w, s => s.ThreadPoolDelayMs))} sürdü; RPC'ler, poll'lar ve cell işleri gecikiyor.",
                 "Genellikle senkron bekleme (.Result, .Wait(), kilit içinde I/O) ya da uzun CPU işi thread'leri tutar. dotnet-stack ile bekleyen thread'lere bakın; "
                 + "geçici çare olarak ThreadPool.SetMinThreads artırılabilir.",
-                ("gecikme", Ms(last.ThreadPoolDelayMs), $">= {Ms(ThreadPoolDelayWarnMs)}"), ("kuyruktaki iş", Int(last.ThreadPoolQueue), ""),
-                ("thread", Int(last.ThreadPoolThreads), "")));
+                ("gecikme", Ms(x.ThreadPoolDelayMs), $">= {Ms(ThreadPoolDelayWarnMs)}"), ("kuyruktaki iş", Int(x.ThreadPoolQueue), ""),
+                ("thread", Int(x.ThreadPoolThreads), "")));
         }
         if (Hits(w, s => s.CpuPercent >= CpuHighPercent))
         {
+            var x = Worst(w, s => s.CpuPercent); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.cpu_high", FindingSeverity.Warning, node, "İşlemci dolu",
-                $"Süreç işlemcinin %{Pct(last.CpuPercent)}'ini kullanıyor; gecikmeler artabilir.",
+                $"Süreç işlemcinin %{Pct(x.CpuPercent)}'ini kullanıyor; gecikmeler artabilir.",
                 "Yük dengesizse (cell dağılımı) dengeleyin ya da düğüm ekleyin; GC baskısı da yüksekse ayırma hızına bakın.",
-                ("işlemci", "%" + Pct(last.CpuPercent), $">= %{Pct(CpuHighPercent)}")));
+                ("işlemci", "%" + Pct(x.CpuPercent), $">= %{Pct(CpuHighPercent)}")));
         }
         if (Hits(w, s => s.GcPausePercent >= GcPausePercent))
         {
+            var x = Worst(w, s => s.GcPausePercent); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.gc_pressure", FindingSeverity.Warning, node, "GC baskısı yüksek",
-                $"Zamanın %{Pct(last.GcPausePercent)}'i GC duraklamasında geçiyor; ayırma hızı {Num(last.AllocatedMbPerSecond)} MB/sn.",
+                $"Zamanın %{Pct(x.GcPausePercent)}'i GC duraklamasında geçiyor; ayırma hızı {Num(x.AllocatedMbPerSecond)} MB/sn.",
                 "Bellek sınırına yaklaşılmış ya da ayırma hızı yüksek olabilir: düğümün bellek sınırını ve flow cache boyutunu kontrol edin; Server GC açık mı bakın.",
-                ("GC duraklaması", "%" + Pct(last.GcPausePercent), $">= %{Pct(GcPausePercent)}"), ("çalışma kümesi", Num(last.WorkingSetMb) + " MB", "")));
+                ("GC duraklaması", "%" + Pct(x.GcPausePercent), $">= %{Pct(GcPausePercent)}"), ("çalışma kümesi", Num(x.WorkingSetMb) + " MB", "")));
         }
         if (Hits(w, s => s.StoreP95Ms >= StoreSlowMs))
         {
+            var x = Worst(w, s => s.StoreP95Ms); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             bool critical = Hits(w, s => s.StoreP95Ms >= StoreVerySlowMs);
             findings.Add(Make("node.store_slow", critical ? FindingSeverity.Critical : FindingSeverity.Warning, node, "Veritabanı yavaş",
                 $"Store çağrılarının p95 süresi {Ms(Max(w, s => s.StoreP95Ms))}; her workflow adımı bu kadar gecikiyor.",
                 "Veritabanının işlemci, disk ve kilit beklemelerine bakın. Bağlantı havuzu da doluysa sorun havuz beklemesidir (aşağıdaki bulgu).",
-                ("store p95", Ms(last.StoreP95Ms), $">= {Ms(StoreSlowMs)}"), ("store çağrısı", Num(last.StorePerSecond) + " /sn", "")));
+                ("store p95", Ms(x.StoreP95Ms), $">= {Ms(StoreSlowMs)}"), ("store çağrısı", Num(x.StorePerSecond) + " /sn", "")));
         }
         long storeErrors = w.Sum(s => s.StoreErrors);
         if (storeErrors > 0)
@@ -184,24 +193,26 @@ public static class ClusterRules
                 "Düğümün loglarında hatanın türüne bakın (bağlantı, zaman aşımı, kısıt). Hatalar yeniden denenir ama workflow'ları geciktirir.",
                 ("hata", Int(storeErrors), "> 0")));
         }
-        if (last.HasDbConnectionsMax && Hits(w, s => s.HasDbConnectionsMax && s.HasDbConnectionsUsed
+        if (w.Any(s => s.HasDbConnectionsMax) && Hits(w, s => s.HasDbConnectionsMax && s.HasDbConnectionsUsed
                 && (s.DbConnectionsUsed >= s.DbConnectionsMax * DbPoolBusyRatio || (s.HasDbPendingRequests && s.DbPendingRequests > 0))))
         {
+            var x = Worst(w, s => s.HasDbConnectionsMax && s.DbConnectionsMax > 0 ? s.DbConnectionsUsed / s.DbConnectionsMax + s.DbPendingRequests : 0); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             long timeouts = w.Sum(s => s.HasDbTimeouts ? s.DbTimeouts : 0);
             findings.Add(Make("node.db_pool_exhausted", timeouts > 0 ? FindingSeverity.Critical : FindingSeverity.Warning, node,
                 "Veritabanı bağlantı havuzu dolu",
-                $"{Num(last.DbConnectionsUsed)}/{Num(last.DbConnectionsMax)} bağlantı kullanımda, {Num(last.DbPendingRequests)} istek bağlantı bekliyor"
+                $"{Num(x.DbConnectionsUsed)}/{Num(x.DbConnectionsMax)} bağlantı kullanımda, {Num(x.DbPendingRequests)} istek bağlantı bekliyor"
                 + (timeouts > 0 ? $"; {timeouts} istek bağlantı alamadan zaman aşımına uğradı." : "."),
                 "Bağlantı dizesinde Max Pool Size'ı artırın (veritabanının max_connections sınırını aşmadan) ya da uzun süren transaction'ları ve yavaş sorguları bulun.",
-                ("kullanımda", $"{Num(last.DbConnectionsUsed)}/{Num(last.DbConnectionsMax)}", $">= %{Pct(DbPoolBusyRatio * 100)}"),
-                ("bekleyen", Num(last.DbPendingRequests), "> 0"), ("zaman aşımı", Int(timeouts), "")));
+                ("kullanımda", $"{Num(x.DbConnectionsUsed)}/{Num(x.DbConnectionsMax)}", $">= %{Pct(DbPoolBusyRatio * 100)}"),
+                ("bekleyen", Num(x.DbPendingRequests), "> 0"), ("zaman aşımı", Int(timeouts), "")));
         }
         if (Hits(w, s => s.RpcP95Ms >= RpcSlowMs))
         {
+            var x = Worst(w, s => s.RpcP95Ms); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.rpc_slow", FindingSeverity.Warning, node, "RPC'ler yavaş",
                 $"Long poll dışındaki RPC'lerin p95 süresi {Ms(Max(w, s => s.RpcP95Ms))}.",
                 "Veritabanı, thread pool ve işlemci bulgularına bakın; bunlar temizse yavaş RPC'yi trace'lerden (OTLP) bulun.",
-                ("RPC p95", Ms(last.RpcP95Ms), $">= {Ms(RpcSlowMs)}"), ("RPC", Num(last.RpcPerSecond) + " /sn", "")));
+                ("RPC p95", Ms(x.RpcP95Ms), $">= {Ms(RpcSlowMs)}"), ("RPC", Num(x.RpcPerSecond) + " /sn", "")));
         }
         long exhausted = w.Sum(s => s.RpcResourceExhausted);
         if (exhausted > 0)
@@ -213,10 +224,11 @@ public static class ClusterRules
         }
         if (Hits(w, s => s.ScheduleToStartP95Ms >= ScheduleToStartSlowMs))
         {
+            var x = Worst(w, s => s.ScheduleToStartP95Ms); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.schedule_to_start_high", FindingSeverity.Warning, node, "Görevler worker'a geç veriliyor",
                 $"Zamanlanan görevlerin bir worker'a verilmesi (schedule-to-start) p95 {Ms(Max(w, s => s.ScheduleToStartP95Ms))} sürüyor.",
                 "Genellikle worker kapasitesi yetersizdir: Task Queue'lar sayfasında backlog'u ve worker'ları olan kuyruğu bulun.",
-                ("schedule-to-start p95", Ms(last.ScheduleToStartP95Ms), $">= {Ms(ScheduleToStartSlowMs)}")));
+                ("schedule-to-start p95", Ms(x.ScheduleToStartP95Ms), $">= {Ms(ScheduleToStartSlowMs)}")));
         }
         long parked = all.Sum(s => s.ParkedTasks);
         if (parked > 0)
@@ -234,17 +246,75 @@ public static class ClusterRules
                 "Düğümün loglarında task_category'ye göre hatalara bakın; genellikle veritabanı ya da diğer düğüme ulaşma hatasıdır.",
                 ("hata", Int(taskErrors), "> 0")));
         }
+        if (Hits(w, s => s.QueueBehindMs >= QueueBehindWarnMs))
+        {
+            var x = Worst(w, s => s.QueueBehindMs); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
+            bool critical = Hits(w, s => s.QueueBehindMs >= QueueBehindCriticalMs);
+            findings.Add(Make("node.queue_behind", critical ? FindingSeverity.Critical : FindingSeverity.Warning, node, "Kuyruk işleyicisi geride",
+                $"Cell {x.QueueBehindCell} {QueueName(x.QueueBehindKind)} kuyruğu {Ms(x.QueueBehindMs)}'dir yazılan işlere yetişemiyor; "
+                + QueueEffect(x.QueueBehindKind),
+                "Kuyruk hatası, yavaş veritabanı ya da thread pool bulgusu varsa önce onu giderin. Hepsi temizse cell'deki yük tek bir sıcak workflow'dan "
+                + "geliyor olabilir; düğüm eklemek yükü cell'lere böler.",
+                ("geride", Ms(x.QueueBehindMs), $">= {Ms(QueueBehindWarnMs)}"), ("kuyruk", x.QueueBehindKind, ""), ("cell", Int(x.QueueBehindCell), "")));
+        }
+        if (Hits(w, s => s.WriteWaitAvgMs >= WriteWaitWarnMs || s.SlowWriteWaits >= SlowWriteWaitsWarn))
+        {
+            var x = Worst(w, s => s.WriteWaitAvgMs + s.SlowWriteWaits); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
+            findings.Add(Make("node.write_wait", FindingSeverity.Warning, node, "Cell yazıları sıra bekliyor",
+                $"Cell yazıları başlamadan önce ortalama {Ms(x.WriteWaitAvgMs)} bekliyor ({x.SlowWriteWaits} yazı 100 ms'den uzun). Yazı bileti task ID "
+                + "bloğu dolunca kira yenilenene ve uçuştaki yazılar bitene kadar bekler.",
+                "Genellikle kira yenilemesi (veritabanı) yavaştır: store ve bağlantı havuzu bulgularına bakın. Sürekliyse kira hatalarını (seyir_cell_lease_errors) kontrol edin.",
+                ("ortalama bekleme", Ms(x.WriteWaitAvgMs), $">= {Ms(WriteWaitWarnMs)}"), ("100 ms'yi aşan", Int(x.SlowWriteWaits), $">= {SlowWriteWaitsWarn}")));
+        }
+        if (Hits(w, s => s.HasSqliteWriteWaitAvgMs && s.SqliteWriteWaitAvgMs >= SqliteWaitWarnMs))
+        {
+            var x = Worst(w, s => s.SqliteWriteWaitAvgMs); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
+            findings.Add(Make("node.sqlite_writer_busy", FindingSeverity.Warning, node, "SQLite yazarı darboğaz",
+                $"SQLite tek yazarlıdır: yazılar kapıda ortalama {Ms(x.SqliteWriteWaitAvgMs)} bekliyor ({Num(x.SqliteWritesPerSecond)} yazı/sn).",
+                "SQLite geliştirme ve küçük kurulumlar içindir; bu yükte PostgreSQL deposuna geçin. Geçici olarak diskin hızını ve WAL dosyasının boyutunu kontrol edin.",
+                ("ortalama bekleme", Ms(x.SqliteWriteWaitAvgMs), $">= {Ms(SqliteWaitWarnMs)}"), ("yazı", Num(x.SqliteWritesPerSecond) + " /sn", "")));
+        }
+        long hits = w.Sum(s => s.FlowCacheHits), misses = w.Sum(s => s.FlowCacheMisses), evictions = w.Sum(s => s.FlowCacheEvictions);
+        if (evictions > 0 && hits + misses >= FlowCacheMinLookups && misses >= (hits + misses) * FlowCacheMissRatio)
+        {
+            findings.Add(Make("node.flow_cache_churn", FindingSeverity.Warning, node, "Flow önbelleği yetmiyor",
+                $"Son {Seconds(w)} içinde flow'ların %{Pct(100.0 * misses / (hits + misses))}'i önbellekte bulunamayıp veritabanından yeniden kuruldu ve "
+                + $"{evictions} flow önbellek dolduğu için atıldı. Her yeniden kurma geçmişi okur ve veritabanını yorar.",
+                "Seyir:Engine:MaxCachedFlows'u (cell başına, varsayılan 10000) artırın; bellek yetmiyorsa düğüm ekleyin.",
+                ("ıska oranı", "%" + Pct(100.0 * misses / (hits + misses)), $">= %{Pct(FlowCacheMissRatio * 100)}"), ("atılan", Int(evictions), "> 0")));
+        }
         if (Hits(w, s => (s.HasHttpQueuedRequests && s.HttpQueuedRequests > 0) || (s.HasHttpQueuedConnections && s.HttpQueuedConnections > 0)))
         {
+            var x = Worst(w, s => s.HttpQueuedRequests + s.HttpQueuedConnections); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.http_queued", FindingSeverity.Warning, node, "Bağlantılar ve istekler kuyrukta",
-                $"Kestrel'de {Num(last.HttpQueuedConnections)} bağlantı ve {Num(last.HttpQueuedRequests)} istek işlenmeyi bekliyor.",
+                $"Kestrel'de {Num(x.HttpQueuedConnections)} bağlantı ve {Num(x.HttpQueuedRequests)} istek işlenmeyi bekliyor.",
                 "Sunucu gelen isteklere yetişemiyor: thread pool ve işlemci bulgularına bakın; Kestrel'in bağlantı ve HTTP/2 akış sınırlarını kontrol edin.",
-                ("kuyruktaki istek", Num(last.HttpQueuedRequests), "> 0"), ("kuyruktaki bağlantı", Num(last.HttpQueuedConnections), "> 0")));
+                ("kuyruktaki istek", Num(x.HttpQueuedRequests), "> 0"), ("kuyruktaki bağlantı", Num(x.HttpQueuedConnections), "> 0")));
         }
     }
 
+    private static string QueueName(string kind) => kind switch
+    {
+        "dispatch" => "dispatch (görev dağıtımı)",
+        "alarm" => "alarm (zamanlayıcı ve zaman aşımı)",
+        "relay" => "relay (signal, iptal, child)",
+        "catalog" => "catalog (görünürlük)",
+        _ => kind,
+    };
+
+    private static string QueueEffect(string kind) => kind switch
+    {
+        "dispatch" => "görevler worker'lara geç veriliyor.",
+        "alarm" => "timer'lar ve zaman aşımları geç tetikleniyor.",
+        "relay" => "signal, iptal ve child bildirimleri gecikiyor.",
+        "catalog" => "workflow listesi ve sayılar geride kalıyor (yürütme etkilenmez).",
+        _ => "işler gecikiyor.",
+    };
+
     private static bool Hits(List<LoadSample> window, Func<LoadSample, bool> condition) =>
         window.Count(condition) >= Math.Min(MinHits, window.Count);
+
+    private static LoadSample Worst(List<LoadSample> window, Func<LoadSample, double> value) => window.MaxBy(value)!;
 
     private static double Max(List<LoadSample> window, Func<LoadSample, double> value) => window.Max(value);
 

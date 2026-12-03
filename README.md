@@ -79,6 +79,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Bind` | `loopback` ya da `any`: portların dinlendiği arayüzler. Verilmezse `Seyir:Address` yoksa (tek düğüm) yalnızca bu makine, varsa bütün arayüzler. Kimlik doğrulama yok: başka makineden ya da konteynerden (ör. konteynerdeki worker'lar, `eng/features` koşusu, `host.docker.internal`) bağlanılacaksa `any` verin ve portları güvenlik duvarıyla sınırlayın. |
 | `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
 | `Seyir:Address` | Diğer düğümlerin bu düğümün **iç portuna** ulaştığı `host:port`. Varsayılan `localhost:{InternalPort}`: **çok makinede mutlaka verilmeli**. |
+| `Seyir:Engine:MaxCachedFlows` | Cell başına bellekte tutulan en çok flow (varsayılan 10000; 10–1000000). Küme sayfası önbellek yetmezse söyler. |
 | `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez; geçersiz değer açılışı durdurur. |
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
 | `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Metrik başına en çok 20 000 seri. |
@@ -296,8 +297,10 @@ yalnızca okur. Task queue sayfası sunucunun teşhisini gösterir (`seyir.admin
 ama dinleyen worker yok, worker'lar görülüyor ama iş istemiyor (slotlar dolu ya da takılmış), worker'lar yetişemiyor, kuyruğun yazma
 sırası doldu gibi bulgular kanıtı ve önerisiyle; kurallar sunucuda çalışır. Küme sayfası darboğazları gösterir
 (`AnalyzeCluster`): her düğüm 5 sn'de bir yükünü örnekler (işlemci, thread pool gecikmesi, GC, RPC ve veritabanı p95, Npgsql havuzu,
-Kestrel kuyruğu, kuyruk işleyicisi hataları; son 10 dk bellekte, dış bağımlılık yok), sayfa bunları trend kutucuklarıyla ve
-"thread pool tıkanmış", "veritabanı bağlantı havuzu dolu", "düğüme ulaşılamıyor", "sahipsiz cell'ler" gibi bulgularla gösterir. Ayrıca
+Kestrel kuyruğu, kuyruk işleyicilerinin gerideliği, cell yazı bileti beklemesi, flow önbelleği, SQLite yazarı; son 10 dk bellekte, dış
+bağımlılık yok), sayfa bunları trend kutucuklarıyla ve "thread pool tıkanmış", "veritabanı bağlantı havuzu dolu", "kuyruk işleyicisi
+geride", "SQLite yazarı darboğaz", "flow önbelleği yetmiyor", "düğüme ulaşılamıyor" gibi bulgularla gösterir; veritabanı yanıt
+vermezken de cevap verir. Kurallar `eng/load/diagnose/run.sh` ile hata oluşturularak doğrulanır. Ayrıca
 Seyir yönetim servisini
 (`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
 tutan düğüm(ler) ile epoch'u (devirde kirayı bırakmakta olan eski sahip de görünür), uygulanmış şema sürümü ve küme biçim
