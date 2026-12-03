@@ -7,6 +7,7 @@
 <div class="sy-head">
     <h1>Schedule'lar</h1>
     <span class="sy-spacer"></span>
+    <a class="sy-btn" href="@Links.ScheduleEdit(Namespace)" title="Yeni bir schedule oluştur">Oluştur</a>
     <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="() => LoadAsync(reset: true)" disabled="@_loading"><Icon Name="refresh" /></button>
 </div>
 <p class="sy-dim" style="margin: -6px 0 14px">Schedule, bir takvime göre workflow başlatır (cron'un Temporal karşılığı).</p>

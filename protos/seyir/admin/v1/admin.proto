@@ -9,6 +9,7 @@ option csharp_namespace = "Seyir.Protocol.Admin";
 
 import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
+import "temporal/api/schedule/v1/message.proto";
 
 service AdminService {
   // Üyeler, cell'lerin halkadaki ve gerçek sahipleri, şema ve küme biçim düzeyi. Cevaplayan düğüm diğer canlı
@@ -30,6 +31,30 @@ service AdminService {
   // örnekleyici her düğümde sürekli açık, 5 sn'de bir, son 10 dk bellekte). Kurallar cevaplayan düğümde çalışır.
   // Ulaşılamayan üye analizi başarısız kılmaz (kendisi bir bulgudur).
   rpc AnalyzeCluster(AnalyzeClusterRequest) returns (AnalyzeClusterResponse);
+
+  // Kaydedilmemiş bir schedule takviminin sonraki anları (arayüzün formdaki önizlemesi; Temporal'ın
+  // ListScheduleMatchingTimes'ı yalnızca kayıtlı schedule'ı hesaplar). Spec, schedule oluşturulurken olduğu gibi
+  // normalleştirilir ve aynı jitter tohumuyla (namespace kimliği + schedule ID) hesaplanır; hiçbir şey kaydedilmez.
+  // Geçersiz spec InvalidArgument (doğrulama mesajıyla), kayıtsız namespace NotFound.
+  rpc PreviewSchedule(PreviewScheduleRequest) returns (PreviewScheduleResponse);
+}
+
+message PreviewScheduleRequest {
+  string namespace = 1;
+  // Jitter tohumu için; schedule kaydedilince aynı anların çıkması için kaydedilecek ID verilmeli.
+  string schedule_id = 2;
+  temporal.api.schedule.v1.ScheduleSpec spec = 3;
+  // Bu andan sonraki anlar (boşsa şimdi).
+  google.protobuf.Timestamp start_time = 4;
+  // En çok kaç an (1..100; 0: 10).
+  int32 count = 5;
+}
+
+message PreviewScheduleResponse {
+  // Sonraki anlar (jitter dahil; bitiş zamanı ya da takvim biterse daha az).
+  repeated google.protobuf.Timestamp times = 1;
+  // Normalleştirilmiş spec (cron ve metin takvimler yapılandırılmış biçimde): kaydedilince Describe'ın döneceği.
+  temporal.api.schedule.v1.ScheduleSpec canonical = 2;
 }
 
 message AnalyzeClusterRequest {

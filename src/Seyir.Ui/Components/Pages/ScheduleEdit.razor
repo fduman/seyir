@@ -1,0 +1,547 @@
+@page "/namespaces/{Namespace}/schedule/edit"
+@* Schedule oluşturma ve düzenleme formu: ?id= düzenler, ?like= benzerini oluşturur. Takvim formla (cron, aralık) ya da
+   gelişmiş JSON ile; sonraki 10 an yazdıkça sunucudan önizlenir (AdminService/PreviewSchedule). *@
+@using Google.Protobuf
+@using Grpc.Core
+@using System.Text.Json
+@using Temporalio.Api.Enums.V1
+@using Temporalio.Api.Schedule.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject ClusterApi Cluster
+@inject UiOptions Options
+@inject UiClock Clock
+@inject NavigationManager Navigation
+
+<PageTitle>@(Editing ? $"{ScheduleId} düzenle" : "Schedule oluştur") · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.Schedules(Namespace)">Schedule'lar</a><Icon Name="chevron" Size="12" />
+    @if (Editing)
+    {
+        <a class="sy-mono" href="@Links.Schedule(Namespace, ScheduleId!)">@ScheduleId</a><Icon Name="chevron" Size="12" /><span>Düzenle</span>
+    }
+    else
+    {
+        <span>Oluştur</span>
+    }
+</div>
+
+<div class="sy-head">
+    <h1>@(Editing ? "Schedule'ı düzenle" : "Schedule oluştur")</h1>
+    @if (!string.IsNullOrEmpty(Like)) { <span class="sy-head__sub">benzeri: <a class="sy-mono" href="@Links.Schedule(Namespace, Like)">@Like</a></span> }
+    <span class="sy-spacer"></span>
+    <div class="sy-seg" role="group" aria-label="Düzenleme biçimi">
+        <button type="button" class="@(_json is null ? "is-on" : "")" aria-pressed="@(_json is null ? "true" : "false")" @onclick="ToFormAsync">Form</button>
+        <button type="button" class="@(_json is not null ? "is-on" : "")" aria-pressed="@(_json is not null ? "true" : "false")" @onclick="ToJsonAsync">JSON</button>
+    </div>
+</div>
+
+@if (Api.ReadOnly)
+{
+    <Banner Kind="info" Title="Arayüz salt okunur">
+        Kaydetmek için arayüzü <span class="sy-mono">--Seyir:Ui:ReadOnly=false</span> ile açın (arayüzde kimlik doğrulama yoktur; yalnızca güvenilen ağda).
+        Aynı işi aşağıdaki CLI komutuyla da yapabilirsiniz.
+    </Banner>
+}
+@if (_loadError is not null)
+{
+    <Banner Kind="error" Title="Schedule okunamadı">@_loadError</Banner>
+}
+
+@if (_draft is { } d)
+{
+    <form class="sy-start" @onsubmit="SaveAsync">
+        @if (_json is not null)
+        {
+            <section class="sy-card">
+                <div class="sy-card__head"><span>Schedule (Temporal JSON)</span></div>
+                <div class="sy-card__body">
+                    <p class="sy-hint">Tanımın tamamı: takvim, eylem, politikalar ve durum. Formda olmayan alanlar (ör. eylemin memo'su, retry politikası, hariç tutulan takvimler) burada düzenlenir.</p>
+                    <textarea class="sy-input sy-input--mono sy-json" rows="22" spellcheck="false" value="@_json" @oninput="JsonChangedAsync" aria-label="Schedule JSON"></textarea>
+                    @if (_jsonError is not null) { <Banner Kind="warn" Title="JSON geçersiz">@_jsonError</Banner> }
+                </div>
+            </section>
+        }
+        else
+        {
+            <section class="sy-card">
+                <div class="sy-card__head"><span>Schedule</span></div>
+                <div class="sy-card__body sy-start__grid">
+                    <label class="sy-field sy-start__wide">
+                        <span>Schedule ID</span>
+                        <input class="sy-input sy-input--mono" @bind="d.ScheduleId" @bind:event="oninput" @bind:after="ChangedAsync" readonly="@Editing" required autocomplete="off" spellcheck="false" />
+                        @if (Editing) { <small class="sy-hint">ID değiştirilemez; farklı bir ID için "Benzerini oluştur".</small> }
+                    </label>
+                </div>
+            </section>
+
+            <section class="sy-card">
+                <div class="sy-card__head"><span>Takvim</span></div>
+                <div class="sy-card__body sy-sched">
+                    <div class="sy-sched__group">
+                        <div class="sy-sched__title">Cron <span class="sy-hint">dakika saat gün ay haftagünü (saniye ve yıl ile 7 alan); <span class="sy-mono">@@hourly</span>, <span class="sy-mono">@@every 90m</span> de olur</span></div>
+                        @for (int i = 0; i < d.Crons.Count; i++)
+                        {
+                            int index = i;
+                            <div class="sy-sched__row">
+                                <input class="sy-input sy-input--mono" value="@d.Crons[index]" @oninput="@(e => SetAsync(() => d.Crons[index] = (string?)e.Value ?? ""))"
+                                       placeholder="0 9 * * 1-5" aria-label="@($"Cron {index + 1}")" autocomplete="off" spellcheck="false" />
+                                <button type="button" class="sy-btn sy-btn--icon sy-btn--ghost" aria-label="@($"Cron {index + 1} satırını sil")" @onclick="@(() => SetAsync(() => d.Crons.RemoveAt(index)))"><Icon Name="x" /></button>
+                            </div>
+                        }
+                        <button type="button" class="sy-btn sy-btn--xs" @onclick="@(() => SetAsync(() => d.Crons.Add("")))">+ Cron</button>
+                    </div>
+                    <div class="sy-sched__group">
+                        <div class="sy-sched__title">Aralık <span class="sy-hint">her X'te bir; kaydırma ile (ör. her <span class="sy-mono">1h</span>, <span class="sy-mono">15m</span> kaydırmayla saat başını 15 geçe)</span></div>
+                        @for (int i = 0; i < d.Intervals.Count; i++)
+                        {
+                            var row = d.Intervals[i];
+                            int index = i;
+                            <div class="sy-sched__row">
+                                <input class="sy-input sy-input--mono" value="@row.Every" @oninput="@(e => SetAsync(() => row.Every = (string?)e.Value ?? ""))" placeholder="her: 1h" aria-label="@($"Aralık {index + 1}: her")" autocomplete="off" />
+                                <input class="sy-input sy-input--mono" value="@row.Phase" @oninput="@(e => SetAsync(() => row.Phase = (string?)e.Value ?? ""))" placeholder="kaydırma: 15m" aria-label="@($"Aralık {index + 1}: kaydırma")" autocomplete="off" />
+                                <button type="button" class="sy-btn sy-btn--icon sy-btn--ghost" aria-label="@($"Aralık {index + 1} satırını sil")" @onclick="@(() => SetAsync(() => d.Intervals.RemoveAt(index)))"><Icon Name="x" /></button>
+                            </div>
+                        }
+                        <button type="button" class="sy-btn sy-btn--xs" @onclick="@(() => SetAsync(() => d.Intervals.Add(new IntervalRow())))">+ Aralık</button>
+                    </div>
+                    @if (d.Excluded.Count > 0)
+                    {
+                        <div class="sy-sched__group">
+                            <div class="sy-sched__title">Hariç tutulanlar <span class="sy-hint">korunur; değiştirmek için JSON</span></div>
+                            @foreach (var excluded in d.Excluded) { <div class="sy-mono sy-dim">@ScheduleCron.ToCron(excluded)</div> }
+                        </div>
+                    }
+                    <div class="sy-start__grid">
+                        <label class="sy-field">
+                            <span>Saat dilimi</span>
+                            <input class="sy-input sy-input--mono" list="sy-zones" @bind="d.TimeZone" @bind:event="oninput" @bind:after="ChangedAsync" placeholder="UTC" autocomplete="off" spellcheck="false" />
+                        </label>
+                        <datalist id="sy-zones">@foreach (var zone in Zones) { <option value="@zone"></option> }</datalist>
+                        <label class="sy-field">
+                            <span>Başlangıç (@Clock.ZoneLabel, isteğe bağlı)</span>
+                            <input type="datetime-local" step="1" class="sy-input" value="@Wall(d.StartAt)" @onchange="@(e => SetAsync(() => d.StartAt = FromWall(e.Value)))" />
+                        </label>
+                        <label class="sy-field">
+                            <span>Bitiş (@Clock.ZoneLabel, isteğe bağlı)</span>
+                            <input type="datetime-local" step="1" class="sy-input" value="@Wall(d.EndAt)" @onchange="@(e => SetAsync(() => d.EndAt = FromWall(e.Value)))" />
+                        </label>
+                        <label class="sy-field">
+                            <span>Jitter</span>
+                            <input class="sy-input sy-input--mono" @bind="d.Jitter" @bind:event="oninput" @bind:after="ChangedAsync" placeholder="yok" autocomplete="off" />
+                        </label>
+                    </div>
+                    <p class="sy-hint">Saat dilimi cron ve takvimler için geçerlidir (aralıklar mutlak zamandır). Jitter her çalıştırmayı 0 ile bu süre arasında, schedule'a özgü sabit bir miktar geciktirir.</p>
+                </div>
+            </section>
+        }
+
+        <section class="sy-card" aria-live="polite">
+            <div class="sy-card__head"><span>Sonraki 10 çalıştırma</span><span class="sy-spacer"></span><span class="sy-hint">@Clock.ZoneLabel</span></div>
+            <div class="sy-card__body">
+                @if (_previewError is not null)
+                {
+                    <Banner Kind="warn" Title="Takvim geçersiz">@_previewError</Banner>
+                }
+                else if (_preview is null)
+                {
+                    <span class="sy-skel" style="width: 40%"></span>
+                }
+                else if (_preview.Count == 0)
+                {
+                    <span class="sy-dim">Takvim hiçbir an üretmiyor (boş ya da bitiş zamanı geçmiş).</span>
+                }
+                else
+                {
+                    <ol class="sy-evlist">
+                        @foreach (var t in _preview)
+                        {
+                            <li><span class="sy-mono">@Clock.Format(t)</span> <span class="sy-dim">· @Clock.Relative(t)</span></li>
+                        }
+                    </ol>
+                }
+                @if (d.Paused || (_json is null && d.Limited)) { <p class="sy-hint">@(d.Paused ? "Schedule duraklatılmış kaydedilecek: bu anlarda çalışmaz." : $"Yalnızca ilk {d.RemainingActions} an çalışır.")</p> }
+            </div>
+        </section>
+
+        @if (_json is null)
+        {
+            <section class="sy-card">
+                <div class="sy-card__head"><span>Başlatılan workflow</span></div>
+                <div class="sy-card__body">
+                    <WorkflowFields Namespace="@Namespace" Draft="d.Action" Suggestions="_suggestions" Changed="ChangedAsync" Id="schedule"
+                                    IdLabel="Workflow ID öneki" IdHint="Her çalıştırmada sonuna planlanan zaman eklenir (ör. rapor-2026-12-03T09:00:00Z)."
+                                    InputNotCopiedHint="Boş bırakırsanız mevcut girdi korunur." />
+                </div>
+            </section>
+
+            <section class="sy-card">
+                <div class="sy-card__head"><span>Politikalar ve durum</span></div>
+                <div class="sy-card__body sy-start__grid">
+                    <label class="sy-field">
+                        <span>Önceki çalıştırma sürüyorsa</span>
+                        <select class="sy-select" value="@((int)d.Overlap)" @onchange="@(e => SetAsync(() => d.Overlap = (ScheduleOverlapPolicy)int.Parse((string)e.Value!, System.Globalization.CultureInfo.InvariantCulture)))">
+                            <option value="0">Varsayılan: @ScheduleText.Overlap(ScheduleOverlapPolicy.Skip)</option>
+                            @foreach (var policy in Overlaps) { <option value="@((int)policy)">@ScheduleText.Overlap(policy)</option> }
+                        </select>
+                    </label>
+                    <label class="sy-field">
+                        <span>Kaçırılanları telafi penceresi</span>
+                        <input class="sy-input sy-input--mono" @bind="d.CatchupWindow" @bind:event="oninput" @bind:after="ChangedAsync" placeholder="365d (varsayılan)" autocomplete="off" />
+                    </label>
+                    <label class="sy-check sy-start__wide">
+                        <input type="checkbox" checked="@d.PauseOnFailure" @onchange="@(e => SetAsync(() => d.PauseOnFailure = e.Value is true))" />
+                        Bir çalıştırma başarısız olursa schedule'ı duraklat
+                    </label>
+                    <label class="sy-check">
+                        <input type="checkbox" checked="@d.Limited" @onchange="@(e => SetAsync(() => d.Limited = e.Value is true))" />
+                        Çalıştırma sayısını sınırla
+                    </label>
+                    @if (d.Limited)
+                    {
+                        <label class="sy-field">
+                            <span>Kalan çalıştırma</span>
+                            <input type="number" min="1" class="sy-input" @bind="d.RemainingActions" @bind:after="ChangedAsync" />
+                        </label>
+                    }
+                    <label class="sy-check sy-start__wide">
+                        <input type="checkbox" checked="@d.Paused" @onchange="@(e => SetAsync(() => d.Paused = e.Value is true))" />
+                        Duraklatılmış @(Editing ? "olsun" : "oluştur")
+                    </label>
+                    @if (d.Paused)
+                    {
+                        <label class="sy-field sy-start__wide">
+                            <span>Duraklatma notu</span>
+                            <input class="sy-input" maxlength="1000" @bind="d.Notes" @bind:event="oninput" @bind:after="ChangedAsync" autocomplete="off" />
+                        </label>
+                    }
+                    <p class="sy-hint sy-start__wide">Telafi penceresi: sunucu bir süre çalışmadıysa, en çok bu kadar eski kaçırılmış anlar sonradan çalıştırılır (en az 10s).</p>
+                </div>
+            </section>
+        }
+
+        @if (_error is { } error)
+        {
+            <Banner Kind="error" Title="@error.Title">
+                @error.Detail
+                @if (error.Conflict)
+                {
+                    <button type="button" class="sy-btn sy-btn--xs" @onclick="ReloadAsync">Güncel hali yükle (buradaki değişiklikler kaybolur)</button>
+                }
+            </Banner>
+        }
+
+        <div class="sy-start__actions">
+            @if (!Api.ReadOnly)
+            {
+                <button type="submit" class="sy-btn sy-btn--primary" disabled="@_busy">@(_busy ? "Kaydediliyor…" : Editing ? "Kaydet" : "Oluştur")</button>
+            }
+            <a class="sy-btn sy-btn--ghost" href="@(Editing ? Links.Schedule(Namespace, ScheduleId!) : Links.Schedules(Namespace))">Vazgeç</a>
+        </div>
+
+        @if (_json is null)
+        {
+            var cli = d.Cli(Options, Namespace, Editing);
+            <section class="sy-card">
+                <div class="sy-card__head"><span>CLI karşılığı</span><span class="sy-spacer"></span><CopyButton Text="@cli.Text" Title="Komutu kopyala" /></div>
+                <div class="sy-card__body">
+                    @if (CliCommands.Unsafe(cli.Text))
+                    {
+                        <div class="sy-cli__warn" role="alert">Görünmeyen ya da yön değiştiren karakter var: kopyalanan komut görünenden farklı olabilir.</div>
+                    }
+                    <CodeBlock Text="@cli.Text" Empty="" />
+                    <p class="sy-hint">@cli.Hint Tırnaklama bash/zsh içindir.</p>
+                </div>
+            </section>
+        }
+    </form>
+}
+else if (_loadError is null)
+{
+    <div class="sy-card" style="padding: 16px"><span class="sy-skel" style="width: 50%"></span></div>
+}
+
+@code {
+    private static readonly ScheduleOverlapPolicy[] Overlaps =
+    [
+        ScheduleOverlapPolicy.Skip, ScheduleOverlapPolicy.BufferOne, ScheduleOverlapPolicy.BufferAll,
+        ScheduleOverlapPolicy.CancelOther, ScheduleOverlapPolicy.TerminateOther, ScheduleOverlapPolicy.AllowAll,
+    ];
+
+    private static readonly IReadOnlyList<string> Zones = ["UTC", .. TimeZoneInfo.GetSystemTimeZones().Select(z => z.Id).Where(id => id.Contains('/', StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+
+    private static readonly JsonFormatter Formatter = new(JsonFormatter.Settings.Default.WithIndentation());
+
+    [Parameter] public string Namespace { get; set; } = "";
+
+    [SupplyParameterFromQuery(Name = "id")] public string? ScheduleId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "like")] public string? Like { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private ScheduleDraft? _draft;
+    private ByteString _conflictToken = ByteString.Empty;
+    private StartSuggestions _suggestions = new([], []);
+    private string? _json;
+    private string? _jsonError;
+    private IReadOnlyList<DateTimeOffset>? _preview;
+    private string? _previewError;
+    private CancellationTokenSource? _previewDelay;
+    private (string Title, string Detail, bool Conflict)? _error;
+    private string? _loadError;
+    private string? _loadedFor;
+    private bool _busy;
+    private string _requestId = Guid.NewGuid().ToString();
+    private string? _requestFor;
+
+    private bool Editing => !string.IsNullOrEmpty(ScheduleId);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = $"{Namespace}/{ScheduleId}/{Like}";
+        if (_loadedFor == key)
+        {
+            return;
+        }
+        _loadedFor = key;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        (_draft, _json, _jsonError, _error, _loadError, _preview, _previewError) = (null, null, null, null, null, null, null);
+        var suggestions = LoadSuggestionsAsync();
+        string? source = Editing ? ScheduleId : Like;
+        if (string.IsNullOrEmpty(source))
+        {
+            _draft = ScheduleDraft.New();
+        }
+        else
+        {
+            try
+            {
+                var described = await Api.DescribeScheduleAsync(Namespace, source, _disposed.Token);
+                _draft = ScheduleDraft.From(source, described.Schedule);
+                _conflictToken = described.ConflictToken;
+                if (!Editing)
+                {
+                    _draft.ScheduleId = StartForm.SuggestId(source);
+                    _draft.Paused = false;
+                    _draft.Notes = "";
+                }
+            }
+            catch (RpcException e) when (!_disposed.IsCancellationRequested)
+            {
+                _loadError = e.StatusCode == StatusCode.NotFound ? "Schedule bulunamadı (silinmiş olabilir)." : UiErrors.Of(e);
+                return;
+            }
+            catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+        await suggestions;
+        SchedulePreview();
+    }
+
+    private async Task ReloadAsync()
+    {
+        _loadedFor = null;
+        await OnParametersSetAsync();
+    }
+
+    private async Task LoadSuggestionsAsync()
+    {
+        try
+        {
+            _suggestions = await Api.StartSuggestionsAsync(Namespace, _disposed.Token);
+        }
+        catch (Exception e) when (e is RpcException or OperationCanceledException)
+        {
+        }
+    }
+
+    private Task SetAsync(Action set)
+    {
+        set();
+        return ChangedAsync();
+    }
+
+    private Task ChangedAsync()
+    {
+        SchedulePreview();
+        return Task.CompletedTask;
+    }
+
+    private async Task JsonChangedAsync(ChangeEventArgs e)
+    {
+        _json = e.Value as string ?? "";
+        await ChangedAsync();
+    }
+
+    /// <summary>Önizlemeyi 400 ms sessizlikten sonra yeniler (her tuşta sunucuya gitmesin).</summary>
+    private void SchedulePreview()
+    {
+        _previewDelay?.Cancel();
+        _previewDelay?.Dispose();
+        var delay = _previewDelay = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        _ = PreviewAsync(delay.Token);
+    }
+
+    private async Task PreviewAsync(CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(400, ct);
+            ScheduleSpec spec;
+            string id;
+            try
+            {
+                (spec, id) = CurrentSpec();
+                _jsonError = null;
+            }
+            catch (Exception e) when (e is FormatException or InvalidProtocolBufferException or InvalidJsonException)
+            {
+                if (_json is not null) { _jsonError = e.Message; } else { _previewError = e.Message; }
+                await InvokeAsync(StateHasChanged);
+                return;
+            }
+            var response = await Cluster.PreviewScheduleAsync(Namespace, id, spec, 10, ct);
+            _preview = [.. response.Times.Select(t => t.ToDateTimeOffset())];
+            _previewError = null;
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            _previewError = e.StatusCode switch
+            {
+                StatusCode.InvalidArgument => e.Status.Detail,
+                StatusCode.Unimplemented => "Sunucu önizlemeyi desteklemiyor (eski sürüm).",
+                _ => UiErrors.Of(e),
+            };
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private (ScheduleSpec Spec, string Id) CurrentSpec() => _json is not null
+        ? (ParseJson().Spec ?? new ScheduleSpec(), _draft!.ScheduleId)
+        : (_draft!.ToSpec(), _draft.ScheduleId);
+
+    private Schedule ParseJson() => JsonParser.Default.Parse<Schedule>(_json ?? "{}");
+
+    private Task ToJsonAsync()
+    {
+        if (_json is not null || _draft is null)
+        {
+            return Task.CompletedTask;
+        }
+        try
+        {
+            _json = Formatter.Format(_draft.ToSchedule());
+            (_jsonError, _error) = (null, null);
+        }
+        catch (Exception e) when (e is FormatException or JsonException)
+        {
+            _error = ("Form JSON'a çevrilemedi", e.Message, false);
+        }
+        return Task.CompletedTask;
+    }
+
+    private Task ToFormAsync()
+    {
+        if (_json is null || _draft is null)
+        {
+            return Task.CompletedTask;
+        }
+        try
+        {
+            var parsed = ScheduleDraft.From(_draft.ScheduleId, ParseJson());
+            _draft = parsed;
+            (_json, _jsonError) = (null, null);
+            SchedulePreview();
+        }
+        catch (Exception e) when (e is InvalidProtocolBufferException or InvalidJsonException or FormatException)
+        {
+            _jsonError = $"Forma dönülemedi: {e.Message}";
+        }
+        return Task.CompletedTask;
+    }
+
+    private string Wall(DateTimeOffset? t) => t is { } v ? Clock.ToWall(v).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture) : "";
+
+    private DateTimeOffset? FromWall(object? value) =>
+        DateTime.TryParse(value as string, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var wall)
+            ? Clock.FromWall(wall) : null;
+
+    private async Task SaveAsync()
+    {
+        if (_busy || Api.ReadOnly || _draft is null)
+        {
+            return;
+        }
+        _error = null;
+        Schedule schedule;
+        try
+        {
+            if (_json is null && _draft.Missing() is { } missing)
+            {
+                _error = ("Eksik alan", missing, false);
+                return;
+            }
+            schedule = _json is null ? _draft.ToSchedule() : ParseJson();
+        }
+        catch (Exception e) when (e is FormatException or JsonException or InvalidProtocolBufferException or InvalidJsonException)
+        {
+            _error = ("Form geçersiz", e.Message, false);
+            return;
+        }
+        string fingerprint = _json ?? _draft.Fingerprint();
+        if (_requestFor != fingerprint)
+        {
+            (_requestId, _requestFor) = (Guid.NewGuid().ToString(), fingerprint);
+        }
+        string id = Editing ? ScheduleId! : _draft.ScheduleId.Trim();
+        _busy = true;
+        try
+        {
+            if (Editing)
+            {
+                await Api.UpdateScheduleAsync(Namespace, id, schedule, _conflictToken, _requestId, _disposed.Token);
+            }
+            else
+            {
+                await Api.CreateScheduleAsync(Namespace, id, schedule, _requestId, _disposed.Token);
+            }
+            Navigation.NavigateTo(Links.Schedule(Namespace, id));
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = e.StatusCode switch
+            {
+                StatusCode.FailedPrecondition => ("Schedule arada değişti", "Bu sayfa açıldıktan sonra başka biri (ya da bir işlem) schedule'ı değiştirdi; kaydedilmedi.", true),
+                StatusCode.AlreadyExists => ("Bu ID'yle bir schedule var", "Başka bir ID seçin ya da mevcut schedule'ı düzenleyin.", false),
+                StatusCode.InvalidArgument => ("Sunucu tanımı reddetti", e.Status.Detail, false),
+                StatusCode.NotFound => ("Schedule bulunamadı", "Silinmiş olabilir.", false),
+                _ => ("Kaydedilemedi", UiErrors.Of(e), false),
+            };
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _previewDelay?.Dispose();
+        _disposed.Dispose();
+    }
+}

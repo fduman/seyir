@@ -304,6 +304,7 @@ public static class SeyirHost
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>());
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
+        builder.Services.AddSingleton<Seyir.Features.Diagnostics.SchedulePreview>(); // yönetim servisinin schedule önizlemesi
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();

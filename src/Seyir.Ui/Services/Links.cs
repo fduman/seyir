@@ -44,6 +44,12 @@ public static class Links
 
     public static string Schedules(string ns) => $"{Ns(ns)}/schedules";
 
+    /// <summary>Schedule formu: <paramref name="scheduleId"/> düzenler, <paramref name="like"/> benzerini oluşturur, ikisi de yoksa yeni.</summary>
+    public static string ScheduleEdit(string ns, string? scheduleId = null, string? like = null) =>
+        !string.IsNullOrEmpty(scheduleId) ? $"{Ns(ns)}/schedule/edit?id={Uri.EscapeDataString(scheduleId)}"
+        : !string.IsNullOrEmpty(like) ? $"{Ns(ns)}/schedule/edit?like={Uri.EscapeDataString(like)}"
+        : $"{Ns(ns)}/schedule/edit";
+
     public static string Schedule(string ns, string scheduleId) => $"{Ns(ns)}/schedule?id={Uri.EscapeDataString(scheduleId)}";
 
     public static string TaskQueues(string ns) => $"{Ns(ns)}/task-queues";

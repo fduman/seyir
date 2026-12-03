@@ -490,3 +490,12 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-modal__row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .sy-modal__foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--sy-border); }
 .sy-modal textarea.sy-input { height: auto; padding: 6px 9px; resize: vertical; }
+
+/* Schedule formu */
+.sy-sched { display: flex; flex-direction: column; gap: 14px; }
+.sy-sched__group { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.sy-sched__title { font-size: var(--sy-fs-xs); color: var(--sy-text-3); font-weight: 500; }
+.sy-sched__title .sy-hint { font-weight: 400; margin-left: 4px; }
+.sy-sched__row { display: flex; gap: 6px; width: 100%; }
+.sy-sched__row .sy-input { flex: 1; }
+.sy-json { width: 100%; height: auto; min-height: 24rem; padding: 8px 10px; resize: vertical; box-sizing: border-box; }

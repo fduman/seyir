@@ -1,0 +1,79 @@
+@* Başlatılacak workflow'un alanları (başlatma formu ve schedule formu): ID, tip, task queue, girdi, zaman aşımları.
+   Alanlar Draft'ı doğrudan değiştirir; her değişiklikte Changed çağrılır (CLI ve önizleme güncellensin). *@
+
+<div class="sy-start__grid">
+    <label class="sy-field sy-start__wide">
+        <span>@IdLabel</span>
+        <span class="sy-start__inline">
+            <input class="sy-input sy-input--mono" @bind="Draft.WorkflowId" @bind:event="oninput" @bind:after="NotifyAsync" required autocomplete="off" spellcheck="false" />
+            @if (NewId.HasDelegate)
+            {
+                <button type="button" class="sy-btn" @onclick="NewId" title="Yeni bir ID öner">Yeni öner</button>
+            }
+        </span>
+        @if (IdHint is not null) { <small class="sy-hint">@IdHint</small> }
+    </label>
+    <label class="sy-field">
+        <span>Tip</span>
+        <input class="sy-input sy-input--mono" list="sy-wf-types" @bind="Draft.Type" @bind:event="oninput" @bind:after="NotifyAsync" required autocomplete="off" spellcheck="false" placeholder="OrderWorkflow" />
+    </label>
+    <label class="sy-field">
+        <span>Task queue</span>
+        <input class="sy-input sy-input--mono" list="sy-wf-queues" @bind="Draft.TaskQueue" @bind:event="oninput" @bind:after="NotifyAsync" required autocomplete="off" spellcheck="false" placeholder="orders" />
+    </label>
+    <datalist id="sy-wf-types">@foreach (var t in Suggestions.Types) { <option value="@t"></option> }</datalist>
+    <datalist id="sy-wf-queues">@foreach (var q in Suggestions.TaskQueues) { <option value="@q"></option> }</datalist>
+    <div class="sy-start__wide">
+        <ArgsInput Text="@Draft.Input" TextChanged="@(v => SetAsync(() => Draft.Input = v))" Spread="Draft.Spread" SpreadChanged="@(v => SetAsync(() => Draft.Spread = v))" Id="@Id" />
+    </div>
+    @if (Draft.InputNotCopied)
+    {
+        <p class="sy-hint sy-start__wide">Kaynak girdi JSON değil (ör. protobuf), burada gösterilemiyor. @InputNotCopiedHint</p>
+    }
+    @if (!string.IsNullOrEmpty(Draft.TaskQueue) && Suggestions.TaskQueues.Count > 0 && !Suggestions.TaskQueues.Contains(Draft.TaskQueue))
+    {
+        <p class="sy-hint sy-start__wide">Bu task queue son workflow'larda görülmedi: adı doğruysa worker'ın bu kuyruğu dinlediğinden emin olun, yoksa workflow worker bekler.
+            <a href="@Links.TaskQueue(Namespace, Draft.TaskQueue)">Task queue'ya bak</a></p>
+    }
+    <label class="sy-field">
+        <span>Run zaman aşımı</span>
+        <input class="sy-input sy-input--mono" @bind="Draft.RunTimeout" @bind:event="oninput" @bind:after="NotifyAsync" placeholder="yok" autocomplete="off" />
+    </label>
+    <label class="sy-field">
+        <span>Execution zaman aşımı</span>
+        <input class="sy-input sy-input--mono" @bind="Draft.ExecutionTimeout" @bind:event="oninput" @bind:after="NotifyAsync" placeholder="yok" autocomplete="off" />
+    </label>
+    <label class="sy-field">
+        <span>Workflow task zaman aşımı</span>
+        <input class="sy-input sy-input--mono" @bind="Draft.TaskTimeout" @bind:event="oninput" @bind:after="NotifyAsync" placeholder="10s" autocomplete="off" />
+    </label>
+    <p class="sy-hint sy-start__wide">Süreler <span class="sy-mono">90s</span>, <span class="sy-mono">10m</span>, <span class="sy-mono">1h30m</span>, <span class="sy-mono">2d</span> biçiminde. Run: tek run'ın; execution: continue-as-new ve yeniden denemeler dahil bütün zincirin süresi.</p>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter, EditorRequired] public StartDraft Draft { get; set; } = new();
+
+    [Parameter] public StartSuggestions Suggestions { get; set; } = new([], []);
+
+    [Parameter] public string IdLabel { get; set; } = "Workflow ID";
+
+    [Parameter] public string? IdHint { get; set; }
+
+    [Parameter] public string InputNotCopiedHint { get; set; } = "Girdiyi kendiniz yazın.";
+
+    [Parameter] public EventCallback NewId { get; set; }
+
+    [Parameter] public EventCallback Changed { get; set; }
+
+    [Parameter] public string Id { get; set; } = "wf";
+
+    private Task NotifyAsync() => Changed.InvokeAsync();
+
+    private Task SetAsync(Action set)
+    {
+        set();
+        return NotifyAsync();
+    }
+}

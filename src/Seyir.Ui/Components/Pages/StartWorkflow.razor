@@ -29,59 +29,18 @@
 {
     <Banner Kind="warn" Title="Kaynak workflow okunamadı">@_likeError Form boş açıldı.</Banner>
 }
-@if (_draft.InputNotCopied)
-{
-    <Banner Kind="warn" Title="Girdi kopyalanamadı">Kaynak workflow'un girdisi JSON değil (ör. protobuf); girdiyi kendiniz yazın.</Banner>
-}
 
 <form class="sy-start" @onsubmit="SubmitAsync">
     <section class="sy-card">
         <div class="sy-card__head"><span>Workflow</span></div>
-        <div class="sy-card__body sy-start__grid">
-            <label class="sy-field sy-start__wide">
-                <span>Workflow ID</span>
-                <span class="sy-start__inline">
-                    <input class="sy-input sy-input--mono" @bind="_draft.WorkflowId" @bind:event="oninput" required autocomplete="off" spellcheck="false" />
-                    <button type="button" class="sy-btn" @onclick="NewId" title="Yeni bir ID öner">Yeni öner</button>
-                </span>
-            </label>
-            <label class="sy-field">
-                <span>Tip</span>
-                <input class="sy-input sy-input--mono" list="sy-start-types" @bind="_draft.Type" @bind:event="oninput" required autocomplete="off" spellcheck="false" placeholder="OrderWorkflow" />
-            </label>
-            <label class="sy-field">
-                <span>Task queue</span>
-                <input class="sy-input sy-input--mono" list="sy-start-queues" @bind="_draft.TaskQueue" @bind:event="oninput" required autocomplete="off" spellcheck="false" placeholder="orders" />
-            </label>
-            <datalist id="sy-start-types">@foreach (var t in _suggestions.Types) { <option value="@t"></option> }</datalist>
-            <datalist id="sy-start-queues">@foreach (var q in _suggestions.TaskQueues) { <option value="@q"></option> }</datalist>
-            <div class="sy-start__wide">
-                <ArgsInput Text="@_draft.Input" TextChanged="@(v => _draft.Input = v)" Spread="_draft.Spread" SpreadChanged="@(v => _draft.Spread = v)" Id="start" />
-            </div>
-            @if (!string.IsNullOrEmpty(_draft.TaskQueue) && _suggestions.TaskQueues.Count > 0 && !_suggestions.TaskQueues.Contains(_draft.TaskQueue))
-            {
-                <p class="sy-hint sy-start__wide">Bu task queue son workflow'larda görülmedi: adı doğruysa worker'ın bu kuyruğu dinlediğinden emin olun, yoksa workflow worker bekler.
-                    <a href="@Links.TaskQueue(Namespace, _draft.TaskQueue)">Task queue'ya bak</a></p>
-            }
+        <div class="sy-card__body">
+            <WorkflowFields Namespace="@Namespace" Draft="_draft" Suggestions="_suggestions" NewId="NewId" Id="start" />
         </div>
     </section>
 
     <section class="sy-card">
-        <div class="sy-card__head"><span>Zaman aşımları ve ID politikası</span></div>
+        <div class="sy-card__head"><span>ID politikası</span></div>
         <div class="sy-card__body sy-start__grid">
-            <label class="sy-field">
-                <span>Run zaman aşımı</span>
-                <input class="sy-input sy-input--mono" @bind="_draft.RunTimeout" @bind:event="oninput" placeholder="yok" autocomplete="off" />
-            </label>
-            <label class="sy-field">
-                <span>Execution zaman aşımı</span>
-                <input class="sy-input sy-input--mono" @bind="_draft.ExecutionTimeout" @bind:event="oninput" placeholder="yok" autocomplete="off" />
-            </label>
-            <label class="sy-field">
-                <span>Workflow task zaman aşımı</span>
-                <input class="sy-input sy-input--mono" @bind="_draft.TaskTimeout" @bind:event="oninput" placeholder="10s" autocomplete="off" />
-            </label>
-            <p class="sy-hint sy-start__wide">Süreler <span class="sy-mono">90s</span>, <span class="sy-mono">10m</span>, <span class="sy-mono">1h30m</span>, <span class="sy-mono">2d</span> biçiminde. Run: tek run'ın; execution: continue-as-new ve yeniden denemeler dahil bütün zincirin süresi.</p>
             <label class="sy-field">
                 <span>Bu ID daha önce kullanıldıysa</span>
                 <select class="sy-select" @bind="_draft.ReusePolicy">

@@ -21,6 +21,15 @@ public enum CellHealth
 /// <summary>Seyir yönetim servisi (<c>seyir.admin.v1</c>) üstünde arayüzün kullandığı küme bilgisi.</summary>
 public sealed class ClusterApi(AdminService.AdminServiceClient admin, TimeSpan? timeout = null)
 {
+    /// <summary>
+    /// Kaydedilmemiş takvimin sonraki anları (<c>PreviewSchedule</c>): sunucu schedule'ı oluştururken olduğu gibi
+    /// normalleştirir ve aynı jitter tohumuyla hesaplar. Geçersiz takvim InvalidArgument (doğrulama mesajı).
+    /// </summary>
+    public async Task<PreviewScheduleResponse> PreviewScheduleAsync(string ns, string scheduleId, Temporalio.Api.Schedule.V1.ScheduleSpec spec, int count,
+        CancellationToken ct) =>
+        await admin.PreviewScheduleAsync(new PreviewScheduleRequest { Namespace = ns, ScheduleId = scheduleId, Spec = spec, Count = count },
+            deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
+
     public async Task<DescribeClusterResponse> DescribeAsync(CancellationToken ct) =>
         await admin.DescribeClusterAsync(new DescribeClusterRequest(), deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
 

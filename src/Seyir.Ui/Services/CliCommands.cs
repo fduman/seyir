@@ -90,6 +90,13 @@ public static class CliCommands
         return new("Başlat", Build(options, ns, "workflow start", arguments), "Başlatır ve run ID'sini yazar.");
     }
 
+    /// <summary>Tek komut satırı: <paramref name="arguments"/> tırnaklanmış olarak verilir; namespace ve adres eklenir.</summary>
+    public static string Line(UiOptions options, string ns, string command, string arguments)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return Build(options, ns, command, arguments);
+    }
+
     private static string Build(UiOptions options, string ns, string command, string arguments)
     {
         var line = new StringBuilder("temporal ").Append(command);

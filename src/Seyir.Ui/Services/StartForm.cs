@@ -193,7 +193,7 @@ public static partial class StartForm
         return CliCommands.ForStart(options, ns, args.ToString());
     }
 
-    private static List<string> CliInputs(StartDraft draft)
+    internal static List<string> CliInputs(StartDraft draft)
     {
         if (string.IsNullOrWhiteSpace(draft.Input))
         {
@@ -210,11 +210,13 @@ public static partial class StartForm
         }
     }
 
-    private static void Flag(StringBuilder args, string name, string value)
+    /// <summary>Boş değilse bayrak; <paramref name="raw"/> değilse boşluklar atılır (süreler: "1h 30m" → "1h30m").</summary>
+    internal static void Flag(StringBuilder args, string name, string value, bool raw = false)
     {
         if (!string.IsNullOrWhiteSpace(value))
         {
-            args.Append(' ').Append(name).Append(' ').Append(CliCommands.Quote(value.Trim().Replace(" ", "", StringComparison.Ordinal)));
+            string text = raw ? value.Trim() : value.Trim().Replace(" ", "", StringComparison.Ordinal);
+            args.Append(' ').Append(name).Append(' ').Append(CliCommands.Quote(text));
         }
     }
 

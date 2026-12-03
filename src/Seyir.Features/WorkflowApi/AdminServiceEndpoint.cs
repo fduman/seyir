@@ -12,11 +12,12 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; küme görüntüsünü <see cref="ClusterDescriber"/>
 /// (cevabı kısa süre paylaşır), task queue teşhisini <see cref="Diagnostics.TaskQueueDiagnostics"/>, workflow teşhisini
-/// <see cref="Diagnostics.WorkflowDiagnostics"/>, küme darboğaz analizini <see cref="Diagnostics.ClusterDiagnostics"/> yapar.
+/// <see cref="Diagnostics.WorkflowDiagnostics"/>, küme darboğaz analizini <see cref="Diagnostics.ClusterDiagnostics"/>, schedule
+/// önizlemesini <see cref="Diagnostics.SchedulePreview"/> yapar.
 /// </summary>
 /// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
 public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows,
-    Diagnostics.ClusterDiagnostics cluster, Diagnostics.DiagnosticsLimits limits)
+    Diagnostics.ClusterDiagnostics cluster, Diagnostics.DiagnosticsLimits limits, Diagnostics.SchedulePreview schedules)
     : AdminService.AdminServiceBase
 {
     // Teşhis RPC'leri sınır içinde çalışır ve aynı sorunun cevabı birkaç saniye paylaşılır (DiagnosticsLimits): kimlik
@@ -60,6 +61,14 @@ public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics
         string key = $"{request.Namespace}\n{request.TaskQueue}";
         return limits.TaskQueues.GetAsync(key,
             () => limits.RunSharedAsync(ct => taskQueues.DiagnoseAsync(request.Namespace, request.TaskQueue, ct)), context.CancellationToken);
+    }
+
+    /// <summary>Formdaki schedule önizlemesi; yalnızca hesaplar (teşhislerle aynı eşzamanlılık sınırı).</summary>
+    public override Task<PreviewScheduleResponse> PreviewSchedule(PreviewScheduleRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        return limits.RunAsync(() => schedules.PreviewAsync(request, context.CancellationToken));
     }
 
     public override async Task<DescribeClusterResponse> DescribeCluster(DescribeClusterRequest request, ServerCallContext context)

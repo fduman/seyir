@@ -66,8 +66,9 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `List/Count/ScanWorkflowExecutions`, `GetSearchAttributes`, görünürlük sayfa jetonu. |
 | [….Workers.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs) | 196 | Worker heartbeat kaydı RPC'leri (kayıt sahibine yönlendirme). |
 | [OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | Temporal OperatorService: search attribute ekle/kaldır/listele, `DeleteNamespace`. |
-| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 284 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`. |
+| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 293 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`, `PreviewSchedule`. |
 | [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 128 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
+| [Diagnostics/SchedulePreview.cs](../../src/Seyir.Features/Diagnostics/SchedulePreview.cs) | 91 | Kaydedilmemiş schedule takviminin sonraki anları (`PreviewSchedule`): schedule oluşturulurken olduğu gibi normalleştirme ve doğrulama, aynı jitter tohumu, normalleştirilmiş spec. |
 | [Diagnostics/DiagnosticsLimits.cs](../../src/Seyir.Features/Diagnostics/DiagnosticsLimits.cs) | 108 | Teşhis RPC'lerinin sınırı (aynı anda 8, fazlası `ResourceExhausted`) ve aynı sorunun cevabını 2 sn paylaşan önbellek (`ResultCache`). |
 | [Diagnostics/NodeLoad.cs](../../src/Seyir.Features/Diagnostics/NodeLoad.cs) | 544 | Düğümün sürekli açık yük örnekleyicisi (`NodeLoadMonitor`, 5 sn'de bir, son 10 dk bellekte) ve örnek tipi. |
 | [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 209 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
@@ -557,6 +558,10 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 | `workflow.run_expiring` | uyarı | run zaman aşımına < 10 dk |
 
   Açık timer'lar yalnızca okunan son 500 olaydan çıkarılır; daha eski bir timer "dışarıdan olay bekliyor" sayılabilir (doğrulanmadı: uzun geçmişli workflow'larda).
+
+### PreviewSchedule ([SchedulePreview.cs](../../src/Seyir.Features/Diagnostics/SchedulePreview.cs))
+
+Arayüzün schedule formundaki önizleme (plan H2). Temporal'ın `ListScheduleMatchingTimes`'ı yalnızca kayıtlı schedule'ı hesaplar; bu RPC kaydedilmemiş bir `ScheduleSpec` alır. Spec, `CreateSchedule`'daki `FlowMachine.NormalizeSchedule` ile (eylem yerine yer tutucu verilerek) normalleştirilir ve doğrulanır, sonraki anlar `CompiledScheduleSpec.GetNextTime` ile `FlowMachine.ScheduleTimes`'taki yürüyüşle hesaplanır. Jitter tohumu kayıtlı schedule'ınkiyle aynıdır (`JitterSeedOf(namespace kimliği, ScheduleFlowId(schedule_id))`): aynı ID'yle kaydedilince Describe'ın gelecek anları önizlemeyle birebir aynıdır (testle sınanır). İstek: `namespace`, `schedule_id`, `spec`, `start_time` (boşsa şimdi), `count` (1..100; 0: 10). Cevap: anlar ve normalleştirilmiş spec (`canonical`; cron'un yapılandırılmış hali; arayüzün cron'a geri çevirisi bununla sınanır). Geçersiz spec `InvalidArgument` (doğrulama mesajı), kayıtsız namespace `NotFound` (kaydetmez). Hiçbir şey yazmaz; teşhislerle aynı eşzamanlılık sınırında (`DiagnosticsLimits.RunAsync`) çalışır, paylaşılmaz.
 
 ### AnalyzeCluster ([AdminServiceEndpoint.cs:22](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L22))
 

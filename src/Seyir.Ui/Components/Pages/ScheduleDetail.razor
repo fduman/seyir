@@ -27,6 +27,8 @@
         @if (state?.Paused == true) { <span class="sy-pill sy-pill--warn">Duraklatıldı</span> } else { <span class="sy-pill sy-pill--ok">Aktif</span> }
         <span class="sy-spacer"></span>
         <CliMenu Commands="@CliCommands.ForSchedule(Options, Namespace, ScheduleId ?? "", state?.Paused == true)" />
+        <a class="sy-btn" href="@Links.ScheduleEdit(Namespace, ScheduleId)">Düzenle</a>
+        <a class="sy-btn" href="@Links.ScheduleEdit(Namespace, like: ScheduleId)" title="Aynı takvim ve eylemle yeni bir schedule">Benzerini oluştur</a>
         <ScheduleActions Namespace="@Namespace" ScheduleId="@(ScheduleId ?? "")" Paused="@(state?.Paused == true)"
                          Overlap="@(policies?.OverlapPolicy ?? Temporalio.Api.Enums.V1.ScheduleOverlapPolicy.Unspecified)" Changed="ChangedAsync" />
         <a class="sy-btn" href="@Links.Workflows(Namespace, new WorkflowFilter(Raw: $"TemporalScheduledById = {WorkflowFilter.Quote(ScheduleId ?? "")}"))">Başlattığı workflow'lar</a>
