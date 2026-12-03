@@ -488,6 +488,25 @@ Düzeltmelerden sonra (`chaos3b`, saat kayması dahil, 5 dk, 2026-12-03): 25.500
 unavailable"). Saat kaymasının asıl etkisi (kayan düğümde timer'ın erken ya da geç ateşlenmesi) hiçbir kapıya yansımaz:
 doğrulama timer zamanını denetlemiyor (yukarıdaki kör noktalar).
 
+### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
+
+`bash eng/load/compare.sh [etiket] [sunucular]` sunucuları (`seyir`, `temporal`, `seyir-sqlite`, `seyir-ra`) sırayla,
+her birini temiz ortamda ve diğeri kapalıyken koşturur; ikisi aynı PostgreSQL konteynerini ve aynı kaynak sınırlarını
+kullanır. Temporal 1.32.2 varsayılan dinamik ayarlarla (16 shard). Worker her senaryoda 20 workflow ve 20 activity
+poller'ı: SDK varsayılanları activity senaryosunda ~180/sn'de worker'ı darboğaz yapar (eski "150/sn tavanı" buydu).
+Senaryolar: activity doyma taraması (50–400/sn, basamak başına 60 sn), timer 100/sn, signal 50/sn, child 20/sn, history
+10/sn, update 50/sn. `COMPARE_CASES="timer signal"` seçer. Koşu sırasında `docker stats` sunucu ve PostgreSQL
+konteynerinin işlemci ve belleğini örnekler; `eng/load/compare-report.py` her basamak için ölçüm penceresinin
+(ısınmadan sonra) ortalama/tepe işlemcisini (çekirdek) ve tepe belleğini rapora ekler (`eng/load/results/<etiket>/report.md`).
+`seyir-ra` imajı `SEYIR_RUNTIME_ASYNC=true` ile (runtime async) derler. Bir sunucunun aşırı yükünden kalan birikim sonraki
+senaryoları etkiler: tarama ve diğer senaryolar ayrı koşularda karşılaştırılmalı.
+
+Ölçülen (2026-12-03, Mac, 4 CPU / 4 GB sunucu): Seyir activity'de 300/sn'yi p99 204 ms ile karşılıyor, ~380/sn'de doyuyor
+(PostgreSQL ~3 çekirdek); Temporal ~170/sn'de doyuyor, 300/sn'de "namespace concurrent poller limit exceeded" ile istek
+reddediyor. Aynı yükte Seyir'in sunucu işlemcisi ~%30, PostgreSQL işlemcisi ~%45 ve belleği 2–4 kat daha az; activity
+schedule-to-start'ta Temporal önde (eager activity, 0 ms; Seyir 3–10 ms), timer'da başlatma p99'u Temporal'da daha düşük.
+Runtime async belirgin fark yaratmadı (yüksek yükte işlemci ~%5 az, tek koşu). Ayrıntı: Faz Planı dokümanı.
+
 ## 5. Durum, invariant'lar ve eşzamanlılık
 
 - **Paralellik:** xunit v3 varsayılanıyla farklı test sınıfları paralel, aynı sınıfın testleri ve aynı koleksiyondaki sınıflar sırayla koşar. Repoda `assembly:` düzeyinde paralellik ayarı yok (görülmedi). Bu yüzden: her test kendi veritabanını (benzersiz bellek içi ad, geçici dosya ya da Postgres `CREATE DATABASE`) ve kendi portunu kullanır; süreç geneli dinleyiciler kendi meter'ı/workflow kimliğiyle süzer.

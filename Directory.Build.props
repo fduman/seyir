@@ -13,6 +13,9 @@
     <ConcurrentGarbageCollection>true</ConcurrentGarbageCollection>
     <TieredPGO>true</TieredPGO>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
+    <!-- Deneme: .NET 11'in runtime async'i (önizleme; derleyicinin durum makinesi yerine çalışma zamanının askıya alması).
+         -p:SeyirRuntimeAsync=true ile açılır; yük ortamında SEYIR_RUNTIME_ASYNC=true (eng/load/compose.yaml). -->
+    <Features Condition="'$(SeyirRuntimeAsync)' == 'true'">$(Features);runtime-async=on</Features>
     <!-- Bilinen açığı olan paket (NU1901-NU1904) derlemeyi kırar: TreatWarningsAsErrors bunları da kapsar. -->
   </PropertyGroup>
 </Project>

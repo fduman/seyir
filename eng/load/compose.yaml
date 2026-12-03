@@ -35,6 +35,8 @@ services:
     build: &seyir-build
       context: ../..
       dockerfile: eng/load/Dockerfile
+      args:
+        SEYIR_RUNTIME_ASYNC: ${SEYIR_RUNTIME_ASYNC:-false} # true: runtime async ile derle
     image: seyir-server:load
     environment:
       Seyir__Store: postgres

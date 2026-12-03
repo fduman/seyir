@@ -128,6 +128,9 @@ Temporal proto'larını yeni bir sürüme taşımak için `eng/sync-temporal-api
 - Server GC + concurrent GC + `TieredPGO`
 - `ManagePackageVersionsCentrally=true`: paket sürümleri yalnızca `Directory.Packages.props`'ta. csproj'larda
   `Version` yazılmaz.
+- Deneme anahtarı `SeyirRuntimeAsync`: `-p:SeyirRuntimeAsync=true` .NET 11'in runtime async'ini açar (`Features`'a
+  `runtime-async=on`; önizleme, durum makinesi yerine çalışma zamanı askıya alır). Varsayılan kapalı. Yük ortamında
+  `SEYIR_RUNTIME_ASYNC=true` ([13](13-test-altyapi.md) §4.7).
 
 `Directory.Build.targets`: test ve benchmark dışındaki projeler `IsAotCompatible=true` olur, yani trimming ve AOT
 analizörleri açıktır. Reflection tabanlı serileştirme gibi AOT dostu olmayan kod uyarı verir, uyarı da hataya
