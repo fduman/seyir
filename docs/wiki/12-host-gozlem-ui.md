@@ -23,6 +23,7 @@ Bu alan Seyir'in **dış kabuğudur**. `Seyir.Server` composition root'tur: depo
 | [src/Seyir.Server/Program.cs](../../src/Seyir.Server/Program.cs) | 4 | `SeyirHost.BuildAsync(args)` + `RunAsync`. |
 | [src/Seyir.Server/SeyirHost.cs](../../src/Seyir.Server/SeyirHost.cs) | 596 | Composition root: yapılandırma, DI, Kestrel, OTel, migration (açılış + izleyici), servis eşlemeleri, `ClusterLog`/`MigrationLog`. |
 | [src/Seyir.Server/TelemetryInterceptor.cs](../../src/Seyir.Server/TelemetryInterceptor.cs) | 272 | Sunucu tarafı gRPC interceptor'ı: `service_*` metrikleri, RPC sunucu span'ı, Temporal hata türü eşlemesi. |
+| [src/Seyir.Server/ChaosTimeProvider.cs](../../src/Seyir.Server/ChaosTimeProvider.cs) | 45 | Kaos testinin kaydırılabilir duvar saati (`Seyir:Chaos:Enabled`); yalnızca `GetUtcNow` kayar, zamanlayıcı ve monoton saat gerçek. Testler: `ChaosClockTests`, `TransientStoreErrorTests`. |
 | [src/Seyir.Server/TracingClientInterceptor.cs](../../src/Seyir.Server/TracingClientInterceptor.cs) | 124 | Düğümler arası istemci span'ı ve W3C `traceparent` taşıma; `RpcName` (span adı/öznitelik önbelleği). |
 | [src/Seyir.Server/LoggingNodeEvents.cs](../../src/Seyir.Server/LoggingNodeEvents.cs) | 143 | `INodeEvents` → kaynak üretilmiş log + metrik. |
 | [src/Seyir.Server/NodeHealthCheck.cs](../../src/Seyir.Server/NodeHealthCheck.cs) | 22 | gRPC health: düğüm hazır ve drain etmiyorsa sağlıklı. |
@@ -89,7 +90,7 @@ Genel ilke (kodun her yerinde yorumlarda tekrarlanır): **yanlış yazılmış a
 
 ### 3.2 `TelemetryInterceptor`
 
-`public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers) : Interceptor` ([TelemetryInterceptor.cs:26](../../src/Seyir.Server/TelemetryInterceptor.cs#L26)). `AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>())` ile **bütün servislere** (WorkflowService, OperatorService, AdminService, NodeService, health) uygulanır. Yalnızca `UnaryServerHandler` ezilir; Seyir'in bütün RPC'leri unary'dir (proto'larda `stream` yok).
+`public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers, ILogger<TelemetryInterceptor> log) : Interceptor` ([TelemetryInterceptor.cs:26](../../src/Seyir.Server/TelemetryInterceptor.cs#L26)). `AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>())` ile **bütün servislere** (WorkflowService, OperatorService, AdminService, NodeService, health) uygulanır. Yalnızca `UnaryServerHandler` ezilir; Seyir'in bütün RPC'leri unary'dir (proto'larda `stream` yok).
 
 Her çağrıda:
 1. `service_name`: istek iç porta geldiyse (`peers.IsInternal(context)`, yerel port karşılaştırması: [PeerClients.cs:67](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L67)) `history`, değilse `frontend`. Böylece bir düğümün başka düğüme ilettiği istek **bir kez** `frontend` sayılır.
@@ -99,6 +100,7 @@ Her çağrıda:
 5. Dinleyici varsa sunucu span'ı açılır (`StartSpan`, [L86](../../src/Seyir.Server/TelemetryInterceptor.cs#L86)): ebeveyn gelen `traceparent`/`tracestate`; yoksa kök. `Activity.Current = null` yapılır ki ASP.NET Core'un (dışa aktarılmayan) istek activity'si ebeveyn olmasın. Örneklenmemiş span'a etiket yazılmaz (`IsAllDataRequested`).
 6. İstek/yanıttan `temporalWorkflowID`/`temporalRunID` etiketleri (`WorkflowTags<T>`, [L137](../../src/Seyir.Server/TelemetryInterceptor.cs#L137)): `workflow_execution`/`execution` mesajı, `workflow_id`/`run_id` alanları ya da `task_token` (Seyir'in `TaskToken` proto'su; `FlowId`, `RunId`) sırasıyla.
 7. Hata: `ErrorTypeOf` ([L228](../../src/Seyir.Server/TelemetryInterceptor.cs#L228)) Temporal'ın Go hata tipi adlarını üretir (`serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted` — `grpc-status-details-bin` içindeki failure detayına bakarak —, `context.DeadlineExceeded`, `context.Canceled`, …) ve "beklenen" (istemci kaynaklı) olup olmadığını söyler. `InvalidArgument`, `NotFound`, `AlreadyExists`, `FailedPrecondition`, `ResourceExhausted`, `Cancelled` … beklenen; `OperationCanceledException` istemcinin süresi dolduğu için olduysa (`context.Deadline <= now`) **beklenmeyen** `context.DeadlineExceeded`. Span durumu OTel RPC kuralıyla yalnızca sunucu kaynaklı kodlarda Error (`IsServerError`, [L129](../../src/Seyir.Server/TelemetryInterceptor.cs#L129)).
+8. Geçici veritabanı hatası (istisna ya da iç istisnalarından biri `DbException { IsTransient: true }`, araya `RpcException` girmeden; `TransientStoreError`, [L89](../../src/Seyir.Server/TelemetryInterceptor.cs#L89)) metrik ve span'dan önce `Unavailable` ("Persistence is temporarily unavailable; retry.", özgün istisna `Status.DebugException`'da) yapılır ve uyarı loglanır (`StoreLog` 1903). Yoksa Grpc.AspNetCore `Unknown` ("Exception was thrown by handler") dönerdi: düğüm veritabanından koptuğunda iletilen istekler ve iç çağrılar (`StartTask`, `Deliver`) çağırana böyle yansıyordu (kaos testi `chaos3a`). Ağ bölünmesinde commit'i belirsiz kalan yazı da `Unavailable` alır; istemci tekrarı istek kimliğiyle tekilleşir.
 
 ### 3.3 `TracingClientInterceptor` ve `RpcName`
 
@@ -409,6 +411,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `Seyir:Metrics:BreakdownByTaskQueue` | `true` | bool | [L263](../../src/Seyir.Server/SeyirHost.cs#L270) |
 | `Seyir:Migration:ContractGateOpen` | `false` | bool; contract adımlarını küme kapısını beklemeden uygula | [L296](../../src/Seyir.Server/SeyirHost.cs#L309) |
 | `Seyir:Migration:WatchInterval` | 30 sn | saniye ya da `hh:mm:ss`, 100 ms – 1 sa | [L422](../../src/Seyir.Server/SeyirHost.cs#L423) |
+| `Seyir:Chaos:Enabled` | `false` | bool; **yalnızca kaos testi** (`eng/load/chaos3.sh`): düğümün `TimeProvider`'ı `ChaosTimeProvider` olur ve `GET`/`POST /seyir/chaos/clock?offsetMs=N` (HTTP/2 h2c, kimlik doğrulamasız, ±1 gün) duvar saatini kaydırır; açılışta uyarı (`ChaosLog` 1901), her değişiklikte uyarı (1902) | [L180](../../src/Seyir.Server/SeyirHost.cs#L180), [MapChaos](../../src/Seyir.Server/SeyirHost.cs#L410) |
 | `Seyir:Otlp:Endpoint` | — | mutlak URI; `OTEL_EXPORTER_OTLP_ENDPOINT` boşsa ona kopyalanır | [L60](../../src/Seyir.Server/SeyirHost.cs#L60) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `_METRICS_ENDPOINT` / `_TRACES_ENDPOINT` | — | ortak adres ikisini, sinyale özgü adres yalnızca kendini açar; hiçbiri yoksa OTel hiç kurulmaz | [L71–L77](../../src/Seyir.Server/SeyirHost.cs#L71) |
 | `OTEL_SERVICE_NAME` | `seyir` | kaynak: `service.version` = assembly sürümü, `service.instance.id` = NodeId | [L80](../../src/Seyir.Server/SeyirHost.cs#L80) |

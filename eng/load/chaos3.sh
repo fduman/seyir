@@ -17,7 +17,10 @@
 #       proxy'ler kapatılıp açılarak askıdaki bağlantılar kesilir.
 #   190 seyir3'e giden yanıtlar kaybolur, istekler ulaşır (in-n3 downstream timeout=0), 20 sn: iletilen istek yürütülür
 #       ama çağıran sonucu alamaz (tekrarın tekilleştirilmesi sınanır).
-# Yük 4 dk; istemciler geçici hatalarda 3 dk'ya kadar yeniden dener (--RetryFor).
+#   225 seyir3'ün duvar saati 90 sn ileri (Seyir:Chaos:Enabled, POST /seyir/chaos/clock), 20 sn sonra geri alınır.
+#   260 seyir2'nin duvar saati 90 sn geri, 20 sn sonra geri alınır. Üyelik ve kira veritabanı saatiyle hesaplanır;
+#       kayan düğümde etkilenen, onun yazdığı zaman damgaları ve alarm (timer, zaman aşımı) zamanlarıdır.
+# Yük 5 dk; istemciler geçici hatalarda 3 dk'ya kadar yeniden dener (--RetryFor).
 #
 # Kullanım: eng/load/chaos3.sh [etiket]   (çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/ dizini)
 # Çıkış kodu 0 yalnızca bütün kapılar geçerse (chaos2.sh ile aynı kapılar).
@@ -43,6 +46,8 @@ tp() {
 proxy() { tp POST "/proxies/$1" "{\"enabled\": $2}"; }
 # Kara delik: veri iletilmez, bağlantı kapanmaz. $1 proxy, $2 yön (upstream | downstream).
 blackhole() { tp POST "/proxies/$1/toxics" "{\"name\": \"bh-$2\", \"type\": \"timeout\", \"stream\": \"$2\", \"attributes\": {\"timeout\": 0}}"; }
+# Düğümün duvar saatini kaydırır: clock <host portu> <ms>
+clock() { curl -fsS --http2-prior-knowledge -X POST "http://localhost:$1/seyir/chaos/clock?offsetMs=$2" || echo "saat: $1 $2 başarısız"; }
 heal() {
   local t
   # Olmayan toxic 404 döner: sessizce geç.
@@ -58,7 +63,7 @@ addr_timer=localhost:7235
 addr_child=localhost:7236
 {
   chaos_up || exit 1
-  chaos_load 00:04:00
+  chaos_load 00:05:00
 
   (
     sleep 20; echo "=== $(date +%T) seyir2 veritabanından koptu (pg-n2 kapalı)"; proxy pg-n2 false
@@ -74,6 +79,10 @@ addr_child=localhost:7236
     sleep 25; echo "=== $(date +%T) seyir2 bölünmesi iyileşti"; heal pg-n2; heal in-n2
     sleep 15; echo "=== $(date +%T) seyir3'ün yanıtları kayboluyor (in-n3 downstream kara delik)"; blackhole in-n3 downstream
     sleep 20; echo "=== $(date +%T) in-n3 iyileşti"; heal in-n3
+    sleep 15; echo "=== $(date +%T) seyir3'ün saati 90 sn ileri"; clock 7236 90000
+    sleep 20; echo "=== $(date +%T) seyir3'ün saati düzeldi"; clock 7236 0
+    sleep 15; echo "=== $(date +%T) seyir2'nin saati 90 sn geri"; clock 7235 -90000
+    sleep 20; echo "=== $(date +%T) seyir2'nin saati düzeldi"; clock 7235 0
   ) &
   faults=$!
   wait $faults

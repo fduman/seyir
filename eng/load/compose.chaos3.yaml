@@ -5,6 +5,7 @@
 #   in-nX  diğer düğümler → düğüm X   (kesilince X'e iletim ve iç çağrılar ulaşmaz; X veritabanını görmeye devam eder)
 # Her düğüm yayımladığı adres olarak kendi in-nX proxy'sini verir. Toxiproxy API'si host'ta 8474.
 # İstemci ve worker'lar düğümlere doğrudan bağlanır: seyir 7233, seyir2 7235, seyir3 7236.
+# Seyir:Chaos:Enabled: düğümün duvar saati POST /seyir/chaos/clock?offsetMs=N ile kaydırılabilir (yalnızca test ortamı).
 services:
   toxiproxy:
     image: ghcr.io/shopify/toxiproxy:2.12.0
@@ -25,6 +26,7 @@ services:
   seyir:
     environment:
       Seyir__NodeId: n1
+      Seyir__Chaos__Enabled: "true"
       Seyir__Address: toxiproxy:17231
       # Üç düğüm PostgreSQL'in max_connections'ını (200) aşmasın; inceleme sorgularına yer kalsın.
       Seyir__Postgres__ConnectionString: "Host=toxiproxy;Port=15431;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=55${SEYIR_PG_EXTRA:-}"
@@ -36,6 +38,7 @@ services:
     image: seyir-server:load
     environment:
       Seyir__NodeId: n2
+      Seyir__Chaos__Enabled: "true"
       Seyir__Address: toxiproxy:17232
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=toxiproxy;Port=15432;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=55${SEYIR_PG_EXTRA:-}"
@@ -62,6 +65,7 @@ services:
     <<: *seyir-node
     environment:
       Seyir__NodeId: n3
+      Seyir__Chaos__Enabled: "true"
       Seyir__Address: toxiproxy:17233
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=toxiproxy;Port=15433;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=55${SEYIR_PG_EXTRA:-}"

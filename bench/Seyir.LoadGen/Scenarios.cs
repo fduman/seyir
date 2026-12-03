@@ -178,11 +178,14 @@ public static class Scenarios
             }
         }
 
+        // Cancelled: LoadGen çağrılarını iptal etmez; SDK'nın çekirdeği bağlandığı düğüm ölünce kapanan bağlantıyı
+        // ("connection closed") Cancelled olarak bildirir.
         private static bool IsTransient(Exception e) =>
             (e is Temporalio.Exceptions.WorkflowFailedException { InnerException: { } inner } ? inner : e) is Temporalio.Exceptions.RpcException
             {
                 Code: Temporalio.Exceptions.RpcException.StatusCode.Unavailable or Temporalio.Exceptions.RpcException.StatusCode.Unknown
-                    or Temporalio.Exceptions.RpcException.StatusCode.DeadlineExceeded or Temporalio.Exceptions.RpcException.StatusCode.ResourceExhausted,
+                    or Temporalio.Exceptions.RpcException.StatusCode.DeadlineExceeded or Temporalio.Exceptions.RpcException.StatusCode.ResourceExhausted
+                    or Temporalio.Exceptions.RpcException.StatusCode.Cancelled,
             };
     }
 

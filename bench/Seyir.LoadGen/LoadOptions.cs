@@ -44,7 +44,8 @@ public sealed class LoadOptions
     public TimeSpan Timer { get; set; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
-    /// Sıfırdan büyükse istemci çağrıları geçici hatalarda (Unavailable, Unknown, DeadlineExceeded, ResourceExhausted)
+    /// Sıfırdan büyükse istemci çağrıları geçici hatalarda (Unavailable, Unknown, DeadlineExceeded, ResourceExhausted,
+    /// bağlı düğüm ölünce kapanan bağlantının Cancelled'ı)
     /// bu süre boyunca saniyede bir yeniden denenir; başlatmanın tekrarı "zaten başladı" alırsa var olan workflow'a
     /// bağlanılır. Çökme testinde her iterasyonun tamamlanması için (eng/load/chaos2.sh); ölçümde kapalı.
     /// </summary>

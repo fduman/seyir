@@ -46,9 +46,18 @@ chaos_gates() {
   echo "--- çalışan run (0 olmalı)"
   local running; running=$(q "SELECT count(*) FROM flow_run WHERE status <> 2" 2>&1); echo "$running"
   q "SELECT status, count(*) FROM flow_run GROUP BY 1 ORDER BY 1"
-  echo "--- zamanı gelmiş kuyruk görevi (0 olmalı) ve gelecek alarmlar"
+  echo "--- zamanı 10 sn'den uzun süre önce gelmiş kuyruk görevi (0 olmalı) ve gelecek alarmlar"
+  # Yeni zamanı gelen görev (ör. biten activity'nin bayat zaman aşımı alarmı) bir sonraki okumayı bekleyebilir; geride kalmak
+  # 10 sn'den eski görevdir. Varsa görev kalmayana kadar en çok 2 dk izlenir: yavaşlık mı, takılma mı ayırt edilir.
+  local behind="fire_at <= $now_ticks - 100000000"
   q "SELECT queue_kind, fire_at <= $now_ticks AS due, count(*) FROM cell_queue GROUP BY 1, 2 ORDER BY 1, 2"
-  local due; due=$(q "SELECT count(*) FROM cell_queue WHERE fire_at <= $now_ticks" 2>&1)
+  local due; due=$(q "SELECT count(*) FROM cell_queue WHERE $behind" 2>&1)
+  if [ "$due" != 0 ]; then
+    q "SELECT cell_no, queue_kind, count(*), (($now_ticks) - min(fire_at)) / 10000000 AS oldest_s FROM cell_queue WHERE $behind GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 20"
+    local waited=0 left=$due
+    while [ "$left" != 0 ] && [ $waited -lt 120 ]; do sleep 5; waited=$((waited + 5)); left=$(q "SELECT count(*) FROM cell_queue WHERE $behind" 2>&1); done
+    echo "geride kalan görev $waited sn sonra: $left"
+  fi
   echo "--- lane görevi (0 olmalı)"
   local lane; lane=$(q "SELECT count(*) FROM lane_task" 2>&1); echo "$lane"
   echo "--- run sayısı (beklenen: activity + signal + child x (1 + 5) + history x 4 + timer)"
@@ -81,7 +90,7 @@ print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child',
   local result=0
   [ "$failed" = 0 ] || { echo "KAPI: başarısız ya da bitmeyen iterasyon $failed"; result=1; }
   [ "$running" = 0 ] || { echo "KAPI: açık run $running"; result=1; }
-  [ "$due" = 0 ] || { echo "KAPI: zamanı gelmiş kuyruk görevi $due"; result=1; }
+  [ "$due" = 0 ] || { echo "KAPI: geride kalan kuyruk görevi $due"; result=1; }
   [ "$lane" = 0 ] || { echo "KAPI: lane görevi $lane"; result=1; }
   [ "$runs" = "$expected" ] || { echo "KAPI: run sayısı $runs, beklenen $expected"; result=1; }
   [ "$verify_exit" = 0 ] || { echo "KAPI: geçmiş doğrulaması"; result=1; }

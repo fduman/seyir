@@ -176,7 +176,11 @@ public static class SeyirHost
                 throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
         }
 
-        builder.Services.AddSingleton(TimeProvider.System);
+        // Kaos testi (eng/load/chaos3.sh): kaydırılabilir duvar saati ve onu ayarlayan uç nokta. Üretimde kapalı.
+        bool chaos = config["Seyir:Chaos:Enabled"] is { } chaosValue && (bool.TryParse(chaosValue, out bool chaosOn)
+            ? chaosOn : throw new InvalidOperationException($"Seyir:Chaos:Enabled must be true or false, not '{chaosValue}'."));
+        TimeProvider time = chaos ? new ChaosTimeProvider() : TimeProvider.System;
+        builder.Services.AddSingleton(time);
 
         // Temporal SDK'larının varsayılan adresi: 7233, düz metin HTTP/2 (h2c). TLS henüz yok.
         int port = PortOf(config, "Seyir:Port") ?? 7233;
@@ -223,6 +227,7 @@ public static class SeyirHost
             NodeId = config["Seyir:NodeId"] ?? nodeOptions.NodeId,
             ClusterName = config["Seyir:ClusterName"] is { Length: > 0 } clusterName ? clusterName : nodeOptions.ClusterName,
             PersistenceStore = store,
+            Time = time,
             // Diğer düğümlerin bu düğüme ulaştığı iç adres (iç port); tek düğümde yerel adres yeter.
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             // Küme kurulurken kalıcı olarak yazılır: yanlış yazılmış değer sessizce varsayılana düşmesin.
@@ -391,7 +396,40 @@ public static class SeyirHost
         app.MapGrpcHealthChecksService();
         // Düğümler arası iç servis (lane'e teslim, işi flow sahibinde başlatma); yalnızca iç porttan kabul edilir.
         app.MapGrpcService<NodeServiceEndpoint>();
+        if (time is ChaosTimeProvider chaosClock)
+        {
+            MapChaos(app, chaosClock);
+        }
         return app;
+    }
+
+    /// <summary>
+    /// Kaos testinin saat kaydırma uç noktası (HTTP/2, h2c): <c>GET /seyir/chaos/clock</c> kaymayı okur,
+    /// <c>POST /seyir/chaos/clock?offsetMs=N</c> değiştirir (0 geri alır). Kimlik doğrulama yok: yalnızca test ortamı.
+    /// </summary>
+    private static void MapChaos(WebApplication app, ChaosTimeProvider clock)
+    {
+        ChaosLog.Enabled(app.Logger);
+        // RequestDelegate biçimi: trimming/AOT uyarısı veren delege bağlamasına (parametre yansıması) gerek yok.
+        app.MapGet("/seyir/chaos/clock", context => WriteOffsetAsync(context, clock));
+        app.MapPost("/seyir/chaos/clock", context =>
+        {
+            if (!long.TryParse(context.Request.Query["offsetMs"], System.Globalization.NumberStyles.AllowLeadingSign,
+                    System.Globalization.CultureInfo.InvariantCulture, out long offsetMs)
+                || TimeSpan.FromMilliseconds(offsetMs).Duration() > ChaosTimeProvider.MaxOffset)
+            {
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                return context.Response.WriteAsync(
+                    $"offsetMs must be an integer within ±{(long)ChaosTimeProvider.MaxOffset.TotalMilliseconds}.\n", context.RequestAborted);
+            }
+            clock.Offset = TimeSpan.FromMilliseconds(offsetMs);
+            ChaosLog.ClockShifted(app.Logger, offsetMs);
+            return WriteOffsetAsync(context, clock);
+        });
+
+        static Task WriteOffsetAsync(HttpContext context, ChaosTimeProvider clock) =>
+            context.Response.WriteAsync(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"offsetMs={(long)clock.Offset.TotalMilliseconds}\n"), context.RequestAborted);
     }
 
     /// <summary>
@@ -587,6 +625,16 @@ internal static partial class ClusterLog
     [LoggerMessage(EventId = 1102, Level = LogLevel.Warning,
         Message = "The default namespace could not be registered at startup; it is registered on first use.")]
     public static partial void DefaultNamespaceNotRegistered(ILogger logger, Exception error);
+}
+
+internal static partial class ChaosLog
+{
+    [LoggerMessage(EventId = 1901, Level = LogLevel.Warning,
+        Message = "Chaos testing is enabled (Seyir:Chaos:Enabled): the wall clock can be shifted through /seyir/chaos/clock without authentication. Never enable this in production.")]
+    public static partial void Enabled(ILogger logger);
+
+    [LoggerMessage(EventId = 1902, Level = LogLevel.Warning, Message = "Chaos: wall clock offset set to {OffsetMs} ms.")]
+    public static partial void ClockShifted(ILogger logger, long offsetMs);
 }
 
 internal static partial class MigrationLog

@@ -344,7 +344,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | `Timer`, `Signals`, `Children`, `Activities`, `ContinueAsNewEvery`, `Heartbeats`, `HeartbeatInterval`, `Updates` | 1 sn, 5, 5, 50, 20, 10, 100 ms, 3 | senaryo parametreleri |
 | `WorkflowPollers`, `ActivityPollers`, `MaxConcurrentWorkflowTasks`, `MaxConcurrentActivities` | SDK varsayılanı | worker ayarları |
 | `Output`, `OtlpEndpoint`, `RunId`, `Label` | — | JSON rapor dosyası; istemci + SDK metrikleri OTLP'ye |
-| `RetryFor` | 0 (kapalı) | Geçici istemci hatalarında (`Unavailable`, `Unknown`, `DeadlineExceeded`, `ResourceExhausted`) saniyede bir yeniden deneme süresi. Açıkken başlatma `RejectDuplicate` politikasıyla gider (tekrar "zaten başladı" alır ve var olana bağlanır, ikinci run doğmaz); signal'lar sabit istek kimliğiyle ham `SignalWorkflowExecution` çağrısıyla gider (tekrarını sunucu tekilleştirir). Çökme testi içindir, ölçümde kapalı. |
+| `RetryFor` | 0 (kapalı) | Geçici istemci hatalarında (`Unavailable`, `Unknown`, `DeadlineExceeded`, `ResourceExhausted`; bağlı düğüm ölünce SDK'nın kapanan bağlantı için bildirdiği `Cancelled`) saniyede bir yeniden deneme süresi. Açıkken başlatma `RejectDuplicate` politikasıyla gider (tekrar "zaten başladı" alır ve var olana bağlanır, ikinci run doğmaz); signal'lar sabit istek kimliğiyle ham `SignalWorkflowExecution` çağrısıyla gider (tekrarını sunucu tekilleştirir). Çökme testi içindir, ölçümde kapalı. |
 | `VerifyCount` | 0 | `Mode=verify`: doğrulanacak iterasyon sayısı (raporun `Attempted` değeri) |
 
 Çıkış kodu: tek hızda bitmeyen/atlanan/hatalı iş varsa 1; taramada yalnızca hata 1; worker durursa 2. Rapor: işlem başına (`start`, `signal`, `query`, `update`, uçtan uca `workflow`, `schedule_lag`, `activity_schedule_to_start`) p50/p90/p95/p99/p99.9/max; eksik iş varsa yüzdelikler alt sınırdır (`LatencyIsLowerBound`).
@@ -425,8 +425,9 @@ history 5/sn × 20 activity / 5'te continue-as-new, timer 20/sn; hepsi `--RetryF
 | 140 | `seyir2` 20 sn `docker pause` | İkinci zombi penceresi |
 
 Yük bitince 30 sn beklenir, sonra **kapılar** denetlenir; betik yalnızca hepsi geçerse 0 ile çıkar (`chaos-result=0`):
-bütün iterasyonlar tamamlandı (`Failed + Incomplete = 0`), açık run yok, zamanı gelmiş kuyruk görevi yok (yalnızca gelecek
-tarihli saklama alarmları kalır), `lane_task` boş, `flow_run` sayısı beklenene eşit (activity + signal + child × 6 +
+bütün iterasyonlar tamamlandı (`Failed + Incomplete = 0`), açık run yok, zamanı 10 sn'den uzun süre önce gelmiş kuyruk
+görevi yok (yeni zamanı gelen görev, ör. biten activity'nin bayat zaman aşımı alarmı, bir sonraki okumayı bekleyebilir; varsa
+cell, tür ve en eski gecikme basılır ve görevler en çok 2 dk izlenir: yavaşlık mı takılma mı ayırt edilir), `lane_task` boş, `flow_run` sayısı beklenene eşit (activity + signal + child × 6 +
 history × 4 + timer: yinelenen run yok) ve geçmiş doğrulaması temiz. Ayrıca iki düğümün kuyruk işleyici hataları
 istisna türü ve SQLSTATE'e göre sayılır (bilgi amaçlı).
 
@@ -457,7 +458,8 @@ düğüm başına havuz 55) ve Toxiproxy (`ghcr.io/shopify/toxiproxy:2.12.0`, AP
 trafik tek proxy'den kesilir, düğüm çifti başına (n1→n2 kesik, n3→n2 açık) bölünme kurulamaz. İstemci ve worker'lar
 düğümlere doğrudan bağlanır: activity ve history n1'e, signal ve timer n2'ye, child n3'e.
 
-Yük 4 dk (senaryo hızları §4.5 ile aynı, `--RetryFor=00:03:00`); hata takvimi:
+Düğümler `Seyir:Chaos:Enabled=true` ile açılır: duvar saati `POST /seyir/chaos/clock?offsetMs=N` ile kaydırılabilir
+([Host](12-host-gozlem-ui.md) §7.1). Yük 5 dk (senaryo hızları §4.5 ile aynı, `--RetryFor=00:03:00`); hata takvimi:
 
 | An (sn) | Hata | Ne sınar |
 | --- | --- | --- |
@@ -467,10 +469,24 @@ Yük 4 dk (senaryo hızları §4.5 ile aynı, `--RetryFor=00:03:00`); hata takvi
 | 125 | `seyir` SIGKILL, 5 sn sonra başlar | Giriş düğümü çökmesi (iki senaryonun istemcisi ve worker'ı ona bağlı) |
 | 150 | `pg-n2` ve `in-n2` iki yönde `timeout=0`, 25 sn | Tam bölünme, kara delik (bağlantı kapanmaz, veri iletilmez). İyileşince proxy kapatılıp açılır: askıdaki bağlantılar kesilir |
 | 190 | `in-n3` downstream `timeout=0`, 20 sn | İstek ulaşır, yanıt kaybolur: iletilen istek yürütülür, çağıran sonucu bilmez |
+| 225 | `seyir3`'ün duvar saati 90 sn ileri, 20 sn | Saat kayması: üyelik ve kira veritabanı saatiyle hesaplanır; kayan düğümün yazdığı zaman damgaları ve alarm zamanları etkilenir |
+| 260 | `seyir2`'nin duvar saati 90 sn geri, 20 sn | Geri sıçrayan saat |
 
 Kapılar §4.5 ile aynıdır (`chaos_gates`); kuyruk işleyici hataları üç düğüm için sayılır, sonda Toxiproxy'nin durumu
 basılır. Kara delikte veri düşürüldüğü için iyileşmede proxy'nin yeniden açılması gerçek ağdaki TCP keepalive'ın
-bağlantıyı düşürmesinin kısaltılmış hâlidir. Henüz koşulmadı.
+bağlantıyı düşürmesinin kısaltılmış hâlidir. Saat kayması yalnızca Seyir'in `TimeProvider`'ını etkiler; gRPC deadline
+hesapları ve SQLite catalog zaman damgaları (`DateTimeOffset.UtcNow`) gerçek saatte kalır.
+
+İlk koşu (`chaos3a`, saat kayması olmadan, 4 dk): 15.000 workflow, 30.000 run, geçmiş doğrulaması temiz, yinelenen run
+yok. Bulunanlar: veritabanından kopan düğümün iç servisi (`StartTask`, `Deliver`) Npgsql istisnasını `Unknown` olarak
+dönüyordu (artık `Unavailable`, [Host](12-host-gozlem-ui.md) §3.2); giriş düğümü ölünce SDK kapanan bağlantıyı
+`Cancelled` bildirdi ve LoadGen bunu yeniden denemiyordu (9 iterasyon; artık deniyor); yük bittikten 30 sn sonra 85-90
+zamanı gelmiş alarm vardı, kısa süre sonra işlendi (kapı yukarıdaki gibi değişti).
+
+Düzeltmelerden sonra (`chaos3b`, saat kayması dahil, 5 dk, 2026-12-03): 25.500 workflow, 37.500 run, başarısız iterasyon
+0, geride kalan kuyruk görevi 0, geçmiş doğrulaması temiz; istemcilere `Unknown` dönmedi (712 kez "Persistence is temporarily
+unavailable"). Saat kaymasının asıl etkisi (kayan düğümde timer'ın erken ya da geç ateşlenmesi) hiçbir kapıya yansımaz:
+doğrulama timer zamanını denetlemiyor (yukarıdaki kör noktalar).
 
 ## 5. Durum, invariant'lar ve eşzamanlılık
 

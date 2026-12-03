@@ -23,7 +23,7 @@ namespace Seyir.Server;
 /// <c>service_name=history</c>: Temporal'da frontend'in history'ye yaptığı çağrı gibi, istek bir kez frontend sayılır.
 /// Bir trace dinleyicisi bağlıysa her RPC bir sunucu span'ı açar (<see cref="StartSpan{TRequest}"/>).
 /// </summary>
-public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers) : Interceptor
+public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers, ILogger<TelemetryInterceptor> log) : Interceptor
 {
     private static readonly ConcurrentDictionary<string, string> Operations = new(StringComparer.Ordinal);
 
@@ -62,8 +62,11 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             }
             return response;
         }
-        catch (Exception ex)
+        catch (Exception error)
         {
+            // Veritabanına geçici olarak ulaşılamıyor (bağlantı koptu, ağ bölündü, zaman aşımı): Temporal gibi Unavailable,
+            // istemci ve ileten düğüm yeniden dener. Yoksa Grpc.AspNetCore Unknown dönerdi ("Exception was thrown by handler").
+            var ex = TransientStoreError(error) is { } store ? Unavailable(store, context) : error;
             bool deadlinePassed = context.Deadline <= DateTime.UtcNow;
             var (type, expected) = ErrorTypeOf(ex, deadlinePassed);
             ns = Recheck(service, operation, name, ns, recheck);
@@ -74,8 +77,35 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
                 span.SetTag("rpc.grpc.status_code", (int)code);
                 SeyirTracing.Fail(span, ex, !IsServerError(code));
             }
-            throw;
+            if (ReferenceEquals(ex, error))
+            {
+                throw;
+            }
+            throw ex;
         }
+    }
+
+    /// <summary>İstisna ya da iç istisnalarından biri geçici bir veritabanı hatası mı (<see cref="System.Data.Common.DbException.IsTransient"/>).</summary>
+    public static System.Data.Common.DbException? TransientStoreError(Exception error)
+    {
+        for (var e = error; e is not null; e = e.InnerException)
+        {
+            if (e is RpcException)
+            {
+                return null; // durumu zaten seçilmiş
+            }
+            if (e is System.Data.Common.DbException { IsTransient: true } db)
+            {
+                return db;
+            }
+        }
+        return null;
+    }
+
+    private RpcException Unavailable(System.Data.Common.DbException store, ServerCallContext context)
+    {
+        StoreLog.Unavailable(log, context.Method, store.Message);
+        return new RpcException(new Status(StatusCode.Unavailable, "Persistence is temporarily unavailable; retry.", store));
     }
 
     /// <summary>
@@ -269,4 +299,10 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
             return false;
         }
     }
+}
+
+internal static partial class StoreLog
+{
+    [LoggerMessage(EventId = 1903, Level = LogLevel.Warning, Message = "{Method} failed: the database is temporarily unreachable ({Reason}); answered Unavailable.")]
+    public static partial void Unavailable(ILogger logger, string method, string reason);
 }
