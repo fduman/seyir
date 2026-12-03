@@ -77,6 +77,43 @@ public sealed class UiBrowser(IJSRuntime js) : IAsyncDisposable
         }
     }
 
+    /// <summary>Komut paletinin kısayolunu (Ctrl+K / ⌘K) bağlar; tarayıcı <c>Open</c>'ı çağırır.</summary>
+    public async Task RegisterPaletteAsync<T>(DotNetObjectReference<T> palette) where T : class
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("registerPalette", palette);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    /// <summary>Son açılan workflow'lar (bu tarayıcıda saklanır).</summary>
+    public async Task<IReadOnlyList<RecentWorkflow>> RecentAsync()
+    {
+        try
+        {
+            return await (await Module).InvokeAsync<RecentWorkflow[]>("recent");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Açılan workflow'u son açılanlara ekler (paletin "Son açılanlar"ı).</summary>
+    public async Task RememberAsync(RecentWorkflow opened)
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("setRecent", Palette.Remember(await RecentAsync(), opened));
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
     /// <summary>Metni tarayıcıda dosya olarak indirir.</summary>
     public async Task DownloadAsync(string fileName, string text)
     {

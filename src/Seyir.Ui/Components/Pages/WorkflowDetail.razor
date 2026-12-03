@@ -10,6 +10,8 @@
 @inject NavigationManager Navigation
 @inject UiClock Clock
 @inject ClusterApi Cluster
+@inject UiOptions Options
+@inject UiBrowser Browser
 
 <PageTitle>@WorkflowId · Seyir</PageTitle>
 
@@ -33,6 +35,7 @@
         <CopyButton Text="@info.Execution.WorkflowId" Title="Workflow ID'yi kopyala" />
         <StatusPill Status="status" />
         <span class="sy-spacer"></span>
+        <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, status == WorkflowExecutionStatus.Running)" />
         <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
                          Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />
@@ -419,6 +422,8 @@ else if (_error is null)
                 return;
             }
             _describe = describe;
+            var opened = describe.WorkflowExecutionInfo;
+            _ = Browser.RememberAsync(new RecentWorkflow(Namespace, opened.Execution.WorkflowId, opened.Execution.RunId, opened.Type?.Name ?? ""));
             _loadingHistory = true;
             _findings = null;
             StateHasChanged();

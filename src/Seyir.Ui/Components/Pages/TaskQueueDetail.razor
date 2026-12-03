@@ -4,6 +4,7 @@
 @inject SeyirApi Api
 @inject UiClock Clock
 @inject ClusterApi Cluster
+@inject UiOptions Options
 
 <PageTitle>@Name · Task queue · Seyir</PageTitle>
 
@@ -14,6 +15,7 @@
     <h1 class="sy-mono">@Name</h1>
     <CopyButton Text="@Name" Title="Adı kopyala" />
     <span class="sy-spacer"></span>
+    <CliMenu Commands="@CliCommands.ForTaskQueue(Options, Namespace, Name ?? "")" />
     <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto" title="5 sn'de bir yenile">
         @if (_auto is not null) { <span class="sy-live"><i></i></span> } Otomatik yenile
     </button>

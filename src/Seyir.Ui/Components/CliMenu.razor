@@ -1,0 +1,22 @@
+@* "CLI" menüsü: görülen şeyin Temporal CLI komutları, her biri kopyalanabilir. Dışarı tıklayınca ya da Esc ile kapanır (seyir.js). *@
+
+@if (Commands is { Count: > 0 })
+{
+    <details class="sy-menu">
+        <summary class="sy-btn" title="Bunu Temporal CLI ile yapmak için komutlar"><Icon Name="summary" Size="14" /> CLI</summary>
+        <div class="sy-menu__panel sy-cli">
+            @foreach (var c in Commands)
+            {
+                <div class="sy-cli__row">
+                    <div class="sy-cli__label">@c.Label @if (c.Hint is not null) { <span class="sy-dim">· @c.Hint</span> }</div>
+                    <div class="sy-cli__line"><code>@c.Text</code><CopyButton Text="@c.Text" Title="Komutu kopyala" /></div>
+                </div>
+            }
+            <div class="sy-cli__foot sy-dim">Seyir Temporal API'sini konuşur: komutlar <span class="sy-mono">temporal</span> CLI ile çalışır.</div>
+        </div>
+    </details>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<CliCommand>? Commands { get; set; }
+}

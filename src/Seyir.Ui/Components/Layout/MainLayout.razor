@@ -27,6 +27,10 @@
             }
         </select>
 
+        <button type="button" class="sy-search" @onclick="OpenPaletteAsync" title="Komut paleti">
+            <Icon Name="search" Size="14" /> <span>Git, aç, ara…</span> <kbd class="sy-kbd">Ctrl K</kbd>
+        </button>
+
         <nav class="sy-nav">
             <a href="@Links.Workflows(_namespace)" class="@Active(Section.Workflows)"><Icon Name="workflows" /> Workflow'lar</a>
             <a href="@Links.Activities(_namespace)" class="@Active(Section.Activities)"><Icon Name="activity" /> Activity'ler</a>
@@ -64,6 +68,8 @@
     </main>
 </div>
 
+<CommandPalette @ref="_palette" Namespace="@_namespace" Namespaces="@(_namespaces.Select(n => n.Name).ToList())" OnAction="RunActionAsync" />
+
 <div id="blazor-error-ui">
     Beklenmeyen bir hata oluştu. <a href="" class="reload">Yenile</a>
 </div>
@@ -80,6 +86,18 @@
     private string _theme = "system";
     private bool _dark;
     private readonly CancellationTokenSource _disposed = new();
+    private CommandPalette? _palette;
+
+    private Task OpenPaletteAsync() => _palette?.Open() ?? Task.CompletedTask;
+
+    /// <summary>Paletin kendi işleri: tema ve saat.</summary>
+    private Task RunActionAsync(string action) => action switch
+    {
+        _ when action.StartsWith("theme:", StringComparison.Ordinal) => SetThemeAsync(action["theme:".Length..]),
+        "clock:local" => SetClockAsync(true),
+        "clock:utc" => SetClockAsync(false),
+        _ => Task.CompletedTask,
+    };
 
     private string Active(Section section) => _section == section ? "active" : "";
 

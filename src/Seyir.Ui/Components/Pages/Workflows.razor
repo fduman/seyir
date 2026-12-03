@@ -3,6 +3,7 @@
 @inject SeyirApi Api
 @inject NavigationManager Navigation
 @inject UiClock Clock
+@inject UiOptions Options
 
 <PageTitle>Workflow'lar · @Namespace · Seyir</PageTitle>
 
@@ -13,6 +14,7 @@
         <span class="sy-head__sub sy-num">@(_status is { } s ? head.Of(s) : head.Total) workflow</span>
     }
     <span class="sy-spacer"></span>
+    <CliMenu Commands="@CliCommands.ForWorkflowList(Options, Namespace, _query)" />
     <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto"
             title="@(_auto is null ? $"Listeyi ve sayıları {AutoRefresh.TotalSeconds:0} sn'de bir yenile" : "Otomatik yenilemeyi durdur")">
         @if (_auto is not null) { <span class="sy-live"><i></i></span> } Otomatik yenile

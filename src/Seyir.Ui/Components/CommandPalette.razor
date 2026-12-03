@@ -1,0 +1,146 @@
+@* Komut paleti (Ctrl+K / ⌘K): sayfaya, duruma, namespace'e git; yazılanı workflow, task queue ya da schedule olarak aç; son açılan workflow'lar; tema ve saat. *@
+@implements IAsyncDisposable
+@inject NavigationManager Navigation
+@inject UiBrowser Browser
+
+@if (_open)
+{
+    <div class="sy-palette__backdrop" @onclick="Close"></div>
+    <div class="sy-palette" role="dialog" aria-modal="true" aria-label="Komut paleti">
+        <div class="sy-palette__search">
+            <Icon Name="search" Size="16" />
+            <input @ref="_input" class="sy-palette__input" placeholder="Git, aç ya da ara… (workflow ID, task queue, sayfa)" value="@_query"
+                   @oninput="OnInput" @onkeydown="OnKeyAsync"
+                   role="combobox" aria-expanded="true" aria-controls="sy-palette-list" aria-activedescendant="@($"sy-pi-{_selected}")" autocomplete="off" spellcheck="false" />
+            <kbd class="sy-kbd">Esc</kbd>
+        </div>
+        <ul class="sy-palette__list" id="sy-palette-list" role="listbox">
+            @{ string? group = null; }
+            @for (int i = 0; i < _items.Count; i++)
+            {
+                var item = _items[i];
+                int index = i;
+                if (item.Group != group)
+                {
+                    group = item.Group;
+                    <li class="sy-palette__group" role="presentation">@group</li>
+                }
+                <li id="sy-pi-@index" role="option" aria-selected="@(index == _selected ? "true" : "false")"
+                    class="sy-palette__item @(index == _selected ? "is-on" : "")" @onclick="() => RunAsync(item)" @onmouseover="() => _selected = index">
+                    <Icon Name="@item.Icon" Size="14" />
+                    <span class="sy-palette__title">@item.Title</span>
+                    @if (!string.IsNullOrEmpty(item.Hint)) { <span class="sy-palette__hint">@item.Hint</span> }
+                </li>
+            }
+            @if (_items.Count == 0)
+            {
+                <li class="sy-palette__empty">Eşleşen yok.</li>
+            }
+        </ul>
+        <div class="sy-palette__foot"><kbd class="sy-kbd">↑</kbd><kbd class="sy-kbd">↓</kbd> seç <kbd class="sy-kbd">Enter</kbd> git <kbd class="sy-kbd">Ctrl K</kbd> aç/kapat</div>
+    </div>
+}
+
+@code {
+    /// <summary>Şu anki namespace (sayfalar ve açma önerileri bunun içinde).</summary>
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "default";
+
+    [Parameter] public IReadOnlyList<string> Namespaces { get; set; } = [];
+
+    /// <summary>Paletin kendi işleri ("theme:dark", "clock:utc" …); yerleşim uygular.</summary>
+    [Parameter] public EventCallback<string> OnAction { get; set; }
+
+    private DotNetObjectReference<CommandPalette>? _self;
+    private ElementReference _input;
+    private IReadOnlyList<RecentWorkflow> _recent = [];
+    private IReadOnlyList<PaletteItem> _items = [];
+    private string _query = "";
+    private int _selected;
+    private bool _open;
+    private bool _focus;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            _self = DotNetObjectReference.Create(this);
+            await Browser.RegisterPaletteAsync(_self);
+        }
+        if (_focus)
+        {
+            _focus = false;
+            try
+            {
+                await _input.FocusAsync();
+            }
+            catch (Exception e) when (e is JSException or JSDisconnectedException or InvalidOperationException)
+            {
+            }
+        }
+    }
+
+    /// <summary>Kısayol (tarayıcıdan) ya da kenar çubuğundaki düğme: açıksa kapatır.</summary>
+    [JSInvokable]
+    public async Task Open()
+    {
+        if (_open)
+        {
+            Close();
+            StateHasChanged();
+            return;
+        }
+        _recent = await Browser.RecentAsync();
+        (_open, _query, _selected, _focus) = (true, "", 0, true);
+        Refresh();
+        StateHasChanged();
+    }
+
+    private void Close() => _open = false;
+
+    private void OnInput(ChangeEventArgs e)
+    {
+        _query = e.Value as string ?? "";
+        _selected = 0;
+        Refresh();
+    }
+
+    private void Refresh() => _items = Seyir.Ui.Services.Palette.Items(Namespace, Namespaces, _recent, _query);
+
+    private async Task OnKeyAsync(KeyboardEventArgs e)
+    {
+        switch (e.Key)
+        {
+            case "ArrowDown":
+                _selected = _items.Count == 0 ? 0 : (_selected + 1) % _items.Count;
+                break;
+            case "ArrowUp":
+                _selected = _items.Count == 0 ? 0 : (_selected - 1 + _items.Count) % _items.Count;
+                break;
+            case "Enter" when _selected < _items.Count:
+                await RunAsync(_items[_selected]);
+                break;
+            case "Escape":
+                Close();
+                break;
+        }
+    }
+
+    private async Task RunAsync(PaletteItem item)
+    {
+        Close();
+        if (item.Href is { } href)
+        {
+            Navigation.NavigateTo(href);
+        }
+        else if (item.Action is { } action)
+        {
+            await OnAction.InvokeAsync(action);
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        _self?.Dispose();
+        return ValueTask.CompletedTask;
+    }
+}

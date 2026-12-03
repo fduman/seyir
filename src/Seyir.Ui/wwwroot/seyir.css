@@ -360,3 +360,37 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-cellmap__c--moving { background: var(--sy-warn); }
 .sy-cellmap__c--contested { background: var(--sy-fail); }
 .sy-cellmap__c--unknown { background: var(--sy-surface-3); outline: 1px dashed var(--sy-border-strong); }
+
+/* ---------------------------------------------------------------- komut paleti, açılır menü, CLI */
+
+.sy-search { display: flex; align-items: center; gap: 8px; width: 100%; height: 30px; margin: 10px 0 6px; padding: 0 8px; border: 1px solid var(--sy-border); border-radius: var(--sy-radius-sm); background: var(--sy-surface); color: var(--sy-text-3); font: inherit; font-size: var(--sy-fs-sm); cursor: pointer; }
+.sy-search:hover { border-color: var(--sy-border-strong); color: var(--sy-text-2); }
+.sy-search span { flex: 1; text-align: left; }
+.sy-kbd { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border: 1px solid var(--sy-border); border-bottom-width: 2px; border-radius: 4px; background: var(--sy-surface-2, var(--sy-surface)); color: var(--sy-text-3); font: 600 10px/1 var(--sy-mono); white-space: nowrap; }
+.sy-palette__backdrop { position: fixed; inset: 0; background: rgb(0 0 0 / 35%); z-index: 1400; }
+.sy-palette { position: fixed; z-index: 1401; top: 12vh; left: 50%; transform: translateX(-50%); width: min(640px, calc(100vw - 24px)); max-height: 70vh; display: flex; flex-direction: column; background: var(--sy-surface); border: 1px solid var(--sy-border-strong); border-radius: 10px; box-shadow: 0 20px 50px rgb(0 0 0 / 30%); overflow: hidden; }
+.sy-palette__search { display: flex; align-items: center; gap: 10px; padding: 0 14px; border-bottom: 1px solid var(--sy-border); color: var(--sy-text-3); }
+.sy-palette__input { flex: 1; height: 48px; border: 0; outline: 0; background: transparent; color: var(--sy-text); font: inherit; font-size: 15px; }
+.sy-palette__list { list-style: none; margin: 0; padding: 6px; overflow: auto; }
+.sy-palette__group { padding: 8px 8px 4px; font-size: var(--sy-fs-xs); font-weight: 600; color: var(--sy-text-3); text-transform: uppercase; letter-spacing: .04em; }
+.sy-palette__item { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: var(--sy-radius-sm); cursor: pointer; color: var(--sy-text-2); }
+.sy-palette__item.is-on { background: color-mix(in srgb, var(--sy-accent) 14%, transparent); color: var(--sy-text); }
+.sy-palette__title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sy-palette__hint { margin-left: auto; color: var(--sy-text-3); font-size: var(--sy-fs-xs); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.sy-palette__empty { padding: 14px 8px; color: var(--sy-text-3); }
+.sy-palette__foot { display: flex; align-items: center; gap: 5px; padding: 7px 12px; border-top: 1px solid var(--sy-border); font-size: var(--sy-fs-xs); color: var(--sy-text-3); }
+.sy-palette__foot .sy-kbd + .sy-kbd { margin-left: 0; }
+.sy-menu { position: relative; }
+.sy-menu > summary { list-style: none; }
+.sy-menu > summary::-webkit-details-marker { display: none; }
+.sy-menu[open] > summary { background: var(--sy-surface-3); }
+.sy-menu__panel { position: absolute; right: 0; top: calc(100% + 4px); z-index: 1300; background: var(--sy-surface); border: 1px solid var(--sy-border-strong); border-radius: var(--sy-radius); box-shadow: 0 10px 30px rgb(0 0 0 / 18%); }
+.sy-cli { width: min(620px, calc(100vw - 32px)); padding: 6px; max-height: 70vh; overflow: auto; }
+.sy-cli__row { padding: 6px 6px 8px; }
+.sy-cli__row + .sy-cli__row { border-top: 1px solid var(--sy-border); }
+.sy-cli__label { font-size: var(--sy-fs-xs); font-weight: 600; color: var(--sy-text-2); margin-bottom: 4px; }
+.sy-cli__label .sy-dim { font-weight: 400; }
+.sy-cli__line { display: flex; align-items: flex-start; gap: 6px; }
+.sy-cli__line code { flex: 1; font: 12px/1.45 var(--sy-mono); background: var(--sy-surface-3); border-radius: var(--sy-radius-sm); padding: 5px 7px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.sy-cli__foot { padding: 6px; font-size: var(--sy-fs-xs); border-top: 1px solid var(--sy-border); }
+@media (max-width: 860px) { .sy-search { width: auto; margin: 0; } .sy-search span, .sy-search .sy-kbd { display: none; } }

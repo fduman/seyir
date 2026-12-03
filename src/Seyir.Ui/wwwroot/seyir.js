@@ -1,4 +1,5 @@
-// Seyir arayüzünün tarayıcı tarafı: tema, saat dilimi ve panoya kopyalama. Tercihler yalnızca bu tarayıcıda saklanır.
+// Seyir arayüzünün tarayıcı tarafı: tema, saat dilimi, panoya kopyalama, komut paleti kısayolu, son açılan workflow'lar ve açılır
+// menüler. Tercihler yalnızca bu tarayıcıda saklanır.
 
 const store = {
   get(key, fallback) { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } },
@@ -77,3 +78,41 @@ export function scrollBox(id, top) {
   go();
   setTimeout(go, 150);
 }
+
+/** Komut paleti: Ctrl+K / ⌘K paleti açar ya da kapatır (devre yeniden kurulunca yeni bileşen kendini yeniden kaydeder). */
+let palette = null;
+export function registerPalette(ref) {
+  palette = ref;
+}
+document.addEventListener("keydown", e => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    palette?.invokeMethodAsync("Open");
+  }
+});
+
+/** Son açılan workflow'lar ({ ns, id, run, type }, en yeni önde). */
+export function recent() {
+  try {
+    const list = JSON.parse(store.get("seyir.recent", "[]"));
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setRecent(list) {
+  store.set("seyir.recent", JSON.stringify(list));
+}
+
+/** Açılır menüler (details.sy-menu): dışarı tıklayınca ya da Esc ile kapanır. */
+document.addEventListener("click", e => {
+  for (const menu of document.querySelectorAll("details.sy-menu[open]")) {
+    if (!menu.contains(e.target)) menu.open = false;
+  }
+});
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape") {
+    for (const menu of document.querySelectorAll("details.sy-menu[open]")) menu.open = false;
+  }
+});

@@ -1,6 +1,7 @@
 @page "/namespaces/{Namespace}/schedule"
 @implements IDisposable
 @inject SeyirApi Api
+@inject UiOptions Options
 
 <PageTitle>@ScheduleId · Schedule · Seyir</PageTitle>
 
@@ -25,6 +26,7 @@
         <CopyButton Text="@ScheduleId" />
         @if (state?.Paused == true) { <span class="sy-pill sy-pill--warn">Duraklatıldı</span> } else { <span class="sy-pill sy-pill--ok">Aktif</span> }
         <span class="sy-spacer"></span>
+        <CliMenu Commands="@CliCommands.ForSchedule(Options, Namespace, ScheduleId ?? "")" />
         <a class="sy-btn" href="@Links.Workflows(Namespace, new WorkflowFilter(Raw: $"TemporalScheduledById = {WorkflowFilter.Quote(ScheduleId ?? "")}"))">Başlattığı workflow'lar</a>
         <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync"><Icon Name="refresh" /></button>
     </div>

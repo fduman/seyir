@@ -33,7 +33,11 @@ builder.Services.AddSingleton(sp => new WorkflowService.WorkflowServiceClient(sp
 builder.Services.AddSingleton(sp => new OperatorService.OperatorServiceClient(sp.GetRequiredService<GrpcChannel>()));
 builder.Services.AddSingleton(sp => new ClusterApi(new Seyir.Protocol.Admin.AdminService.AdminServiceClient(sp.GetRequiredService<GrpcChannel>())));
 // Kimlik doğrulama yok: workflow işlemleri varsayılan olarak kapalı (Seyir:Ui:ReadOnly=false açar).
-var ui = UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]);
+var ui = UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]) with
+{
+    CliAddress = $"{endpointUri.Host}:{endpointUri.Port.ToString(System.Globalization.CultureInfo.InvariantCulture)}",
+    CliTls = endpointUri.Scheme == "https",
+};
 builder.Services.AddSingleton(ui);
 builder.Services.AddSingleton(sp => new SeyirApi(
     sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>(), options: ui));
