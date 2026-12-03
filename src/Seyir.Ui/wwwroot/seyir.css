@@ -446,3 +446,21 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-query__def .sy-dim { font-size: var(--sy-fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sy-query__result { margin-top: 6px; }
 .sy-args { min-height: 64px; resize: vertical; }
+
+/* İlişkiler sekmesi (ağaç) */
+.sy-rel__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.sy-rel__total { font-weight: 600; }
+.sy-rel__count { display: inline-flex; align-items: center; gap: 4px; text-decoration: none; color: inherit; }
+.sy-rel__note { margin: 12px 0 0; }
+.sy-tree, .sy-tree ul { list-style: none; margin: 0; padding: 0; }
+.sy-tree ul { margin-left: 11px; padding-left: 12px; border-left: 1px solid var(--sy-border); }
+.sy-tree__row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: var(--sy-radius-sm); min-height: 30px; }
+.sy-tree summary.sy-tree__row { cursor: pointer; }
+.sy-tree summary.sy-tree__row::marker { color: var(--sy-text-3); }
+.sy-tree__row--leaf { padding-left: 22px; }
+.sy-tree__row:hover { background: var(--sy-surface-2); }
+.sy-tree__row--current { background: var(--sy-surface-2); box-shadow: inset 3px 0 0 var(--sy-accent); }
+.sy-tree__id { overflow-wrap: anywhere; }
+.sy-tree__type { color: var(--sy-text-2); font-size: var(--sy-fs-xs); }
+.sy-tree__time, .sy-tree__dur { font-size: var(--sy-fs-xs); white-space: nowrap; }
+.sy-tree__dur { min-width: 64px; text-align: right; }

@@ -1,0 +1,185 @@
+@* İlişkiler sekmesi: kökün altındaki bütün child workflow'lar tek görünürlük sorgusuyla, ağaç olarak. *@
+@using Grpc.Core
+@using Temporalio.Api.Enums.V1
+@implements IDisposable
+@inject SeyirApi Api
+
+<div class="sy-rel">
+    <div class="sy-rel__bar">
+        @if (_tree is { } t)
+        {
+            <span class="sy-rel__total">@t.Total run</span>
+            @foreach (var (status, count) in t.Counts.OrderBy(c => (int)c.Key))
+            {
+                <a class="sy-rel__count" href="@Links.Workflows(Namespace, Query, WorkflowQueries.NameOf(status))">
+                    <StatusPill Status="status" /> <span class="sy-num">@count</span>
+                </a>
+            }
+        }
+        <span class="sy-spacer"></span>
+        <a class="sy-btn sy-btn--xs" href="@Links.Workflows(Namespace, Query)">Listede aç</a>
+        <button type="button" class="sy-btn sy-btn--xs" @onclick="LoadAsync" disabled="@_busy"><Icon Name="refresh" Size="13" /> Yenile</button>
+    </div>
+
+    @if (_error is { } error)
+    {
+        <Banner Kind="error" Title="İlişkiler okunamadı">@error</Banner>
+    }
+    else if (_tree is null)
+    {
+        <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 45%"></span></div></div>
+    }
+    else
+    {
+        @if (_truncated)
+        {
+            <Banner Kind="warn" Title="Ağaç kesildi">İlk @SeyirApi.MaxRelations run gösteriliyor. Tamamı için listede açın.</Banner>
+        }
+        @if (_tree.Roots.Count == 0)
+        {
+            <Banner Kind="info" Title="Kök görünürlükte yok">Kök run (@RootWorkflowId) bu namespace'in listesinde bulunamadı: silinmiş olabilir. Bulunan run'lar aşağıda.</Banner>
+        }
+        <div class="sy-card"><div class="sy-card__body">
+            <ul class="sy-tree" aria-label="Workflow ilişki ağacı">
+                @foreach (var root in _tree.Roots)
+                {
+                    @NodeView(root, 0)
+                }
+            </ul>
+            @if (_tree.Orphans.Count > 0)
+            {
+                <div class="sy-section-title">Ebeveyni listede olmayanlar <span class="sy-count">@_tree.Orphans.Count</span></div>
+                <ul class="sy-tree" aria-label="Ebeveyni listede olmayan run'lar">
+                    @foreach (var orphan in _tree.Orphans)
+                    {
+                        @NodeView(orphan, 0)
+                    }
+                </ul>
+            }
+            <p class="sy-hint sy-rel__note">Başka namespace'te başlatılan child'lar bu ağaçta görünmez; Özet sekmesindeki child listesinde bağlantıları vardır.</p>
+        </div></div>
+    }
+</div>
+
+@code {
+    /// <summary>Bu sınırdan büyük alt ağaçlar, bu run'a giden yolda değilse kapalı açılır.</summary>
+    private const int CollapseAbove = 50;
+
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter, EditorRequired] public string RootWorkflowId { get; set; } = "";
+
+    [Parameter, EditorRequired] public string RootRunId { get; set; } = "";
+
+    [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
+
+    [Parameter, EditorRequired] public string RunId { get; set; } = "";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private RelationTree? _tree;
+    private IReadOnlySet<(string WorkflowId, string RunId)> _path = new HashSet<(string, string)>();
+    private bool _truncated;
+    private bool _busy;
+    private string? _error;
+    private string? _loadedFor;
+
+    private string Query => SeyirApi.RelationsQuery(RootWorkflowId, RootRunId);
+
+    private RenderFragment NodeView(RelationNode node, int depth) => __builder =>
+    {
+        var row = node.Row;
+        bool current = row.WorkflowId == WorkflowId && row.RunId == RunId;
+        bool open = _path.Contains((row.WorkflowId, row.RunId)) || node.Size <= CollapseAbove;
+        <li>
+            @if (node.Children.Count > 0)
+            {
+                <details open="@open">
+                    <summary class="sy-tree__row @(current ? "sy-tree__row--current" : "")">@RowView(node, current)</summary>
+                    <ul>
+                        @foreach (var child in node.Children)
+                        {
+                            @NodeView(child, depth + 1)
+                        }
+                    </ul>
+                </details>
+            }
+            else
+            {
+                <div class="sy-tree__row sy-tree__row--leaf @(current ? "sy-tree__row--current" : "")">@RowView(node, current)</div>
+            }
+        </li>
+    };
+
+    private RenderFragment RowView(RelationNode node, bool current) => __builder =>
+    {
+        var row = node.Row;
+        <StatusPill Status="row.Status" />
+        @if (current)
+        {
+            <span class="sy-mono sy-tree__id" aria-current="page">@row.WorkflowId</span>
+            <span class="sy-badge">bu run</span>
+        }
+        else
+        {
+            <a class="sy-mono sy-tree__id" href="@Links.Workflow(Namespace, row.WorkflowId, row.RunId)">@row.WorkflowId</a>
+        }
+        <span class="sy-tree__type">@row.Type</span>
+        @if (node.Children.Count > 0)
+        {
+            <span class="sy-count" title="Alt ağaçtaki run sayısı">@(node.Size - 1)</span>
+        }
+        <span class="sy-spacer"></span>
+        <span class="sy-dim sy-tree__time"><Time Value="row.Start" /></span>
+        <span class="sy-num sy-dim sy-tree__dur">@Duration(row)</span>
+    };
+
+    private string Duration(RelationRow row) => row.Start is not { } start ? ""
+        : row.Close is { } close ? TimelineLayout.Span(close - start)
+        : row.Status == WorkflowExecutionStatus.Running ? "sürüyor" : "";
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = $"{Namespace}/{RootWorkflowId}/{RootRunId}";
+        if (_loadedFor == key)
+        {
+            if (_tree is not null)
+            {
+                _path = _tree.PathTo(WorkflowId, RunId);
+            }
+            return;
+        }
+        _loadedFor = key;
+        _tree = null;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var rows = await Api.RelationsAsync(Namespace, RootWorkflowId, RootRunId, _disposed.Token);
+            _tree = RelationTree.Build(rows.Rows, RootWorkflowId, RootRunId);
+            _path = _tree.PathTo(WorkflowId, RunId);
+            _truncated = rows.Truncated;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

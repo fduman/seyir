@@ -94,6 +94,10 @@
         <a href="@TabLink("overview")" class="@(Tab == "overview" ? "active" : "")"><Icon Name="summary" Size="14" /> Özet</a>
         <a href="@TabLink("history")" class="@(Tab == "history" ? "active" : "")"><Icon Name="history" Size="14" /> Geçmiş <span class="sy-count">@_events.Count</span></a>
         <a href="@TabLink("timeline")" class="@(Tab == "timeline" ? "active" : "")"><Icon Name="clock" Size="14" /> Zaman çizelgesi</a>
+        @if (HasRelations(d))
+        {
+            <a href="@TabLink("relations")" class="@(Tab == "relations" ? "active" : "")"><Icon Name="workflows" Size="14" /> İlişkiler</a>
+        }
         <a href="@TabLink("query")" class="@(Tab == "query" ? "active" : "")"><Icon Name="search" Size="14" /> Sorgu</a>
         <a href="@TabLink("pending")" class="@(Tab == "pending" ? "active" : "")">
             <Icon Name="pending" Size="14" /> Bekleyenler
@@ -117,6 +121,12 @@
                       EventLink="@(id => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["tab"] = "history", ["view"] = "all", ["event"] = id }))"
                       WorkflowTasksLink="@(on => Navigation.GetUriWithQueryParameter("wft", on ? "1" : null))" />
             @if (_truncated) { <div class="sy-dim" style="margin-top: 6px">Geçmiş çok uzun: yalnızca ilk @MaxEvents olay çizildi.</div> }
+            break;
+
+        case "relations":
+            var root = info.RootExecution is { WorkflowId.Length: > 0 } r ? r : info.Execution;
+            <RelationsPanel Namespace="@Namespace" RootWorkflowId="@root.WorkflowId" RootRunId="@root.RunId"
+                            WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId" />
             break;
 
         case "query":
@@ -378,7 +388,7 @@ else if (_error is null)
     /// <summary>Sekme: <c>overview</c> (varsayılan), <c>history</c>, <c>pending</c>. Bağlantıda taşınır.</summary>
     [SupplyParameterFromQuery(Name = "tab")] public string? TabParameter { get; set; }
 
-    private string Tab => TabParameter is "history" or "pending" or "timeline" or "query" ? TabParameter : "overview";
+    private string Tab => TabParameter is "history" or "pending" or "timeline" or "query" or "relations" ? TabParameter : "overview";
 
     /// <summary>Geçmiş görünümü: <c>grouped</c> (varsayılan), <c>all</c>, <c>json</c>.</summary>
     [SupplyParameterFromQuery(Name = "view")] public string? ViewParameter { get; set; }
@@ -429,6 +439,10 @@ else if (_error is null)
         ClearHistory();
         await LoadAsync();
     }
+
+    /// <summary>İlişkiler sekmesi yalnızca ebeveyni ya da child'ı olan run'da (tek başına workflow'da ağaç tek düğümdür).</summary>
+    private bool HasRelations(DescribeWorkflowExecutionResponse d) =>
+        d.WorkflowExecutionInfo.ParentExecution is not null || d.PendingChildren.Count > 0 || _children.Count > 0;
 
     private string TabLink(string tab) => Navigation.GetUriWithQueryParameter("tab", tab == "overview" ? null : tab);
 
