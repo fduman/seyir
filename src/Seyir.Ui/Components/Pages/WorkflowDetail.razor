@@ -36,6 +36,8 @@
         <StatusPill Status="status" />
         <span class="sy-spacer"></span>
         <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, status == WorkflowExecutionStatus.Running)" />
+        <a class="sy-btn" href="@Links.Start(Namespace, info.Execution.WorkflowId, info.Execution.RunId)"
+           title="Aynı tip, task queue, girdi ve zaman aşımlarıyla yeni bir workflow başlatma formu">Benzerini başlat</a>
         <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
                          Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />

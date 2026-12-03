@@ -1,0 +1,260 @@
+@page "/namespaces/{Namespace}/start"
+@* Workflow başlatma formu; ?like=&run= ile mevcut bir run'ın başlangıç olayından doldurulur ("benzerini başlat"). *@
+@using Grpc.Core
+@using System.Text.Json
+@using Temporalio.Api.Enums.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject UiOptions Options
+@inject NavigationManager Navigation
+
+<PageTitle>Workflow başlat · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Workflow başlat</h1>
+    @if (!string.IsNullOrEmpty(Like))
+    {
+        <span class="sy-head__sub">benzeri: <a class="sy-mono" href="@Links.Workflow(Namespace, Like, LikeRun ?? "")">@Like</a></span>
+    }
+</div>
+
+@if (Api.ReadOnly)
+{
+    <Banner Kind="info" Title="Arayüz salt okunur">
+        Workflow başlatmak için arayüzü <span class="sy-mono">--Seyir:Ui:ReadOnly=false</span> ile açın (arayüzde kimlik doğrulama yoktur;
+        yalnızca güvenilen ağda). Aynı işi aşağıdaki CLI komutuyla da yapabilirsiniz.
+    </Banner>
+}
+@if (_likeError is not null)
+{
+    <Banner Kind="warn" Title="Kaynak workflow okunamadı">@_likeError Form boş açıldı.</Banner>
+}
+@if (_draft.InputNotCopied)
+{
+    <Banner Kind="warn" Title="Girdi kopyalanamadı">Kaynak workflow'un girdisi JSON değil (ör. protobuf); girdiyi kendiniz yazın.</Banner>
+}
+
+<form class="sy-start" @onsubmit="SubmitAsync">
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Workflow</span></div>
+        <div class="sy-card__body sy-start__grid">
+            <label class="sy-field sy-start__wide">
+                <span>Workflow ID</span>
+                <span class="sy-start__inline">
+                    <input class="sy-input sy-input--mono" @bind="_draft.WorkflowId" @bind:event="oninput" required autocomplete="off" spellcheck="false" />
+                    <button type="button" class="sy-btn" @onclick="NewId" title="Yeni bir ID öner">Yeni öner</button>
+                </span>
+            </label>
+            <label class="sy-field">
+                <span>Tip</span>
+                <input class="sy-input sy-input--mono" list="sy-start-types" @bind="_draft.Type" @bind:event="oninput" required autocomplete="off" spellcheck="false" placeholder="OrderWorkflow" />
+            </label>
+            <label class="sy-field">
+                <span>Task queue</span>
+                <input class="sy-input sy-input--mono" list="sy-start-queues" @bind="_draft.TaskQueue" @bind:event="oninput" required autocomplete="off" spellcheck="false" placeholder="orders" />
+            </label>
+            <datalist id="sy-start-types">@foreach (var t in _suggestions.Types) { <option value="@t"></option> }</datalist>
+            <datalist id="sy-start-queues">@foreach (var q in _suggestions.TaskQueues) { <option value="@q"></option> }</datalist>
+            <div class="sy-start__wide">
+                <ArgsInput Text="@_draft.Input" TextChanged="@(v => _draft.Input = v)" Spread="_draft.Spread" SpreadChanged="@(v => _draft.Spread = v)" Id="start" />
+            </div>
+            @if (!string.IsNullOrEmpty(_draft.TaskQueue) && _suggestions.TaskQueues.Count > 0 && !_suggestions.TaskQueues.Contains(_draft.TaskQueue))
+            {
+                <p class="sy-hint sy-start__wide">Bu task queue son workflow'larda görülmedi: adı doğruysa worker'ın bu kuyruğu dinlediğinden emin olun, yoksa workflow worker bekler.
+                    <a href="@Links.TaskQueue(Namespace, _draft.TaskQueue)">Task queue'ya bak</a></p>
+            }
+        </div>
+    </section>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Zaman aşımları ve ID politikası</span></div>
+        <div class="sy-card__body sy-start__grid">
+            <label class="sy-field">
+                <span>Run zaman aşımı</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.RunTimeout" @bind:event="oninput" placeholder="yok" autocomplete="off" />
+            </label>
+            <label class="sy-field">
+                <span>Execution zaman aşımı</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.ExecutionTimeout" @bind:event="oninput" placeholder="yok" autocomplete="off" />
+            </label>
+            <label class="sy-field">
+                <span>Workflow task zaman aşımı</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.TaskTimeout" @bind:event="oninput" placeholder="10s" autocomplete="off" />
+            </label>
+            <p class="sy-hint sy-start__wide">Süreler <span class="sy-mono">90s</span>, <span class="sy-mono">10m</span>, <span class="sy-mono">1h30m</span>, <span class="sy-mono">2d</span> biçiminde. Run: tek run'ın; execution: continue-as-new ve yeniden denemeler dahil bütün zincirin süresi.</p>
+            <label class="sy-field">
+                <span>Bu ID daha önce kullanıldıysa</span>
+                <select class="sy-select" @bind="_draft.ReusePolicy">
+                    @foreach (var (value, label) in StartForm.ReusePolicies) { <option value="@value">@label</option> }
+                </select>
+            </label>
+            <label class="sy-field">
+                <span>Bu ID'yle çalışan run varsa</span>
+                <select class="sy-select" @bind="_draft.ConflictPolicy">
+                    @foreach (var (value, label) in StartForm.ConflictPolicies) { <option value="@value">@label</option> }
+                </select>
+            </label>
+        </div>
+    </section>
+
+    @if (_error is { } error)
+    {
+        <Banner Kind="error" Title="@error.Title">
+            @error.Detail
+            @if (error.Existing) { <a href="@Links.Workflow(Namespace, _draft.WorkflowId.Trim(), "")">Çalışan run'a git</a> }
+        </Banner>
+    }
+    @if (_existing is { } existing)
+    {
+        <Banner Kind="info" Title="Yeni run başlatılmadı">
+            Bu ID'yle çalışan bir run vardı ve politika onu kullanmayı seçti. <a href="@Links.Workflow(Namespace, existing.WorkflowId, existing.RunId)">Çalışan run'a git</a>
+        </Banner>
+    }
+
+    <div class="sy-start__actions">
+        @if (!Api.ReadOnly)
+        {
+            <button type="submit" class="sy-btn sy-btn--primary" disabled="@_busy">@(_busy ? "Başlatılıyor…" : "Başlat")</button>
+        }
+        <a class="sy-btn sy-btn--ghost" href="@Links.Workflows(Namespace)">Vazgeç</a>
+    </div>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>CLI karşılığı</span><span class="sy-spacer"></span><CopyButton Text="@Cli.Text" Title="Komutu kopyala" /></div>
+        <div class="sy-card__body">
+            @if (CliCommands.Unsafe(Cli.Text))
+            {
+                <div class="sy-cli__warn" role="alert">Görünmeyen ya da yön değiştiren karakter var: kopyalanan komut görünenden farklı olabilir.</div>
+            }
+            <CodeBlock Text="@Cli.Text" Empty="" />
+            <p class="sy-hint">Tırnaklama bash/zsh içindir. Sonucu beklemek için <span class="sy-mono">workflow start</span> yerine <span class="sy-mono">workflow execute</span>.</p>
+        </div>
+    </section>
+</form>
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "";
+
+    [SupplyParameterFromQuery(Name = "like")] public string? Like { get; set; }
+
+    [SupplyParameterFromQuery(Name = "run")] public string? LikeRun { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private StartDraft _draft = new();
+    private StartSuggestions _suggestions = new([], []);
+    private (string Title, string Detail, bool Existing)? _error;
+    private StartOutcome? _existing;
+    private string? _likeError;
+    private string? _loadedFor;
+    private bool _busy;
+
+    // Bir form doldurulup aynı değerlerle yeniden gönderildiğinde (çift tıklama, süre aşımı) aynı istek kimliği gider: ikinci run başlamaz.
+    private string _requestId = Guid.NewGuid().ToString();
+    private string? _requestFor;
+
+    private CliCommand Cli => StartForm.Cli(Options, Namespace, _draft);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = $"{Namespace}/{Like}/{LikeRun}";
+        if (_loadedFor == key)
+        {
+            return;
+        }
+        _loadedFor = key;
+        (_error, _existing, _likeError) = (null, null, null);
+        _draft = new StartDraft { WorkflowId = StartForm.SuggestId(null) };
+        var suggestions = LoadSuggestionsAsync();
+        if (!string.IsNullOrEmpty(Like))
+        {
+            try
+            {
+                _draft = await Api.LikeAsync(Namespace, Like, LikeRun ?? "", _disposed.Token) ?? _draft;
+            }
+            catch (RpcException e) when (!_disposed.IsCancellationRequested)
+            {
+                _likeError = UiErrors.Of(e);
+            }
+            catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+            {
+                return;
+            }
+        }
+        await suggestions;
+    }
+
+    private async Task LoadSuggestionsAsync()
+    {
+        try
+        {
+            _suggestions = await Api.StartSuggestionsAsync(Namespace, _disposed.Token);
+            if (string.IsNullOrEmpty(Like) && _draft.TaskQueue.Length == 0 && _suggestions.TaskQueues.Count == 1)
+            {
+                _draft.TaskQueue = _suggestions.TaskQueues[0];
+            }
+        }
+        catch (Exception e) when (e is RpcException or OperationCanceledException)
+        {
+            // Öneri yoksa form yine çalışır.
+        }
+    }
+
+    private void NewId() => _draft.WorkflowId = StartForm.SuggestId(string.IsNullOrEmpty(Like) ? _draft.Type.Length > 0 ? _draft.Type : null : Like);
+
+    private async Task SubmitAsync()
+    {
+        if (_busy || Api.ReadOnly)
+        {
+            return;
+        }
+        (_error, _existing) = (null, null);
+        if (string.IsNullOrWhiteSpace(_draft.WorkflowId) || string.IsNullOrWhiteSpace(_draft.Type) || string.IsNullOrWhiteSpace(_draft.TaskQueue))
+        {
+            _error = ("Eksik alan", "Workflow ID, tip ve task queue gerekli.", false);
+            return;
+        }
+        string fingerprint = _draft.Fingerprint();
+        if (_requestFor != fingerprint)
+        {
+            (_requestId, _requestFor) = (Guid.NewGuid().ToString(), fingerprint);
+        }
+        _busy = true;
+        try
+        {
+            var outcome = await Api.StartAsync(Namespace, _draft, _requestId, _disposed.Token);
+            if (outcome.Started)
+            {
+                Navigation.NavigateTo(Links.Workflow(Namespace, outcome.WorkflowId, outcome.RunId));
+            }
+            else
+            {
+                _existing = outcome;
+            }
+        }
+        catch (FormatException e)
+        {
+            _error = ("Form geçersiz", e.Message, false);
+        }
+        catch (JsonException e)
+        {
+            _error = ("Girdi geçerli JSON değil", e.Message, false);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = StartText.Explain(e);
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

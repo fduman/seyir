@@ -464,3 +464,12 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-tree__type { color: var(--sy-text-2); font-size: var(--sy-fs-xs); }
 .sy-tree__time, .sy-tree__dur { font-size: var(--sy-fs-xs); white-space: nowrap; }
 .sy-tree__dur { min-width: 64px; text-align: right; }
+
+/* Workflow başlatma formu */
+.sy-start { display: flex; flex-direction: column; gap: 12px; max-width: 980px; }
+.sy-start__grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: start; }
+.sy-start__wide { grid-column: 1 / -1; }
+.sy-start__inline { display: flex; gap: 6px; }
+.sy-start__inline .sy-input { flex: 1; }
+.sy-start__actions { display: flex; gap: 8px; align-items: center; }
+.sy-start .sy-hint { margin: 0; }

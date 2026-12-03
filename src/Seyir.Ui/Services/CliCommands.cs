@@ -78,6 +78,13 @@ public static class CliCommands
         ];
     }
 
+    /// <summary>Workflow başlatma (<c>temporal workflow start</c>); <paramref name="arguments"/> tırnaklanmış olarak verilir.</summary>
+    public static CliCommand ForStart(UiOptions options, string ns, string arguments)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return new("Başlat", Build(options, ns, "workflow start", arguments), "Başlatır ve run ID'sini yazar.");
+    }
+
     private static string Build(UiOptions options, string ns, string command, string arguments)
     {
         var line = new StringBuilder("temporal ").Append(command);

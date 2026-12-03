@@ -73,6 +73,11 @@ public static class Links
         return $"{Ns(ns)}/compare?{string.Join('&', parts)}";
     }
 
+    /// <summary>Başlatma formu; <paramref name="likeWorkflowId"/> verilirse o run'ın başlangıç olayından doldurulur.</summary>
+    public static string Start(string ns, string? likeWorkflowId = null, string? likeRunId = null) =>
+        string.IsNullOrEmpty(likeWorkflowId) ? $"{Ns(ns)}/start"
+        : $"{Ns(ns)}/start?like={Uri.EscapeDataString(likeWorkflowId)}" + (string.IsNullOrEmpty(likeRunId) ? "" : $"&run={Uri.EscapeDataString(likeRunId)}");
+
     public static string Workflow(string ns, string workflowId, string runId) =>
         $"/namespaces/{Uri.EscapeDataString(ns)}/workflow?id={Uri.EscapeDataString(workflowId)}&run={Uri.EscapeDataString(runId)}";
 }
