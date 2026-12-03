@@ -194,7 +194,9 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
   dışarıda bırakır). Store'lar arasında: metin araması SQLite'ta unicode61 (aksan duyarsız, her kelime ayrı), PostgreSQL'de
   'simple' yapılandırmasıyla (aksan duyarlı, e-posta ve alan adları tek kelime); `GROUP BY` boş grubu SQLite'ta başta,
   PostgreSQL'de sonda verir. Keyword sütunları iki store'da da bayt sırasıyla karşılaştırılır (PostgreSQL'de
-  `COLLATE "C"`) ve `STARTS_WITH` indeks kullanır. SQLite metin dizini satırlara açık kimlikle bağlıdır (`VACUUM`
+  `COLLATE "C"`) ve `STARTS_WITH` indeks kullanır. Search attribute indeksleri yalnızca değeri olan run'ları tutar:
+  olumlu koşullar (`=`, `<`, `IN`, `BETWEEN`, `STARTS_WITH`, KeywordList/Text `=`) indeksten gelir, `IS NULL` ise
+  indeks kullanamaz (büyük namespace'te yavaştır). SQLite metin dizini satırlara açık kimlikle bağlıdır (`VACUUM`
   sonrası yeniden kurmak gerekmez).
 - Özel search attribute'lar (Temporal SQL kuralları): `OperatorService` `AddSearchAttributes`,
   `RemoveSearchAttributes`, `ListSearchAttributes`. Her takma ad namespace'te tipinin ilk boş ayrılmış sütununa

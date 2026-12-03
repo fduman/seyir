@@ -270,13 +270,16 @@ Ayrıntı [10-persistence.md](10-persistence.md). Özet:
   çözümleyiciden. Zamanlar Unix mikrosaniye; run kimliği bayt dizisi. KeywordList için `json_each` ile `EXISTS`; Text için
   FTS5 tablosu (`executions_visibility_fts_text`, unicode61). `STARTS_WITH` hem `substr` eşitliği hem bir üst sınır aralığı
   yazar ki sütun indeksi kullanılsın. Olumsuzlanmış liste ve metin koşulları sütunu boş satırları da kapsar.
-- [PostgresCatalogFilter](../../src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs#L15): KeywordList JSONB `@>`;
-  Text `<sütun>_tsv @@ plainto_tsquery('simple', ...)`; keyword sütunları `COLLATE "C"`, `STARTS_WITH` `LIKE` önekidir.
-  Boş sütunda liste/metin koşulu `FALSE` sayılır, böylece olumsuz biçim boş satırı kapsar (SQLite ile aynı davranış).
+- [PostgresCatalogFilter](../../src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs#L19): KeywordList JSONB `@>`;
+  Text `<sütun>_tsv IS NOT NULL AND <sütun>_tsv @@ plainto_tsquery('simple', ...)`; keyword sütunları `COLLATE "C"`,
+  `STARTS_WITH` `LIKE` önekidir. Boş sütunda liste/metin koşulu `FALSE` sayılır, böylece olumsuz biçim boş satırı kapsar
+  (SQLite ile aynı davranış).
+- Search attribute ve seyrek sistem sütunlarının indeksleri iki store'da da kısmidir (`WHERE sütun IS NOT NULL`): olumlu
+  koşullar indeks kullanır, `IS NULL` kullanamaz. Ayrıntı ve gerekçe [10-persistence.md](10-persistence.md) §5.3.
 - Özel ve önceden tanımlı attribute sütunları SQLite'ta `search_attributes` JSON'undan türetilmiş `GENERATED ... VIRTUAL`
   sütunlardır ([0001_baseline.sql](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql)).
 - Sıra (Temporal SQL): çalışanlar önde, kapanış zamanı azalan, başlangıç azalan, run kimliği azalan
-  ([SqliteCatalogStore.cs:83](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L83)).
+  ([SqliteCatalogStore.cs:105](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L105)).
 
 ### 4.4 Liste ve sayım uç noktaları
 
@@ -554,7 +557,9 @@ Kim çağırır: Workflow API uç noktaları (`RealmAsync` her RPC'de), `FlowCat
   sabitlerini değiştirmeyin.
 - **`CatalogValueType` sırası kalıcıdır** (tabloda sayı olarak durur); yeni tip sona eklenir.
 - **Ayrılmış sütun sayısını artırmak:** `BuildPreallocated` ve iki adapter'ın şeması (generated sütunlar, indeksler) bir
-  migration ile.
+  migration ile. Yeni search attribute indeksi kısmi olmalı (`WHERE sütun IS NOT NULL`) ve yeni bir operatörün çevirisi
+  sütunun NULL olmadığını gerektirmeli (katı operatör ya da açık `IS NOT NULL`); yoksa planlayıcı indeksi kullanamaz
+  (`PostgresCatalogPlanTests`, `SqliteCatalogPlanTests`).
 - **Catalog görevi veri taşımamalı:** işleyici durumu okur; görevle veri taşımak sürüm koruması ve tekrar güvenliğini bozar.
 - **Retention'ı store'dan okumayın** yazı yolunda (`RetentionOf` bilinçli olarak bellekten).
 - **`DeleteGrace`'i `MinimumDeleteGrace`'in altına indirmeyin** (yalnızca test anahtarı izinli).

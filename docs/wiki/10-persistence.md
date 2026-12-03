@@ -533,13 +533,26 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 - SQLite açık `id`: FTS dizini satırlara bununla bağlanır, `VACUUM` onu yeniden numaralamaz.
 - **İndeks farkı:** SQLite'ta KeywordList ve önceden tanımlı liste sütunları için indeks yok (`json_each` taraması);
   Postgres'te GIN.
+- **Kısmi indeksler:** varsayılan sıralamanın (`vis_default`) ve her satırda dolu sistem sütunlarının (`workflow_id`,
+  `workflow_type_name`, `status`, `task_queue`, `execution_time`, `root_workflow_id`) indeksleri tamdır;
+  `TemporalNamespaceDivision`'ınki de tamdır, çünkü filtresiz her sorguya eklenen `TemporalNamespaceDivision IS NULL`
+  koşulunu karşılar. Search attribute sütunlarının (`Keyword01..10`, `Int/Double/Bool/Datetime01..03`, `BatcherUser`,
+  `TemporalScheduled*`), seyrek sistem sütunlarının (`parent_workflow_id`; yalnızca kapanmışta dolu `history_length`,
+  `execution_duration`, `state_transition_count`) ve Postgres'teki JSONB/tsvector GIN indekslerinin hepsi
+  `WHERE sütun IS NOT NULL` ile kısmidir: değeri olmayan satır indekse hiç girmez. Neden: her görünürlük yazısı (ekleme ve
+  kapanış güncellemesi; tabloda HOT güncelleme olmaz) bütün indekslere kayıt yazıyordu; ölçümde tablo WAL'in yarısından
+  fazlasıydı ve kısmi indeksler toplam WAL'i ~%40 azalttı. Postgres'te `TextNN_tsv` attribute yoksa NULL'dur (eskiden boş
+  tsvector'dü ve GIN'e "boş öğe" olarak giriyordu). Planlayıcı kısmi indeksi ancak sorgu koşulu sütunun NULL olmadığını
+  gerektiriyorsa kullanır: çeviri olumlu koşulları katı operatörlerle ve parametreyle yazar (§7.4), liste ve metin koşulu
+  `IS NOT NULL`'u ayrıca açıkça yazar. `IS NULL` ve boş satırı kapsayan olumsuz liste/metin koşulları bu indeksleri
+  kullanamaz (varsayılan indeksten taranır). Testler: `PostgresCatalogPlanTests`, `SqliteCatalogPlanTests` (EXPLAIN).
 
 ### 5.4 Hangi port hangi saati kullanır
 
 | Yer | SQLite | Postgres |
 | --- | --- | --- |
 | Üyelik canlılığı | Store'a verilen `TimeProvider` (süreç saati; SQLite tek süreç olduğundan "veritabanı saati" budur) | `clock_timestamp()` |
-| Scrub `removed_at` ve `settle` karşılaştırması, `namespace_purge.done_at` | `DateTimeOffset.UtcNow` doğrudan ([SqliteCatalogStore.cs:200](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L200), [:254](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L254), [:377](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L377)) | `now()` |
+| Scrub `removed_at` ve `settle` karşılaştırması, `namespace_purge.done_at` | `DateTimeOffset.UtcNow` doğrudan ([SqliteCatalogStore.cs:213](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L213), [:267](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L267), [:390](../../src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs#L390)) | `now()` |
 | Run/görünürlük zamanları | Çağırandan (motorun `TimeProvider`'ı) | Çağırandan |
 
 SQLite'taki `DateTimeOffset.UtcNow` kullanımı `IClock` kuralının ("domain kodu `UtcNow` çağırmaz") adapter'daki
@@ -739,7 +752,7 @@ değerler parametredir.
 | `Compare`, `In`, `Between`, `IsNull` | `col op $fN` | `col op $N` (tipli `NpgsqlParameter<T>`) |
 | `StartsWith` | `substr(col,1,length(p)) = p`; olumluda indeks için ayrıca `col >= p AND col < üstSınır` (son kod noktası +1; vekil karakterde atlanır) | `col LIKE 'p%'` (`\`, `%`, `_` kaçışlanır); `COLLATE "C"` sayesinde normal B-tree indeksi kullanılır |
 | `ListContains` (KeywordList `=`/`IN`) | `EXISTS (SELECT 1 FROM json_each(col) WHERE value IN (...))` | `col IS NOT NULL AND (col @> jsonb_build_array($N::text) OR ...)` (GIN) |
-| `TextMatch` (Text `=`) | `rowid IN (SELECT rowid FROM executions_visibility_fts_text WHERE ... MATCH 'TextNN : ("a" OR "b")')` | `TextNN_tsv @@ (plainto_tsquery('simple',$N) || ...)` |
+| `TextMatch` (Text `=`) | `rowid IN (SELECT rowid FROM executions_visibility_fts_text WHERE ... MATCH 'TextNN : ("a" OR "b")')` | `TextNN_tsv IS NOT NULL AND TextNN_tsv @@ (plainto_tsquery('simple',$N) || ...)` (attribute yoksa tsvector NULL) |
 | Olumsuz liste/metin | `NOT EXISTS` / `rowid NOT IN`: boş sütunlu satırlar da kapsanır | `(NOT COALESCE((koşul), FALSE))`: boşta koşul FALSE olduğundan olumsuzu boş satırı kapsar (SQLite ile aynı sonuç) |
 | `CatalogNone` | `0 = 1` | `FALSE` |
 | Değer dönüşümü | `DateTimeOffset` → Unix µs; `Guid` → 16 bayt; `bool` → 0/1 | Sistem sütununda `DateTimeOffset` → `timestamptz`, search attribute'ta → bigint µs; `status` → `smallint`; Int sütununa ondalık değer → `numeric` (kesin karşılaştırma), Double sütununa tam sayı → `double` |
@@ -973,7 +986,7 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
 - Uygulanmış bir `.sql` dosyasında boşluk/yorum değişikliği bile checksum'ı bozar: üretim veritabanı açılmaz.
 - Postgres sütun adları tırnaksız yazıldığından küçük harfe katlanır (`Keyword01` → `keyword01`); SQL'de tırnaklı ad
   kullanmaya başlarsanız mevcut sorgular kırılır. `ScrubSearchAttributeColumnAsync` sütunu açıkça `ToLowerInvariant()` ile
-  yazar ([PostgresCatalogStore.cs:220](../../src/Seyir.Persistence.Postgres/PostgresCatalogStore.cs#L220)).
+  yazar ([PostgresCatalogStore.cs:233](../../src/Seyir.Persistence.Postgres/PostgresCatalogStore.cs#L233)).
 - `executions_visibility` SQLite'ta `STRICT` değil; tip hataları sessizce geçebilir.
 - `No Reset On Close=true`: oturum durumu (SET, geçici tablo, LISTEN, advisory lock) havuzda kalır; yeni kod oturum durumu
   kullanırsa kendisi temizlemeli.

@@ -93,7 +93,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
 | `StoreSetContract.cs` | 799 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
-| `CatalogStoreContract.cs` | 345 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
+| `CatalogStoreContract.cs` | 348 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
+| `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |

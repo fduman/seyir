@@ -119,6 +119,9 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Equal(new byte[] { 1 }, await Matches("KeywordList01 IN ('x', 'z')"));
         Assert.Equal(new byte[] { 1 }, await Matches("Text01 = 'brave nothing'"));
         Assert.Equal(new byte[] { 2, 3 }, await Matches("Text01 != 'hello'"));
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("NOT (Text01 = 'hello')")); // attribute'u olmayan satır da kapsanır
+        Assert.Equal(new byte[] { 2, 3 }, await Matches("NOT (KeywordList01 = 'x')"));
+        Assert.Equal(new byte[] { 3 }, await Matches("Keyword01 IS NULL"));
         Assert.Equal(new byte[] { 1 }, await Matches("Bool01 = true"));
         Assert.Equal(new byte[] { 1 }, await Matches("Double01 > 1"));
         Assert.Equal(new byte[] { 1 }, await Matches("CloseTime IS NULL"));

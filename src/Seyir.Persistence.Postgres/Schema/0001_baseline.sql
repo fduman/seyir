@@ -146,7 +146,7 @@ CREATE TABLE IF NOT EXISTS cluster_setting (
 -- önler. execution_duration nanosaniye (Temporal gibi). Search attribute'lar search_attributes JSON'unda sütun adıyla
 -- durur (özel attribute'ların ada eşlemesi kayıttan gelir); tipli sütunlar oradan türetilir ve indekslenir (Temporal
 -- SQL'in önceden ayrılmış sütunları). Datetime attribute'ları JSON'da ve sütunda Unix mikrosaniye. Text attribute'ları
--- için tsvector sütunları ('simple' yapılandırması, GIN indeksi). Keyword sütunları COLLATE "C": karşılaştırma ve sıralama
+-- için tsvector sütunları ('simple' yapılandırması, GIN indeksi; attribute yoksa NULL). Keyword sütunları COLLATE "C": karşılaştırma ve sıralama
 -- veritabanının yerel ayarından bağımsız bayt sırasıdır (SQLite ile aynı) ve STARTS_WITH (LIKE önek) normal indeksleri
 -- kullanır.
 CREATE TABLE IF NOT EXISTS executions_visibility (
@@ -208,62 +208,69 @@ CREATE TABLE IF NOT EXISTS executions_visibility (
   KeywordList03               jsonb            GENERATED ALWAYS AS (search_attributes->'KeywordList03') STORED,
   state_transition_count      bigint           NULL,  -- Temporal: StateTransitionCount (Seyir henüz saymaz)
   TemporalNamespaceDivision   text COLLATE "C"             GENERATED ALWAYS AS (search_attributes->>'TemporalNamespaceDivision') STORED,
-  Text01_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text01', ''))) STORED,
-  Text02_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text02', ''))) STORED,
-  Text03_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, COALESCE(search_attributes->>'Text03', ''))) STORED,
+  Text01_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, search_attributes->>'Text01')) STORED,
+  Text02_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, search_attributes->>'Text02')) STORED,
+  Text03_tsv                  tsvector         GENERATED ALWAYS AS (to_tsvector('simple'::regconfig, search_attributes->>'Text03')) STORED,
   PRIMARY KEY (realm_id, run_id)
 );
 
+-- Varsayılan sıralamaya ve her satırda dolu sistem sütunlarına hizmet eden indeksler tamdır. TemporalNamespaceDivision da
+-- tamdır: filtresiz her sorguya eklenen `TemporalNamespaceDivision IS NULL` koşulunu indeksten karşılar. Search attribute
+-- sütunları, çoğu satırda boş olan sistem sütunları (parent_workflow_id; history_length, execution_duration ve
+-- state_transition_count yalnızca kapanmış run'da dolu) ve JSONB/tsvector GIN indeksleri kısmidir (WHERE sütun IS NOT NULL):
+-- değeri olmayan satır bu indekslere hiç girmez (her görünürlük yazısında ~40 indeks kaydı ve WAL'i daha az). Katı (strict)
+-- bir karşılaştırma (=, <, IN, BETWEEN, LIKE, @>, @@) sütunun NULL olmadığını gerektirdiği için planlayıcı bu indeksleri
+-- kullanabilir; `IS NULL` koşulu kullanamaz (o satırlar indekste yoktur).
 CREATE INDEX IF NOT EXISTS vis_default ON executions_visibility (realm_id, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_workflow_id ON executions_visibility (realm_id, workflow_id, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_workflow_type ON executions_visibility (realm_id, workflow_type_name, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_status ON executions_visibility (realm_id, status, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_task_queue ON executions_visibility (realm_id, task_queue, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 CREATE INDEX IF NOT EXISTS vis_by_execution_time ON executions_visibility (realm_id, execution_time, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_parent_workflow_id ON executions_visibility (realm_id, parent_workflow_id, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
+CREATE INDEX IF NOT EXISTS vis_by_parent_workflow_id ON executions_visibility (realm_id, parent_workflow_id, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE parent_workflow_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS vis_by_root_workflow_id ON executions_visibility (realm_id, root_workflow_id, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_history_length ON executions_visibility (realm_id, history_length, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_execution_duration ON executions_visibility (realm_id, execution_duration, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_batcheruser ON executions_visibility (realm_id, BatcherUser, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_temporalscheduledstarttime ON executions_visibility (realm_id, TemporalScheduledStartTime, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_temporalscheduledbyid ON executions_visibility (realm_id, TemporalScheduledById, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_temporalschedulepaused ON executions_visibility (realm_id, TemporalSchedulePaused, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_bool01 ON executions_visibility (realm_id, Bool01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_bool02 ON executions_visibility (realm_id, Bool02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_bool03 ON executions_visibility (realm_id, Bool03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_datetime01 ON executions_visibility (realm_id, Datetime01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_datetime02 ON executions_visibility (realm_id, Datetime02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_datetime03 ON executions_visibility (realm_id, Datetime03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_double01 ON executions_visibility (realm_id, Double01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_double02 ON executions_visibility (realm_id, Double02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_double03 ON executions_visibility (realm_id, Double03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_int01 ON executions_visibility (realm_id, Int01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_int02 ON executions_visibility (realm_id, Int02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_int03 ON executions_visibility (realm_id, Int03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword01 ON executions_visibility (realm_id, Keyword01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword02 ON executions_visibility (realm_id, Keyword02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword03 ON executions_visibility (realm_id, Keyword03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword04 ON executions_visibility (realm_id, Keyword04, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword05 ON executions_visibility (realm_id, Keyword05, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword06 ON executions_visibility (realm_id, Keyword06, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword07 ON executions_visibility (realm_id, Keyword07, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword08 ON executions_visibility (realm_id, Keyword08, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword09 ON executions_visibility (realm_id, Keyword09, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_keyword10 ON executions_visibility (realm_id, Keyword10, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
-CREATE INDEX IF NOT EXISTS vis_by_temporalchangeversion ON executions_visibility USING gin (TemporalChangeVersion jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS vis_by_binarychecksums ON executions_visibility USING gin (BinaryChecksums jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS vis_by_buildids ON executions_visibility USING gin (BuildIds jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS vis_by_keywordlist01 ON executions_visibility USING gin (KeywordList01 jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS vis_by_keywordlist02 ON executions_visibility USING gin (KeywordList02 jsonb_path_ops);
-CREATE INDEX IF NOT EXISTS vis_by_keywordlist03 ON executions_visibility USING gin (KeywordList03 jsonb_path_ops);
+CREATE INDEX IF NOT EXISTS vis_by_history_length ON executions_visibility (realm_id, history_length, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE history_length IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_execution_duration ON executions_visibility (realm_id, execution_duration, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE execution_duration IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_batcheruser ON executions_visibility (realm_id, BatcherUser, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE BatcherUser IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_temporalscheduledstarttime ON executions_visibility (realm_id, TemporalScheduledStartTime, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE TemporalScheduledStartTime IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_temporalscheduledbyid ON executions_visibility (realm_id, TemporalScheduledById, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE TemporalScheduledById IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_temporalschedulepaused ON executions_visibility (realm_id, TemporalSchedulePaused, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE TemporalSchedulePaused IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_bool01 ON executions_visibility (realm_id, Bool01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Bool01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_bool02 ON executions_visibility (realm_id, Bool02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Bool02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_bool03 ON executions_visibility (realm_id, Bool03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Bool03 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_datetime01 ON executions_visibility (realm_id, Datetime01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Datetime01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_datetime02 ON executions_visibility (realm_id, Datetime02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Datetime02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_datetime03 ON executions_visibility (realm_id, Datetime03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Datetime03 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_double01 ON executions_visibility (realm_id, Double01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Double01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_double02 ON executions_visibility (realm_id, Double02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Double02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_double03 ON executions_visibility (realm_id, Double03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Double03 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_int01 ON executions_visibility (realm_id, Int01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Int01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_int02 ON executions_visibility (realm_id, Int02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Int02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_int03 ON executions_visibility (realm_id, Int03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Int03 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword01 ON executions_visibility (realm_id, Keyword01, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword02 ON executions_visibility (realm_id, Keyword02, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword03 ON executions_visibility (realm_id, Keyword03, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword03 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword04 ON executions_visibility (realm_id, Keyword04, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword04 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword05 ON executions_visibility (realm_id, Keyword05, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword05 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword06 ON executions_visibility (realm_id, Keyword06, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword06 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword07 ON executions_visibility (realm_id, Keyword07, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword07 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword08 ON executions_visibility (realm_id, Keyword08, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword08 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword09 ON executions_visibility (realm_id, Keyword09, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword09 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keyword10 ON executions_visibility (realm_id, Keyword10, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE Keyword10 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_temporalchangeversion ON executions_visibility USING gin (TemporalChangeVersion jsonb_path_ops) WHERE TemporalChangeVersion IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_binarychecksums ON executions_visibility USING gin (BinaryChecksums jsonb_path_ops) WHERE BinaryChecksums IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_buildids ON executions_visibility USING gin (BuildIds jsonb_path_ops) WHERE BuildIds IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keywordlist01 ON executions_visibility USING gin (KeywordList01 jsonb_path_ops) WHERE KeywordList01 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keywordlist02 ON executions_visibility USING gin (KeywordList02 jsonb_path_ops) WHERE KeywordList02 IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_keywordlist03 ON executions_visibility USING gin (KeywordList03 jsonb_path_ops) WHERE KeywordList03 IS NOT NULL;
 CREATE INDEX IF NOT EXISTS vis_by_state_transition_count ON executions_visibility
-  (realm_id, state_transition_count, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
+  (realm_id, state_transition_count, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC) WHERE state_transition_count IS NOT NULL;
 CREATE INDEX IF NOT EXISTS vis_by_temporalnamespacedivision ON executions_visibility
   (realm_id, TemporalNamespaceDivision, COALESCE(close_time, 'infinity'::timestamptz) DESC, start_time DESC, run_id DESC);
 
-CREATE INDEX IF NOT EXISTS vis_by_text01 ON executions_visibility USING gin (Text01_tsv);
-CREATE INDEX IF NOT EXISTS vis_by_text02 ON executions_visibility USING gin (Text02_tsv);
-CREATE INDEX IF NOT EXISTS vis_by_text03 ON executions_visibility USING gin (Text03_tsv);
+CREATE INDEX IF NOT EXISTS vis_by_text01 ON executions_visibility USING gin (Text01_tsv) WHERE Text01_tsv IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_text02 ON executions_visibility USING gin (Text02_tsv) WHERE Text02_tsv IS NOT NULL;
+CREATE INDEX IF NOT EXISTS vis_by_text03 ON executions_visibility USING gin (Text03_tsv) WHERE Text03_tsv IS NOT NULL;
 
 -- ---------------------------------------------------------------- özel search attribute'lar
 -- Realm'lere kayıtlı takma adlar (Temporal SQL: namespace'in takma ad eşlemesi). Her takma ad tipinin önceden ayrılmış

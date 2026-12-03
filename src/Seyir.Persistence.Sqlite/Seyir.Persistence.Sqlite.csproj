@@ -3,5 +3,6 @@
     <ProjectReference Include="../Seyir.Persistence/Seyir.Persistence.csproj" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Seyir.Persistence.Conformance" /></ItemGroup>
   <ItemGroup><EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Sqlite.Schema.%(Filename)%(Extension)" /></ItemGroup>
 </Project>

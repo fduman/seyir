@@ -11,6 +11,10 @@ namespace Seyir.Persistence.Postgres;
 /// (<c>@&gt;</c>); Text, <c>&lt;sütun&gt;_tsv</c> tsvector'ünde kelimelerden biri ('simple' yapılandırması). Liste ve metin
 /// koşulu boş sütunda NULL değil FALSE'tur; böylece olumsuzlanmış biçim (<c>!=</c>, <c>NOT IN</c>, dıştan <c>NOT</c>) boş
 /// satırları da kapsar (SQLite ile aynı). STARTS_WITH, LIKE önekidir (keyword sütunları COLLATE "C" olduğundan normal indeksler kullanılır).
+/// Search attribute indeksleri kısmidir (<c>WHERE sütun IS NOT NULL</c>, bkz. şema): olumlu koşullar katı operatörlerle
+/// (<c>=</c>, <c>&lt;</c>, <c>IN</c>, <c>LIKE</c>, <c>@&gt;</c>, <c>@@</c>) ve parametreyle yazılır, planlayıcı sütunun NULL
+/// olmadığını buradan çıkarır ve indeksi kullanır; liste ve metin koşulları bunu ayrıca açıkça yazar. <c>IS NULL</c> bu
+/// indeksleri kullanamaz.
 /// </summary>
 internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters)
 {
@@ -27,14 +31,14 @@ internal sealed class PostgresCatalogFilter(NpgsqlParameterCollection parameters
         CatalogListContains l => Negatable(l.Negated,
             $"{l.Column.Name} IS NOT NULL AND ({string.Join(" OR ", l.Values.Select(v => $"{l.Column.Name} @> jsonb_build_array({Text(v)}::text)"))})"),
         CatalogTextMatch t => Negatable(t.Negated,
-            $"{t.Column.Name}_tsv @@ ({string.Join(" || ", t.Tokens.Select(token => $"plainto_tsquery('simple', {Text(token)})"))})"),
+            $"{t.Column.Name}_tsv IS NOT NULL AND {t.Column.Name}_tsv @@ ({string.Join(" || ", t.Tokens.Select(token => $"plainto_tsquery('simple', {Text(token)})"))})"),
         CatalogNone => "FALSE",
         _ => throw new NotSupportedException($"Unknown filter {filter.GetType().Name}."),
     };
 
     /// <summary>
-    /// Koşul boş sütunda FALSE (KeywordList'te <c>IS NOT NULL</c>, tsvector hiç boş değil); olumlu biçim indekslenebilir
-    /// kalır, olumsuzlaması boş satırı kapsar.
+    /// Koşul boş sütunda FALSE (<c>IS NOT NULL AND ...</c>: attribute yoksa KeywordList de tsvector de NULL); olumlu biçim
+    /// kısmi indeksi kullanabilir, olumsuzlaması ve dıştan <c>NOT</c>'u boş satırı kapsar.
     /// </summary>
     private static string Negatable(bool negated, string condition) =>
         negated ? $"(NOT COALESCE(({condition}), FALSE))" : $"({condition})";
