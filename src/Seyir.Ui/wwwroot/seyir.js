@@ -52,3 +52,28 @@ export async function copy(text) {
   area.remove();
   return ok;
 }
+
+/** Metni dosya olarak indirir (ör. geçmişin JSON'u). */
+export function download(name, text, type) {
+  const url = URL.createObjectURL(new Blob([text], { type: type ?? "application/json" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+/** Kaydırılabilir kutuyu verilen yüksekliğe getirir (sanallaştırılmış listede henüz çizilmemiş satıra gitmek için). */
+export function scrollBox(id, top) {
+  const go = () => {
+    const box = document.getElementById(id);
+    if (box) {
+      box.scrollTop = Math.max(0, top - box.clientHeight / 3);
+    }
+  };
+  // Sanallaştırılmış liste ilk çizimde boyunu henüz bilmeyebilir: bir kez hemen, bir kez boy ölçüldükten sonra.
+  go();
+  setTimeout(go, 150);
+}

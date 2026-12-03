@@ -13,6 +13,10 @@
         <span class="sy-head__sub sy-num">@(_status is { } s ? head.Of(s) : head.Total) workflow</span>
     }
     <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto"
+            title="@(_auto is null ? $"Listeyi ve sayıları {AutoRefresh.TotalSeconds:0} sn'de bir yenile" : "Otomatik yenilemeyi durdur")">
+        @if (_auto is not null) { <span class="sy-live"><i></i></span> } Otomatik yenile
+    </button>
     <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="SearchAsync" disabled="@_loading">
         <Icon Name="refresh" />
     </button>
@@ -331,6 +335,82 @@
     }
 
     /// <summary>Run ID'nin sonu: UUIDv7'nin başı zaman damgasıdır, aynı anda başlayan run'larda aynı olur.</summary>
+    /// <summary>Otomatik yenileme aralığı.</summary>
+    private static readonly TimeSpan AutoRefresh = TimeSpan.FromSeconds(5);
+
+    private CancellationTokenSource? _auto;
+
+    private void ToggleAuto()
+    {
+        if (_auto is not null)
+        {
+            _auto.Cancel();
+            _auto.Dispose();
+            _auto = null;
+            return;
+        }
+        _auto = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        _ = AutoRefreshAsync(_auto.Token);
+    }
+
+    private async Task AutoRefreshAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(AutoRefresh, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (!_loading)
+            {
+                await RefreshQuietlyAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Son aramayı satırları boşaltmadan yeniler (iskelet yanıp sönmez): yüklenmiş kadar satır (en çok 500) ve durum sayıları
+    /// yeniden okunur; zaman aralığı şimdiye göre yeniden hesaplanır.
+    /// </summary>
+    private async Task RefreshQuietlyAsync()
+    {
+        if (_applied is not { } applied || _search is null)
+        {
+            return;
+        }
+        int generation = _generation;
+        var ct = _search.Token;
+        string where = applied.Filter.Build(Clock.Now);
+        string query = WorkflowQueries.Combine(where, applied.Status);
+        try
+        {
+            var page = await Api.ListWorkflowsAsync(applied.Namespace, query, Math.Clamp(_rows.Count, PageSize, 500), null, ct);
+            var counts = await Api.CountByStatusAsync(applied.Namespace, where, ct);
+            if (generation == _generation)
+            {
+                _rows.Clear();
+                _rows.AddRange(page.Rows);
+                (_next, _query, _counts, _error) = (page, query, counts, null);
+                StateHasChanged();
+            }
+        }
+        catch (RpcException) when (ct.IsCancellationRequested)
+        {
+        }
+        catch (RpcException e) when (generation == _generation)
+        {
+            _error = UiErrors.Of(e);
+            StateHasChanged();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
     private static string Short(string runId) => runId.Length > 8 ? "…" + runId[^8..] : runId;
 
     /// <summary>Kapanmışsa çalışma süresi, çalışıyorsa şimdiye kadarki süre.</summary>
@@ -339,6 +419,8 @@
 
     public void Dispose()
     {
+        _auto?.Cancel();
+        _auto?.Dispose();
         _disposed.Cancel();
         _search?.Dispose();
         _disposed.Dispose();

@@ -277,6 +277,42 @@ details.sy-details > summary { cursor: pointer; color: var(--sy-text-2); font-si
   .sy-pill--running::before, .sy-skel { animation: none; }
 }
 
+/* ---------------------------------------------------------------- geçmiş */
+
+.sy-seg a { color: var(--sy-text-2); font-size: var(--sy-fs-xs); padding: 3px 8px; }
+.sy-seg a + a { border-left: 1px solid var(--sy-border-strong); }
+.sy-seg a:hover { text-decoration: none; color: var(--sy-text); }
+.sy-seg a.is-on { background: var(--sy-surface-3); color: var(--sy-text); font-weight: 600; }
+.sy-seg--lg a, .sy-seg--lg button { font-size: var(--sy-fs-sm); padding: 5px 12px; }
+.sy-hist-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.sy-hist-search { width: 260px; }
+.sy-check { display: inline-flex; align-items: center; gap: 6px; color: var(--sy-text-2); font-size: var(--sy-fs-sm); cursor: pointer; }
+.sy-live { display: inline-flex; align-items: center; gap: 6px; color: var(--sy-running); font-size: var(--sy-fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
+.sy-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--sy-running); animation: sy-pulse 1.4s ease-in-out infinite; }
+.sy-scroll { max-height: 70vh; }
+.sy-click { cursor: pointer; }
+.sy-table-wrap tr.is-sel td { background: color-mix(in srgb, var(--sy-accent) 12%, var(--sy-surface)) !important; }
+.sy-table-wrap tr.is-open td { background: var(--sy-surface-2); border-bottom-color: transparent; }
+.sy-hist td.sy-hist-title { white-space: normal; max-width: none; padding-top: 6px; padding-bottom: 6px; }
+.sy-sub { margin-left: 6px; }
+.sy-fail-line { color: var(--sy-fail); font-family: var(--sy-mono); font-size: var(--sy-fs-xs); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 60vw; }
+.sy-table-wrap tr.sy-expand td { background: var(--sy-surface-2); white-space: normal; max-width: none; height: auto; padding: 10px 14px 14px; }
+.sy-expand__grid { display: grid; grid-template-columns: minmax(220px, 1fr) 2fr; gap: 16px; cursor: default; }
+.sy-evlist { margin: 0; padding-left: 0; list-style: none; display: grid; gap: 3px; font-size: var(--sy-fs-sm); }
+.sy-hist-all { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; }
+.sy-hist-all.has-selection { grid-template-columns: minmax(0, 1.4fr) minmax(320px, 1fr); }
+.sy-hist-detail { position: sticky; top: 12px; }
+.sy-evdot { display: inline-block; width: 7px; height: 7px; border-radius: 50%; margin-right: 8px; background: var(--sy-muted); vertical-align: 1px; }
+.sy-evdot--running { background: var(--sy-running); }
+.sy-evdot--ok { background: var(--sy-ok); }
+.sy-evdot--fail { background: var(--sy-fail); }
+.sy-evdot--warn { background: var(--sy-warn); }
+.sy-evdot--violet { background: var(--sy-violet); }
+@media (max-width: 1100px) {
+  .sy-hist-all.has-selection, .sy-expand__grid { grid-template-columns: 1fr; }
+  .sy-hist-all.has-selection .sy-hist-detail { order: -1; position: static; }
+}
+
 /* MudBlazor bileşenleri (geçiş süresince kalan sayfalar) Seyir yüzeyinde dursun. */
 .mud-main-content { padding-top: 0 !important; }
 .mud-button-root { text-transform: none !important; letter-spacing: 0 !important; font-weight: 500 !important; }

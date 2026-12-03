@@ -583,7 +583,7 @@ sayılıp yükselir (park kararına girer).
 | [UpdateWithStartTests.cs](../../tests/Seyir.Sdk.Tests/UpdateWithStartTests.cs) | `ExecuteMultiOperation`: yeni run, UseExisting/Fail, kapanmış run, TerminateExisting, kayıtlı sonuç. |
 | [HistoryPagingTests.cs](../../tests/Seyir.Sdk.Tests/HistoryPagingTests.cs) | İleri/ters sayfalar, workflow task geçmiş devamı, bozuk jeton. |
 | [AdminServiceTests.cs](../../tests/Seyir.Sdk.Tests/AdminServiceTests.cs) | Ulaşılamayan üye ve başka süreç durumları. |
-| `TaskQueueTests`, `WorkerHeartbeatTests`, `VisibilityTests`, `NamespaceTests`, `DeleteWorkflowTests`, `ActivityOperationsTests`, `StandaloneActivityTests`, `ScheduleTests`, `StartMetadataTests`, `ClusterInfoTests`, `ClusterFormatTests`, `ResetChildTests`, `ResetUpdateTests`, `TracingTests`, `MetricsTests`, `UiApiTests`, `UiViewTests` | İlgili RPC grupları (Seyir.Sdk.Tests). |
+| `TaskQueueTests`, `WorkerHeartbeatTests`, `VisibilityTests`, `NamespaceTests`, `DeleteWorkflowTests`, `ActivityOperationsTests`, `StandaloneActivityTests`, `ScheduleTests`, `StartMetadataTests`, `ClusterInfoTests`, `ClusterFormatTests`, `ResetChildTests`, `ResetUpdateTests`, `TracingTests`, `MetricsTests`, `UiApiTests`, `UiViewTests`, `UiHistoryTests` | İlgili RPC grupları (Seyir.Sdk.Tests). |
 | [tests/Seyir.Engine.Tests/FlowDescriptionTests.cs](../../tests/Seyir.Engine.Tests/FlowDescriptionTests.cs) | `FlowDescription`. |
 | `eng/features/`, `eng/python-sdk/` | `temporalio/features` (Python, .NET, Go schedule) ve Python SDK'nın 678 testi Seyir'e karşı (Docker). |
 

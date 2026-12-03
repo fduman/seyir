@@ -23,6 +23,9 @@ public sealed record StatusCounts(long Total, IReadOnlyDictionary<WorkflowExecut
     public long Of(WorkflowExecutionStatus status) => ByStatus.GetValueOrDefault(status);
 }
 
+/// <summary>Geçmişin bir parçası ve jetonu (anlamı çağırana göre: son sayfanın başı ya da devam noktası).</summary>
+public sealed record HistoryRead(IReadOnlyList<HistoryEvent> Events, ByteString LastPageToken);
+
 /// <summary>Namespace özeti (listeleme için).</summary>
 public sealed record NamespaceSummary(string Name, string Id, NamespaceState State, string Description, TimeSpan Retention);
 
@@ -110,13 +113,22 @@ public sealed class SeyirApi(
     /// süre sınırı vardır.
     /// </summary>
     public async Task<IReadOnlyList<HistoryEvent>> HistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct,
-        int pageSize = 1000)
+        int pageSize = 1000) => (await ReadHistoryAsync(ns, workflowId, runId, maxEvents, ct, pageSize)).Events;
+
+    /// <summary>
+    /// Geçmiş ve son sayfanın jetonu (<see cref="HistoryRead.LastPageToken"/>; ilk sayfaysa boş). Canlı izleme bu jetonla
+    /// <see cref="WaitHistoryAsync"/> çağırır: son sayfa yeniden okunur ve sunucu devam jetonunu verir (sayfa jetonu sunucunun
+    /// opak değeridir, istemci devam noktasını kendisi kuramaz).
+    /// </summary>
+    public async Task<HistoryRead> ReadHistoryAsync(string ns, string workflowId, string runId, int maxEvents, CancellationToken ct, int pageSize = 1000)
     {
         var deadline = Deadline;
         var events = new List<HistoryEvent>();
         var token = ByteString.Empty;
+        var last = ByteString.Empty;
         do
         {
+            last = token;
             var page = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
             {
                 Namespace = ns,
@@ -132,7 +144,27 @@ public sealed class SeyirApi(
             token = page.NextPageToken;
         }
         while (!token.IsEmpty && events.Count < maxEvents);
-        return events.Count > maxEvents ? events[..maxEvents] : events;
+        return new HistoryRead(events.Count > maxEvents ? events[..maxEvents] : events, last);
+    }
+
+    /// <summary>Canlı izlemede bir sunucu long poll'unun en uzun süresi (sunucu en çok 20 sn bekler).</summary>
+    public static readonly TimeSpan LongPollTimeout = TimeSpan.FromSeconds(25);
+
+    /// <summary>
+    /// Temporal: <c>GetWorkflowExecutionHistory</c> + <c>WaitNewEvent</c>. Jetonun gösterdiği yerden sonrası yoksa ve run sürüyorsa
+    /// sunucu yeni bir olay (ya da süre dolana kadar) bekler; süre dolarsa boş sayfa ve aynı jeton döner. Dönen jeton boşsa run
+    /// kapanmıştır ve olaylar bitmiştir.
+    /// </summary>
+    public async Task<HistoryRead> WaitHistoryAsync(string ns, string workflowId, string runId, ByteString token, CancellationToken ct)
+    {
+        var page = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+        {
+            Namespace = ns,
+            Execution = new WorkflowExecution { WorkflowId = workflowId, RunId = runId },
+            NextPageToken = token,
+            WaitNewEvent = true,
+        }, deadline: DateTime.UtcNow + LongPollTimeout, cancellationToken: ct);
+        return new HistoryRead(page.History.Events, page.NextPageToken);
     }
 
     /// <summary>Kapanmış çalıştırmanın kapanış olayı (geçmişin yalnızca bir kısmı okunduğunda sonuç için); yoksa null.</summary>

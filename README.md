@@ -264,7 +264,11 @@ geçersizse arayüz açılmaz.
 Şimdilik: yan menüde namespace seçimi, açık/koyu tema ve yerel/UTC saat; workflow listesi (Workflow ID başı, tip, task queue ve
 başlangıç aralığı alanlarından kurulan ve kopyalanabilen sorgu, ek Temporal sorgusu, sayılı durum çipleri, sayfa sayfa yükleme),
 workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
-bağlantıları, olay geçmişi özet sütunu ve seçilen olayın ayrıntısı, bekleyen activity ve child'lar). Geçmiş 1000 olaylık
+bağlantıları, bekleyen activity ve child'lar) ve olay geçmişi: Gruplu görünümde her activity, timer, child ve update tek
+satırda (durum, deneme, süre, hata; yeniden denenen activity'nin anlık denemesi ve son hatası dahil), Tümü görünümünde olay
+olay (seçilen olay bağlantıyla paylaşılabilir), JSON görünümü ve indirme. Çalışan workflow'un sayfası canlı güncellenir (yeni
+olaylar `WaitNewEvent` long poll'uyla, bekleyen işler birkaç saniyede bir); listede otomatik yenileme açılabilir. Reset
+noktaları hemen öncesindeki olayla etiketlenir. Geçmiş 1000 olaylık
 sayfalarla okunur (`GetWorkflowExecutionHistory` en çok 1000 olaylık sayfalarla döner, `MaximumPageSize` verilmezse ya da
 büyükse 1000; sayfa jetonu run'a bağlıdır; `CloseEvent` yalnızca son olayı okur), en çok 10 000
 olay gösterilir. Arayüz veri dönüştürücüsü bilmez: `json/plain` ve `json/protobuf` payload'lar JSON, küçük `binary/plain`

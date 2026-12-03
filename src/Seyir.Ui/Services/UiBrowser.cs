@@ -77,6 +77,30 @@ public sealed class UiBrowser(IJSRuntime js) : IAsyncDisposable
         }
     }
 
+    /// <summary>Metni tarayıcıda dosya olarak indirir.</summary>
+    public async Task DownloadAsync(string fileName, string text)
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("download", fileName, text, "application/json");
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
+    /// <summary>Kaydırılabilir kutuyu (id) verilen piksel yüksekliğine kaydırır.</summary>
+    public async Task ScrollBoxAsync(string id, double top)
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("scrollBox", id, top);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_module is { IsCompletedSuccessfully: true })

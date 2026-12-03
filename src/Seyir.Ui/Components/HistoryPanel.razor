@@ -1,0 +1,377 @@
+@* Ayrıntı sayfasının Geçmiş sekmesi: Gruplu (işlem başına satır), Tümü (olay olay, sanallaştırılmış) ve JSON görünümleri. Görünüm, seçili
+   olay ve workflow task gösterimi bağlantıda taşınır; satır açma ve arama metni bileşenin kendi durumudur. *@
+@using Temporalio.Api.History.V1
+@implements IDisposable
+@inject NavigationManager Navigation
+@inject UiClock Clock
+@inject UiBrowser Browser
+
+<div class="sy-hist-toolbar">
+    <div class="sy-seg sy-seg--lg" role="tablist" aria-label="Geçmiş görünümü">
+        <a href="@Link(("view", null), ("event", null))" class="@(View == "grouped" ? "is-on" : "")">Gruplu</a>
+        <a href="@Link(("view", "all"))" class="@(View == "all" ? "is-on" : "")">Tümü</a>
+        <a href="@Link(("view", "json"), ("event", null))" class="@(View == "json" ? "is-on" : "")">JSON</a>
+    </div>
+    @if (View != "json")
+    {
+        <input class="sy-input sy-hist-search" type="search" placeholder="@(View == "grouped" ? "Ara: ad, tür, durum, hata" : "Ara: olay adı, tip, özet")"
+               @bind="_search" @bind:event="oninput" aria-label="Geçmişte ara" />
+    }
+    @if (View == "grouped")
+    {
+        <label class="sy-check" title="Her adımın workflow task'ları (planlandı/başladı/tamamlandı). Hatalı olanlar her zaman görünür.">
+            <input type="checkbox" checked="@ShowWorkflowTasks" @onchange="ToggleWorkflowTasks" /> Workflow task'ları göster
+        </label>
+    }
+    <span class="sy-spacer"></span>
+    @if (Live)
+    {
+        <span class="sy-live" title="Yeni olaylar geldikçe eklenir"><i></i> canlı</span>
+    }
+    <span class="sy-dim sy-num">@Events.Count olay</span>
+    <button type="button" class="sy-btn sy-btn--xs" @onclick="DownloadAsync" disabled="@(Events.Count == 0)" title="Gösterilen bütün olayları JSON dosyası olarak indir">
+        JSON indir
+    </button>
+</div>
+
+@if (Error is not null)
+{
+    <Banner Kind="error" Title="Geçmiş okunamadı">@Error</Banner>
+}
+@if (Truncated)
+{
+    <Banner Kind="info" Title="@($"İlk {Events.Count} olay gösteriliyor")">Geçmiş bundan uzun; canlı izleme ve bu sınırdan sonraki olaylar gösterilmez.</Banner>
+}
+
+@if (Events.Count == 0)
+{
+    <div class="sy-table-wrap">
+        @if (Loading)
+        {
+            <div style="padding: 16px; display: grid; gap: 10px">
+                @for (int i = 0; i < 6; i++) { <span class="sy-skel" style="width: @(50 + i * 7)%"></span> }
+            </div>
+        }
+        else if (Error is null)
+        {
+            <div class="sy-empty">Olay yok.</div>
+        }
+    </div>
+}
+else
+{
+    @switch (View)
+    {
+        case "json":
+            <CodeBlock Text="@JsonText" MaxHeight="70vh" />
+            @if (Events.Count > MaxJsonEvents)
+            {
+                <p class="sy-dim" style="margin-top: 8px">İlk @MaxJsonEvents olay gösteriliyor; hepsi için "JSON indir".</p>
+            }
+            break;
+
+        case "all":
+            var events = FilteredEvents;
+            <div class="sy-hist-all @(Selected is null ? "" : "has-selection")">
+                <div class="sy-table-wrap sy-scroll" id="@BoxId">
+                    <table>
+                        <thead>
+                            <tr><th style="width: 64px">#</th><th style="width: 160px">Zaman (@Clock.ZoneLabel)</th><th style="width: 240px">Olay</th><th>Özet</th></tr>
+                        </thead>
+                        <tbody>
+                            <Virtualize Items="events" ItemSize="RowHeight" SpacerElement="tr" OverscanCount="20" Context="e">
+                                <tr class="sy-click @(e.EventId == SelectedEventId ? "is-sel" : "")" @key="e.EventId" @onclick="() => Select(e.EventId)">
+                                    <td class="sy-num sy-dim">@e.EventId</td>
+                                    <td class="sy-num">@Clock.Format(e.EventTime?.ToDateTimeOffset())</td>
+                                    <td title="@e.EventType"><span class="sy-evdot sy-evdot--@EventTone(e)"></span>@HistoryGroups.Label(e.EventType)</td>
+                                    <td class="sy-mono sy-dim">@EventSummary.Of(e)</td>
+                                </tr>
+                            </Virtualize>
+                        </tbody>
+                    </table>
+                    @if (events.Count == 0)
+                    {
+                        <div class="sy-empty">Aramaya uyan olay yok.</div>
+                    }
+                </div>
+                @if (Selected is { } selected)
+                {
+                    <aside class="sy-card sy-hist-detail">
+                        <div class="sy-card__head">
+                            <span>#@selected.EventId · @HistoryGroups.Label(selected.EventType)</span>
+                            <span class="sy-spacer"></span>
+                            <CopyButton Text="@Navigation.Uri" Title="Bu olayın bağlantısını kopyala" />
+                            <a class="sy-btn sy-btn--ghost sy-btn--xs sy-btn--icon" href="@Link(("event", null))" title="Kapat" aria-label="Kapat"><Icon Name="x" Size="13" /></a>
+                        </div>
+                        <div class="sy-card__body">
+                            <dl class="sy-kv" style="margin-bottom: 10px">
+                                <dt>Tip</dt><dd class="sy-mono">@selected.EventType</dd>
+                                <dt>Zaman</dt><dd><Time Value="selected.EventTime?.ToDateTimeOffset()" Absolute="true" /></dd>
+                                @if (selected.TaskId != 0)
+                                {
+                                    <dt>Task ID</dt><dd class="sy-mono">@selected.TaskId</dd>
+                                }
+                            </dl>
+                            <CodeBlock Text="@_selectedJson" Empty="özniteliği yok" MaxHeight="58vh" />
+                        </div>
+                    </aside>
+                }
+            </div>
+            break;
+
+        default:
+            var items = FilteredItems;
+            <div class="sy-table-wrap sy-scroll">
+                <table class="sy-hist">
+                    <thead>
+                        <tr><th style="width: 130px">Durum</th><th style="width: 120px">Tür</th><th>Ad</th><th style="width: 80px">Deneme</th><th style="width: 110px">Süre</th><th style="width: 110px">Zaman</th><th style="width: 90px">Olaylar</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in items)
+                        {
+                            bool expanded = _expanded.Contains(item.FirstEventId);
+                            // Yeniden denemeler olay üretmez (Temporal son denemeyi yazar): açık activity'nin anlık durumu ayrıntıdan gelir.
+                            var pending = item is { Kind: HistoryKind.Activity, Open: true, ActivityId: { } activityId } ? _pending.GetValueOrDefault(activityId) : null;
+                            string state = pending is null ? item.State : PendingState(pending);
+                            string tone = pending is null ? item.Tone : pending.Attempt > 1 && pending.LastFailure is not null ? "fail" : pending.State == Temporalio.Api.Enums.V1.PendingActivityState.Started ? "running" : item.Tone;
+                            int attempt = pending?.Attempt ?? item.Attempt;
+                            string? failureLine = item.Failure is { Length: > 0 } f ? FirstLine(f) : pending?.LastFailure?.Message is { Length: > 0 } m ? $"son deneme: {FirstLine(m)}" : null;
+                            <tr class="sy-click @(expanded ? "is-open" : "")" @key="item.FirstEventId" @onclick="() => Toggle(item.FirstEventId)">
+                                <td><span class="sy-pill sy-pill--@tone">@state</span></td>
+                                <td class="sy-dim">@HistoryGroups.KindLabel(item.Kind)</td>
+                                <td class="sy-hist-title">
+                                    <span class="sy-mono">@item.Title</span>
+                                    @if (!string.IsNullOrEmpty(item.Detail)) { <span class="sy-dim sy-mono sy-sub">@item.Detail</span> }
+                                    @if (failureLine is not null) { <div class="sy-fail-line">@failureLine</div> }
+                                </td>
+                                <td>@if (attempt > 1) { <span class="sy-badge sy-badge--warn">@attempt.</span> } else if (attempt == 1) { <span class="sy-dim">1</span> }</td>
+                                <td class="sy-num @(item.Open ? "sy-dim" : "")">@Duration(item)</td>
+                                <td><Time Value="item.Start" /></td>
+                                <td class="sy-dim sy-num">@(item.Events.Count == 1 ? $"#{item.FirstEventId}" : $"#{item.FirstEventId}–{item.LastEventId}")</td>
+                            </tr>
+                            @if (expanded)
+                            {
+                                <tr class="sy-expand">
+                                    <td colspan="7">
+                                        <div class="sy-expand__grid">
+                                            <div>
+                                                <div class="sy-section-title" style="margin-top: 0">Olaylar</div>
+                                                <ol class="sy-evlist">
+                                                    @foreach (var e in item.Events)
+                                                    {
+                                                        <li><a href="@Link(("view", "all"), ("event", e.EventId.ToString(System.Globalization.CultureInfo.InvariantCulture)))">#@e.EventId</a>
+                                                            @HistoryGroups.Label(e.EventType) <span class="sy-dim">· <Time Value="e.EventTime?.ToDateTimeOffset()" Absolute="true" /></span></li>
+                                                    }
+                                                </ol>
+                                                @if (item.Child is { } child)
+                                                {
+                                                    <p style="margin: 8px 0 0">
+                                                        <a href="@Links.Workflow(child.Namespace ?? Namespace, child.WorkflowId, child.RunId)">Child workflow'u aç →</a>
+                                                    </p>
+                                                }
+                                            </div>
+                                            <div>
+                                                @if (pending?.LastFailure is { } pendingFailure && item.Failure is null)
+                                                {
+                                                    <div class="sy-section-title" style="margin-top: 0">Son denemenin hatası · @pending.Attempt. deneme</div>
+                                                    <CodeBlock Text="@WorkflowOutcome.FailureText(pendingFailure)" Failure="true" MaxHeight="18rem" />
+                                                }
+                                                else if (item.Failure is { Length: > 0 } fullFailure)
+                                                {
+                                                    <div class="sy-section-title" style="margin-top: 0">Hata</div>
+                                                    <CodeBlock Text="@fullFailure" Failure="true" MaxHeight="18rem" />
+                                                }
+                                                else
+                                                {
+                                                    <div class="sy-section-title" style="margin-top: 0">@HistoryGroups.Label(item.LastEvent.EventType) · #@item.LastEventId</div>
+                                                    <CodeBlock Text="@PayloadText.AttributesOf(item.LastEvent)" Empty="özniteliği yok" MaxHeight="18rem" />
+                                                }
+                                            </div>
+                                        </div>
+                                    </td>
+                                </tr>
+                            }
+                        }
+                    </tbody>
+                </table>
+                @if (items.Count == 0)
+                {
+                    <div class="sy-empty">@(string.IsNullOrWhiteSpace(_search) ? "Gösterilecek satır yok." : "Aramaya uyan satır yok.")</div>
+                }
+            </div>
+            break;
+    }
+}
+
+@code {
+    private const int RowHeight = 34;
+    private const int MaxJsonEvents = 2000;
+    private const string BoxId = "sy-history-all";
+
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
+
+    [Parameter, EditorRequired] public string RunId { get; set; } = "";
+
+    /// <summary>Olaylar; liste canlı izlemede yerinde büyür, değişikliği <see cref="Version"/> bildirir.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<HistoryEvent> Events { get; set; } = [];
+
+    /// <summary>Olay listesi her değiştiğinde artar (gruplar ve filtreler yeniden hesaplanır).</summary>
+    [Parameter] public int Version { get; set; }
+
+    [Parameter] public bool Truncated { get; set; }
+
+    [Parameter] public bool Loading { get; set; }
+
+    [Parameter] public bool Live { get; set; }
+
+    [Parameter] public string? Error { get; set; }
+
+    /// <summary><c>grouped</c> (varsayılan), <c>all</c>, <c>json</c>.</summary>
+    [Parameter] public string View { get; set; } = "grouped";
+
+    [Parameter] public long? SelectedEventId { get; set; }
+
+    [Parameter] public bool ShowWorkflowTasks { get; set; }
+
+    /// <summary>Bekleyen activity'ler (ayrıntıdan): yeniden denenen activity'nin denemesi ve son hatası geçmişte yoktur.</summary>
+    [Parameter] public IReadOnlyList<Temporalio.Api.Workflow.V1.PendingActivityInfo> PendingActivities { get; set; } = [];
+
+    private Dictionary<string, Temporalio.Api.Workflow.V1.PendingActivityInfo> _pending = [];
+
+    private readonly HashSet<long> _expanded = [];
+    private string? _search;
+    private (int Version, bool WorkflowTasks)? _built;
+    private IReadOnlyList<HistoryItem> _items = [];
+    private (long? Id, int Version)? _selectedFor;
+    private string _selectedJson = "";
+    private string? _json;
+    private int _jsonVersion = -1;
+    private long? _scrolledTo;
+
+    private HistoryEvent? Selected => SelectedEventId is { } id && id >= 1 && id <= Events.Count && Events[(int)id - 1].EventId == id
+        ? Events[(int)id - 1]
+        : SelectedEventId is { } other ? Events.FirstOrDefault(e => e.EventId == other) : null;
+
+    protected override void OnInitialized() => Clock.Changed += OnClockChanged;
+
+    private void OnClockChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Clock.Changed -= OnClockChanged;
+
+    protected override void OnParametersSet()
+    {
+        _pending = PendingActivities.GroupBy(a => a.ActivityId).ToDictionary(g => g.Key, g => g.First());
+        if (_built != (Version, ShowWorkflowTasks))
+        {
+            _items = HistoryGroups.Build(Events, ShowWorkflowTasks);
+            _built = (Version, ShowWorkflowTasks);
+        }
+        // Olaylar sonradan gelebilir (bağlantıyla açılış, canlı izleme): seçim ve olay listesi birlikte izlenir.
+        if (_selectedFor != (SelectedEventId, Version))
+        {
+            _selectedFor = (SelectedEventId, Version);
+            _selectedJson = Selected is { } e ? PayloadText.AttributesOf(e) : "";
+        }
+    }
+
+    /// <summary>Bağlantıyla seçilen olay sanallaştırılmış listede görünmüyor olabilir: kutu satırın hizasına kaydırılır.</summary>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (View == "all" && SelectedEventId is { } id && _scrolledTo != id && Events.Count > 0)
+        {
+            _scrolledTo = id;
+            int index = FilteredEvents.FindIndex(e => e.EventId == id);
+            if (index >= 0)
+            {
+                await Browser.ScrollBoxAsync(BoxId, index * RowHeight);
+            }
+        }
+    }
+
+    private IReadOnlyList<HistoryItem> FilteredItems => string.IsNullOrWhiteSpace(_search)
+        ? _items
+        : [.. _items.Where(i => i.SearchText.Contains(_search.Trim(), StringComparison.OrdinalIgnoreCase))];
+
+    /// <summary>Virtualize bir <see cref="ICollection{T}"/> ister: arama yoksa olay listesinin kendisi.</summary>
+    private List<HistoryEvent> FilteredEvents => string.IsNullOrWhiteSpace(_search)
+        ? Events as List<HistoryEvent> ?? [.. Events]
+        : [.. Events.Where(e => Matches(e, _search.Trim()))];
+
+    private static bool Matches(HistoryEvent e, string text) =>
+        HistoryGroups.Label(e.EventType).Contains(text, StringComparison.OrdinalIgnoreCase)
+        || e.EventType.ToString().Contains(text, StringComparison.OrdinalIgnoreCase)
+        || EventSummary.Of(e).Contains(text, StringComparison.OrdinalIgnoreCase);
+
+    private string JsonText
+    {
+        get
+        {
+            if (_json is null || _jsonVersion != Version)
+            {
+                _json = HistoryGroups.Json(Events.Take(MaxJsonEvents));
+                _jsonVersion = Version;
+            }
+            return _json;
+        }
+    }
+
+    private string Link(params (string Name, string? Value)[] parameters) =>
+        Navigation.GetUriWithQueryParameters(parameters.ToDictionary(p => p.Name, p => (object?)p.Value));
+
+    private void Select(long eventId) =>
+        Navigation.NavigateTo(Link(("event", eventId == SelectedEventId ? null : eventId.ToString(System.Globalization.CultureInfo.InvariantCulture))), replace: true);
+
+    private void Toggle(long firstEventId)
+    {
+        if (!_expanded.Remove(firstEventId))
+        {
+            _expanded.Add(firstEventId);
+        }
+    }
+
+    private void ToggleWorkflowTasks(ChangeEventArgs e) =>
+        Navigation.NavigateTo(Link(("wft", e.Value is true ? "1" : null)), replace: true);
+
+    private async Task DownloadAsync() =>
+        await Browser.DownloadAsync($"{SafeName(WorkflowId)}-{RunId}-history.json", HistoryGroups.Json(Events));
+
+    private static string SafeName(string name) => string.Concat(name.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_'));
+
+    private string Duration(HistoryItem item) => item switch
+    {
+        { Open: true, Start: { } start } => $"{UiClock.Brief(Clock.Now - start)}…",
+        { Events.Count: 1 } => "", // tek olaylık satırın süresi yok
+        { Duration: { } d } => UiClock.Brief(d),
+        _ => "",
+    };
+
+    /// <summary>Tümü görünümünde olayın renk noktası.</summary>
+    private static string EventTone(HistoryEvent e) => e.EventType.ToString() switch
+    {
+        var t when t.EndsWith("Failed", StringComparison.Ordinal) || t.EndsWith("TimedOut", StringComparison.Ordinal) => "fail",
+        var t when t.EndsWith("Completed", StringComparison.Ordinal) || t.EndsWith("Fired", StringComparison.Ordinal) => "ok",
+        var t when t.Contains("Cancel", StringComparison.Ordinal) || t.EndsWith("Terminated", StringComparison.Ordinal) => "warn",
+        var t when t.EndsWith("Signaled", StringComparison.Ordinal) => "violet",
+        var t when t.StartsWith("WorkflowTask", StringComparison.Ordinal) => "muted",
+        _ => "running",
+    };
+
+    private static string PendingState(Temporalio.Api.Workflow.V1.PendingActivityInfo a) => a.State switch
+    {
+        Temporalio.Api.Enums.V1.PendingActivityState.Started => "Çalışıyor",
+        Temporalio.Api.Enums.V1.PendingActivityState.Scheduled when a.Attempt > 1 => "Yeniden deneniyor",
+        Temporalio.Api.Enums.V1.PendingActivityState.Scheduled => "Worker bekleniyor",
+        Temporalio.Api.Enums.V1.PendingActivityState.CancelRequested => "İptal istendi",
+        Temporalio.Api.Enums.V1.PendingActivityState.Paused => "Duraklatıldı",
+        _ => a.State.ToString(),
+    };
+
+    private static string FirstLine(string text)
+    {
+        int end = text.IndexOfAny(['\r', '\n']);
+        string line = end < 0 ? text : text[..end];
+        return line.Length > 240 ? line[..240] + "…" : line;
+    }
+}

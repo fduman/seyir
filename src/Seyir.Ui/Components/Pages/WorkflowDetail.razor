@@ -35,10 +35,21 @@
         <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
                          Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />
+        @if (status == WorkflowExecutionStatus.Running && !_truncated)
+        {
+            <button type="button" class="sy-btn @(_following ? "is-on" : "")" @onclick="ToggleLiveAsync"
+                    title="@(_following ? "Canlı: yeni olaylar ve bekleyen işler kendiliğinden güncellenir. Durdurmak için tıklayın." : "Canlı izlemeyi başlat")">
+                @if (_following) { <span class="sy-live"><i></i></span> } Canlı
+            </button>
+        }
         <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loadingHistory">
             <Icon Name="refresh" />
         </button>
     </div>
+    @if (_liveError is not null)
+    {
+        <div class="sy-dim" style="margin: -8px 0 10px; font-size: var(--sy-fs-xs)">Canlı güncelleme kesildi, yeniden deneniyor: @_liveError</div>
+    }
     <div class="sy-meta">
         <span><b>Tip</b><a href="@Links.Workflows(Namespace, new WorkflowFilter(Type: info.Type?.Name))">@info.Type?.Name</a></span>
         <span><b>Task queue</b><a href="@Links.Workflows(Namespace, new WorkflowFilter(TaskQueue: info.TaskQueue))">@info.TaskQueue</a></span>
@@ -102,46 +113,10 @@
     @switch (Tab)
     {
         case "history":
-            <MudPaper Outlined="true" Class="pa-3">
-                @if (_historyError is not null)
-                {
-                    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-2">Geçmiş okunamadı: @_historyError</MudAlert>
-                }
-                @if (_truncated)
-                {
-                    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-2">İlk @MaxEvents olay gösteriliyor.</MudAlert>
-                }
-                <MudGrid>
-                    <MudItem xs="12" md="@(_selected is null ? 12 : 7)">
-                        <MudTable T="HistoryEvent" Items="_events" Dense="true" Hover="true" Virtualize="true" FixedHeader="true" Height="70vh"
-                                  Loading="_loadingHistory" OnRowClick="SelectEvent" RowClassFunc="RowClass" Elevation="0">
-                            <HeaderContent>
-                                <MudTh Style="width: 5rem">ID</MudTh>
-                                <MudTh Style="width: 12rem">Zaman (@Clock.ZoneLabel)</MudTh>
-                                <MudTh>Olay</MudTh>
-                                <MudTh>Özet</MudTh>
-                            </HeaderContent>
-                            <RowTemplate>
-                                <MudTd>@context.EventId</MudTd>
-                                <MudTd>@Clock.Format(context.EventTime?.ToDateTimeOffset())</MudTd>
-                                <MudTd>@context.EventType</MudTd>
-                                <MudTd Class="seyir-mono">@EventSummary.Of(context)</MudTd>
-                            </RowTemplate>
-                        </MudTable>
-                    </MudItem>
-                    @if (_selected is { } selected)
-                    {
-                        <MudItem xs="12" md="5">
-                            <MudStack Row="true" AlignItems="AlignItems.Center">
-                                <MudText Typo="Typo.subtitle2">#@selected.EventId · @selected.EventType</MudText>
-                                <MudSpacer />
-                                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _selected = null)" />
-                            </MudStack>
-                            <CodeBlock Text="@_selectedJson" MaxHeight="65vh" />
-                        </MudItem>
-                    }
-                </MudGrid>
-            </MudPaper>
+            <HistoryPanel Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId" Events="_events" Version="_version"
+                          Truncated="_truncated" Loading="_loadingHistory" Live="_following" Error="@_historyError" View="@HistoryView"
+                          SelectedEventId="SelectedEvent" ShowWorkflowTasks="@(WorkflowTasksParameter == "1")"
+                          PendingActivities="d.PendingActivities" />
             break;
 
         case "pending":
@@ -380,16 +355,30 @@ else if (_error is null)
 
     private string Tab => TabParameter is "history" or "pending" ? TabParameter : "overview";
 
+    /// <summary>Geçmiş görünümü: <c>grouped</c> (varsayılan), <c>all</c>, <c>json</c>.</summary>
+    [SupplyParameterFromQuery(Name = "view")] public string? ViewParameter { get; set; }
+
+    /// <summary>Tümü görünümünde seçili olay (paylaşılabilir derin bağlantı).</summary>
+    [SupplyParameterFromQuery(Name = "event")] public long? SelectedEvent { get; set; }
+
+    /// <summary>Gruplu görünümde başarılı workflow task'ları da göster (<c>1</c>).</summary>
+    [SupplyParameterFromQuery(Name = "wft")] public string? WorkflowTasksParameter { get; set; }
+
+    private string HistoryView => ViewParameter is "all" or "json" ? ViewParameter : "grouped";
+
     private readonly CancellationTokenSource _disposed = new();
     private CancellationTokenSource? _load;
     private int _generation;
     private (string Namespace, string? WorkflowId, string? RunId)? _loaded;
     private DescribeWorkflowExecutionResponse? _describe;
-    private IReadOnlyList<HistoryEvent> _events = [];
+    private List<HistoryEvent> _events = [];
+    private int _version; // _events her değiştiğinde artar
+    private CancellationTokenSource? _liveCts;
+    private bool _follow = true; // kullanıcı canlı izlemeyi kapatmadıysa
+    private bool _following;
+    private string? _liveError;
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private Dictionary<long, string> _childNamespaces = [];
-    private HistoryEvent? _selected;
-    private string _selectedJson = "";
     private bool _truncated;
     private bool _loadingHistory;
     private string _input = "";
@@ -418,7 +407,9 @@ else if (_error is null)
 
     private void ClearHistory()
     {
+        StopLive();
         (_events, _truncated, _resetPoints, _childNamespaces) = ([], false, [], []);
+        _version++;
         (_input, _outcome, _previousRun, _parentNamespace) = ("", WorkflowOutcome.None, null, null);
     }
 
@@ -433,7 +424,8 @@ else if (_error is null)
         _load = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
         int generation = ++_generation;
         var ct = _load.Token;
-        (_error, _historyError, _selected) = (null, null, null);
+        (_error, _historyError, _liveError) = (null, null, null);
+        StopLive();
         if (string.IsNullOrEmpty(WorkflowId))
         {
             _error = "Workflow ID gerekli (bağlantıda id=...).";
@@ -452,9 +444,10 @@ else if (_error is null)
 
             // Geçmiş, ayrıntıdaki run'ınki (run verilmediyse o anki güncel run).
             string run = describe.WorkflowExecutionInfo.Execution.RunId;
-            var events = await Api.HistoryAsync(Namespace, WorkflowId, run, MaxEvents + 1, ct);
+            var read = await Api.ReadHistoryAsync(Namespace, WorkflowId, run, MaxEvents + 1, ct);
+            var events = read.Events;
             bool truncated = events.Count > MaxEvents;
-            var shown = truncated ? events.Take(MaxEvents).ToList() : events;
+            var shown = truncated ? events.Take(MaxEvents).ToList() : events.ToList();
             var close = shown.Count > 0 && IsClose(shown[^1].EventType) ? shown[^1]
                 : truncated && describe.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running ? await Api.CloseEventAsync(Namespace, WorkflowId, run, ct)
                 : null;
@@ -463,7 +456,12 @@ else if (_error is null)
                 return;
             }
             (_events, _truncated) = (shown, truncated);
+            _version++;
             Summarize(shown, close);
+            if (!truncated && describe.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Running && _follow)
+            {
+                StartLive(run, read.LastPageToken, generation);
+            }
         }
         catch (RpcException) when (ct.IsCancellationRequested)
         {
@@ -500,8 +498,8 @@ else if (_error is null)
         _previousRun = started?.ContinuedExecutionRunId is { Length: > 0 } previous ? previous : null;
         _parentNamespace = started?.ParentWorkflowNamespace is { Length: > 0 } pns ? pns : null;
         _outcome = WorkflowOutcome.Of(close);
-        _resetPoints = [.. events.Where(e => e.EventType == EventType.WorkflowTaskCompleted)
-            .Select(e => new WorkflowActions.ResetPoint(e.EventId, $"#{e.EventId} · {Clock.Format(e.EventTime?.ToDateTimeOffset())} {Clock.ZoneLabel}"))];
+        _resetPoints = [.. HistoryGroups.ResetPoints(events).Select(p => new WorkflowActions.ResetPoint(p.EventId,
+            $"#{p.EventId} · {Clock.Format(p.Time)} {Clock.ZoneLabel}{(p.After.Length > 0 ? $" · {p.After} sonrası" : "")}"))];
         _childNamespaces = events.Where(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated)
             .ToDictionary(e => e.EventId, e => e.StartChildWorkflowExecutionInitiatedEventAttributes.Namespace is { Length: > 0 } ns ? ns : Namespace);
     }
@@ -510,17 +508,150 @@ else if (_error is null)
         or EventType.WorkflowExecutionTimedOut or EventType.WorkflowExecutionTerminated or EventType.WorkflowExecutionCanceled
         or EventType.WorkflowExecutionContinuedAsNew;
 
-    /// <summary>Seçilen olayın ayrıntısı yan panelde; JSON yalnızca seçimde bir kez üretilir.</summary>
-    private void SelectEvent(TableRowClickEventArgs<HistoryEvent> e)
+    /// <summary>
+    /// Canlı izleme: iki döngü. Biri geçmişi long poll ile bekler (yeni olay gelince eklenir, ayrıntı yeniden okunur), öbürü
+    /// bekleyen işler (deneme sayısı, son hata, heartbeat) olay üretmeden değiştiği için ayrıntıyı birkaç saniyede bir okur.
+    /// Run kapanınca ya da sayfa yeniden yüklenince (işlem, yenile, başka run) durur.
+    /// </summary>
+    private void StartLive(string run, Google.Protobuf.ByteString token, int generation)
     {
-        if (e.Item is { } item)
+        StopLive();
+        if (_load is null)
         {
-            _selected = item;
-            _selectedJson = PayloadText.AttributesOf(item);
+            return;
+        }
+        _liveCts = CancellationTokenSource.CreateLinkedTokenSource(_load.Token);
+        _following = true;
+        var ct = _liveCts.Token;
+        _ = FollowHistoryAsync(run, token, generation, ct);
+        _ = FollowPendingAsync(run, generation, ct);
+    }
+
+    private void StopLive()
+    {
+        _liveCts?.Cancel();
+        _liveCts?.Dispose();
+        _liveCts = null;
+        _following = false;
+    }
+
+    private async Task ToggleLiveAsync()
+    {
+        _follow = !_following;
+        if (_follow)
+        {
+            await LoadAsync(); // aradaki olaylarla birlikte baştan; döngüler yüklemenin sonunda başlar
+        }
+        else
+        {
+            StopLive();
         }
     }
 
-    private string RowClass(HistoryEvent e, int _) => ReferenceEquals(e, _selected) ? "cursor-pointer mud-selected-item" : "cursor-pointer";
+    private async Task FollowHistoryAsync(string run, Google.Protobuf.ByteString token, int generation, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && generation == _generation)
+        {
+            try
+            {
+                var page = await Api.WaitHistoryAsync(Namespace, WorkflowId!, run, token, ct);
+                if (ct.IsCancellationRequested || generation != _generation)
+                {
+                    return;
+                }
+                token = page.LastPageToken;
+                long last = _events.Count > 0 ? _events[^1].EventId : 0;
+                var fresh = page.Events.Where(e => e.EventId > last).ToList();
+                if (fresh.Count > 0)
+                {
+                    if (_events.Count + fresh.Count > MaxEvents)
+                    {
+                        _events.AddRange(fresh.Take(MaxEvents - _events.Count));
+                        _truncated = true;
+                        token = Google.Protobuf.ByteString.Empty;
+                    }
+                    else
+                    {
+                        _events.AddRange(fresh);
+                    }
+                    _version++;
+                    Summarize(_events, IsClose(_events[^1].EventType) ? _events[^1] : null);
+                    await RefreshDescribeAsync(run, generation, ct);
+                }
+                _liveError = null;
+                if (token.IsEmpty || _describe?.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running)
+                {
+                    break; // run kapandı: son olaylar bu sayfadaydı
+                }
+                StateHasChanged();
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (RpcException e)
+            {
+                _liveError = UiErrors.Of(e);
+                StateHasChanged();
+                if (!await Pause(TimeSpan.FromSeconds(3), ct))
+                {
+                    return;
+                }
+            }
+        }
+        if (generation == _generation && !ct.IsCancellationRequested)
+        {
+            await RefreshDescribeAsync(run, generation, ct);
+            StopLive();
+            StateHasChanged();
+        }
+    }
+
+    private async Task FollowPendingAsync(string run, int generation, CancellationToken ct)
+    {
+        while (await Pause(PendingRefresh, ct) && generation == _generation)
+        {
+            try
+            {
+                await RefreshDescribeAsync(run, generation, ct);
+                StateHasChanged();
+            }
+            catch (Exception) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (RpcException e)
+            {
+                _liveError = UiErrors.Of(e);
+                StateHasChanged();
+            }
+        }
+    }
+
+    /// <summary>Canlı izlemede bekleyen işlerin yenilenme aralığı.</summary>
+    private static readonly TimeSpan PendingRefresh = TimeSpan.FromSeconds(4);
+
+    private async Task RefreshDescribeAsync(string run, int generation, CancellationToken ct)
+    {
+        var describe = await Api.DescribeAsync(Namespace, WorkflowId!, run, ct);
+        if (generation == _generation && !ct.IsCancellationRequested)
+        {
+            _describe = describe;
+        }
+    }
+
+    private static async Task<bool> Pause(TimeSpan delay, CancellationToken ct)
+    {
+        try
+        {
+            await Task.Delay(delay, ct);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+    }
 
     private static int PendingCount(DescribeWorkflowExecutionResponse d) =>
         d.PendingActivities.Count + d.PendingChildren.Count + (d.PendingWorkflowTask is null ? 0 : 1);
@@ -571,6 +702,7 @@ else if (_error is null)
 
     public void Dispose()
     {
+        StopLive();
         _disposed.Cancel();
         _load?.Dispose();
         _disposed.Dispose();
