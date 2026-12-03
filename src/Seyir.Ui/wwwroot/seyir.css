@@ -101,7 +101,8 @@ code, .sy-mono { font-family: var(--sy-mono); font-size: 0.92em; }
   .sy-side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--sy-border); }
   .sy-side__label, .sy-side__foot { display: none; }
   .sy-side .sy-select { width: auto; margin: 0; }
-  .sy-nav { flex-direction: row; }
+  .sy-nav { flex-direction: row; overflow-x: auto; max-width: 100%; }
+  .sy-nav a { white-space: nowrap; }
   .sy-main { padding: 14px; }
 }
 
@@ -312,6 +313,11 @@ details.sy-details > summary { cursor: pointer; color: var(--sy-text-2); font-si
   .sy-hist-all.has-selection, .sy-expand__grid { grid-template-columns: 1fr; }
   .sy-hist-all.has-selection .sy-hist-detail { order: -1; position: static; }
 }
+
+table.sy-mini { width: 100%; border-collapse: collapse; font-size: var(--sy-fs-sm); }
+table.sy-mini th { text-align: left; color: var(--sy-text-3); font-weight: 500; font-size: var(--sy-fs-xs); padding: 4px 6px; border-bottom: 1px solid var(--sy-border); }
+table.sy-mini td { padding: 5px 6px; border-bottom: 1px solid var(--sy-border); }
+table.sy-mini tr:last-child td { border-bottom: 0; }
 
 /* MudBlazor bileşenleri (geçiş süresince kalan sayfalar) Seyir yüzeyinde dursun. */
 .mud-main-content { padding-top: 0 !important; }

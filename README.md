@@ -261,7 +261,9 @@ Arayüz varsayılan olarak `http://localhost:8383`'te dinler ve yalnızca yerel 
 `ASPNETCORE_URLS`, `ASPNETCORE_HTTP_PORTS`) adresi, `AllowedHosts` kabul edilen adları değiştirir. `Seyir:Ui:Endpoint`
 geçersizse arayüz açılmaz.
 
-Şimdilik: yan menüde namespace seçimi, açık/koyu tema ve yerel/UTC saat; workflow listesi (Workflow ID başı, tip, task queue ve
+Şimdilik: yan menüde namespace seçimi, açık/koyu tema ve yerel/UTC saat; schedule listesi ve ayrıntısı; task queue ayrıntısı
+(workflow ve activity türü için bekleyen görev, hızlar, poller'lar, heartbeat gönderen worker'lar); worker listesi; standalone
+activity listesi ve ayrıntısı; workflow listesi (Workflow ID başı, tip, task queue ve
 başlangıç aralığı alanlarından kurulan ve kopyalanabilen sorgu, ek Temporal sorgusu, sayılı durum çipleri, sayfa sayfa yükleme),
 workflow ayrıntısı (özet, girdi ve sonuç ya da hata zinciri, önceki ve sonraki run, başka namespace'teki ebeveyn ve child
 bağlantıları, bekleyen activity ve child'lar) ve olay geçmişi: Gruplu görünümde her activity, timer, child ve update tek

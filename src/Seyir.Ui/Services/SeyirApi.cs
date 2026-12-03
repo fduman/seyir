@@ -35,7 +35,7 @@ public sealed record NamespaceSummary(string Name, string Id, NamespaceState Sta
 /// (<see cref="UiOptions.ReadOnly"/>, verilmezse açık) değiştiren işlemler sunucuya gitmeden reddedilir: düğmeleri
 /// gizlemek tek koruma olmasın.
 /// </summary>
-public sealed class SeyirApi(
+public sealed partial class SeyirApi(
     WorkflowService.WorkflowServiceClient workflows, OperatorService.OperatorServiceClient operators, TimeSpan? timeout = null, UiOptions? options = null)
 {
     private readonly bool _readOnly = (options ?? new UiOptions()).ReadOnly;

@@ -1,0 +1,130 @@
+@page "/namespaces/{Namespace}/activities"
+@implements IDisposable
+@using ActivityExecutionStatus = Temporalio.Api.Enums.V1.ActivityExecutionStatus
+@inject SeyirApi Api
+
+<PageTitle>Activity'ler · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Activity'ler</h1>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="() => LoadAsync(reset: true)" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">Bir workflow'a bağlı olmadan, doğrudan istemciden başlatılan (standalone) activity'ler. Workflow içindeki activity'ler workflow'un sayfasında görünür.</p>
+
+<div class="sy-chips" role="group" aria-label="Durum">
+    <a class="sy-chip @(_status is null ? "is-on" : "")" href="@Links.Activities(Namespace)">Tümü</a>
+    @foreach (var status in ActivityText.Statuses)
+    {
+        <a class="sy-chip @(_status == status ? "is-on" : "")" style="--c: var(--sy-@(ToneVar(status)))"
+           href="@Links.Activities(Namespace, _status == status ? null : ActivityText.QueryName(status))"><i></i>@ActivityText.Label(status)</a>
+    }
+</div>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Activity'ler okunamadı">@_error</Banner>
+}
+
+<div class="sy-table-wrap">
+    @if (_rows.Count == 0 && _loading)
+    {
+        <div style="padding: 16px"><span class="sy-skel" style="width: 55%"></span></div>
+    }
+    else if (_rows.Count == 0 && _error is null)
+    {
+        <div class="sy-empty"><div class="sy-empty__title">Standalone activity yok</div></div>
+    }
+    else if (_rows.Count > 0)
+    {
+        <table>
+            <thead><tr><th>Durum</th><th>Activity ID</th><th>Tip</th><th>Task queue</th><th>Planlandı</th><th>Süre</th></tr></thead>
+            <tbody>
+                @foreach (var a in _rows)
+                {
+                    <tr>
+                        <td><span class="sy-pill sy-pill--@ActivityText.Tone(a.Status)">@ActivityText.Label(a.Status)</span></td>
+                        <td><span class="sy-cell-id"><a class="sy-rowlink" href="@Links.Activity(Namespace, a.ActivityId, a.RunId)">@a.ActivityId</a><CopyButton Text="@a.ActivityId" /></span></td>
+                        <td>@a.ActivityType?.Name</td>
+                        <td><a class="sy-above sy-dim" href="@Links.TaskQueue(Namespace, a.TaskQueue)">@a.TaskQueue</a></td>
+                        <td><Time Value="a.ScheduleTime?.ToDateTimeOffset()" /></td>
+                        <td class="sy-num">@(a.ExecutionDuration is { } d ? UiClock.Brief(d.ToTimeSpan()) : "")</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+@if (!_next.IsEmpty)
+{
+    <div class="sy-more"><button type="button" class="sy-btn" @onclick="() => LoadAsync(reset: false)" disabled="@_loading">Daha fazla yükle</button></div>
+}
+
+@code {
+    private const int PageSize = 50;
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    [SupplyParameterFromQuery(Name = "status")] public string? Status { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private readonly List<Temporalio.Api.Activity.V1.ActivityExecutionListInfo> _rows = [];
+    private Google.Protobuf.ByteString _next = Google.Protobuf.ByteString.Empty;
+    private ActivityExecutionStatus? _status;
+    private (string, string?)? _loadedFor;
+    private string? _error;
+    private bool _loading;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        _status = ActivityText.Statuses.Cast<ActivityExecutionStatus?>().FirstOrDefault(s => ActivityText.QueryName(s!.Value) == Status);
+        if (_loadedFor != (Namespace, Status))
+        {
+            _loadedFor = (Namespace, Status);
+            await LoadAsync(reset: true);
+        }
+    }
+
+    private async Task LoadAsync(bool reset)
+    {
+        (_loading, _error) = (true, null);
+        if (reset)
+        {
+            _next = Google.Protobuf.ByteString.Empty;
+            _rows.Clear();
+        }
+        string? query = _status is { } s ? $"ExecutionStatus = '{ActivityText.QueryName(s)}'" : null;
+        try
+        {
+            var page = await Api.ListActivitiesAsync(Namespace, query, PageSize, reset ? null : _next, _disposed.Token);
+            _rows.AddRange(page.Executions);
+            _next = page.NextPageToken;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string ToneVar(ActivityExecutionStatus status) => ActivityText.Tone(status) switch
+    {
+        "ok" => "ok",
+        "fail" => "fail",
+        "warn" => "warn",
+        "running" => "running",
+        _ => "muted",
+    };
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

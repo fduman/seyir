@@ -32,11 +32,37 @@ public static class PayloadText
         string encoding = EncodingOf(payload);
         return encoding switch
         {
-            "json/plain" or "json/protobuf" => payload.Data.ToStringUtf8(),
+            "json/plain" or "json/protobuf" => Readable(payload.Data.ToStringUtf8()),
             "binary/null" => "null",
             "binary/plain" when payload.Data.Length <= MaxInlineBinary => payload.Data.ToBase64(),
             _ => $"<{(encoding.Length == 0 ? "kodlamasız" : encoding)}, {payload.Data.Length} bayt>",
         };
+    }
+
+    /// <summary>
+    /// JSON metni kaçışsız yazılır (SDK'lar ü, ş gibi karakterleri ve tırnağı <c>\u00FC</c> biçiminde kaçırır): değer aynı kalır,
+    /// yalnızca okunur hale gelir. Geçersiz JSON olduğu gibi döner.
+    /// </summary>
+    public static string Readable(string json)
+    {
+        if (!json.Contains("\\u", StringComparison.Ordinal))
+        {
+            return json;
+        }
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            {
+                doc.WriteTo(writer);
+            }
+            return Encoding.UTF8.GetString(buffer.ToArray());
+        }
+        catch (JsonException)
+        {
+            return json;
+        }
     }
 
     /// <summary>Birden çok payload, satır satır.</summary>
@@ -143,7 +169,7 @@ public static class PayloadText
                 using (JsonDocument.Parse(text))
                 {
                 }
-                return text;
+                return Readable(text);
             }
             catch (JsonException)
             {

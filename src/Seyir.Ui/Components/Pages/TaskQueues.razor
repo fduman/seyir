@@ -1,0 +1,130 @@
+@page "/namespaces/{Namespace}/task-queues"
+@implements IDisposable
+@inject SeyirApi Api
+@inject NavigationManager Navigation
+
+<PageTitle>Task queue'lar · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Task queue'lar</h1>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">
+    Task queue, worker'ların iş aldığı kuyruktur: workflow ve activity görevleri buraya düşer, aynı adı dinleyen worker'lar alır.
+    Temporal API'si task queue'ları listelemez; aşağıdakiler heartbeat gönderen worker'lardan ve son workflow'lardan derlenir.
+</p>
+
+<form class="sy-filters" @onsubmit="Open" style="grid-template-columns: 1fr auto">
+    <label class="sy-field">
+        <span>Task queue adı</span>
+        <input class="sy-input sy-input--mono" @bind="_name" placeholder="orders" autocomplete="off" />
+    </label>
+    <div class="sy-filters__actions"><button type="submit" class="sy-btn sy-btn--primary" disabled="@string.IsNullOrWhiteSpace(_name)">Aç</button></div>
+</form>
+
+@if (_error is not null)
+{
+    <Banner Kind="warn" Title="Liste eksik olabilir">@_error</Banner>
+}
+
+<div class="sy-table-wrap">
+    @if (_rows is null)
+    {
+        <div style="padding: 16px"><span class="sy-skel" style="width: 50%"></span></div>
+    }
+    else if (_rows.Count == 0)
+    {
+        <div class="sy-empty"><div class="sy-empty__title">Bilinen task queue yok</div><div>Workflow çalıştıran ya da heartbeat gönderen worker olunca burada görünür; adı biliyorsanız yukarıdan açın.</div></div>
+    }
+    else
+    {
+        <table>
+            <thead><tr><th>Task queue</th><th title="Heartbeat gönderen worker sayısı">Worker</th><th title="Son @RecentLimit workflow içinde">Son workflow'lar</th><th>Çalışan</th></tr></thead>
+            <tbody>
+                @foreach (var row in _rows)
+                {
+                    <tr>
+                        <td><span class="sy-cell-id"><a class="sy-rowlink" href="@Links.TaskQueue(Namespace, row.Name)">@row.Name</a></span></td>
+                        <td class="sy-num">@(row.Workers == 0 ? "—" : row.Workers)</td>
+                        <td class="sy-num">@row.Recent</td>
+                        <td class="sy-num">@if (row.Running > 0) { <span class="sy-pill sy-pill--running">@row.Running</span> } else { <span class="sy-dim">0</span> }</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+
+@code {
+    private const int RecentLimit = 500;
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    private sealed record Row(string Name, int Workers, int Recent, int Running);
+
+    private readonly CancellationTokenSource _disposed = new();
+    private List<Row>? _rows;
+    private string? _name;
+    private string? _error;
+    private bool _loading;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private void Open()
+    {
+        if (!string.IsNullOrWhiteSpace(_name))
+        {
+            Navigation.NavigateTo(Links.TaskQueue(Namespace, _name.Trim()));
+        }
+    }
+
+    /// <summary>Worker'lar ve son workflow'lar ayrı okunur; biri okunamazsa öbürüyle liste yine gösterilir.</summary>
+    private async Task LoadAsync()
+    {
+        (_loading, _error) = (true, null);
+        var ct = _disposed.Token;
+        var workersTask = Api.ListWorkersAsync(Namespace, null, ct);
+        var recentTask = Api.ListWorkflowsAsync(Namespace, "", RecentLimit, null, ct);
+        var workers = new Dictionary<string, int>(StringComparer.Ordinal);
+        var recent = new Dictionary<string, (int All, int Running)>(StringComparer.Ordinal);
+        var errors = new List<string>();
+        try
+        {
+            foreach (var w in await workersTask)
+            {
+                workers[w.TaskQueue] = workers.GetValueOrDefault(w.TaskQueue) + 1;
+            }
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            errors.Add($"worker'lar: {UiErrors.Of(e)}");
+        }
+        try
+        {
+            foreach (var row in (await recentTask).Rows)
+            {
+                var (all, running) = recent.GetValueOrDefault(row.TaskQueue);
+                recent[row.TaskQueue] = (all + 1, running + (row.Status == WorkflowExecutionStatus.Running ? 1 : 0));
+            }
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            errors.Add($"workflow'lar: {UiErrors.Of(e)}");
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+            return;
+        }
+        _rows = [.. workers.Keys.Union(recent.Keys).Where(n => n.Length > 0).Order(StringComparer.Ordinal)
+            .Select(n => new Row(n, workers.GetValueOrDefault(n), recent.GetValueOrDefault(n).All, recent.GetValueOrDefault(n).Running))];
+        _error = errors.Count == 0 ? null : string.Join("; ", errors);
+        _loading = false;
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

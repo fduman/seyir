@@ -1,0 +1,165 @@
+@page "/namespaces/{Namespace}/activity"
+@implements IDisposable
+@using ActivityExecutionStatus = Temporalio.Api.Enums.V1.ActivityExecutionStatus
+@inject SeyirApi Api
+
+<PageTitle>@ActivityId · Activity · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.Activities(Namespace)">Activity'ler</a><Icon Name="chevron" Size="12" /><span class="sy-mono">@ActivityId</span>
+</div>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Activity okunamadı">@_error</Banner>
+}
+
+@if (_activity is { Info: { } info } d)
+{
+    bool running = info.Status == ActivityExecutionStatus.Running;
+    <div class="sy-head">
+        <h1 class="sy-mono">@info.ActivityId</h1>
+        <CopyButton Text="@info.ActivityId" />
+        <span class="sy-pill sy-pill--@ActivityText.Tone(info.Status)">@ActivityText.Label(info.Status)</span>
+        <span class="sy-spacer"></span>
+        <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync"><Icon Name="refresh" /></button>
+    </div>
+    <div class="sy-meta">
+        <span><b>Tip</b>@info.ActivityType?.Name</span>
+        <span><b>Task queue</b><a href="@Links.TaskQueue(Namespace, info.TaskQueue)">@info.TaskQueue</a></span>
+        <span><b>Planlandı</b><Time Value="info.ScheduleTime?.ToDateTimeOffset()" /></span>
+        <span><b>Deneme</b>@Attempt(info)</span>
+        <span><b>Run</b><span class="sy-mono" title="@info.RunId">…@(info.RunId.Length > 8 ? info.RunId[^8..] : info.RunId)</span></span>
+    </div>
+
+    @if (running && info.LastFailure is { } retrying && info.Attempt > 1)
+    {
+        <Banner Kind="warn" Title="@($"Yeniden deneniyor · {Attempt(info)}")"><span class="sy-mono">@retrying.Message</span></Banner>
+    }
+    else if (!running && d.Outcome?.Failure is { } failed)
+    {
+        <Banner Kind="error" Title="Activity hata ile bitti"><span class="sy-mono">@failed.Message</span></Banner>
+    }
+    @if (running && info.RunState == Temporalio.Api.Enums.V1.PendingActivityState.Scheduled && info.ScheduleTime is { } scheduled
+         && DateTimeOffset.UtcNow - scheduled.ToDateTimeOffset() > TimeSpan.FromSeconds(10) && info.Attempt <= 1)
+    {
+        <Banner Kind="info" Title="Henüz bir worker almadı">
+            <a href="@Links.TaskQueue(Namespace, info.TaskQueue)">@info.TaskQueue</a> task queue'sunu dinleyen bir worker çalışıyor mu?
+        </Banner>
+    }
+
+    <div class="sy-grid2">
+        <div>
+            <div class="sy-section-title">Girdi</div>
+            <CodeBlock Text="@PayloadText.Of(d.Input)" Empty="girdi yok" />
+        </div>
+        <div>
+            <div class="sy-section-title">@(d.Outcome?.Failure is null ? "Sonuç" : "Hata")</div>
+            @if (d.Outcome?.Failure is { } failure)
+            {
+                <CodeBlock Text="@WorkflowOutcome.FailureText(failure)" Failure="true" />
+            }
+            else
+            {
+                <CodeBlock Text="@PayloadText.Of(d.Outcome?.Result)" Empty="@(running ? "activity çalışıyor" : "sonuç yok")" />
+            }
+        </div>
+    </div>
+
+    <div class="sy-grid2" style="margin-top: 12px">
+        <div class="sy-card">
+            <div class="sy-card__head">Çalıştırma</div>
+            <div class="sy-card__body">
+                <dl class="sy-kv">
+                    <dt>Anlık durum</dt><dd>@ActivityText.RunState(info.RunState)</dd>
+                    <dt>Son başlama</dt><dd><Time Value="info.LastStartedTime?.ToDateTimeOffset()" Empty="henüz başlamadı" /></dd>
+                    @if (info.NextAttemptScheduleTime is { } next) { <dt>Sonraki deneme</dt><dd><Time Value="next.ToDateTimeOffset()" /></dd> }
+                    @if (info.LastHeartbeatTime is { } hb) { <dt>Son heartbeat</dt><dd><Time Value="hb.ToDateTimeOffset()" /></dd> }
+                    @if (!string.IsNullOrEmpty(info.LastWorkerIdentity)) { <dt>Son worker</dt><dd class="sy-mono">@info.LastWorkerIdentity</dd> }
+                    <dt>Bitti</dt><dd><Time Value="info.CloseTime?.ToDateTimeOffset()" Absolute="true" /></dd>
+                    @if (info.ExecutionDuration is { } duration) { <dt>Süre</dt><dd>@UiClock.Brief(duration.ToTimeSpan())</dd> }
+                    @if (!string.IsNullOrEmpty(info.CanceledReason)) { <dt>İptal nedeni</dt><dd>@info.CanceledReason</dd> }
+                </dl>
+            </div>
+        </div>
+        <div class="sy-card">
+            <div class="sy-card__head">Zaman aşımları ve yeniden deneme</div>
+            <div class="sy-card__body">
+                <dl class="sy-kv">
+                    <dt>Planlamadan bitişe</dt><dd>@Limit(info.ScheduleToCloseTimeout)</dd>
+                    <dt>Planlamadan başlamaya</dt><dd>@Limit(info.ScheduleToStartTimeout)</dd>
+                    <dt>Başlamadan bitişe</dt><dd>@Limit(info.StartToCloseTimeout)</dd>
+                    <dt>Heartbeat</dt><dd>@Limit(info.HeartbeatTimeout)</dd>
+                    @if (info.RetryPolicy is { } retry)
+                    {
+                        <dt>İlk aralık</dt><dd>@Limit(retry.InitialInterval)</dd>
+                        <dt>Katsayı</dt><dd class="sy-num">@retry.BackoffCoefficient</dd>
+                        <dt>En uzun aralık</dt><dd>@Limit(retry.MaximumInterval)</dd>
+                        <dt>En çok deneme</dt><dd>@(retry.MaximumAttempts > 0 ? retry.MaximumAttempts.ToString(System.Globalization.CultureInfo.InvariantCulture) : "sınırsız")</dd>
+                    }
+                </dl>
+            </div>
+        </div>
+    </div>
+    @if (info.LastFailure is { } last && d.Outcome?.Failure is null)
+    {
+        <div class="sy-section-title">Son denemenin hatası</div>
+        <CodeBlock Text="@WorkflowOutcome.FailureText(last)" Failure="true" MaxHeight="18rem" />
+    }
+    @if (info.HeartbeatDetails is { Payloads_.Count: > 0 } details)
+    {
+        <div class="sy-section-title">Heartbeat ayrıntısı</div>
+        <CodeBlock Text="@PayloadText.Of(details)" MaxHeight="12rem" />
+    }
+}
+else if (_error is null)
+{
+    <div class="sy-card" style="padding: 16px"><span class="sy-skel" style="width: 50%"></span></div>
+}
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    [SupplyParameterFromQuery(Name = "id")] public string? ActivityId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "run")] public string? RunId { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private Temporalio.Api.WorkflowService.V1.DescribeActivityExecutionResponse? _activity;
+    private string? _error;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _error = null;
+        if (string.IsNullOrEmpty(ActivityId))
+        {
+            _error = "Activity ID gerekli (bağlantıda id=...).";
+            return;
+        }
+        try
+        {
+            _activity = await Api.DescribeActivityAsync(Namespace, ActivityId, RunId ?? "", _disposed.Token);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = e.StatusCode == StatusCode.NotFound ? "Activity bulunamadı." : UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static string Attempt(Temporalio.Api.Activity.V1.ActivityExecutionInfo info) =>
+        info.RetryPolicy is { MaximumAttempts: > 0 } r ? $"{info.Attempt} / {r.MaximumAttempts}" : $"{info.Attempt}";
+
+    private static string Limit(Google.Protobuf.WellKnownTypes.Duration? d) =>
+        d is null || d.ToTimeSpan() <= TimeSpan.Zero ? "sınırsız" : UiClock.Brief(d.ToTimeSpan());
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

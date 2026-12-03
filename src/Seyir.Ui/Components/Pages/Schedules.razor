@@ -1,0 +1,121 @@
+@page "/namespaces/{Namespace}/schedules"
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>Schedule'lar · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Schedule'lar</h1>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="() => LoadAsync(reset: true)" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">Schedule, bir takvime göre workflow başlatır (cron'un Temporal karşılığı).</p>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Schedule'lar okunamadı">@_error</Banner>
+}
+
+<div class="sy-table-wrap">
+    @if (_rows.Count == 0 && _loading)
+    {
+        <div style="padding: 16px"><span class="sy-skel" style="width: 55%"></span></div>
+    }
+    else if (_rows.Count == 0 && _error is null)
+    {
+        <div class="sy-empty"><div class="sy-empty__title">Schedule yok</div><div>SDK ya da CLI ile oluşturulan schedule'lar burada görünür.</div></div>
+    }
+    else if (_rows.Count > 0)
+    {
+        <table>
+            <thead><tr><th>Durum</th><th>Schedule ID</th><th>Workflow tipi</th><th>Takvim</th><th>Sonraki</th><th>Son çalıştırma</th></tr></thead>
+            <tbody>
+                @foreach (var s in _rows)
+                {
+                    var info = s.Info;
+                    var last = info?.RecentActions.LastOrDefault();
+                    <tr>
+                        <td>@if (info?.Paused == true) { <span class="sy-pill sy-pill--warn">Duraklatıldı</span> } else { <span class="sy-pill sy-pill--ok">Aktif</span> }</td>
+                        <td><span class="sy-cell-id"><a class="sy-rowlink" href="@Links.Schedule(Namespace, s.ScheduleId)">@s.ScheduleId</a><CopyButton Text="@s.ScheduleId" /></span></td>
+                        <td>@info?.WorkflowType?.Name</td>
+                        <td class="sy-mono sy-dim" title="@ScheduleText.Spec(info?.Spec)">@ScheduleText.Spec(info?.Spec)</td>
+                        <td><Time Value="info?.FutureActionTimes.FirstOrDefault()?.ToDateTimeOffset()" /></td>
+                        <td>
+                            @if (last is not null)
+                            {
+                                <Time Value="last.ActualTime?.ToDateTimeOffset()" />
+                                @if (last.StartWorkflowResult is { } run)
+                                {
+                                    <a class="sy-above" style="margin-left: 6px" href="@Links.Workflow(Namespace, run.WorkflowId, run.RunId)"><StatusPill Status="last.StartWorkflowStatus" /></a>
+                                }
+                            }
+                            else
+                            {
+                                <span class="sy-dim">henüz yok</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+@if (!_next.IsEmpty)
+{
+    <div class="sy-more"><button type="button" class="sy-btn" @onclick="() => LoadAsync(reset: false)" disabled="@_loading">Daha fazla yükle</button></div>
+}
+
+@code {
+    private const int PageSize = 50;
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private readonly List<Temporalio.Api.Schedule.V1.ScheduleListEntry> _rows = [];
+    private Google.Protobuf.ByteString _next = Google.Protobuf.ByteString.Empty;
+    private string? _error;
+    private bool _loading;
+    private string? _loadedFor;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedFor != Namespace)
+        {
+            _loadedFor = Namespace;
+            await LoadAsync(reset: true);
+        }
+    }
+
+    private async Task LoadAsync(bool reset)
+    {
+        (_loading, _error) = (true, null);
+        if (reset)
+        {
+            _next = Google.Protobuf.ByteString.Empty;
+            _rows.Clear();
+        }
+        try
+        {
+            var page = await Api.ListSchedulesAsync(Namespace, null, PageSize, reset ? null : _next, _disposed.Token);
+            _rows.AddRange(page.Schedules);
+            _next = page.NextPageToken;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

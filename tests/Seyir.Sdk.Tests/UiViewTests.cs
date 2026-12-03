@@ -71,4 +71,31 @@ public sealed class UiViewTests
         }
         Assert.Equal("fail", StatusText.Tone(WorkflowExecutionStatus.TimedOut));
     }
+
+    [Fact]
+    public void Escaped_json_payloads_are_shown_readable()
+    {
+        Assert.Equal("\"günlük\"", PayloadText.Readable("\"g\\u00FCnl\\u00FCk\""));
+        Assert.Equal("{\"a\":\"<b>\",\"n\":1.50}", PayloadText.Readable("{\"a\":\"\\u003Cb\\u003E\",\"n\":1.50}"));
+        Assert.Equal("bozuk \\u00", PayloadText.Readable("bozuk \\u00"));
+        Assert.Equal("[1,2]", PayloadText.Readable("[1,2]"));
+    }
+
+    [Fact]
+    public void Schedule_specs_are_summarised()
+    {
+        var spec = new protocol::Temporalio.Api.Schedule.V1.ScheduleSpec { CronString = { "0 3 * * 1-5" } };
+        spec.Interval.Add(new protocol::Temporalio.Api.Schedule.V1.IntervalSpec
+        {
+            Interval = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(5)),
+            Phase = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(30)),
+        });
+        var calendar = new protocol::Temporalio.Api.Schedule.V1.StructuredCalendarSpec { Comment = "mesai" };
+        calendar.Second.Add(new protocol::Temporalio.Api.Schedule.V1.Range { Start = 0 });
+        calendar.Hour.Add(new protocol::Temporalio.Api.Schedule.V1.Range { Start = 9, End = 17, Step = 2 });
+        calendar.Minute.Add(new protocol::Temporalio.Api.Schedule.V1.Range { Start = 0, End = 59 }); // bütün aralık: kısıt değil
+        spec.StructuredCalendar.Add(calendar);
+        Assert.Equal("0 3 * * 1-5 · her 5 dk (+30 sn) · sn 0 · sa 9–17/2 (mesai)", ScheduleText.Spec(spec));
+        Assert.Equal("takvim yok", ScheduleText.Spec(null));
+    }
 }

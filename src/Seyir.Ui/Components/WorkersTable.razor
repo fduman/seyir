@@ -1,0 +1,52 @@
+@* Worker heartbeat tablosu (Worker'lar sayfası ve task queue ayrıntısı). Heartbeat göndermeyen SDK'ların worker'ları burada yoktur. *@
+@using Temporalio.Api.Worker.V1
+
+@if (Workers.Count == 0)
+{
+    <div class="sy-card">
+        <div class="sy-empty" style="padding: 18px">
+            <div class="sy-empty__title">Heartbeat gönderen worker yok</div>
+            <div>Worker heartbeat'i SDK'nın bir özelliğidir; göndermeyen worker'lar task queue'nun poller listesinde görünür.</div>
+        </div>
+    </div>
+}
+else
+{
+    <div class="sy-table-wrap">
+        <table>
+            <thead>
+                <tr>
+                    <th>Durum</th><th>Worker</th>
+                    @if (ShowTaskQueue) { <th>Task queue</th> }
+                    <th>Host</th><th>SDK</th><th title="Workflow task slotları: kullanılan / toplam">WF slot</th><th title="Activity slotları: kullanılan / toplam">Act. slot</th>
+                    <th title="Sticky önbellek isabet / ıskası">Sticky</th><th>Başladı</th><th>Son heartbeat</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var w in Workers)
+                {
+                    <tr>
+                        <td><span class="sy-pill sy-pill--@WorkerText.Tone(w.Status)">@WorkerText.Status(w.Status)</span></td>
+                        <td class="sy-mono" title="@w.WorkerInstanceKey">@w.WorkerIdentity</td>
+                        @if (ShowTaskQueue) { <td><a href="@Links.TaskQueue(Namespace, w.TaskQueue)">@w.TaskQueue</a></td> }
+                        <td class="sy-dim">@w.HostInfo?.HostName @(string.IsNullOrEmpty(w.HostInfo?.ProcessId) ? "" : $"· {w.HostInfo.ProcessId}")</td>
+                        <td class="sy-dim">@w.SdkName @w.SdkVersion</td>
+                        <td class="sy-num">@if (WorkerText.Full(w.WorkflowTaskSlotsInfo)) { <span class="sy-badge sy-badge--fail" title="Boş slot yok">@WorkerText.Slots(w.WorkflowTaskSlotsInfo)</span> } else { @WorkerText.Slots(w.WorkflowTaskSlotsInfo) }</td>
+                        <td class="sy-num">@if (WorkerText.Full(w.ActivityTaskSlotsInfo)) { <span class="sy-badge sy-badge--fail" title="Boş slot yok">@WorkerText.Slots(w.ActivityTaskSlotsInfo)</span> } else { @WorkerText.Slots(w.ActivityTaskSlotsInfo) }</td>
+                        <td class="sy-num sy-dim">@(w.TotalStickyCacheHit + w.TotalStickyCacheMiss == 0 ? "—" : $"{w.TotalStickyCacheHit} / {w.TotalStickyCacheMiss}")</td>
+                        <td><Time Value="w.StartTime?.ToDateTimeOffset()" /></td>
+                        <td><Time Value="w.HeartbeatTime?.ToDateTimeOffset()" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter, EditorRequired] public IReadOnlyList<WorkerHeartbeat> Workers { get; set; } = [];
+
+    [Parameter] public bool ShowTaskQueue { get; set; } = true;
+}

@@ -1,0 +1,198 @@
+@page "/namespaces/{Namespace}/schedule"
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>@ScheduleId · Schedule · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.Schedules(Namespace)">Schedule'lar</a><Icon Name="chevron" Size="12" /><span class="sy-mono">@ScheduleId</span>
+</div>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Schedule okunamadı">@_error</Banner>
+}
+
+@if (_schedule is { } d)
+{
+    var spec = d.Schedule?.Spec;
+    var action = d.Schedule?.Action?.StartWorkflow;
+    var state = d.Schedule?.State;
+    var policies = d.Schedule?.Policies;
+    var info = d.Info;
+    <div class="sy-head">
+        <h1 class="sy-mono">@ScheduleId</h1>
+        <CopyButton Text="@ScheduleId" />
+        @if (state?.Paused == true) { <span class="sy-pill sy-pill--warn">Duraklatıldı</span> } else { <span class="sy-pill sy-pill--ok">Aktif</span> }
+        <span class="sy-spacer"></span>
+        <a class="sy-btn" href="@Links.Workflows(Namespace, new WorkflowFilter(Raw: $"TemporalScheduledById = {WorkflowFilter.Quote(ScheduleId ?? "")}"))">Başlattığı workflow'lar</a>
+        <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync"><Icon Name="refresh" /></button>
+    </div>
+    @if (state?.Paused == true && !string.IsNullOrEmpty(state.Notes))
+    {
+        <Banner Kind="warn" Title="Duraklatma notu">@state.Notes</Banner>
+    }
+    @if (info is { MissedCatchupWindow: > 0 } || info is { OverlapSkipped: > 0 } || info is { BufferDropped: > 0 })
+    {
+        <Banner Kind="warn" Title="Atlanan çalıştırmalar var">
+            Yakalama penceresi kaçırılan: @info!.MissedCatchupWindow · çakışma nedeniyle atlanan: @info.OverlapSkipped · tampondan düşen: @info.BufferDropped.
+            Atlananlar normalse sorun yok; değilse çakışma politikasını ya da yakalama penceresini gözden geçirin.
+        </Banner>
+    }
+
+    <div class="sy-grid2">
+        <div class="sy-card">
+            <div class="sy-card__head">Takvim</div>
+            <div class="sy-card__body">
+                <dl class="sy-kv">
+                    @foreach (var cron in spec?.CronString ?? [])
+                    {
+                        <dt>Cron</dt><dd class="sy-mono">@cron</dd>
+                    }
+                    @foreach (var interval in spec?.Interval ?? [])
+                    {
+                        <dt>Aralık</dt><dd>@ScheduleText.Interval(interval)</dd>
+                    }
+                    @foreach (var calendar in spec?.StructuredCalendar ?? [])
+                    {
+                        <dt>Takvim</dt><dd class="sy-mono">@ScheduleText.Calendar(calendar)</dd>
+                    }
+                    @foreach (var excluded in spec?.ExcludeStructuredCalendar ?? [])
+                    {
+                        <dt>Hariç</dt><dd class="sy-mono">@ScheduleText.Calendar(excluded)</dd>
+                    }
+                    <dt>Saat dilimi</dt><dd>@(string.IsNullOrEmpty(spec?.TimezoneName) ? "UTC" : spec.TimezoneName)</dd>
+                    @if (spec?.Jitter is { } jitter && jitter.ToTimeSpan() > TimeSpan.Zero) { <dt>Jitter</dt><dd>@UiClock.Brief(jitter.ToTimeSpan())</dd> }
+                    @if (spec?.StartTime is { } start) { <dt>Başlangıç</dt><dd><Time Value="start.ToDateTimeOffset()" Absolute="true" /></dd> }
+                    @if (spec?.EndTime is { } end) { <dt>Bitiş</dt><dd><Time Value="end.ToDateTimeOffset()" Absolute="true" /></dd> }
+                </dl>
+            </div>
+        </div>
+        <div class="sy-card">
+            <div class="sy-card__head">Başlatılan workflow</div>
+            <div class="sy-card__body">
+                <dl class="sy-kv">
+                    <dt>Tip</dt><dd><a href="@Links.Workflows(Namespace, new WorkflowFilter(Type: action?.WorkflowType?.Name))">@action?.WorkflowType?.Name</a></dd>
+                    <dt>Task queue</dt><dd><a href="@Links.TaskQueue(Namespace, action?.TaskQueue?.Name ?? "")">@action?.TaskQueue?.Name</a></dd>
+                    <dt>Workflow ID öneki</dt><dd class="sy-mono">@action?.WorkflowId</dd>
+                    <dt>Çakışma</dt><dd>@ScheduleText.Overlap(policies?.OverlapPolicy ?? Temporalio.Api.Enums.V1.ScheduleOverlapPolicy.Unspecified)</dd>
+                    <dt>Yakalama penceresi</dt><dd>@(policies?.CatchupWindow is { } w ? UiClock.Brief(w.ToTimeSpan()) : "varsayılan (1 yıl)")</dd>
+                    <dt>Hatada duraklat</dt><dd>@(policies?.PauseOnFailure == true ? "evet" : "hayır")</dd>
+                    @if (state?.LimitedActions == true) { <dt>Kalan çalıştırma</dt><dd class="sy-num">@state.RemainingActions</dd> }
+                    <dt>Toplam çalıştırma</dt><dd class="sy-num">@info?.ActionCount</dd>
+                    <dt>Oluşturuldu</dt><dd><Time Value="info?.CreateTime?.ToDateTimeOffset()" /></dd>
+                </dl>
+                @if (action?.Input is { Payloads_.Count: > 0 } input)
+                {
+                    <div class="sy-section-title">Girdi</div>
+                    <CodeBlock Text="@PayloadText.Of(input)" MaxHeight="10rem" />
+                }
+            </div>
+        </div>
+    </div>
+
+    @if (info?.RunningWorkflows.Count > 0)
+    {
+        <div class="sy-section-title">Çalışan workflow'lar</div>
+        <div class="sy-card"><div class="sy-card__body">
+            @foreach (var run in info.RunningWorkflows)
+            {
+                <div><a class="sy-mono" href="@Links.Workflow(Namespace, run.WorkflowId, run.RunId)">@run.WorkflowId</a></div>
+            }
+        </div></div>
+    }
+
+    <div class="sy-grid2" style="margin-top: 12px">
+        <div>
+            <div class="sy-section-title">Son çalıştırmalar</div>
+            <div class="sy-table-wrap">
+                @if (info is null || info.RecentActions.Count == 0)
+                {
+                    <div class="sy-empty" style="padding: 18px">Henüz çalıştırma yok.</div>
+                }
+                else
+                {
+                    <table>
+                        <thead><tr><th>Planlanan</th><th>Gerçekleşen</th><th>Workflow</th><th>Durum</th></tr></thead>
+                        <tbody>
+                            @foreach (var a in info.RecentActions.Reverse())
+                            {
+                                <tr>
+                                    <td><Time Value="a.ScheduleTime?.ToDateTimeOffset()" Absolute="true" /></td>
+                                    <td class="sy-dim">@Delay(a)</td>
+                                    <td>@if (a.StartWorkflowResult is { } r) { <a class="sy-mono" href="@Links.Workflow(Namespace, r.WorkflowId, r.RunId)">@r.WorkflowId</a> }</td>
+                                    <td><StatusPill Status="a.StartWorkflowStatus" /></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+        </div>
+        <div>
+            <div class="sy-section-title">Sonraki çalıştırmalar</div>
+            <div class="sy-card"><div class="sy-card__body">
+                @if (info is null || info.FutureActionTimes.Count == 0)
+                {
+                    <span class="sy-dim">@(state?.Paused == true ? "Duraklatıldı." : "Planlanmış çalıştırma yok.")</span>
+                }
+                else
+                {
+                    <ol class="sy-evlist">
+                        @foreach (var t in info.FutureActionTimes)
+                        {
+                            <li><Time Value="t.ToDateTimeOffset()" Absolute="true" /> <span class="sy-dim">· <Time Value="t.ToDateTimeOffset()" /></span></li>
+                        }
+                    </ol>
+                }
+            </div></div>
+        </div>
+    </div>
+}
+else if (_error is null)
+{
+    <div class="sy-card" style="padding: 16px"><span class="sy-skel" style="width: 50%"></span></div>
+}
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    [SupplyParameterFromQuery(Name = "id")] public string? ScheduleId { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private Temporalio.Api.WorkflowService.V1.DescribeScheduleResponse? _schedule;
+    private string? _error;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _error = null;
+        if (string.IsNullOrEmpty(ScheduleId))
+        {
+            _error = "Schedule ID gerekli (bağlantıda id=...).";
+            return;
+        }
+        try
+        {
+            _schedule = await Api.DescribeScheduleAsync(Namespace, ScheduleId, _disposed.Token);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = e.StatusCode == StatusCode.NotFound ? "Schedule bulunamadı (silinmiş olabilir)." : UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>Planlanan ile gerçekleşen an arasındaki fark (jitter ya da gecikme).</summary>
+    private static string Delay(Temporalio.Api.Schedule.V1.ScheduleActionResult a) =>
+        a.ScheduleTime is { } s && a.ActualTime is { } t ? $"+{UiClock.Brief(t.ToDateTimeOffset() - s.ToDateTimeOffset())}" : "";
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

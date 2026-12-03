@@ -1,0 +1,204 @@
+@page "/namespaces/{Namespace}/task-queue"
+@implements IDisposable
+@using Temporalio.Api.Enums.V1
+@inject SeyirApi Api
+@inject UiClock Clock
+
+<PageTitle>@Name · Task queue · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.TaskQueues(Namespace)">Task queue'lar</a><Icon Name="chevron" Size="12" /><span class="sy-mono">@Name</span>
+</div>
+<div class="sy-head">
+    <h1 class="sy-mono">@Name</h1>
+    <CopyButton Text="@Name" Title="Adı kopyala" />
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto" title="5 sn'de bir yenile">
+        @if (_auto is not null) { <span class="sy-live"><i></i></span> } Otomatik yenile
+    </button>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<div class="sy-meta">
+    <span><a href="@Links.Workflows(Namespace, new WorkflowFilter(TaskQueue: Name))">Bu task queue'daki workflow'lar</a></span>
+    <span><a href="@Links.Workflows(Namespace, new WorkflowFilter(TaskQueue: Name), WorkflowQueries.NameOf(WorkflowExecutionStatus.Running))">Çalışanlar</a></span>
+    @if (_loadedAt is { } at) { <span><b>Okundu</b><Time Value="at" /></span> }
+</div>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Task queue okunamadı">@_error</Banner>
+}
+
+<div class="sy-grid2">
+    @foreach (var (type, title, hint) in Kinds)
+    {
+        var view = _views.GetValueOrDefault(type);
+        <div class="sy-card">
+            <div class="sy-card__head">
+                <span>@title</span>
+                @if (view is not null)
+                {
+                    <span class="sy-badge @(view.Pollers.Count == 0 && view.Stats.ApproximateBacklogCount > 0 ? "sy-badge--fail" : "")">@view.Pollers.Count poller</span>
+                    @if (view.Stats.ApproximateBacklogCount > 0) { <span class="sy-badge @(view.Pollers.Count == 0 ? "sy-badge--fail" : "sy-badge--warn")">@view.Stats.ApproximateBacklogCount bekleyen</span> }
+                }
+            </div>
+            <div class="sy-card__body">
+                <p class="sy-dim" style="margin: 0 0 10px; font-size: var(--sy-fs-xs)">@hint</p>
+                @if (view is null)
+                {
+                    <span class="sy-skel" style="width: 60%"></span>
+                }
+                else
+                {
+                    <dl class="sy-kv" style="margin-bottom: 12px">
+                        <dt>Bekleyen görev</dt><dd class="sy-num">@view.Stats.ApproximateBacklogCount</dd>
+                        <dt>Eklenme hızı</dt><dd class="sy-num">@Rate(view.Stats.TasksAddRate)</dd>
+                        <dt>Verilme hızı</dt><dd class="sy-num">@Rate(view.Stats.TasksDispatchRate)</dd>
+                    </dl>
+                    @if (view.Pollers.Count == 0)
+                    {
+                        <div class="sy-dim">Son 5 dakikada bu türü poll eden (iş isteyen) worker yok.</div>
+                    }
+                    else
+                    {
+                        <table class="sy-table sy-mini">
+                            <thead><tr><th>Poller (worker kimliği)</th><th>Son poll</th></tr></thead>
+                            <tbody>
+                                @foreach (var p in view.Pollers)
+                                {
+                                    <tr><td class="sy-mono">@p.Identity</td><td><Time Value="p.LastAccessTime?.ToDateTimeOffset()" /></td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                }
+            </div>
+        </div>
+    }
+</div>
+
+<div class="sy-section-title">Heartbeat gönderen worker'lar</div>
+@if (_workers is { } workers)
+{
+    <WorkersTable Namespace="@Namespace" Workers="workers" ShowTaskQueue="false" />
+}
+
+@code {
+    private static readonly (TaskQueueType Type, string Title, string Hint)[] Kinds =
+    [
+        (TaskQueueType.Workflow, "Workflow görevleri", "Worker'ın workflow kodunu bir adım çalıştırması (workflow task)."),
+        (TaskQueueType.Activity, "Activity görevleri", "Activity fonksiyonlarının çağrıları."),
+    ];
+
+    private static readonly TimeSpan AutoRefresh = TimeSpan.FromSeconds(5);
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    /// <summary>Task queue adı sorgu dizgisinde (<c>/</c> içerebilir).</summary>
+    [SupplyParameterFromQuery(Name = "name")] public string? Name { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private CancellationTokenSource? _auto;
+    private Dictionary<TaskQueueType, TaskQueueKindView> _views = [];
+    private IReadOnlyList<Temporalio.Api.Worker.V1.WorkerHeartbeat>? _workers;
+    private DateTimeOffset? _loadedAt;
+    private string? _error;
+    private bool _loading;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        (_views, _workers, _loadedAt) = ([], null, null);
+        await LoadAsync();
+        if (_auto is null && _error is null)
+        {
+            ToggleAuto(); // tanı sayfası: varsayılan olarak canlı
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (string.IsNullOrWhiteSpace(Name))
+        {
+            _error = "Task queue adı gerekli (bağlantıda name=...).";
+            return;
+        }
+        (_loading, _error) = (true, null);
+        var ct = _disposed.Token;
+        try
+        {
+            var workflowTask = Api.DescribeTaskQueueAsync(Namespace, Name, TaskQueueType.Workflow, ct);
+            var activityTask = Api.DescribeTaskQueueAsync(Namespace, Name, TaskQueueType.Activity, ct);
+            var workersTask = Api.ListWorkersAsync(Namespace, $"TaskQueue = {WorkflowFilter.Quote(Name)}", ct);
+            var views = new Dictionary<TaskQueueType, TaskQueueKindView>
+            {
+                [TaskQueueType.Workflow] = await workflowTask,
+                [TaskQueueType.Activity] = await activityTask,
+            };
+            _views = views;
+            try
+            {
+                _workers = await workersTask;
+            }
+            catch (RpcException) when (!ct.IsCancellationRequested)
+            {
+                _workers ??= []; // heartbeat kaydı okunamazsa kuyruk gözlemi yine gösterilir
+            }
+            _loadedAt = Clock.Now;
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void ToggleAuto()
+    {
+        if (_auto is not null)
+        {
+            _auto.Cancel();
+            _auto.Dispose();
+            _auto = null;
+            return;
+        }
+        _auto = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        _ = AutoAsync(_auto.Token);
+    }
+
+    private async Task AutoAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(AutoRefresh, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (!_loading)
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
+        }
+    }
+
+    private static string Rate(float perSecond) => perSecond <= 0 ? "0 /sn"
+        : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{perSecond:0.##} /sn");
+
+    public void Dispose()
+    {
+        _auto?.Cancel();
+        _auto?.Dispose();
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

@@ -40,6 +40,25 @@ public static class Links
 
     public static string Namespace(string ns) => $"/namespaces/{Uri.EscapeDataString(ns)}";
 
+    private static string Ns(string ns) => $"/namespaces/{Uri.EscapeDataString(ns)}";
+
+    public static string Schedules(string ns) => $"{Ns(ns)}/schedules";
+
+    public static string Schedule(string ns, string scheduleId) => $"{Ns(ns)}/schedule?id={Uri.EscapeDataString(scheduleId)}";
+
+    public static string TaskQueues(string ns) => $"{Ns(ns)}/task-queues";
+
+    /// <summary>Task queue adı sorgu dizgisinde (<c>/</c> içerebilir).</summary>
+    public static string TaskQueue(string ns, string name) => $"{Ns(ns)}/task-queue?name={Uri.EscapeDataString(name)}";
+
+    public static string Workers(string ns) => $"{Ns(ns)}/workers";
+
+    public static string Activities(string ns, string? status = null) =>
+        string.IsNullOrEmpty(status) ? $"{Ns(ns)}/activities" : $"{Ns(ns)}/activities?status={Uri.EscapeDataString(status)}";
+
+    public static string Activity(string ns, string activityId, string runId) =>
+        $"{Ns(ns)}/activity?id={Uri.EscapeDataString(activityId)}&run={Uri.EscapeDataString(runId)}";
+
     public static string Workflow(string ns, string workflowId, string runId) =>
         $"/namespaces/{Uri.EscapeDataString(ns)}/workflow?id={Uri.EscapeDataString(workflowId)}&run={Uri.EscapeDataString(runId)}";
 }

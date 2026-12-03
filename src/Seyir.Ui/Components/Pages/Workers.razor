@@ -1,0 +1,66 @@
+@page "/namespaces/{Namespace}/workers"
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>Worker'lar · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Worker'lar</h1>
+    @if (_workers is { } list)
+    {
+        <span class="sy-head__sub sy-num">@list.Count worker</span>
+    }
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">Son birkaç dakikada heartbeat gönderen worker'lar. Bir task queue'yu kimin dinlediğini görmek için task queue sayfasındaki poller listesine bakın.</p>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Worker'lar okunamadı">@_error</Banner>
+}
+@if (_workers is { } workers)
+{
+    <WorkersTable Namespace="@Namespace" Workers="workers" />
+}
+else if (_error is null)
+{
+    <div class="sy-card" style="padding: 16px"><span class="sy-skel" style="width: 60%"></span></div>
+}
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private IReadOnlyList<Temporalio.Api.Worker.V1.WorkerHeartbeat>? _workers;
+    private string? _error;
+    private bool _loading;
+
+    protected override Task OnParametersSetAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        (_loading, _error) = (true, null);
+        try
+        {
+            _workers = [.. (await Api.ListWorkersAsync(Namespace, null, _disposed.Token)).OrderBy(w => w.TaskQueue, StringComparer.Ordinal).ThenBy(w => w.WorkerIdentity, StringComparer.Ordinal)];
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}
