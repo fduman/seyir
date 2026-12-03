@@ -280,7 +280,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `AppendAsync`/`CompleteAsync(lane, epoch, ...)`: epoch tutmazsa hiçbir şey yazmaz, `false`. İkisi de idempotent
   (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız).
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:818](../../src/Seyir.Core/Lanes/Lane.cs#L818)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:832](../../src/Seyir.Core/Lanes/Lane.cs#L832)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp
@@ -308,7 +308,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1235](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1235)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1279](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1279)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
 | `CountAsync(CatalogCountRequest)` | Toplam ya da `GROUP BY` (yalnızca bilinen sütun). |

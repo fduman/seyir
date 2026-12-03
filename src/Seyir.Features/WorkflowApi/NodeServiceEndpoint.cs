@@ -30,6 +30,11 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
         }
+        if (request.Record.WorkCase == Seyir.Protocol.Persistence.DispatchRecord.WorkOneofCase.None)
+        {
+            // Daha yeni bir düğümün iş türü: gönderen Unimplemented'ı geçici sayar ve işi erteler (park etmez).
+            throw new RpcException(new Status(StatusCode.Unimplemented, "Dispatch kind is not known to this node."));
+        }
         try
         {
             if (!LanePartitions.IsValidPartition(request.Partition))
@@ -103,10 +108,14 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         ArgumentNullException.ThrowIfNull(context);
         RequireInternal(context);
         if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || string.IsNullOrEmpty(request.FlowId)
-            || request.WorkCase == Delivery.WorkOneofCase.None
             || (request.RunId.Length > 0 && !Guid.TryParse(request.RunId, System.Globalization.CultureInfo.InvariantCulture, out _)))
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid delivery."));
+        }
+        if (request.WorkCase == Delivery.WorkOneofCase.None)
+        {
+            // Daha yeni bir düğümün teslim türü: gönderen Unimplemented'ı geçici sayar ve teslimi erteler (park etmez).
+            throw new RpcException(new Status(StatusCode.Unimplemented, "Delivery kind is not known to this node."));
         }
         try
         {

@@ -1638,7 +1638,8 @@ public sealed partial class FlowEngine
                     {
                         return new FlowDeleteResult(FlowDeleteStatus.Running);
                     }
-                    if (machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close))
+                    // Kapanış işi ya da türü tanınmayan (daha yeni bir düğümün) bekleyen bağlantı varsa run silinmez.
+                    if (machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close || !Queues.FlowRelayHandler.IsKnownKind(l.Kind)))
                     {
                         return new FlowDeleteResult(FlowDeleteStatus.Busy);
                     }
@@ -1746,6 +1747,19 @@ public sealed partial class FlowEngine
     /// </summary>
     public async ValueTask<bool> DeferDispatchAsync(Protocol.Persistence.DispatchRecord record, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.WorkCase == Protocol.Persistence.DispatchRecord.WorkOneofCase.None)
+        {
+            // Bu sürümün tanımadığı tür: makine "beklenmiyor" sayıp düşürürdü. Flow'a dokunmadan DispatchRetry alarmıyla
+            // (içerik ve bilinmeyen alanlar korunur) ertelenir; yeni sürümlü düğüm o alarmı tanır ve işi dağıtır.
+            return await Queues.FlowAlarmHandler.PostponeAsync(this, new Protocol.Persistence.AlarmRecord
+            {
+                RealmId = record.RealmId,
+                FlowId = record.FlowId,
+                RunId = record.RunId,
+                DispatchRetry = new Protocol.Persistence.DispatchRetry { Record = record },
+            }, ct);
+        }
         var result = await UpdateAsync(Lanes.FlowTaskStarter.FlowOf(record), (m, now) => m.DeferDispatch(record, now), ct);
         return result.Status switch
         {

@@ -178,7 +178,7 @@ sequenceDiagram
 | İşleyici | [`DispatchProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L119) (`DispatchAsync` L167) |
 | Yönlendirme | [`RoutedDispatchSink.DispatchAsync`](../../src/Seyir.Features/Node/LaneRouting.cs#L55) |
 | Uzak teklif | [`PeerClients.OfferAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L202) → [`NodeServiceEndpoint.OfferTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L24) |
-| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L384), backlog yazısı [Lane.cs:823](../../src/Seyir.Core/Lanes/Lane.cs#L823) |
+| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L393), backlog yazısı [Lane.cs:837](../../src/Seyir.Core/Lanes/Lane.cs#L837) |
 
 Lane sahibine ulaşılamazsa iş, run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle yeniden dağıtılır
 (`FlowMachine.DeferDispatch`, [06](06-flow-ozellikler.md)). Böylece cell'in diğer task queue'lara giden işleri
@@ -215,9 +215,9 @@ sequenceDiagram
 | --- | --- |
 | RPC | [`PollWorkflowTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L546) → `PollLaneAsync` (L1237) → `PollAsync` (L1270) |
 | Lane sahibi | [`SeyirNode.RouteLane`](../../src/Seyir.Features/Node/SeyirNode.cs#L212) |
-| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L597) |
+| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L606) |
 | Başlatıcı | [`FlowTaskStarter.TryStartAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63) → `StartTurnAsync` (L98) |
-| Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L224) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L63) |
+| Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L226) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L68) |
 | Makine | [`FlowMachine.RecordTurnStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L659) |
 | History | `ReadHistoryPageAsync` ([FlowEngine.cs:231](../../src/Seyir.Core/Flows/FlowEngine.cs#L231)) |
 
@@ -298,8 +298,8 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 | Adım | Kod |
 | --- | --- |
 | Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3619) → `TimerStarted` + Alarm görevi (`fire_at`) |
-| İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L386): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur |
-| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L791) → `engine.UpdateAsync(machine.FireAlarm)` |
+| İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L394): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur |
+| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L808) → `engine.UpdateAsync(machine.FireAlarm)` |
 | Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1227) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
 
 İptal edilen timer'ın alarmı kuyruktan silinmez. Ateşlendiğinde kendini bayat bulur (olay kimliği/zaman karşılaştırması)
@@ -332,7 +332,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [10](10-persistence.md).
 1. Görünürlüğü etkileyen her değişiklikte (başlama, kapanma, search attribute ya da memo değişimi) makine
    `_catalogChanged` işaretini koyar ([FlowMachine.cs:618](../../src/Seyir.Core/Flows/FlowMachine.cs#L618)).
 2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1292](../../src/Seyir.Core/Flows/FlowMachine.cs#L1292)).
-3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L281) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1197)
+3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L289) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1241)
    run'ın **o anki** durumunu okur, `CatalogEntries.Of` ile kayıt üretir ve `ICatalogStore.UpsertAsync` ile sürüm
    korumalı yazar. Geç işlenen eski bir görev yeni kaydı ezmez.
 4. Sorgu: [`ListWorkflowExecutions`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs#L24) →
@@ -373,8 +373,8 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | Komut | `SignalExternal` ([FlowMachine.cs:1803](../../src/Seyir.Core/Flows/FlowMachine.cs#L1803)) → `AddLink` (L1953) |
-| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L878) |
-| Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L341) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L100) |
+| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L910) |
+| Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L341) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L105) |
 | Hedef | [`RelayTarget.ApplyAsync`](../../src/Seyir.Core/Flows/FlowRelay.cs#L38) |
 | Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1847](../../src/Seyir.Core/Flows/FlowMachine.cs#L1847)) |
 
@@ -462,7 +462,7 @@ sequenceDiagram
 | Değişim izleme | `MembershipWatch` ([LaneRouting.cs:148](../../src/Seyir.Features/Node/LaneRouting.cs#L148)) |
 | Uzlaştırma | [`CellController.Reconcile`](../../src/Seyir.Features/Node/CellController.cs#L55) → `CellHost.RunAsync`/`AcquireAsync` ([CellHost.cs:89, 139](../../src/Seyir.Features/Node/CellHost.cs#L89)) |
 | Kira | [`CellContext.AcquireAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L195) |
-| Kuyrukları baştan okuma | `CellHost.RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L164)) → `ImmediateQueueLoop.RunAsync` ([QueueProcessors.cs:329](../../src/Seyir.Core/Queues/QueueProcessors.cs#L329)) |
+| Kuyrukları baştan okuma | `CellHost.RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L164)) → `ImmediateQueueLoop.RunAsync` ([QueueProcessors.cs:337](../../src/Seyir.Core/Queues/QueueProcessors.cs#L337)) |
 
 Önemli:
 

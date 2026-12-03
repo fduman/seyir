@@ -188,6 +188,13 @@ public sealed class Lane : IDisposable
     /// <summary>Bir poll'un, sahibine ulaşılamadığı için sona aldığı en çok iş; sonra Unavailable döner.</summary>
     private const int MaxUnavailableSkips = 3;
 
+    /// <summary>
+    /// Bu sürümün tanımadığı türde iş (karışık sürümlü kümede daha yeni bir düğüm yazdı) bu kadar süre poll'lara verilmez:
+    /// başlatılamaz, silinmemeli (iş kaybolur) ve her poll'u "ulaşılamıyor" sayacına sokmamalı. Store'da kalır; lane yeni
+    /// sürümlü düğüme geçince oradan yüklenip başlatılır.
+    /// </summary>
+    internal static readonly TimeSpan UnknownKindHold = TimeSpan.FromSeconds(30);
+
     private readonly LaneKey _key;
     private readonly ILaneStore _store;
     private readonly ITaskStarter _starter;
@@ -215,6 +222,8 @@ public sealed class Lane : IDisposable
     private readonly long _created;
     private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
     private long _loadedUpTo;
+    // Türü tanınmayan, süre dolana kadar bekletilen işler ve backlog'a dönecekleri an (_lock altında; bellekte, store'da kalır).
+    private readonly List<(LaneTask Task, long Until)> _held = [];
     private Epoch? _epoch; // yazılar _io ve _lock altında; okumalar ikisinden biri altında
     private long _nextSeq;
     private bool _disposed;
@@ -643,6 +652,11 @@ public sealed class Lane : IDisposable
 
                 if (task is { } t)
                 {
+                    if (IsUnknownKind(t))
+                    {
+                        Hold(t); // poll'a verilmez, sayaca girmez, kimseyi uyandırmaz
+                        continue;
+                    }
                     if (poll.Remaining is { } left && left <= TimeSpan.Zero)
                     {
                         ReturnToBacklog(t, front: true); // poller gitmek üzere: başlatılıp kimseye verilmeyen iş olmasın
@@ -1142,10 +1156,41 @@ public sealed class Lane : IDisposable
 
     /// <summary>Backlog'dan bir iş alır; yoksa (ve yüklenecek bir şey yoksa) poller'ı bekleyenlere ekler.</summary>
     /// <remarks>Query kuyruğu aynı kilit altında bakılır: poller bekleyenlere eklenirken gelen query kaçmaz.</remarks>
+    private static bool IsUnknownKind(LaneTask task) =>
+        FlowCodec.Decode(task.Payload, DispatchRecord.Parser).WorkCase == DispatchRecord.WorkOneofCase.None;
+
+    private void Hold(LaneTask task)
+    {
+        long until = _options.Time.GetTimestamp() + (long)(UnknownKindHold.TotalSeconds * _options.Time.TimestampFrequency);
+        lock (_lock)
+        {
+            _held.Add((task, until));
+        }
+    }
+
+    /// <summary>Süresi dolan bekletilen işleri backlog'un sonuna döndürür (_lock altında).</summary>
+    private void ReleaseHeldLocked()
+    {
+        if (_held.Count == 0)
+        {
+            return;
+        }
+        long now = _options.Time.GetTimestamp();
+        for (int i = _held.Count - 1; i >= 0; i--)
+        {
+            if (_held[i].Until <= now)
+            {
+                _backlog.AddLast(_held[i].Task);
+                _held.RemoveAt(i);
+            }
+        }
+    }
+
     private (LaneTask? Task, StartedQuery? Query, Waiter? Waiter, bool Reload) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
     {
         lock (_lock)
         {
+            ReleaseHeldLocked();
             if (_queries.First is { } query && (poll.Remaining is not { } left || left > TimeSpan.Zero))
             {
                 _queries.RemoveFirst();
@@ -1205,6 +1250,7 @@ public sealed class Lane : IDisposable
         {
             _epoch = null;
             _backlog.Clear();
+            _held.Clear(); // store'dan yeniden yüklenecekler
             _storeMayHaveMore = true;
             _loadedUpTo = 0;
             while (TakeWaiterLocked() is { } w)

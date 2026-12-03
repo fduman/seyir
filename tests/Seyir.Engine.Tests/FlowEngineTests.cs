@@ -847,6 +847,63 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(bytes, FlowCodec.Decode(queued.Payload, AlarmRecord.Parser).ToByteArray()); // bilinmeyen alan korundu
     }
 
+    /// <summary>Daha yeni bir düğümün yazdığı, bu sürümün tanımadığı türde dispatch kaydı (oneof aralığında bilinmeyen alan).</summary>
+    private static (DispatchRecord Record, byte[] Bytes) UnknownDispatch()
+    {
+        var known = new DispatchRecord { RealmId = Realm.ToString(), FlowId = "order-1", RunId = Guid.NewGuid().ToString(), TaskQueue = "orders" };
+        byte[] unknownWork = [0x62, 0x02, 0x08, 0x05]; // alan 12 (work oneof'unun yeni dalı), uzunluk 2
+        var bytes = known.ToByteArray().Concat(unknownWork).ToArray();
+        var record = DispatchRecord.Parser.ParseFrom(bytes);
+        Assert.Equal(DispatchRecord.WorkOneofCase.None, record.WorkCase);
+        return (record, bytes);
+    }
+
+    [Fact]
+    public async Task A_dispatch_of_an_unknown_kind_is_postponed_with_its_content_instead_of_being_lost()
+    {
+        // Eskiden: lane anahtarı çıkarılamaz (ArgumentException: tıkanma ve park) ya da erteleme yolunda "beklenmiyor"
+        // sayılıp sessizce silinirdi. Şimdi DispatchRetry alarmıyla içeriği korunarak ertelenir, lane'e verilmez.
+        var engine = NewEngine();
+        var (record, bytes) = UnknownDispatch();
+        var ticket = (await _cell.BeginWriteAsync(1, Ct))!.Value;
+        var queued = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, ticket.Start), FlowCodec.Encode(record));
+        Assert.Equal(FlowWriteOutcome.Committed, await _flows.EnqueueAsync(Cell, ticket.Epoch, [queued], Ct));
+        await _cell.CompleteWriteAsync(ticket, outcomeKnown: true);
+        _cell.NoteQueued([queued]);
+
+        var sink = new RecordingSink();
+        var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMinutes(1), CompleteDelay = TimeSpan.Zero,
+        }, engine.DeferDispatchAsync);
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+            await WaitUntilAsync(async () => await QueueLengthAsync(CellQueueKind.Dispatch) == 0);
+            await stop.CancelAsync();
+            await loop;
+        }
+        Assert.Equal(0, sink.Count);
+        var alarm = FlowCodec.Decode(Assert.Single((await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 10, Ct)).Tasks).Payload, AlarmRecord.Parser);
+        Assert.Equal(bytes, alarm.DispatchRetry.Record.ToByteArray()); // bilinmeyen alan korundu
+
+        // Alarm bu sürümde ateşlenince makineye gitmez ("bayat" sayılıp düşerdi), yeniden ertelenir.
+        Assert.True(await new FlowAlarmHandler(engine).HandleAsync(alarm, Ct));
+        var again = (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 10, Ct)).Tasks;
+        Assert.Equal(2, again.Count); // özgün (işleyici siler) ve yeni kopya
+        Assert.All(again, t => Assert.Equal(bytes, FlowCodec.Decode(t.Payload, AlarmRecord.Parser).DispatchRetry.Record.ToByteArray()));
+    }
+
+    [Fact]
+    public async Task A_lane_task_of_an_unknown_kind_stays_in_the_backlog()
+    {
+        // Lane backlog'undaki tanınmayan iş "bayat" (null) sayılırsa backlog'dan silinirdi; başlatılamaz sayılır, kalır.
+        var engine = NewEngine();
+        var (record, _) = UnknownDispatch();
+        await Assert.ThrowsAsync<TaskStartUnavailableException>(async () =>
+            await FlowTaskStarter.StartAsync(engine, record, new PollRequest("worker", "poll-1"), Ct));
+    }
+
     private sealed class AlwaysHandled : IAlarmHandler
     {
         public ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct) => ValueTask.FromResult(true);

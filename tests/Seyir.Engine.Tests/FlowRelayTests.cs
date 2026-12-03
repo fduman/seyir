@@ -244,6 +244,39 @@ public sealed class FlowRelayTests : IAsyncLifetime
         Assert.NotEqual(0, await _engine.ReadAsync(run, m => m.Info.Turn?.ScheduledEventId ?? 0, Ct));
     }
 
+    [Fact]
+    public async Task A_link_of_an_unknown_kind_is_postponed_instead_of_delivered_or_dropped()
+    {
+        // Daha yeni bir düğümün bağlantı türü: tür olaydan çıkarılsa eski anlamla teslim edilebilir, kapanmış run'da
+        // düşürülürse iş kaybolur. RelayRetry alarmıyla ertelenir; alarm bu sürümde ateşlenince yine ertelenir.
+        var sender = await StartAsync("sender");
+        var receiver = await StartAsync("receiver");
+        await CompleteTurnAsync(receiver);
+        await CompleteTurnAsync(sender, Signal("receiver"));
+        var record = (await RelayQueueAsync()).Single();
+        // Bellekteki kaydın türünü bilinmeyen bir değere çevir (yeni sürümün yazdığı bağlantıyı taklit eder).
+        await _engine.ReadAsync(sender, m => m.Links[record.InitiatedEventId].Kind = (LinkKind)99, Ct);
+
+        var transport = new CapturingTransport(_engine);
+        Assert.True(await new FlowRelayHandler(_engine, transport).HandleAsync(record, Ct));
+        Assert.Empty(transport.Sent); // teslim edilmedi
+        Assert.Single((await _engine.ReadAsync(sender, m => m.Links, Ct))!); // bağlantı duruyor
+        var alarms = (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Select(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser)).Where(a => a.RelayRetry is not null).ToList();
+        var retry = Assert.Single(alarms);
+        Assert.Equal(record.InitiatedEventId, retry.RelayRetry.InitiatedEventId);
+
+        Assert.True(await new FlowAlarmHandler(_engine).HandleAsync(retry, Ct));
+        Assert.Equal(2, (await _queue.ReadAsync(Cell, CellQueueKind.Alarm, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks
+            .Count(t => FlowCodec.Decode(t.Payload, AlarmRecord.Parser).RelayRetry is not null)); // yeniden ertelendi
+        Assert.Single(await RelayQueueAsync()); // relay kuyruğuna yeniden konmadı (yalnızca özgün kayıt, işleyici dışında silinir)
+
+        // Yeni sürüm (türü tanıyan düğüm) aynı alarmı ateşler: deneme eşleşir, iş relay kuyruğuna yeniden girer.
+        await _engine.ReadAsync(sender, m => m.Links[record.InitiatedEventId].Kind = LinkKind.Signal, Ct);
+        Assert.True(await new FlowAlarmHandler(_engine).HandleAsync(retry, Ct));
+        Assert.Equal(2, (await RelayQueueAsync()).Count(r => r.InitiatedEventId == record.InitiatedEventId));
+    }
+
     private sealed class CapturingTransport(FlowEngine engine) : IRelayTransport
     {
         public List<Delivery> Sent { get; } = [];

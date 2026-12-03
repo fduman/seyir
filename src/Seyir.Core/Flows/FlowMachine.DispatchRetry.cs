@@ -52,6 +52,7 @@ public sealed partial class FlowMachine
             && turn.ScheduledEventId == record.Turn.ScheduledEventId && (record.Turn.Attempt == 0 || turn.Attempt == record.Turn.Attempt),
         DispatchRecord.WorkOneofCase.Step => _steps.TryGetValue(record.Step.ScheduledEventId, out var step) && step.StartedTime is null
             && step.RetryAt is null && !step.Paused && (record.Step.Attempt == 0 || step.Attempt == record.Step.Attempt),
-        _ => false,
+        // Tanınmayan tür buraya gelmemeli (işleyiciler erteler): "bayat" deyip işi sessizce düşürmek yerine görünür hata.
+        _ => throw new InvalidOperationException($"Dispatch kind {record.WorkCase} is not known to this server."),
     };
 }

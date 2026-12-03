@@ -633,7 +633,7 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
 - **Flow başına seri işlem.** `Entry.Lock` (`SemaphoreSlim(1,1)`) — yazan (`UpdateAsync`, `DeleteRunAsync`) ve okuyan
   (`ReadAsync`) bütün işlemler aynı kilidi alır; aynı flow'a iki işlem asla aynı anda dokunmaz. Farklı flow'lar tam
   paralel çalışır. Sözlük (`_entries`) ayrı bir `Lock` ile korunur; `Users` sayacı girişin yaşam süresini belirler
-  ([FlowEngine.cs:1974-2004](../../src/Seyir.Core/Flows/FlowEngine.cs#L1974)).
+  ([FlowEngine.cs:1988-2018](../../src/Seyir.Core/Flows/FlowEngine.cs#L1988)).
 - **Optimistic concurrency, iki katman:**
   1. **Epoch** (cell sahipliği): her flow/journal/kuyruk yazısı biletin epoch'unu koşul taşır; tutmazsa
      `LeaseLost`. Kendi kira yenilememiz fence'lediyse (`IsFencedByOwnRenewal`) yeniden denenir; değilse
@@ -651,7 +651,7 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
 
 - Sınır `MaxCachedFlows` (10 000). Aşılınca sınırın onda biri kadar yer açılır: önce **kapanmış**, sonra en uzun süredir
   kullanılmayan (`LastUsed`, monoton `_useClock`) girişler; kullanımda olan ya da spekülatif turn'ü olan girişler
-  atılmaz ([FlowEngine.cs:2011-2035](../../src/Seyir.Core/Flows/FlowEngine.cs#L2011)). (Sözlük sırasıyla atmak sıcak
+  atılmaz ([FlowEngine.cs:2025-2049](../../src/Seyir.Core/Flows/FlowEngine.cs#L2025)). (Sözlük sırasıyla atmak sıcak
   flow'ları atıyordu; yorumda açıklanmış.)
 - **Ana invariant:** *bellekteki durum asla kayıttan ileride kalmaz.* Bir işlem çağrıldıktan sonraki her hata,
   iptal ya da belirsiz sonuçta `entry.Forget()` çağrılır; sonraki istek kayıttan yükler
@@ -729,15 +729,17 @@ Sonucu belirsiz yazının gözlemleri **bildirilmez** (eksik sayılır, iki kez 
 
 **Bakım işleri motor içinde:**
 - `DeleteRunAsync` ([1617-1740](../../src/Seyir.Core/Flows/FlowEngine.cs#L1617)): çalışan run silinmez (`Running`),
-  kapanış link'i bitmediyse `Busy`, saklama süresi yeniden hesaplanır (`NotDue`); silme ile aynı transaction'da
+  kapanış link'i ya da türü tanınmayan (daha yeni bir düğümün) bekleyen link varsa `Busy`, saklama süresi yeniden hesaplanır (`NotDue`); silme ile aynı transaction'da
   görünürlük silme task'ı (`Catalog{Deleted}`) ve hemen ateşlenen `JournalCleanup` alarmı yazılır. Journal ağacı
   ayrıca, alarm başına sınırlı transaction'larla silinir; reset run'ları ağacı paylaşırsa silinmez.
 - `EnqueueAlarmAsync(record, ct, delay)`: run'a bağlı olmayan bir alarmı şimdiye ya da `delay` sonraya, flow yazısı
   olmadan (`IFlowStore.EnqueueAsync`, epoch fence'li) yazar. Kullananlar: journal temizliğinin devam alarmı ve bu
-  sürümün tanımadığı alarm türünün ertelenmesi (kayıt bilinmeyen alanlarıyla yeniden kodlanır; bkz. [04](04-cell-kuyruklar.md)).
-- `ScavengeJournalAsync` ([1826](../../src/Seyir.Core/Flows/FlowEngine.cs#L1826)): hiçbir run'ın kullanmadığı ve
+  sürümün tanımadığı kayıtların ertelenmesi (kayıt bilinmeyen alanlarıyla yeniden kodlanır; bkz. [04](04-cell-kuyruklar.md)).
+- `DeferDispatchAsync(record)`: tanınmayan iş türünü makineye vermeden `DispatchRetry` alarmıyla erteler (makine onu
+  "beklenmiyor" sayıp düşürürdü); tanınan türde `FlowMachine.DeferDispatch`.
+- `ScavengeJournalAsync` ([1840](../../src/Seyir.Core/Flows/FlowEngine.cs#L1840)): hiçbir run'ın kullanmadığı ve
   önceki epoch'larda yazılmış (artık commit edilemeyecek) ağaçları siler (Temporal: history scavenger).
-- `CloseRealmAsync` / `PurgeRealmStepAsync` ([1862-1932](../../src/Seyir.Core/Flows/FlowEngine.cs#L1862)).
+- `CloseRealmAsync` / `PurgeRealmStepAsync` ([1876-1946](../../src/Seyir.Core/Flows/FlowEngine.cs#L1876)).
 
 **Partial dosyalar ve kardeş sınıflar (bu sayfanın dışında):** `FlowMachine.Updates/Speculative/Sticky/Reset/Rebuild/
 Standalone/StepOperations/DispatchRetry/Schedule.cs`, `FlowUpdates`, `FlowRelay`, `WorkflowCron`,

@@ -189,7 +189,7 @@ Wiki yazılırken kodda göze çarpan, düzeltilmesi düşünülebilecek noktala
 | Konu | Ayrıntı | Sayfa |
 | --- | --- | --- |
 | `ScheduleWake` span adı | `TaskTypeOf`'ta yok → `queue.Execute/SeyirUnknownTimer` | [12](12-host-gozlem-ui.md) |
-| Tanınmayan dispatch/relay kaydı kuyruğu tıkar, park edilebilir | Alarm `134fa87` ile ertelenir; dispatch'te tanınmayan `work` `LaneRegistry.KeyOf`'ta `ArgumentException`, relay'de `RelayNotRecordedException` geçici sayılmıyor | [04](04-cell-kuyruklar.md) |
+| Tanınmayan kayıtlar yalnızca ertelenir, sayılmaz | Alarm, dispatch, `DispatchRetry`, `RelayRetry`, relay bağlantısı, lane işi ve iç RPC'ler tanınmayan türü erteler; erteleme sayısı sınırsız, metrik yok. Blob biçim sürümü > 1 ve flow parçalarındaki yeni alanlar yalnızca biçim kapısıyla korunur | [04](04-cell-kuyruklar.md) |
 | Yavaş store, lane'in yerel ya da uzak olmasına göre farklı davranıyor | Yerelde `StoreWriteTimeout` → geçici, yeniden dene. Uzakta → `LaneUnavailableException` → task queue bekleme süresine alınır. | [07](07-lanes-workers.md) |
 | Bayat okuma penceresi | `FlowEngine.ReadAsync` yalnızca bellekteki `IsOwned`'a bakar; devri fark etmemiş eski sahip önbellekten okuyabilir | [04](04-cell-kuyruklar.md) |
 | Geç signal çift yazımı | Saat kayması 10 sn'yi ya da continue-as-new sayısı 8'i aşarsa | [06](06-flow-ozellikler.md) |
