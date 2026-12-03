@@ -403,6 +403,8 @@ sequenceDiagram
 
 `eng/load/run.sh [postgres|sqlite] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur.
 
+Ham örnek dökümü (teşhis): LoadGen'e `SEYIR_LOADGEN_RAW=<yol>` ortam değişkeni verilirse `LatencyRecorder` her örneği (ısınma dahil) bellekte biriktirir ve her `TakeSummaries` çağrısında `start_unix_ms,op,ms,measured` sütunlarıyla CSV'ye ekler (dosya yoksa başlık yazar). Yavaş işlemlerin zamana dağılımını (toplu takılma mı, tek tek mi, periyot) görmek içindir; değişken verilmezse davranış değişmez.
+
 Küme analizinin kuralları hata oluşturularak doğrulanır: `eng/load/diagnose/run.sh <senaryo>` (baseline, pool, pause, sqlite, cache) ayrı bir docker projesinde (`seyir-diag`, port 7333/7343) Seyir'i senaryonun ayarıyla kaldırır, yük verir ve `eng/load/diagnose/watch.cs` ile `AnalyzeCluster`'ı 5 sn'de bir okur; çıktı `eng/load/results/diagnose-*.log`. Beklenen bulgular betiğin başında yazılı.
 
 ### 4.5 Çökme testi (`eng/load/chaos2.sh`)

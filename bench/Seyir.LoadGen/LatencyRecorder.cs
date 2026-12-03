@@ -13,6 +13,10 @@ public sealed class LatencyRecorder(Meter meter, string scenario)
     private readonly ConcurrentDictionary<string, ConcurrentBag<double>> _samples = new(StringComparer.Ordinal);
     private readonly Histogram<double> _latency = meter.CreateHistogram<double>("seyir_loadgen.latency", "ms", "İstemci tarafı işlem gecikmesi");
 
+    // Teşhis: SEYIR_LOADGEN_RAW=<yol> verilirse her örnek (başlangıç unix ms, op, ms, ölçülen mi) CSV'ye eklenir.
+    private static readonly string? RawPath = Environment.GetEnvironmentVariable("SEYIR_LOADGEN_RAW");
+    private readonly ConcurrentQueue<(double StartUnixMs, string Op, double Ms, bool Measured)> _raw = new();
+
     /// <summary>false iken (ısınma) örnekler rapora yazılmaz.</summary>
     public bool Measuring { get; set; }
 
@@ -20,6 +24,10 @@ public sealed class LatencyRecorder(Meter meter, string scenario)
     public void Record(string op, TimeSpan elapsed, bool? measured = null)
     {
         double ms = elapsed.TotalMilliseconds;
+        if (RawPath is not null)
+        {
+            _raw.Enqueue((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - ms, op, ms, measured ?? Measuring));
+        }
         _latency.Record(ms, new KeyValuePair<string, object?>("op", op), new KeyValuePair<string, object?>("scenario", scenario));
         if (measured ?? Measuring)
         {
@@ -30,6 +38,19 @@ public sealed class LatencyRecorder(Meter meter, string scenario)
     /// <summary>Biriken örneklerin özeti; örnekler silinir (sonraki basamak boş başlar).</summary>
     public IReadOnlyDictionary<string, LatencySummary> TakeSummaries()
     {
+        if (RawPath is not null)
+        {
+            bool header = !File.Exists(RawPath);
+            using var w = new StreamWriter(RawPath, append: true);
+            if (header)
+            {
+                w.WriteLine("start_unix_ms,op,ms,measured");
+            }
+            while (_raw.TryDequeue(out var r))
+            {
+                w.WriteLine(string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{r.StartUnixMs:F3},{r.Op},{r.Ms:F3},{(r.Measured ? 1 : 0)}"));
+            }
+        }
         var result = new SortedDictionary<string, LatencySummary>(StringComparer.Ordinal);
         foreach (var op in _samples.Keys)
         {
