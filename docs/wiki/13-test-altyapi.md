@@ -132,6 +132,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 61/25/30/8 | Python SDK test paketi koşucusu. |
 | `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,temporal-dynamicconfig*.yaml}` | 174/13/37/36/16/3+3 | Yük testi ortamı. |
 | `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
+| `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
+| `eng/load/chaos-lib.sh` | — | Çökme ve kaos testlerinin ortak parçaları: ortamı kaldırma, yük, kapılar (§4.5). |
 | `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
 
 ## 3. Temel tipler ve sorumlulukları
@@ -409,6 +411,8 @@ Küme analizinin kuralları hata oluşturularak doğrulanır: `eng/load/diagnose
 `Seyir:NodeId`/`Seyir:Address` ile küme olur, düğüm başına bağlantı havuzu 80 (`max_connections=200` aşılmasın). İstemci ve
 worker'lar `seyir`'e (7233) bağlanır; `seyir2` cell'lerin yaklaşık yarısının sahibidir.
 
+Ortamı kaldırma (`chaos_up`), beş senaryolu yük (`chaos_load <süre>`; senaryonun adresi `addr_<senaryo>`, yoksa `localhost:7233`) ve kapılar (`chaos_gates`) `eng/load/chaos-lib.sh`'tedir; `chaos2.sh` ve `chaos3.sh` onu source eder.
+
 `chaos2.sh [etiket]` LoadGen'i derleyip beş senaryoyu paralel 2 dk koşturur (activity 40/sn, signal 15/sn, child 5/sn × 5,
 history 5/sn × 20 activity / 5'te continue-as-new, timer 20/sn; hepsi `--RetryFor=00:03:00`) ve şu hataları enjekte eder:
 
@@ -443,6 +447,30 @@ yalnızca `seyir`'e bağlıdır, giriş düğümü çökmez.
 Ölçülen (`chaos2c`/`chaos2d`, 2026-12-03): 10.200 workflow, 15.000 run, sorun 0. Donan düğümün cell'leri 11-12 sn'de
 devralınır; bu pencerede SDK'nın varsayılan 10 sn yeniden denemesi bazı istemci çağrılarını düşürür (`RetryFor` olmadan
 koşuda iterasyonların yaklaşık %10'u).
+
+### 4.6 Ağ kaos testi (`eng/load/chaos3.sh`, Faz 7)
+
+`eng/load/compose.chaos3.yaml`, `compose.yaml`'ın üstüne üç düğüm (`seyir` n1 7233, `seyir2` n2 7235, `seyir3` n3 7236;
+düğüm başına havuz 55) ve Toxiproxy (`ghcr.io/shopify/toxiproxy:2.12.0`, API host'ta 8474) ekler. Proxy'ler
+`eng/load/toxiproxy/proxies.json`'da: `pg-nX` düğüm X'in PostgreSQL bağlantısı, `in-nX` diğer düğümlerden X'in iç portuna
+(7234) gelen trafik. Her düğüm `Seyir:Address` olarak kendi `in-nX` proxy'sini yayımlar; bu yüzden bir düğüme gelen iç
+trafik tek proxy'den kesilir, düğüm çifti başına (n1→n2 kesik, n3→n2 açık) bölünme kurulamaz. İstemci ve worker'lar
+düğümlere doğrudan bağlanır: activity ve history n1'e, signal ve timer n2'ye, child n3'e.
+
+Yük 4 dk (senaryo hızları §4.5 ile aynı, `--RetryFor=00:03:00`); hata takvimi:
+
+| An (sn) | Hata | Ne sınar |
+| --- | --- | --- |
+| 20 | `pg-n2` 20 sn kapalı | Veritabanından kopan düğüm: üyelik ve kira yenilenemez, cell'ler devredilir; bağlantı dönünce eski sahip yazamaz |
+| 55 | `in-n3` 20 sn kapalı | Düğüme iletim ulaşmaz ama veritabanını görür: sahte devralma olmamalı, istemci yeniden denemeyle tamamlanır |
+| 90 | `pg-n1` yanıtlarına 300 ± 200 ms gecikme, 25 sn | Yavaş veritabanı |
+| 125 | `seyir` SIGKILL, 5 sn sonra başlar | Giriş düğümü çökmesi (iki senaryonun istemcisi ve worker'ı ona bağlı) |
+| 150 | `pg-n2` ve `in-n2` iki yönde `timeout=0`, 25 sn | Tam bölünme, kara delik (bağlantı kapanmaz, veri iletilmez). İyileşince proxy kapatılıp açılır: askıdaki bağlantılar kesilir |
+| 190 | `in-n3` downstream `timeout=0`, 20 sn | İstek ulaşır, yanıt kaybolur: iletilen istek yürütülür, çağıran sonucu bilmez |
+
+Kapılar §4.5 ile aynıdır (`chaos_gates`); kuyruk işleyici hataları üç düğüm için sayılır, sonda Toxiproxy'nin durumu
+basılır. Kara delikte veri düşürüldüğü için iyileşmede proxy'nin yeniden açılması gerçek ağdaki TCP keepalive'ın
+bağlantıyı düşürmesinin kısaltılmış hâlidir. Henüz koşulmadı.
 
 ## 5. Durum, invariant'lar ve eşzamanlılık
 

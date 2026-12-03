@@ -1,0 +1,8 @@
+[
+  { "name": "pg-n1", "listen": "0.0.0.0:15431", "upstream": "postgres:5432", "enabled": true },
+  { "name": "pg-n2", "listen": "0.0.0.0:15432", "upstream": "postgres:5432", "enabled": true },
+  { "name": "pg-n3", "listen": "0.0.0.0:15433", "upstream": "postgres:5432", "enabled": true },
+  { "name": "in-n1", "listen": "0.0.0.0:17231", "upstream": "seyir:7234", "enabled": true },
+  { "name": "in-n2", "listen": "0.0.0.0:17232", "upstream": "seyir2:7234", "enabled": true },
+  { "name": "in-n3", "listen": "0.0.0.0:17233", "upstream": "seyir3:7234", "enabled": true }
+]

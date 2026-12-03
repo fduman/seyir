@@ -20,24 +20,15 @@ set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 c=(docker compose -f eng/load/compose.yaml -f eng/load/compose.chaos.yaml)
+nodes=(seyir seyir2)
 tag=${1:-chaos2}
 dir=BenchmarkDotNet.Artifacts/$tag
 out=BenchmarkDotNet.Artifacts/$tag.out
 mkdir -p "$dir"
-q() { docker exec seyir-load-postgres-1 psql -U postgres -d seyir -X -A -t -c "$1"; }
-lg() { dotnet bench/Seyir.LoadGen/bin/Release/net11.0/Seyir.LoadGen.dll --Address=localhost:7233 "$@"; }
-now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
+. eng/load/chaos-lib.sh
 {
-  "${c[@]}" --profile '*' down -v --remove-orphans; docker network rm seyir-load_default 2>/dev/null
-  "${c[@]}" up -d --build --wait || exit 1
-  dotnet build bench/Seyir.LoadGen -c Release -v q -nologo || exit 1
-
-  common=(--Duration=00:02:00 --Warmup=00:00:00 --Drain=00:05:00 --RetryFor=00:03:00)
-  lg --Scenario=activity --Rate=40 "${common[@]}" --RunId=$tag-activity --Output=$dir/activity.json > $dir/activity.log 2>&1 &
-  lg --Scenario=signal --Rate=15 --Signals=5 "${common[@]}" --RunId=$tag-signal --Output=$dir/signal.json > $dir/signal.log 2>&1 &
-  lg --Scenario=child --Rate=5 --Children=5 "${common[@]}" --RunId=$tag-child --Output=$dir/child.json > $dir/child.log 2>&1 &
-  lg --Scenario=history --Rate=5 --Activities=20 --ContinueAsNewEvery=5 "${common[@]}" --RunId=$tag-history --Output=$dir/history.json > $dir/history.log 2>&1 &
-  lg --Scenario=timer --Rate=20 "${common[@]}" --RunId=$tag-timer --Output=$dir/timer.json > $dir/timer.log 2>&1 &
+  chaos_up || exit 1
+  chaos_load 00:02:00
 
   (
     sleep 25; echo "=== $(date +%T) pause seyir2"; docker pause seyir-load-seyir2-1
@@ -57,54 +48,7 @@ now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
   for job in $(jobs -p); do wait "$job"; done
   echo "=== $(date +%T) yük bitti"
   sleep 30
-
-  echo "--- yük raporları (Attempted Started Completed Failed Incomplete hatalar)"
-  for s in activity signal child history timer; do
-    python3 -c "import json,sys; r=json.load(open('$dir/$s.json'))[0]; print('$s', r['Attempted'], r['Started'], r['Completed'], r['Failed'], r['Incomplete'], r['Errors'])" 2>&1
-  done
-  echo "--- çalışan run (0 olmalı)"
-  running=$(q "SELECT count(*) FROM flow_run WHERE status <> 2" 2>&1); echo "$running"
-  q "SELECT status, count(*) FROM flow_run GROUP BY 1 ORDER BY 1"
-  echo "--- zamanı gelmiş kuyruk görevi (0 olmalı) ve gelecek alarmlar"
-  q "SELECT queue_kind, fire_at <= $now_ticks AS due, count(*) FROM cell_queue GROUP BY 1, 2 ORDER BY 1, 2"
-  due=$(q "SELECT count(*) FROM cell_queue WHERE fire_at <= $now_ticks" 2>&1)
-  echo "--- lane görevi (0 olmalı)"
-  lane=$(q "SELECT count(*) FROM lane_task" 2>&1); echo "$lane"
-  echo "--- run sayısı (beklenen: activity + signal + child x (1 + 5) + history x 4 + timer)"
-  runs=$(q "SELECT count(*) FROM flow_run" 2>&1)
-  expected=$(python3 -c "
-import json
-n = {s: json.load(open('$dir/' + s + '.json'))[0]['Attempted'] for s in ['activity', 'signal', 'child', 'history', 'timer']}
-print(n['activity'] + n['signal'] + n['child'] * 6 + n['history'] * 4 + n['timer'])")
-  echo "runs=$runs expected=$expected"
-  failed=$(python3 -c "
-import json
-print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
-  echo "--- kuyruk işleyici hataları (istisna türüne göre)"
-  for n in seyir seyir2; do
-    docker logs seyir-load-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \
-      | grep -oE '^[A-Za-z.]+(Exception|Error)( \(0x[0-9A-Fa-f]+\))?(: [0-9A-Z]{5})?' | sed -E 's/ \(0x[0-9A-Fa-f]+\)//' | sort | uniq -c | sed "s/^/$n /"
-    docker logs seyir-load-$n-1 2>&1 | grep -c "parked" | sed "s/^/$n parked-log-lines /"
-  done
-
-  echo "--- geçmiş doğrulaması"
-  verify_exit=0
-  for s in activity signal child history timer; do
-    n=$(python3 -c "import json; print(json.load(open('$dir/$s.json'))[0]['Attempted'])")
-    extra=()
-    [ "$s" = signal ] && extra=(--Signals=5)
-    lg --Mode=verify --RetryFor=00:03:00 --Scenario=$s --RunId=$tag-$s --VerifyCount="$n" ${extra[@]+"${extra[@]}"} > $dir/verify-$s.log 2>&1 || verify_exit=1
-    grep -E "^verify|^SORUN" $dir/verify-$s.log | head -20
-  done
-  echo "verify-exit=$verify_exit"
-  result=0
-  [ "$failed" = 0 ] || { echo "KAPI: başarısız ya da bitmeyen iterasyon $failed"; result=1; }
-  [ "$running" = 0 ] || { echo "KAPI: açık run $running"; result=1; }
-  [ "$due" = 0 ] || { echo "KAPI: zamanı gelmiş kuyruk görevi $due"; result=1; }
-  [ "$lane" = 0 ] || { echo "KAPI: lane görevi $lane"; result=1; }
-  [ "$runs" = "$expected" ] || { echo "KAPI: run sayısı $runs, beklenen $expected"; result=1; }
-  [ "$verify_exit" = 0 ] || { echo "KAPI: geçmiş doğrulaması"; result=1; }
-  echo "chaos-result=$result"
+  chaos_gates
 } > "$out" 2>&1
 echo done >> "$out"
 grep -q "^chaos-result=0" "$out"
