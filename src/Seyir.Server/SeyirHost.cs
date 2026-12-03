@@ -1,6 +1,7 @@
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Npgsql;
+using OpenTelemetry.Logs;
 using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
@@ -53,7 +54,9 @@ public static class SeyirHost
     /// <c>Seyir:Otlp:Endpoint</c> standart anahtar verilmemişse ona yazılır (verilmişse o geçer). Protokol, başlıklar ve
     /// trace örneklemesi standart anahtarlarla (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS, OTEL_TRACES_SAMPLER,
     /// OTEL_TRACES_SAMPLER_ARG). Kaynak: service.name=seyir (OTEL_SERVICE_NAME değiştirir), service.version, service.instance.id
-    /// düğüm kimliği. Her metriğin seri sınırı <see cref="MetricCardinalityLimit"/>.
+    /// düğüm kimliği. Her metriğin seri sınırı <see cref="MetricCardinalityLimit"/>. Loglar yalnızca
+    /// <c>OTEL_EXPORTER_OTLP_LOGS_ENDPOINT</c> verilince ve yalnızca <see cref="LogLevel.Warning"/> ve üstü gider
+    /// (<see cref="OtlpLogLevel"/>); ortak adres logları açmaz. Konsol logu her durumda kalır.
     /// </summary>
     private static void AddTelemetryExport(IServiceCollection services, ConfigurationManager config, string nodeId)
     {
@@ -71,7 +74,8 @@ public static class SeyirHost
         bool common = !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_ENDPOINT"]);
         bool metrics = common || !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_METRICS_ENDPOINT"]);
         bool traces = common || !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]);
-        if (!metrics && !traces)
+        bool logs = !string.IsNullOrEmpty(config["OTEL_EXPORTER_OTLP_LOGS_ENDPOINT"]);
+        if (!metrics && !traces && !logs)
         {
             return;
         }
@@ -89,7 +93,16 @@ public static class SeyirHost
         {
             otel.WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
         }
+        if (logs)
+        {
+            otel.WithLogging(l => l.AddOtlpExporter(), o => o.IncludeFormattedMessage = true);
+            // Yalnızca OTLP sağlayıcısına: konsolun seviyesi değişmez. Koddaki kural yapılandırmadakinden sonra eklenir, geçerli olan budur.
+            services.AddLogging(l => l.AddFilter<OpenTelemetryLoggerProvider>(null, OtlpLogLevel));
+        }
     }
+
+    /// <summary>OTLP'ye giden logların en düşük seviyesi (konsol logu etkilenmez).</summary>
+    public const LogLevel OtlpLogLevel = LogLevel.Warning;
 
     public static Task<WebApplication> BuildAsync(string[] args) => BuildAsync(args, schemaSteps: null);
 

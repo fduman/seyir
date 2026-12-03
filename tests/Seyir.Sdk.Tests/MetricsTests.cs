@@ -214,4 +214,22 @@ public sealed class MetricsTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(),
             deleteOnDispose: true, "--Seyir:Otlp:Endpoint=yanlis"));
     }
+
+    [Fact]
+    public async Task Logs_are_exported_only_with_the_logs_endpoint_and_only_from_warning_up()
+    {
+        await using (var common = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: true,
+            "--Seyir:Otlp:Endpoint=http://localhost:1"))
+        {
+            Assert.DoesNotContain(common.Services.GetServices<Microsoft.Extensions.Logging.ILoggerProvider>(),
+                p => p is OpenTelemetry.Logs.OpenTelemetryLoggerProvider);
+        }
+        await using var on = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: true,
+            "--OTEL_EXPORTER_OTLP_LOGS_ENDPOINT=http://localhost:1");
+        Assert.Contains(on.Services.GetServices<Microsoft.Extensions.Logging.ILoggerProvider>(), p => p is OpenTelemetry.Logs.OpenTelemetryLoggerProvider);
+        Assert.Null(on.Services.GetService<MeterProvider>()); // ortak adres yok: metrikler kapalı
+        var rules = on.Services.GetRequiredService<Microsoft.Extensions.Options.IOptions<Microsoft.Extensions.Logging.LoggerFilterOptions>>().Value.Rules;
+        var otlp = rules.Last(r => r.ProviderName == typeof(OpenTelemetry.Logs.OpenTelemetryLoggerProvider).FullName && r.CategoryName is null);
+        Assert.Equal(Microsoft.Extensions.Logging.LogLevel.Warning, otlp.LogLevel);
+    }
 }

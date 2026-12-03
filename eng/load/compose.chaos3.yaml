@@ -43,6 +43,8 @@ services:
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=toxiproxy;Port=15432;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=55${SEYIR_PG_EXTRA:-}"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir2
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
       OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
@@ -70,6 +72,8 @@ services:
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=toxiproxy;Port=15433;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=55${SEYIR_PG_EXTRA:-}"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir3
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
       OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}

@@ -82,7 +82,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Engine:MaxCachedFlows` | Cell başına bellekte tutulan en çok flow (varsayılan 10000; 10–100000; düğümdeki toplam = değer × tuttuğu cell sayısı). Küme sayfası önbellek yetmezse söyler. |
 | `Seyir:CellCount` | Yeni kümenin cell sayısı (1–16384, varsayılan 16). Küme ayarlarına bir kez yazılır, sonra değişmez; geçersiz değer açılışı durdurur. |
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
-| `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Metrik başına en çok 20 000 seri. |
+| `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Metrik başına en çok 20 000 seri. Loglar yalnızca `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` verilince ve yalnızca Warning ve üstü gider (ortak adres logları açmaz; konsol logu değişmez). |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |

@@ -40,6 +40,8 @@ services:
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100${SEYIR_PG_EXTRA:-}"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir
       # Her persistence çağrısı bir span: bütün trace'ler Aspire'ı (ve aynı VM'deki CPU'yu) doyurur. Varsayılan %1.
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
@@ -65,6 +67,8 @@ services:
       Seyir__Store: sqlite
       Seyir__Sqlite__ConnectionString: "Data Source=/data/seyir.db"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-sqlite
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
       OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
