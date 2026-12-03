@@ -94,6 +94,7 @@
         <a href="@TabLink("overview")" class="@(Tab == "overview" ? "active" : "")"><Icon Name="summary" Size="14" /> Özet</a>
         <a href="@TabLink("history")" class="@(Tab == "history" ? "active" : "")"><Icon Name="history" Size="14" /> Geçmiş <span class="sy-count">@_events.Count</span></a>
         <a href="@TabLink("timeline")" class="@(Tab == "timeline" ? "active" : "")"><Icon Name="clock" Size="14" /> Zaman çizelgesi</a>
+        <a href="@TabLink("query")" class="@(Tab == "query" ? "active" : "")"><Icon Name="search" Size="14" /> Sorgu</a>
         <a href="@TabLink("pending")" class="@(Tab == "pending" ? "active" : "")">
             <Icon Name="pending" Size="14" /> Bekleyenler
             <span class="sy-count @(PendingTrouble(d) ? "sy-count--warn" : "")">@PendingCount(d)</span>
@@ -116,6 +117,11 @@
                       EventLink="@(id => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["tab"] = "history", ["view"] = "all", ["event"] = id }))"
                       WorkflowTasksLink="@(on => Navigation.GetUriWithQueryParameter("wft", on ? "1" : null))" />
             @if (_truncated) { <div class="sy-dim" style="margin-top: 6px">Geçmiş çok uzun: yalnızca ilk @MaxEvents olay çizildi.</div> }
+            break;
+
+        case "query":
+            <QueryPanel Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
+                        Running="status == WorkflowExecutionStatus.Running" />
             break;
 
         case "pending":
@@ -372,7 +378,7 @@ else if (_error is null)
     /// <summary>Sekme: <c>overview</c> (varsayılan), <c>history</c>, <c>pending</c>. Bağlantıda taşınır.</summary>
     [SupplyParameterFromQuery(Name = "tab")] public string? TabParameter { get; set; }
 
-    private string Tab => TabParameter is "history" or "pending" or "timeline" ? TabParameter : "overview";
+    private string Tab => TabParameter is "history" or "pending" or "timeline" or "query" ? TabParameter : "overview";
 
     /// <summary>Geçmiş görünümü: <c>grouped</c> (varsayılan), <c>all</c>, <c>json</c>.</summary>
     [SupplyParameterFromQuery(Name = "view")] public string? ViewParameter { get; set; }

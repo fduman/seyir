@@ -1,0 +1,315 @@
+@* Sorgu sekmesi: yığın izi, workflow'un tanımladığı query/signal/update'ler, query çalıştırma ve Update gönderme. *@
+@using System.Text.Json
+@using Temporalio.Api.Sdk.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject UiClock Clock
+
+<div class="sy-grid2 sy-query">
+    <section class="sy-card">
+        <div class="sy-card__head">
+            <span>Yığın izi</span>
+            <span class="sy-spacer"></span>
+            <button type="button" class="sy-btn sy-btn--xs" @onclick="StackAsync" disabled="@_stackBusy">
+                <Icon Name="refresh" Size="13" /> @(_stack is null ? "Yığın izini al" : "Yeniden al")
+            </button>
+        </div>
+        <div class="sy-card__body">
+            <p class="sy-hint">Workflow kodunun şu an nerede beklediği (Temporal UI'daki "Call Stack"). Worker çalışıyor olmalı; worker run'ı önbellekte tutmuyorsa geçmişi yeniden oynatarak cevaplar.</p>
+            @if (_stackError is { } se)
+            {
+                <Banner Kind="warn" Title="@se.Title">@se.Detail</Banner>
+            }
+            else if (_stackBusy)
+            {
+                <span class="sy-skel" style="width: 60%"></span>
+            }
+            else if (_stack is not null)
+            {
+                <CodeBlock Text="@_stack" Empty="(boş yığın izi)" />
+                <div class="sy-dim sy-query__at">Alındı <Time Value="_stackAt" /></div>
+            }
+        </div>
+    </section>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Workflow'un tanımları</span></div>
+        <div class="sy-card__body">
+            @if (_metaError is { } me)
+            {
+                <Banner Kind="info" Title="@me.Title">@me.Detail</Banner>
+            }
+            else if (_metaBusy)
+            {
+                <span class="sy-skel" style="width: 50%"></span>
+            }
+            else if (_meta is null)
+            {
+                <p class="sy-hint">Worker tanım listesini vermedi (SDK <span class="sy-mono">@SeyirApi.MetadataQuery</span>'yı desteklemiyor olabilir). Query ve Update adını aşağıya kendiniz yazabilirsiniz.</p>
+            }
+            else
+            {
+                var d = _meta.Definition;
+                @if (!string.IsNullOrEmpty(_meta.CurrentDetails))
+                {
+                    <div class="sy-query__details">@_meta.CurrentDetails</div>
+                }
+                @foreach (var (title, items, kind) in Groups(d))
+                {
+                    <div class="sy-query__group">@title <span class="sy-count">@items.Count</span></div>
+                    @if (items.Count == 0)
+                    {
+                        <div class="sy-dim sy-query__none">yok</div>
+                    }
+                    @foreach (var item in items)
+                    {
+                        <button type="button" class="sy-query__def" disabled="@(kind == "signal" || (kind == "update" && !CanUpdate))"
+                                title="@(kind == "signal" ? "Signal göndermek için üstteki işlemler menüsü" : "Forma doldur")" @onclick="() => Pick(kind, item.Name)">
+                            <span class="sy-mono">@(string.IsNullOrEmpty(item.Name) ? "(dinamik)" : item.Name)</span>
+                            @if (!string.IsNullOrEmpty(item.Description)) { <span class="sy-dim">@FirstLine(item.Description)</span> }
+                        </button>
+                    }
+                }
+            }
+        </div>
+    </section>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Query çalıştır</span></div>
+        <div class="sy-card__body">
+            <form @onsubmit="QueryAsync" @onsubmit:preventDefault="true">
+                <label class="sy-field"><span>Query adı</span>
+                    <input class="sy-input sy-input--mono" list="sy-query-names" @bind="_queryName" @bind:event="oninput" placeholder="ör. getStatus" autocomplete="off" />
+                </label>
+                <datalist id="sy-query-names">
+                    @foreach (var q in _meta?.Definition?.QueryDefinitions ?? []) { <option value="@q.Name"></option> }
+                </datalist>
+                <ArgsInput @bind-Text="_queryArgs" @bind-Spread="_querySpread" Id="q" />
+                <button class="sy-btn sy-btn--primary" type="submit" disabled="@_queryBusy">Çalıştır</button>
+            </form>
+            @if (_queryError is { } qe)
+            {
+                <Banner Kind="warn" Title="@qe.Title">@qe.Detail</Banner>
+            }
+            else if (_queryResult is { } qr)
+            {
+                <div class="sy-query__result">
+                    <div class="sy-section-title">Sonuç <span class="sy-dim" style="font-weight: 400">· <span class="sy-mono">@_queryRan</span></span></div>
+                    <CodeBlock Text="@qr" Empty="(boş sonuç)" />
+                </div>
+            }
+        </div>
+    </section>
+
+    @if (CanUpdate)
+    {
+        <section class="sy-card">
+            <div class="sy-card__head"><span>Update gönder</span><span class="sy-badge sy-badge--warn">workflow'u değiştirir</span></div>
+            <div class="sy-card__body">
+                <form @onsubmit="UpdateAsync" @onsubmit:preventDefault="true">
+                    <label class="sy-field"><span>Update adı</span>
+                        <input class="sy-input sy-input--mono" list="sy-update-names" @bind="_updateName" @bind:event="oninput" placeholder="ör. setAddress" autocomplete="off" />
+                    </label>
+                    <datalist id="sy-update-names">
+                        @foreach (var u in _meta?.Definition?.UpdateDefinitions ?? []) { <option value="@u.Name"></option> }
+                    </datalist>
+                    <ArgsInput @bind-Text="_updateArgs" @bind-Spread="_updateSpread" Id="u" />
+                    <button class="sy-btn sy-btn--primary" type="submit" disabled="@_updateBusy">Gönder</button>
+                </form>
+                @if (_updateError is { } ue)
+                {
+                    <Banner Kind="error" Title="@ue.Title">@ue.Detail</Banner>
+                }
+                else if (_update is { } u)
+                {
+                    <div class="sy-query__result">
+                        <div class="sy-section-title">@(u.Succeeded ? "Update tamamlandı" : "Update başarısız") <span class="sy-dim sy-mono" style="font-weight: 400">· @u.UpdateId</span></div>
+                        <CodeBlock Text="@u.Text" Failure="@(!u.Succeeded)" Empty="(boş sonuç)" />
+                    </div>
+                }
+            </div>
+        </section>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "default";
+
+    [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
+
+    [Parameter, EditorRequired] public string RunId { get; set; } = "";
+
+    [Parameter] public bool Running { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private string? _loadedFor;
+
+    private string? _stack;
+    private DateTimeOffset? _stackAt;
+    private bool _stackBusy;
+    private (string Title, string Detail)? _stackError;
+
+    private WorkflowMetadata? _meta;
+    private bool _metaBusy;
+    private (string Title, string Detail)? _metaError;
+
+    private string _queryName = "";
+    private string _queryArgs = "";
+    private bool _querySpread;
+    private bool _queryBusy;
+    private string? _queryResult;
+    private string? _queryRan;
+    private (string Title, string Detail)? _queryError;
+
+    private string _updateName = "";
+    private string _updateArgs = "";
+    private bool _updateSpread;
+    private bool _updateBusy;
+    private UpdateOutcome? _update;
+    private (string Title, string Detail)? _updateError;
+
+    private bool CanUpdate => Running && !Api.ReadOnly;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        string key = $"{Namespace}/{WorkflowId}/{RunId}";
+        if (_loadedFor == key)
+        {
+            return;
+        }
+        _loadedFor = key;
+        (_stack, _stackError, _meta, _metaError, _queryResult, _queryError, _update, _updateError) = (null, null, null, null, null, null, null, null);
+        await MetadataAsync();
+    }
+
+    private async Task MetadataAsync()
+    {
+        _metaBusy = true;
+        try
+        {
+            _meta = await Api.MetadataAsync(Namespace, WorkflowId, RunId, _disposed.Token);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            // Bilinmeyen query (eski SDK) hata değil: tanımlar yok, form serbest adla çalışır.
+            _metaError = e.StatusCode == StatusCode.InvalidArgument ? null : InteractText.Explain(e, SeyirApi.MetadataQuery);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _metaBusy = false;
+        }
+    }
+
+    private async Task StackAsync()
+    {
+        (_stackBusy, _stackError) = (true, null);
+        try
+        {
+            _stack = (await Api.QueryAsync(Namespace, WorkflowId, RunId, SeyirApi.StackTraceQuery, null, _disposed.Token)).Text;
+            _stackAt = Clock.Now;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _stackError = InteractText.Explain(e, SeyirApi.StackTraceQuery);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _stackBusy = false;
+        }
+    }
+
+    private async Task QueryAsync()
+    {
+        string name = _queryName.Trim();
+        if (name.Length == 0)
+        {
+            _queryError = ("Query adı gerekli", "Tanımlardan birini seçin ya da adını yazın.");
+            return;
+        }
+        (_queryBusy, _queryError, _queryResult) = (true, null, null);
+        try
+        {
+            var outcome = await Api.QueryAsync(Namespace, WorkflowId, RunId, name, SeyirApi.JsonArgs(_queryArgs, _querySpread), _disposed.Token);
+            (_queryResult, _queryRan) = (outcome.RejectedStatus is { } s ? $"(reddedildi: run {StatusText.Label(s)})" : outcome.Text, name);
+        }
+        catch (Exception e) when (e is JsonException or FormatException)
+        {
+            _queryError = ("Argümanlar geçersiz", e.Message);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _queryError = InteractText.Explain(e, name);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _queryBusy = false;
+        }
+    }
+
+    private async Task UpdateAsync()
+    {
+        string name = _updateName.Trim();
+        if (name.Length == 0)
+        {
+            _updateError = ("Update adı gerekli", "Tanımlardan birini seçin ya da adını yazın.");
+            return;
+        }
+        (_updateBusy, _updateError, _update) = (true, null, null);
+        try
+        {
+            _update = await Api.UpdateAsync(Namespace, WorkflowId, RunId, name, SeyirApi.JsonArgs(_updateArgs, _updateSpread),
+                Guid.NewGuid().ToString(), _disposed.Token);
+        }
+        catch (Exception e) when (e is JsonException or FormatException)
+        {
+            _updateError = ("Argümanlar geçersiz", e.Message);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _updateError = InteractText.Explain(e);
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _updateBusy = false;
+        }
+    }
+
+    private void Pick(string kind, string name)
+    {
+        if (kind == "query")
+        {
+            _queryName = name;
+        }
+        else if (kind == "update")
+        {
+            _updateName = name;
+        }
+    }
+
+    private static IEnumerable<(string Title, IReadOnlyList<WorkflowInteractionDefinition> Items, string Kind)> Groups(WorkflowDefinition? d)
+    {
+        yield return ("Query'ler", [.. (d?.QueryDefinitions ?? []).Where(q => !q.Name.StartsWith("__", StringComparison.Ordinal))], "query");
+        yield return ("Signal'ler", [.. d?.SignalDefinitions ?? []], "signal");
+        yield return ("Update'ler", [.. d?.UpdateDefinitions ?? []], "update");
+    }
+
+    private static string FirstLine(string text) => text.Split('\n', 2)[0];
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

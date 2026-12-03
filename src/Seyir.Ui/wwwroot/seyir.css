@@ -428,3 +428,21 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-steps tr.is-first td { box-shadow: inset 0 2px 0 var(--sy-warn); }
 .sy-steps td a { color: inherit; }
 .sy-cli__warn { margin: 4px 6px 6px; padding: 6px 8px; border-radius: var(--sy-radius-sm); background: color-mix(in srgb, var(--sy-warn) 14%, transparent); color: var(--sy-text); font-size: var(--sy-fs-xs); }
+
+/* ---------------------------------------------------------------- sorgu sekmesi */
+
+.sy-query { align-items: start; }
+.sy-query form { display: grid; gap: 8px; margin-bottom: 10px; }
+.sy-query form .sy-btn--primary { justify-self: start; }
+.sy-hint { margin: 0 0 10px; color: var(--sy-text-2); font-size: var(--sy-fs-sm); }
+.sy-query__at { margin-top: 6px; font-size: var(--sy-fs-xs); }
+.sy-query__details { margin-bottom: 10px; padding: 8px 10px; border-left: 3px solid var(--sy-accent); background: var(--sy-surface-3); white-space: pre-wrap; font-size: var(--sy-fs-sm); }
+.sy-query__group { margin: 10px 0 4px; font-size: var(--sy-fs-xs); font-weight: 600; color: var(--sy-text-2); display: flex; align-items: center; gap: 6px; }
+.sy-query__group:first-of-type { margin-top: 0; }
+.sy-query__none { font-size: var(--sy-fs-xs); }
+.sy-query__def { display: flex; gap: 10px; align-items: baseline; width: 100%; padding: 5px 8px; border: 0; border-radius: var(--sy-radius-sm); background: transparent; color: var(--sy-text); font: inherit; text-align: left; cursor: pointer; }
+.sy-query__def:hover:not(:disabled) { background: var(--sy-surface-3); }
+.sy-query__def:disabled { cursor: default; opacity: .8; }
+.sy-query__def .sy-dim { font-size: var(--sy-fs-xs); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sy-query__result { margin-top: 6px; }
+.sy-args { min-height: 64px; resize: vertical; }

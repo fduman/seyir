@@ -283,7 +283,9 @@ dizisinin ilk ayrıştığı yer, activity tipleri). Ayrıntı sayfası sorunu e
 nedeni, çalışan run'da sunucunun "neden takıldı?" teşhisi (`AdminService/DiagnoseWorkflow`: nondeterminism ya da workflow kodunda
 hata, aynı hatayla yeniden denenen activity, worker'ı olmayan ya da iş istemeyen task queue, beklenen timer ya da signal, iptal
 isteği, büyüyen geçmiş; her biri kanıtı, önerisi ve ilgili yere bağlantısıyla); Bekleyenler sekmesinde activity'lerin deneme sayısı, son
-hatası ve yığın izi, heartbeat ayrıntısı ve son worker kimliği görünür. Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
+hatası ve yığın izi, heartbeat ayrıntısı ve son worker kimliği görünür. Sorgu sekmesi worker'dan workflow'un yığın izini
+alır (.NET'te `WorkflowStackTrace` açılmalı), workflow'un tanımladığı query/signal/update'leri listeler, query çalıştırır ve
+(işlemler açıksa) Update gönderir. Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (signal, iptal isteği, sonlandırma, reset, silme) ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde

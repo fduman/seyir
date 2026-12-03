@@ -1,0 +1,22 @@
+@* JSON argüman girişi: tek değer tek argüman; "ayrı argümanlar" işaretliyse JSON dizisinin her elemanı ayrı argüman. *@
+
+<label class="sy-field sy-field--wide"><span>Argümanlar (JSON, isteğe bağlı)</span>
+    <textarea class="sy-input sy-input--mono sy-args" rows="3" spellcheck="false" placeholder="@(Spread ? "[\"a\", 1]" : "{\"id\": 42}")"
+              value="@Text" @oninput="e => TextChanged.InvokeAsync(e.Value as string ?? string.Empty)"></textarea>
+</label>
+<label class="sy-check">
+    <input type="checkbox" checked="@Spread" @onchange="e => SpreadChanged.InvokeAsync(e.Value is true)" id="@($"sy-spread-{Id}")" />
+    Dizinin elemanlarını ayrı argümanlar olarak gönder
+</label>
+
+@code {
+    [Parameter] public string Text { get; set; } = "";
+
+    [Parameter] public EventCallback<string> TextChanged { get; set; }
+
+    [Parameter] public bool Spread { get; set; }
+
+    [Parameter] public EventCallback<bool> SpreadChanged { get; set; }
+
+    [Parameter] public string Id { get; set; } = "";
+}

@@ -25,10 +25,13 @@ public static class CliCommands
             new("Ayrıntı", Build(options, ns, "workflow describe", target)),
             new("Geçmiş", Build(options, ns, "workflow show", target + (running ? " --follow" : "")), running ? "Yeni olayları izler (--follow)." : null),
             new("Geçmişi JSON olarak", Build(options, ns, "workflow show", target + " --output json")),
+            new("Query çalıştır", Build(options, ns, "workflow query", $"{target} --type <query-adı> --input '{{}}'"), "<query-adı> ve girdiyi doldurun; girdi yoksa --input'u silin."),
         };
         if (running)
         {
             list.Add(new("Yığın izi", Build(options, ns, "workflow stack", target), "Worker'dan workflow'un o anki yığın izini ister (worker çalışıyor olmalı)."));
+            list.Add(new("Update gönder", Build(options, ns, "workflow update execute", $"--workflow-id {Quote(workflowId)} --name <update-adı> --input '{{}}'"),
+                "Tamamlanana kadar bekler; <update-adı> ve girdiyi doldurun."));
             list.Add(new("Signal gönder", Build(options, ns, "workflow signal", $"--workflow-id {Quote(workflowId)} --name <signal-adı> --input '{{}}'"),
                 "<signal-adı> ve girdiyi doldurun."));
             list.Add(new("İptal iste", Build(options, ns, "workflow cancel", target)));

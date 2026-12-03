@@ -108,6 +108,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
 | `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
+| `UiInteractTests.cs` | 135 | Sorgu sekmesi gerçek sunucu ve .NET worker'ına karşı: tanımlar (metadata), query (argümanlı), yığın izi açık/kapalı ve açıklaması, Update (aynı kimlik tekrar uygulanmaz, validator reddi), salt okunurda Update reddi, JSON argümanlar. |
 | `UiPaletteTests.cs` | 75 | Komut paletinin araması ve son açılanlar, CLI komutları ve kabuk tırnaklaması (saf). |
 | `UiTimelineTests.cs` | 116 | Zaman çizelgesinin yerleşimi (çubuk, nokta, açık iş, en az genişlik, ölçek) ve run karşılaştırmasının ilk ayrışması (saf). |
 | `TaskQueueDiagnosticsTests.cs`, `WorkflowDiagnosticsTests.cs` | 108 / 163 | Task queue ve workflow teşhis kuralları, yönetim servisinin `DiagnoseTaskQueue` ve `DiagnoseWorkflow`'u ([API](11-api.md)). |
