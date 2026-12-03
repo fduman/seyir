@@ -9,7 +9,7 @@ Seyir, "hafifletilmiş Clean Architecture" ile kurulmuş tek bir çözümdür (`
 yalnızca kendi tanımladığı **port** arayüzleriyle (`src/Seyir.Core/Ports/`) konuşur. Dış katmanlar bu port'ları
 uygular (SQLite/Postgres adapter'ları) ya da çekirdeği dışarıya açar (gRPC uç noktaları). Bunların hepsini bir araya
 getiren tek yer composition root olan `Seyir.Server`'dır. Kurallar derleme zamanında csproj referanslarıyla,
-test zamanında da `Seyir.Architecture.Tests` ile (derlenmiş assembly referansları yansıma ile okunarak) zorlanır.
+test zamanında da `Seyir.Architecture.Tests` ile (derlenmiş assembly referansları yansıma ile okunarak) zorlanır. Aynı proje, her kayıt türünün `RecordFormats` tablosunda olduğunu da denetler ([04](04-cell-kuyruklar.md) §9).
 
 ## Proje haritası
 

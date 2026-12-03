@@ -77,7 +77,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:375–380](../../src/Seyir.Server/SeyirHost.cs#L375) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L376) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -474,9 +474,9 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 
 ## AdminService (Seyir'e özgü)
 
-`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:26](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L26)) —
+`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L31)) —
 SDK portunda, kimlik doğrulamasız, **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
-küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:47](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L47)):
+küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L52)):
 
 ```mermaid
 sequenceDiagram
@@ -508,7 +508,7 @@ sequenceDiagram
 - Kayıt "bu süreç mi" kararı ad + oturum kimliğiyle verilir (aynı adla yeniden başlamış süreç başkadır).
 - Paylaşılan iş `Activity.Current = null` ile başlar: ilk çağıranın trace'ine bağlanmaz.
 
-### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:19](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L19))
+### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L24))
 
 Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md), F2). Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
 
@@ -529,21 +529,21 @@ Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md
 ## NodeService (iç servis)
 
 [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs), sözleşme [node.proto](../../protos/seyir/node/v1/node.proto).
-Her RPC önce `RequireInternal` (iç port değilse `PermissionDenied`, [:255](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L255)).
+Her RPC önce `RequireInternal` (iç port değilse `PermissionDenied`, [:264](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L264)).
 Bu düğüm istenen lane'in ya da cell'in sahibi değilse iş **yapılmaz**, `Unavailable` döner; çağıran işi kuyrukta tutup yeniden dener
-(burada bir daha iletilmez). Geçici sayılan istisnalar (`IsTransient`, [:267](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L267)):
+(burada bir daha iletilmez). Geçici sayılan istisnalar (`IsTransient`, [:276](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L276)):
 `CellNotOwned`, `NodeUnavailable`, `CellLost`, `LaneLost`, `LaneUnavailable`, `TaskStartUnavailable`, `Timeout`,
 `CommitOutcomeUnknown`, `OperationCanceled`, `RelayUnavailable` → `Unavailable`. Çağıran taraf `PeerClients`'tir.
 
 | RPC | İşleyici | Temporal karşılığı | Ne yapar | İstemci tarafı (`PeerClients`) |
 | --- | --- | --- | --- | --- |
-| `OfferTask(record, partition)` | [:24](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L24) | matching `AddWorkflowTask`/`AddActivityTask` | Dispatch kaydını lane'e verir (`Lane.OfferAsync`): ya bekleyen poller'a eşlenip başlatılır, ya bayat bulunur, ya kalıcı backlog'a yazılır. Lane burada değilse `Unavailable` (yanlış düğümde lane açmak doğru sahibin epoch'unu fence'lerdi). Sticky lane yoksa `FailedPrecondition` (gönderen normal kuyruğa düşer); `LaneBusyException` → `ResourceExhausted`. | `OfferAsync`, 30 sn; `FailedPrecondition` → `StickyUnavailableException`, `ResourceExhausted` → `LaneBusyException`, ulaşılamaz → `LaneUnavailableException`. |
-| `StartTask(record, identity, request_id)` | [:63](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L63) | history `RecordWorkflowTaskStarted`/`RecordActivityTaskStarted` | İşi flow'un cell'inde başlatır (`FlowTaskStarter.StartAsync`), `StartedTurn`/`StartedStep` döner; bayatsa boş. Çağıranın iptaline bağlı değildir (10 sn kendi sınırı); aynı istek kimliğiyle idempotent. | `StartAsync`: poll'un kalan süresi − 2 sn'ye sığmazsa denenmez; ulaşılamaz → `TaskStartUnavailableException`. |
-| `Deliver(Delivery)` | [:100](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L100) | history signal/cancel/terminate/start/`RecordChildExecutionCompleted` iç yolları | Relay işini hedef cell'de `RelayTarget.ApplyAsync` ile uygular: `signal`, `cancel`, `terminate`, `start` (child), `scheduled_start`, `child_closed`, `watched_closed`, `verify_child`, `forget_signal` (artık gönderilmez, yok sayılır). | `DeliverAsync`, 10 sn; ulaşılamaz → `RelayUnavailableException`; bilinmeyen sonuç `InvalidOperationException`. |
-| `OfferQuery(realm, task_queue, partition, QueryTask)` | [:123](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L123) | matching `QueryWorkflow` | Query'yi lane'deki poller'a verir ve cevabı bekler (kalıcı değil). `NoRecentPoller` → `FailedPrecondition`, sınır → `ResourceExhausted`, iptal → `DeadlineExceeded`. | `QueryAsync`: kodları geri istisnalara çevirir; diğer RpcException'lar iç metin sızmasın diye `Internal`. |
-| `ReadQueryHistory(realm, flow, run)` | [:170](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L170) | matching'in query için history okuması | Query görevi poller'a verilirken run'ın bütün history'sini flow sahibinden okur; run yoksa `found=false`. | `ReadQueryHistoryAsync` (iptal = 30 sn sınır). |
-| `DescribeLane(realm, task_queue, kind, partition)` | [:200](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L200) | — | Lane'in teşhis gözlemi (`DiagnoseTaskQueue` için); bu düğüm sahibi değilse `hosted=false` (lane açılmaz). | `DescribeLaneAsync` (3 sn). |
-| `DescribeNode()` | [:219](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L219) | — | Düğüm adı, oturum, hazır/kapanıyor, üyelik tazeliği, tuttuğu cell'ler ve epoch'ları (`ClusterDescriber.ToWire`). | `DescribeNodeAsync` (3 sn). |
+| `OfferTask(record, partition)` | [:24](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L24) | matching `AddWorkflowTask`/`AddActivityTask` | Dispatch kaydını lane'e verir (`Lane.OfferAsync`): ya bekleyen poller'a eşlenip başlatılır, ya bayat bulunur, ya kalıcı backlog'a yazılır. Tanınmayan iş türü → `Unimplemented` (gönderen `LaneBusyException` sayar: yalnızca o iş ertelenir). Lane burada değilse `Unavailable` (yanlış düğümde lane açmak doğru sahibin epoch'unu fence'lerdi). Sticky lane yoksa `FailedPrecondition` (gönderen normal kuyruğa düşer); `LaneBusyException` → `ResourceExhausted`. | `OfferAsync`, 30 sn; `FailedPrecondition` → `StickyUnavailableException`, `ResourceExhausted` → `LaneBusyException`, ulaşılamaz → `LaneUnavailableException`. |
+| `StartTask(record, identity, request_id)` | [:68](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L68) | history `RecordWorkflowTaskStarted`/`RecordActivityTaskStarted` | İşi flow'un cell'inde başlatır (`FlowTaskStarter.StartAsync`), `StartedTurn`/`StartedStep` döner; bayatsa boş. Çağıranın iptaline bağlı değildir (10 sn kendi sınırı); aynı istek kimliğiyle idempotent. | `StartAsync`: poll'un kalan süresi − 2 sn'ye sığmazsa denenmez; ulaşılamaz → `TaskStartUnavailableException`. |
+| `Deliver(Delivery)` | [:105](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L105) | history signal/cancel/terminate/start/`RecordChildExecutionCompleted` iç yolları | Relay işini hedef cell'de `RelayTarget.ApplyAsync` ile uygular: `signal`, `cancel`, `terminate`, `start` (child), `scheduled_start`, `child_closed`, `watched_closed`, `verify_child`, `forget_signal` (artık gönderilmez, yok sayılır). | `DeliverAsync`, 10 sn; ulaşılamaz → `RelayUnavailableException`; bilinmeyen sonuç `InvalidOperationException`. |
+| `OfferQuery(realm, task_queue, partition, QueryTask)` | [:132](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L132) | matching `QueryWorkflow` | Query'yi lane'deki poller'a verir ve cevabı bekler (kalıcı değil). `NoRecentPoller` → `FailedPrecondition`, sınır → `ResourceExhausted`, iptal → `DeadlineExceeded`. | `QueryAsync`: kodları geri istisnalara çevirir; diğer RpcException'lar iç metin sızmasın diye `Internal`. |
+| `ReadQueryHistory(realm, flow, run)` | [:179](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L179) | matching'in query için history okuması | Query görevi poller'a verilirken run'ın bütün history'sini flow sahibinden okur; run yoksa `found=false`. | `ReadQueryHistoryAsync` (iptal = 30 sn sınır). |
+| `DescribeLane(realm, task_queue, kind, partition)` | [:209](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L209) | — | Lane'in teşhis gözlemi (`DiagnoseTaskQueue` için); bu düğüm sahibi değilse `hosted=false` (lane açılmaz). | `DescribeLaneAsync` (3 sn). |
+| `DescribeNode()` | [:228](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L228) | — | Düğüm adı, oturum, hazır/kapanıyor, üyelik tazeliği, tuttuğu cell'ler ve epoch'ları (`ClusterDescriber.ToWire`). | `DescribeNodeAsync` (3 sn). |
 
 `PeerClients` ayrıntıları ([PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs)): adres başına tek `GrpcChannel`
 (`Lazy` ile yarışsız), `EnableMultipleHttp2Connections`, keep-alive ping 30 sn, bağlantı 5 sn, mesaj sınırı 64 MB. Üyelikten çıkan

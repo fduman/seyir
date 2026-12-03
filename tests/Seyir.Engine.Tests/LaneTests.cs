@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core;
 using Seyir.Core.Cells;
@@ -89,6 +90,23 @@ public sealed class LaneTests : IAsyncLifetime
 
     private async Task<int> DispatchQueueLengthAsync() =>
         (await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks.Count;
+
+    [Fact]
+    public async Task A_backlog_task_of_an_unknown_kind_is_held_without_failing_polls_or_being_deleted()
+    {
+        // Daha yeni bir düğümün yazdığı iş türü: başlatılamaz. Eskiden "bayat" sayılıp silinirdi; sonra her poll'u
+        // "ulaşılamıyor" sayacına sokup Unavailable ile düşürürdü. Şimdi bekletilir, arkasındaki iş verilir, store'da kalır.
+        var known = new DispatchRecord { RealmId = Realm.ToString(), FlowId = "newer-1", RunId = Guid.NewGuid().ToString(), TaskQueue = "orders" };
+        var unknown = DispatchRecord.Parser.ParseFrom(known.ToByteArray().Concat(new byte[] { 0x62, 0x02, 0x08, 0x05 }).ToArray());
+        Assert.Equal(DispatchRecord.WorkOneofCase.None, unknown.WorkCase);
+        await _lanes.Get(Turns()).OfferAsync(unknown, Ct);
+        await _engine.StartAsync(Request(), Ct); // arkasında bilinen bir turn
+
+        var started = Assert.IsType<StartedTurn>(await _lanes.Get(Turns()).PollAsync(Poll(), LongPoll, Ct));
+        Assert.Equal("order-1", started.Flow.FlowId);
+        Assert.Null(await _lanes.Get(Turns()).PollAsync(Poll("poll-2"), TimeSpan.FromMilliseconds(200), Ct)); // hata değil, boş
+        await WaitForAsync(async () => await BacklogInStoreAsync(Turns()) == 1); // tanınmayan iş store'da kaldı
+    }
 
     [Fact]
     public async Task Waiting_poller_receives_the_first_turn_without_touching_the_backlog()

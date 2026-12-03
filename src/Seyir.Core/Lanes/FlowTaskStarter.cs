@@ -91,7 +91,9 @@ public sealed class FlowTaskStarter(
         {
             DispatchRecord.WorkOneofCase.Turn => await StartTurnAsync(engine, flow, record, poll, ct),
             DispatchRecord.WorkOneofCase.Step => await StartStepAsync(engine, flow, record.Step, poll, ct),
-            _ => null,
+            // Bu sürümün tanımadığı tür (daha yeni bir düğüm yazdı): "bayat" (null) iş backlog'dan silinirdi. İş backlog'un
+            // sonuna döner; lane ya da cell yeni sürümlü düğüme geçince başlatılır.
+            _ => throw new TaskStartUnavailableException(flow),
         };
     }
 

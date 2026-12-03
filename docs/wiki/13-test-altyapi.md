@@ -29,7 +29,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | `tests/Seyir.Engine.Tests` | 5 228 | 163 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
-| `tests/Seyir.Architecture.Tests` | 104 | 7 test. |
+| `tests/Seyir.Architecture.Tests` | 104 + 50 | 7 katman kuralı + 5 kayıt türü testi. |
 | `bench/Seyir.Benchmarks` | 881 | BenchmarkDotNet, `Core` ve `Store` kategorileri. |
 | `bench/Seyir.LoadGen` | 865 | Açık döngü yük üreticisi (Temporal .NET SDK). |
 | `eng/` | 616 | Bütçe/karşılaştırma betikleri, features ve python-sdk koşucuları, yük ortamı, proto senkronizasyonu. |
@@ -177,6 +177,8 @@ flowchart LR
 | `Observability_does_not_know_storage_or_transport` | `Seyir.Observability` → veritabanı, `Seyir.Persistence*`, `Grpc`, `Seyir.Features` yasak. |
 | `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
 
+[RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
+
 Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için kural yok; `Node_types` kuralı yalnızca imzalara bakar, metot gövdesindeki kullanım yakalanmaz.
 
 ### 3.3 `Seyir.Core.Tests` — saf testlerin deseni
@@ -200,7 +202,7 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
 | `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:814](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L814): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
-| `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:456–488](../../tests/Seyir.Engine.Tests/LaneTests.cs#L456): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
+| `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:474–506](../../tests/Seyir.Engine.Tests/LaneTests.cs#L474): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
 

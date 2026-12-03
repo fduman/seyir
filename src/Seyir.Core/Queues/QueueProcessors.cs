@@ -166,6 +166,14 @@ public sealed class DispatchProcessor
 
     private async ValueTask<bool> DispatchAsync(DispatchRecord record, CancellationToken ct)
     {
+        if (record.WorkCase == DispatchRecord.WorkOneofCase.None)
+        {
+            // Bu sürümün tanımadığı iş türü (karışık sürümlü kümede daha yeni bir düğüm yazdı): lane'e verilemez (anahtarı
+            // bilinmez), silinemez (iş kaybolur). Erteleyici kaydı içeriğiyle alarmla erteler; yeni sürüm işler.
+            return _defer is not null
+                ? await _defer(record, ct)
+                : throw new InvalidOperationException($"Dispatch for {record.FlowId}/{record.RunId} has a kind this server does not know.");
+        }
         if (record.Sticky)
         {
             // Sticky sahibine (worker'ın düğümü) ulaşılamazsa iş normal kuyruğa düşer (Temporal: StickyWorkerUnavailable).
@@ -788,6 +796,15 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
     /// <summary>Bu sürümün tanımadığı alarm türü bu kadar sonraya ertelenir (yeni sürüm işlesin).</summary>
     public static readonly TimeSpan UnknownAlarmDelay = TimeSpan.FromMinutes(1);
 
+    /// <summary>
+    /// Kaydı içeriğiyle (bilinmeyen alanları korunarak) <see cref="UnknownAlarmDelay"/> + en çok 10 sn jitter sonraya
+    /// yeniden yazar; bu kopya silinebilir. Jitter: aynı anda ertelenenler aynı dakikaya yığılmasın.
+    /// </summary>
+    internal static ValueTask<bool> PostponeAsync(FlowEngine engine, AlarmRecord record, CancellationToken ct) =>
+        engine.EnqueueAlarmAsync(record, ct, UnknownAlarmDelay + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 10_000)));
+
+    private ValueTask<bool> PostponeUnknownAsync(AlarmRecord record, CancellationToken ct) => PostponeAsync(engine, record, ct);
+
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -797,12 +814,23 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
             // kuyrukta cell'in arkasındaki bütün alarmlar beklerdi, sonunda alarm park edilir ve yeni sürüm onu hiç
             // işlemezdi. Bunun yerine aynı kayıt (bilinmeyen alanlarıyla) ertelenip yeniden yazılır, bu kopya silinir:
             // kuyruk akar, cell yeni sürümlü bir düğüme geçince alarm en çok bir erteleme süresi gecikmeyle işlenir.
-            // Jitter: aynı anda ertelenen alarmlar aynı dakikaya yığılmasın.
-            return await engine.EnqueueAlarmAsync(record, ct, UnknownAlarmDelay + TimeSpan.FromMilliseconds(Random.Shared.Next(0, 10_000)));
+            return await PostponeUnknownAsync(record, ct);
         }
         var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
         switch (record.WorkCase)
         {
+            case AlarmRecord.WorkOneofCase.DispatchRetry when record.DispatchRetry.Record is null or { WorkCase: DispatchRecord.WorkOneofCase.None }:
+                // Ertelenen dağıtımın türü tanınmıyor: makineye verilirse "bayat" sayılıp düşerdi. Yeni sürüm işlesin.
+                return await PostponeUnknownAsync(record, ct);
+            case AlarmRecord.WorkOneofCase.RelayRetry:
+                // Kapanmış run'da makine Close dışındaki bağlantıyı düşürür: türü tanınmayan bağlantı (daha yeni bir düğüm
+                // yazdı) düşmemeli. Bağlantı okunamıyorsa (run yok) makine yine karar verir.
+                if (await engine.ReadAsync(flow, m => m.Links.TryGetValue(record.RelayRetry.InitiatedEventId, out var link)
+                        && !FlowRelayHandler.IsKnownKind(link.Kind), ct))
+                {
+                    return await PostponeUnknownAsync(record, ct);
+                }
+                break;
             case AlarmRecord.WorkOneofCase.Retention:
                 return await DeleteAsync(flow, record.Retention.Requested, ct);
             case AlarmRecord.WorkOneofCase.JournalCleanup:
@@ -869,6 +897,9 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     // cell başına tek döngüden çağrılır; bir sonraki yazıya geçilince bırakılır.
     private (FlowRef Source, long Batch, long End, IReadOnlyList<HistoryEvent> Events)? _batch;
 
+    /// <summary>Bu sürümün bildiği bağlantı türleri (<see cref="RecordFormats.Links"/>).</summary>
+    internal static bool IsKnownKind(LinkKind kind) => RecordFormats.IsKnown(kind);
+
     /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
         IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId, CloseWatcher? Watcher = null,
@@ -886,6 +917,18 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         try
         {
             work = await engine.ReadAsync(source, m => Snapshot(m, id), ct);
+            if (work is not null && !IsKnownKind(work.Link.Kind))
+            {
+                // Bu sürümün tanımadığı bağlantı türü (daha yeni bir düğüm yazdı): türü olaydan çıkarmak eski anlamla
+                // teslim edebilir, kapanmış run'da düşürmek işi kaybeder. RelayRetry alarmıyla ertelenir; yeni sürüm işler.
+                return await FlowAlarmHandler.PostponeAsync(engine, new AlarmRecord
+                {
+                    RealmId = record.RealmId,
+                    FlowId = record.FlowId,
+                    RunId = record.RunId,
+                    RelayRetry = new RelayRetry { InitiatedEventId = id, Attempt = work.Link.Attempt },
+                }, ct);
+            }
             // Kaynak kapandıysa yalnızca kapanış işleri sürer (Temporal: kapanmış run'ın signal, iptal ve child başlatması atılır).
             if (work is null || (!work.Running && work.Link.Kind != LinkKind.Close))
             {

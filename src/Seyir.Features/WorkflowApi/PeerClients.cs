@@ -211,8 +211,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         {
             throw new StickyUnavailableException(ex.Status.Detail);
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        catch (RpcException ex) when (ex.StatusCode is StatusCode.ResourceExhausted or StatusCode.Unimplemented)
         {
+            // Unimplemented: lane sahibi bu iş türünü tanımıyor (daha eski sürüm). Sahip ulaşılabilir: yalnızca bu iş
+            // ertelenir, task queue bekleme süresine alınmaz (aynı kuyruğun bilinen işleri beklemesin).
             throw new LaneBusyException(ex.Status.Detail, ex);
         }
         catch (Exception ex) when (IsUnreachable(ex, ct))
