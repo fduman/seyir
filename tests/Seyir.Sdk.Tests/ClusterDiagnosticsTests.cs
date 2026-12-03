@@ -1,0 +1,175 @@
+using System.Diagnostics.Metrics;
+using Google.Protobuf.WellKnownTypes;
+using Microsoft.Extensions.DependencyInjection;
+using Seyir.Features.Diagnostics;
+using Seyir.Protocol.Admin;
+
+namespace Seyir.Sdk.Tests;
+
+/// <summary>Küme darboğaz analizi: yük örnekleyicisi, kurallar (saf) ve yönetim servisinin AnalyzeCluster'ı gerçek bir sunucuya karşı.</summary>
+public sealed class ClusterDiagnosticsTests
+{
+    private static ServiceProvider Metrics() => new ServiceCollection().AddMetrics().BuildServiceProvider();
+
+    [Fact]
+    public void The_monitor_reads_the_hosts_seyir_metrics_and_skips_long_polls()
+    {
+        using var services = Metrics();
+        var factory = services.GetRequiredService<IMeterFactory>();
+        using var monitor = new NodeLoadMonitor(factory);
+        var meter = factory.Create("Seyir");
+        var latency = meter.CreateHistogram<long>("service_latency");
+        var errors = meter.CreateCounter<long>("service_errors");
+        var store = meter.CreateHistogram<long>("persistence_latency");
+        var parked = meter.CreateCounter<long>("task_terminal_failures");
+        for (int i = 0; i < 19; i++)
+        {
+            latency.Record(3, new KeyValuePair<string, object?>("operation", "StartWorkflowExecution"));
+        }
+        latency.Record(400, new KeyValuePair<string, object?>("operation", "StartWorkflowExecution"));
+        latency.Record(60_000, new KeyValuePair<string, object?>("operation", "PollWorkflowTaskQueue")); // long poll: sayılmaz
+        errors.Add(2);
+        store.Record(7);
+        parked.Add(1);
+
+        // Başka bir host'un (başka meter factory) Seyir meter'ı bu düğümün yüküne karışmaz.
+        using var other = Metrics();
+        other.GetRequiredService<IMeterFactory>().Create("Seyir").CreateCounter<long>("service_errors").Add(100);
+
+        var sample = monitor.Collect();
+        Assert.Equal(5, sample.RpcP95Ms); // 20 ölçümün 19'u ≤ 5 ms kovasında
+        Assert.True(sample.RpcPerSecond > 0);
+        Assert.Equal(2, sample.RpcErrors);
+        Assert.Null(sample.StoreP95Ms); // tek ölçüm: p95 için yetersiz
+        Assert.Equal(1, sample.ParkedTasks);
+        Assert.True(sample.ThreadPoolDelayMs >= 0);
+        Assert.InRange(sample.CpuPercent, 0, 100);
+
+        var next = monitor.Collect(); // sayaçlar aralık başına sıfırlanır
+        Assert.Equal((0L, 0L, (double?)null), (next.RpcErrors, next.ParkedTasks, next.RpcP95Ms));
+        Assert.Equal([sample, next], monitor.Recent());
+        Assert.Equal([next], monitor.Recent(1));
+    }
+
+    [Fact]
+    public void The_monitor_keeps_the_last_ten_minutes()
+    {
+        using var services = Metrics();
+        using var monitor = new NodeLoadMonitor(services.GetRequiredService<IMeterFactory>());
+        NodeLoadSample last = null!;
+        for (int i = 0; i < NodeLoadMonitor.Capacity + 5; i++)
+        {
+            last = monitor.Collect();
+        }
+        var recent = monitor.Recent();
+        Assert.Equal(NodeLoadMonitor.Capacity, recent.Count);
+        Assert.Same(last, recent[^1]);
+    }
+
+    private static DescribeClusterResponse Cluster(params MemberInfo[] members)
+    {
+        var cluster = new DescribeClusterResponse { AnsweredBy = "a", CellCount = 4 };
+        cluster.Members.AddRange(members);
+        for (int c = 1; c <= 4; c++)
+        {
+            var info = new CellInfo { Cell = c, RingOwner = "a", OwnerKnown = true };
+            info.Holders.Add(new CellHolder { NodeId = "a", Epoch = 1 });
+            cluster.Cells.Add(info);
+        }
+        return cluster;
+    }
+
+    private static MemberInfo Healthy(string id) => new()
+    {
+        NodeId = id, Address = $"{id}:1", Reachability = Reachability.Reachable, Ready = true, MembershipFresh = true, Listed = true, CellCount = 4,
+    };
+
+    private static LoadSample Sample(Action<LoadSample>? set = null)
+    {
+        var s = new LoadSample { Time = Timestamp.FromDateTimeOffset(DateTimeOffset.UnixEpoch), Interval = Duration.FromTimeSpan(TimeSpan.FromSeconds(5)) };
+        set?.Invoke(s);
+        return s;
+    }
+
+    private static NodeLoad Load(string id, params LoadSample[] samples)
+    {
+        var load = new NodeLoad { NodeId = id, Observed = true };
+        load.Samples.AddRange(samples);
+        return load;
+    }
+
+    private static List<(string Code, FindingSeverity Severity)> Evaluate(DescribeClusterResponse cluster, params NodeLoad[] loads) =>
+        [.. ClusterRules.Evaluate(cluster, loads).Select(f => (f.Code, f.Severity))];
+
+    [Fact]
+    public void A_healthy_cluster_has_no_findings()
+    {
+        Assert.Empty(Evaluate(Cluster(Healthy("a")), Load("a", Sample(), Sample(), Sample())));
+    }
+
+    [Fact]
+    public void Load_rules_need_the_condition_in_most_of_the_window()
+    {
+        var cluster = Cluster(Healthy("a"));
+        LoadSample Starved(double ms) => Sample(s => s.ThreadPoolDelayMs = ms);
+        Assert.Empty(Evaluate(cluster, Load("a", Starved(0), Starved(0), Starved(500)))); // tek sıçrama
+        Assert.Equal([("node.thread_pool_starved", FindingSeverity.Warning)], Evaluate(cluster, Load("a", Starved(0), Starved(500), Starved(200))));
+        Assert.Equal([("node.thread_pool_starved", FindingSeverity.Critical)], Evaluate(cluster, Load("a", Starved(1500), Starved(500), Starved(2000))));
+        // Pencere son üç örnektir: eski bir tıkanma bulgu üretmez.
+        Assert.Empty(Evaluate(cluster, Load("a", Starved(5000), Starved(5000), Starved(0), Starved(0), Starved(0))));
+        var finding = Assert.Single(ClusterRules.Evaluate(cluster, [Load("a", Starved(0), Starved(500), Starved(200))]));
+        Assert.Equal(("a", "Düğüm a"), (finding.NodeId, finding.Scope));
+    }
+
+    [Fact]
+    public void Database_pool_store_and_queue_signals_are_reported()
+    {
+        var cluster = Cluster(Healthy("a"));
+        LoadSample Pool(double used, long timeouts = 0) => Sample(s =>
+        {
+            (s.DbConnectionsUsed, s.DbConnectionsMax, s.DbPendingRequests, s.DbTimeouts) = (used, 20, used >= 20 ? 5 : 0, timeouts);
+        });
+        Assert.Empty(Evaluate(cluster, Load("a", Pool(5), Pool(10), Pool(12))));
+        Assert.Equal([("node.db_pool_exhausted", FindingSeverity.Warning)], Evaluate(cluster, Load("a", Pool(5), Pool(20), Pool(20))));
+        Assert.Equal([("node.db_pool_exhausted", FindingSeverity.Critical)], Evaluate(cluster, Load("a", Pool(20), Pool(20, timeouts: 3), Pool(20))));
+
+        Assert.Equal([("node.store_slow", FindingSeverity.Critical)],
+            Evaluate(cluster, Load("a", Sample(s => s.StoreP95Ms = 2000), Sample(s => s.StoreP95Ms = 1000), Sample())));
+        // Park edilen task bütün örneklerde aranır (elle müdahale bekler); kuyruk hatası pencerede.
+        var codes = Evaluate(cluster, Load("a", Sample(s => s.ParkedTasks = 1), Sample(), Sample(), Sample(), Sample(s => s.TaskErrors = 2)));
+        Assert.Equal([("node.tasks_parked", FindingSeverity.Critical), ("node.task_errors", FindingSeverity.Warning)], codes);
+    }
+
+    [Fact]
+    public void Membership_and_cell_problems_are_reported()
+    {
+        var down = new MemberInfo { NodeId = "b", Address = "b:1", Reachability = Reachability.Unreachable, UnreachableDetail = "Unavailable" };
+        var stale = Healthy("c");
+        stale.MembershipFresh = false;
+        var cluster = Cluster(Healthy("a"), down, stale);
+        cluster.Cells[1].Holders.Clear(); // sahipsiz
+        cluster.Cells[2].Holders.Add(new CellHolder { NodeId = "c", Epoch = 2 }); // çakışma
+        var findings = Evaluate(cluster, Load("a"), new NodeLoad { NodeId = "b", Error = "Düğüme ulaşılamadı." }, Load("c"));
+        Assert.Equal(("cluster.node_unreachable", FindingSeverity.Critical), findings[0]);
+        Assert.Contains(("cluster.membership_stale", FindingSeverity.Warning), findings);
+        Assert.Contains(("cluster.cells_unheld", FindingSeverity.Warning), findings);
+        Assert.Contains(("cluster.cells_contested", FindingSeverity.Warning), findings);
+        Assert.DoesNotContain(findings, f => f.Code == "node.load_unobserved"); // ulaşılamayan düğümün yükü ayrı bulgu değil
+    }
+
+    [Fact]
+    public async Task The_admin_service_analyzes_the_cluster_through_the_api()
+    {
+        await using var server = await TestServer.StartAsync();
+        server.Services.GetRequiredService<NodeLoadMonitor>().Collect();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        var analysis = await admin.AnalyzeClusterAsync(new AnalyzeClusterRequest(), cancellationToken: TestContext.Current.CancellationToken);
+        var node = Assert.Single(analysis.Nodes);
+        Assert.Equal(analysis.AnsweredBy, node.NodeId);
+        Assert.True(node.Observed);
+        Assert.NotEmpty(node.Samples);
+        Assert.True(node.Samples[^1].HasHttpConnections); // Kestrel meter'ı bu host'unki
+        Assert.DoesNotContain(analysis.Findings, f => f.Severity == FindingSeverity.Critical);
+    }
+}

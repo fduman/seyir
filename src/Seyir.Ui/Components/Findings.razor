@@ -59,9 +59,16 @@
     /// <summary>Olay kimliğinden bağlantı (ör. geçmişte olay).</summary>
     [Parameter] public Func<long, string>? EventLink { get; set; }
 
+    /// <summary>Düğüm kimliğinden bağlantı (ör. Küme sayfasında düğümün kartı).</summary>
+    [Parameter] public Func<string, string>? NodeLink { get; set; }
+
     private List<(string Text, string Href)> Links(Finding f)
     {
         var links = new List<(string, string)>();
+        if (!string.IsNullOrEmpty(f.NodeId) && NodeLink is { } node)
+        {
+            links.Add(($"Düğüm: {f.NodeId}", node(f.NodeId)));
+        }
         if (!string.IsNullOrEmpty(f.ActivityId) && ActivityLink is { } activity)
         {
             links.Add(("Activity'ye git", activity(f.ActivityId)));

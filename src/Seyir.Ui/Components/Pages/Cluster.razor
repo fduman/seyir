@@ -1,128 +1,211 @@
 @page "/cluster"
+@using System.Globalization
 @using Seyir.Protocol.Admin
 @implements IDisposable
 @inject ClusterApi Api
+@inject UiClock Clock
 
 <PageTitle>Küme · Seyir</PageTitle>
 
-<MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-4" Spacing="3">
-    <MudText Typo="Typo.h5" HtmlTag="h1">Küme</MudText>
-    @if (_cluster is { } head)
-    {
-        <MudText Typo="Typo.body2" Color="Color.Secondary">
-            @head.Members.Count düğüm · @head.CellCount cell · uygulanmış şema @head.AppliedSchemaVersion · biçim düzeyi @head.FormatLevel ·
-            cevaplayan @head.AnsweredBy · @Times.Format(head.Time?.ToDateTimeOffset()) UTC
-        </MudText>
-    }
-    <MudSpacer />
-    <MudSwitch T="bool" Value="_auto" ValueChanged="@((bool on) => SetAuto(on))" Label="5 sn'de bir yenile" Color="Color.Primary" />
-    <MudTooltip Text="Yenile">
-        <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
-    </MudTooltip>
-</MudStack>
-
-@if (_loading && _cluster is null)
+<div class="sy-head">
+    <h1>Küme</h1>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto" title="5 sn'de bir yenile">
+        @if (_auto is not null) { <span class="sy-live"><i></i></span> } Otomatik yenile
+    </button>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+@if (_cluster is { } head)
 {
-    <MudProgressLinear Indeterminate="true" />
+    <div class="sy-meta">
+        <span><b>Düğüm</b>@head.Members.Count</span>
+        <span><b>Cell</b>@head.CellCount</span>
+        <span><b>Uygulanmış şema</b>@head.AppliedSchemaVersion</span>
+        <span><b>Biçim düzeyi</b>@head.FormatLevel</span>
+        <span><b>Cevaplayan</b><span class="sy-mono">@head.AnsweredBy</span></span>
+        @if (_loadedAt is { } at) { <span><b>Okundu</b><Time Value="at" /></span> }
+    </div>
 }
+
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Error" Class="mb-3">
-        @_error@(_cluster is not null ? " Aşağıda önceki okuma gösteriliyor." : "")
-    </MudAlert>
+    <Banner Kind="error" Title="Küme durumu okunamadı">@_error@(_cluster is not null ? " Aşağıda önceki okuma gösteriliyor." : "")</Banner>
 }
+@if (_cluster is null && _error is null)
+{
+    <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 40%"></span></div></div>
+}
+
+<Findings Items="_findings" Healthy="Teşhis: küme sağlıklı, belirgin bir darboğaz yok." NodeLink="@(id => $"cluster#node-{id}")" />
 
 @if (_cluster is { } cluster)
 {
-    @if (cluster.Members.FirstOrDefault(m => m.NodeId == cluster.AnsweredBy && m.Reachability == Reachability.Reachable) is { } self
-         && (!self.MembershipFresh || !self.Listed))
-    {
-        <MudAlert Severity="Severity.Warning" Class="mb-3">
-            Cevaplayan düğümün (@cluster.AnsweredBy) üyelik görüntüsü bayat; halka ve cell sahipleri güncel olmayabilir.
-        </MudAlert>
-    }
+    <div class="sy-section-title">Düğümler <span class="sy-dim" style="font-weight: 400">· son @WindowText() · 5 sn'de bir örnek</span></div>
+    <div class="sy-nodes">
+        @foreach (var m in cluster.Members)
+        {
+            var load = _loads.GetValueOrDefault(m.NodeId);
+            <section class="sy-card sy-node" id="node-@m.NodeId">
+                <div class="sy-card__head">
+                    <span class="sy-mono">@m.NodeId</span>
+                    <CopyButton Text="@m.NodeId" Title="Düğüm kimliğini kopyala" />
+                    <span class="sy-pill sy-pill--@StateTone(m)" title="@ClusterApi.DetailOf(m)">@ClusterApi.StateOf(m)</span>
+                    @if (m.NodeId == cluster.AnsweredBy) { <span class="sy-badge">cevaplayan</span> }
+                    <span class="sy-spacer"></span>
+                    @if (m.Reachability == Reachability.Reachable)
+                    {
+                        <span class="sy-dim sy-num" title="Tuttuğu (kirası alınmış) / üzerindeki cell">@CellsOf(m, cluster.CellCount) cell</span>
+                    }
+                </div>
+                <div class="sy-node__meta">
+                    <span title="İç (düğümler arası) adres" class="sy-mono">@m.Address</span>
+                    <span>şema @m.SchemaVersion</span>
+                    <span title="Düğümün kendi saatiyle">başladı <Time Value="m.SessionStartTime?.ToDateTimeOffset()" /></span>
+                    <span title="Veritabanının saatiyle">heartbeat <Time Value="m.HeartbeatTime?.ToDateTimeOffset()" /></span>
+                </div>
+                <div class="sy-card__body">
+                    @if (load is null)
+                    {
+                        <span class="sy-dim">@(_findings is null ? "Yük bilgisi yok (sunucu küme analizini desteklemiyor)." : "Yük okunuyor…")</span>
+                    }
+                    else if (!load.Observed)
+                    {
+                        <span class="sy-dim">Yük okunamadı: @load.Error</span>
+                    }
+                    else if (load.Samples.Count == 0)
+                    {
+                        <span class="sy-dim">Henüz örnek yok (ilk örnek düğüm açıldıktan 5 sn sonra).</span>
+                    }
+                    else
+                    {
+                        <div class="sy-tiles">
+                            @foreach (var metric in Metrics.Where(x => x.Shown(load.Samples)))
+                            {
+                                var values = load.Samples.Select(metric.Value).ToList();
+                                var current = values.LastOrDefault(v => v is not null);
+                                string tone = ToneOf(m.NodeId, metric.Codes);
+                                <div class="sy-tile sy-tile--@tone" title="@metric.Hint">
+                                    <div class="sy-tile__label">@metric.Label</div>
+                                    <div class="sy-tile__value sy-num">@(current is { } c ? metric.Format(c) : "—")</div>
+                                    <div class="sy-tile__sub sy-num">@metric.Sub(load.Samples[^1])</div>
+                                    <Sparkline Values="values" Tone="@tone" MinScale="@metric.Scale(load.Samples[^1])"
+                                               Label="@($"{metric.Label}: en çok {(values.Max() is { } mx ? metric.Format(mx) : "—")}")" />
+                                </div>
+                            }
+                        </div>
+                    }
+                </div>
+            </section>
+        }
+    </div>
 
-    <MudText Typo="Typo.subtitle1" Class="mb-2">Düğümler</MudText>
-    <MudTable T="MemberInfo" Items="cluster.Members" Dense="true" Class="mb-6">
-        <HeaderContent>
-            <MudTh>Düğüm</MudTh>
-            <MudTh>İç adres</MudTh>
-            <MudTh>Durum</MudTh>
-            <MudTh>Cell</MudTh>
-            <MudTh>Bildiği şema</MudTh>
-            <MudTh><MudTooltip Text="Düğümün kendi saatiyle">Başlangıç (UTC)</MudTooltip></MudTh>
-            <MudTh><MudTooltip Text="Veritabanının saatiyle">Son heartbeat (UTC)</MudTooltip></MudTh>
-        </HeaderContent>
-        <RowTemplate>
-            <MudTd Class="seyir-mono">@context.NodeId</MudTd>
-            <MudTd Class="seyir-mono">@context.Address</MudTd>
-            <MudTd>
-                @{ string detail = ClusterApi.DetailOf(context); }
-                @if (detail.Length > 0)
-                {
-                    <MudTooltip Text="@detail">
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@ClusterApi.StateOf(context)</MudChip>
-                    </MudTooltip>
-                }
-                else
-                {
-                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StateColor(context)">@ClusterApi.StateOf(context)</MudChip>
-                }
-            </MudTd>
-            <MudTd>@CellsOf(context, cluster.CellCount)</MudTd>
-            <MudTd>@context.SchemaVersion</MudTd>
-            <MudTd>@Times.Format(context.SessionStartTime?.ToDateTimeOffset())</MudTd>
-            <MudTd>@Times.Format(context.HeartbeatTime?.ToDateTimeOffset())</MudTd>
-        </RowTemplate>
-    </MudTable>
-
-    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="3" Class="mb-2">
-        <MudText Typo="Typo.subtitle1">Cell'ler</MudText>
+    <div class="sy-section-title">
+        Cell'ler
         @foreach (var (health, n) in _healthCounts)
         {
-            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(health)">@ClusterApi.NameOf(health): @n</MudChip>
+            <span class="sy-badge @HealthBadge(health)">@ClusterApi.NameOf(health): @n</span>
         }
-        <MudSpacer />
-        <MudSwitch T="bool" @bind-Value="_onlyProblems" Label="Yalnızca yerinde olmayanlar" Color="Color.Primary" />
-    </MudStack>
-    <MudTable T="CellInfo" Items="CellsShown(cluster)" Dense="true" Virtualize="true" FixedHeader="true" Height="50vh">
-        <HeaderContent>
-            <MudTh>Cell</MudTh>
-            <MudTh>Durum</MudTh>
-            <MudTh>Halkadaki sahibi</MudTh>
-            <MudTh>Tutan (epoch)</MudTh>
-        </HeaderContent>
-        <RowTemplate>
-            @{ var health = ClusterApi.HealthOf(context); }
-            <MudTd>@context.Cell</MudTd>
-            <MudTd><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="ColorOf(health)">@ClusterApi.NameOf(health)</MudChip></MudTd>
-            <MudTd Class="seyir-mono">@context.RingOwner</MudTd>
-            <MudTd Class="seyir-mono">@HoldersOf(context)</MudTd>
-        </RowTemplate>
-        <NoRecordsContent>
-            <MudText Typo="Typo.body2">@(_onlyProblems ? "Bütün cell'ler yerinde." : "Cell yok.")</MudText>
-        </NoRecordsContent>
-    </MudTable>
-    <MudText Typo="Typo.body2" Color="Color.Secondary" Class="mt-2">
+        <span class="sy-spacer"></span>
+        <label class="sy-check" style="font-weight: 400"><input type="checkbox" @bind="_allCells" /> Yerinde olanları da listele</label>
+    </div>
+    @if (cluster.Cells.Count <= MaxMapCells)
+    {
+        <div class="sy-cellmap" role="list" aria-label="Cell haritası">
+            @foreach (var c in cluster.Cells)
+            {
+                var health = ClusterApi.HealthOf(c);
+                <span role="listitem" class="sy-cellmap__c sy-cellmap__c--@health.ToString().ToLowerInvariant()"
+                      title="@CellTitle(c, health)"></span>
+            }
+        </div>
+    }
+    var shown = CellsShown(cluster).Take(MaxRows).ToList();
+    @if (shown.Count == 0)
+    {
+        <div class="sy-ok-line"><Icon Name="check" Size="14" /> Bütün cell'ler halkadaki sahiplerinde.</div>
+    }
+    else
+    {
+        <div class="sy-table-wrap">
+            <table>
+                <thead><tr><th>Cell</th><th>Durum</th><th>Halkadaki sahibi</th><th>Tutan (epoch)</th></tr></thead>
+                <tbody>
+                    @foreach (var c in shown)
+                    {
+                        var health = ClusterApi.HealthOf(c);
+                        <tr>
+                            <td class="sy-num">@c.Cell</td>
+                            <td><span class="sy-badge @HealthBadge(health)">@ClusterApi.NameOf(health)</span></td>
+                            <td class="sy-mono">@c.RingOwner</td>
+                            <td class="sy-mono">@HoldersOf(c)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        @if (CellsShown(cluster).Count() > MaxRows) { <div class="sy-dim" style="margin-top: 6px">İlk @MaxRows cell gösteriliyor.</div> }
+    }
+    <p class="sy-dim" style="font-size: var(--sy-fs-xs); margin-top: 8px">
         Halka cevaplayan düğümün üyelik görüntüsüdür. Devir ve kısa süreli çakışma üyelik değişince olağandır; sahipliğin doğruluğunu
         veritabanındaki epoch fence'i sağlar. Halkadaki sahibi ulaşılamayan cell'lerin durumu bilinmiyor görünür.
-    </MudText>
+    </p>
 }
 
 @code {
-    private static readonly TimeSpan AutoInterval = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan AutoRefresh = TimeSpan.FromSeconds(5);
+    private const int MaxMapCells = 2048;
+    private const int MaxRows = 500;
+
+    /// <summary>Bir kutucuk: değer, gösterim ve ilgili bulgu kodları (kutucuğun rengi sunucunun bulgularından gelir; arayüz eşik taşımaz).</summary>
+    private sealed record Metric(string Label, string Hint, Func<LoadSample, double?> Value, Func<double, string> Format,
+        Func<LoadSample, string> Sub, Func<LoadSample, double> Scale, string[] Codes, Func<IList<LoadSample>, bool> Shown);
+
+    private static readonly Metric[] Metrics =
+    [
+        new("İşlemci", "Sürecin işlemci kullanımı, bütün çekirdeklerin yüzdesi.", s => s.CpuPercent, Pct,
+            s => $"{Num(s.ThreadPoolThreads)} thread", _ => 100, ["node.cpu_high"], _ => true),
+        new("Thread pool gecikmesi", "Thread pool'a konan bir işin başlamasına kadar geçen süre; yüksekse thread pool tıkanmıştır.",
+            s => s.ThreadPoolDelayMs, Ms, s => $"kuyrukta {Num(s.ThreadPoolQueue)} iş", _ => 50, ["node.thread_pool_starved"], _ => true),
+        new("RPC p95", "Long poll'lar dışındaki RPC'lerin p95 süresi.", s => s.HasRpcP95Ms ? s.RpcP95Ms : null, Ms,
+            s => $"{Num(s.RpcPerSecond)} /sn" + (s.RpcErrors > 0 ? $" · {s.RpcErrors} hata" : ""), _ => 20, ["node.rpc_slow", "node.rate_limited"], _ => true),
+        new("Store p95", "Veritabanı (kalıcılık ve görünürlük) çağrılarının p95 süresi.", s => s.HasStoreP95Ms ? s.StoreP95Ms : null, Ms,
+            s => $"{Num(s.StorePerSecond)} /sn" + (s.StoreErrors > 0 ? $" · {s.StoreErrors} hata" : ""), _ => 20, ["node.store_slow", "node.store_errors"], _ => true),
+        new("Schedule-to-start p95", "Zamanlanan görevin bir worker'a verilmesine kadar geçen süre.",
+            s => s.HasScheduleToStartP95Ms ? s.ScheduleToStartP95Ms : null, Ms,
+            s => s.TaskErrors + s.ParkedTasks > 0 ? $"{s.TaskErrors} kuyruk hatası · {s.ParkedTasks} park" : "", _ => 100,
+            ["node.schedule_to_start_high", "node.task_errors", "node.tasks_parked"], _ => true),
+        new("GC duraklaması", "Zamanın GC duraklamasında geçen yüzdesi.", s => s.GcPausePercent, Pct,
+            s => $"{Num(s.AllocatedMbPerSecond)} MB/sn ayırma", _ => 10, ["node.gc_pressure"], _ => true),
+        new("Bellek", "Sürecin çalışma kümesi.", s => s.WorkingSetMb, v => $"{Num(v)} MB",
+            s => s.Gen2Collections > 0 ? $"{s.Gen2Collections} gen2 GC" : "", _ => 0, [], _ => true),
+        new("DB havuzu", "Npgsql bağlantı havuzunda kullanımdaki bağlantılar.", s => s.HasDbConnectionsUsed ? s.DbConnectionsUsed : null,
+            v => Num(v), s => $"en çok {Num(s.DbConnectionsMax)} · {Num(s.DbPendingRequests)} bekleyen", s => s.DbConnectionsMax,
+            ["node.db_pool_exhausted"], samples => samples.Any(s => s.HasDbConnectionsMax)),
+        new("HTTP kuyruğu", "Kestrel'de işlenmeyi bekleyen istek ve bağlantılar.",
+            s => s.HasHttpQueuedRequests ? s.HttpQueuedRequests + s.HttpQueuedConnections : null, v => Num(v),
+            s => $"{Num(s.HttpConnections)} bağlantı", _ => 1, ["node.http_queued"], samples => samples.Any(s => s.HasHttpQueuedRequests)),
+    ];
 
     private readonly CancellationTokenSource _disposed = new();
+    private CancellationTokenSource? _auto;
     private DescribeClusterResponse? _cluster;
+    private IReadOnlyList<Finding>? _findings; // null: sunucu analizi desteklemiyor ya da okunamadı
+    private Dictionary<string, NodeLoad> _loads = new(StringComparer.Ordinal);
     private List<(CellHealth Health, int Count)> _healthCounts = [];
-    private PeriodicTimer? _timer;
-    private bool _auto;
-    private int _generation;
-    private bool _loading = true;
-    private bool _onlyProblems;
+    private DateTimeOffset? _loadedAt;
     private string? _error;
+    private bool _loading;
+    private bool _allCells;
+    private int _generation;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadAsync();
+        if (_error is null)
+        {
+            ToggleAuto(); // tanı sayfası: varsayılan olarak canlı
+        }
+    }
 
     private async Task LoadAsync()
     {
@@ -132,26 +215,36 @@
         }
         (_loading, _error) = (true, null);
         int generation = ++_generation; // elle yenileme ve zamanlayıcı çakışırsa eski cevap yenisini ezmesin
+        var ct = _disposed.Token;
         try
         {
-            var cluster = await Api.DescribeAsync(_disposed.Token);
+            var analysisTask = Api.AnalyzeAsync(ct);
+            var cluster = await Api.DescribeAsync(ct);
+            AnalyzeClusterResponse? analysis;
+            try
+            {
+                analysis = await analysisTask;
+            }
+            catch (RpcException) when (!ct.IsCancellationRequested)
+            {
+                analysis = null; // eski sunucu ya da geçici hata: küme görüntüsü yine gösterilir
+            }
             if (generation != _generation)
             {
                 return;
             }
             _cluster = cluster;
+            _findings = analysis?.Findings;
+            _loads = analysis?.Nodes.ToDictionary(n => n.NodeId, StringComparer.Ordinal) ?? new(StringComparer.Ordinal);
             _healthCounts = [.. Enum.GetValues<CellHealth>().Select(h => (h, cluster.Cells.Count(c => ClusterApi.HealthOf(c) == h))).Where(x => x.Item2 > 0)];
+            _loadedAt = Clock.Now;
         }
-        catch (Exception) when (_disposed.IsCancellationRequested || generation != _generation)
+        catch (Exception) when (ct.IsCancellationRequested || generation != _generation)
         {
         }
         catch (RpcException e)
         {
             _error = e.StatusCode == StatusCode.Unimplemented ? "Sunucu yönetim servisini (seyir.admin.v1) desteklemiyor." : UiErrors.Of(e);
-        }
-        catch (Exception e) when (!_disposed.IsCancellationRequested && e is not OutOfMemoryException)
-        {
-            _error = $"Küme durumu okunamadı: {e.Message}";
         }
         finally
         {
@@ -162,66 +255,95 @@
         }
     }
 
-    private void SetAuto(bool auto)
+    private void ToggleAuto()
     {
-        _auto = auto;
-        _timer?.Dispose();
-        _timer = null;
-        if (auto)
+        if (_auto is not null)
         {
-            _timer = new PeriodicTimer(AutoInterval);
-            _ = RefreshPeriodicallyAsync(_timer);
+            _auto.Cancel();
+            _auto.Dispose();
+            _auto = null;
+            return;
+        }
+        _auto = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);
+        _ = AutoAsync(_auto.Token);
+    }
+
+    private async Task AutoAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(AutoRefresh, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (!_loading)
+            {
+                await LoadAsync();
+                StateHasChanged();
+            }
         }
     }
 
-    /// <summary>Anahtar kapanınca ya da sayfadan çıkılınca zamanlayıcı atılır ve döngü biter.</summary>
-    private async Task RefreshPeriodicallyAsync(PeriodicTimer timer)
+    /// <summary>Kutucuğun rengi: düğüm için o kutucuğun kodlarından bulgu varsa en ağırının rengi.</summary>
+    private string ToneOf(string node, string[] codes)
     {
-        try
+        var worst = _findings?.Where(f => f.NodeId == node && codes.Contains(f.Code)).Select(f => f.Severity).DefaultIfEmpty().Max();
+        return worst switch
         {
-            while (await timer.WaitForNextTickAsync(_disposed.Token))
-            {
-                await LoadAsync();
-                await InvokeAsync(StateHasChanged);
-            }
-        }
-        catch (Exception e) when (e is not OutOfMemoryException)
-        {
-            // iptal, atılmış zamanlayıcı ya da devre kapanırken InvokeAsync: döngü sessizce biter
-        }
+            FindingSeverity.Critical => "fail",
+            FindingSeverity.Warning => "warn",
+            _ => "normal",
+        };
+    }
+
+    private string WindowText()
+    {
+        double seconds = _loads.Values.Select(l => l.Samples.Sum(s => s.Interval?.ToTimeSpan().TotalSeconds ?? 0)).DefaultIfEmpty().Max();
+        return seconds >= 90 ? $"{Math.Round(seconds / 60)} dk" : $"{Math.Round(seconds)} sn";
     }
 
     private IEnumerable<CellInfo> CellsShown(DescribeClusterResponse cluster) =>
-        _onlyProblems ? cluster.Cells.Where(c => ClusterApi.HealthOf(c) != CellHealth.Settled) : cluster.Cells;
+        _allCells ? cluster.Cells : cluster.Cells.Where(c => ClusterApi.HealthOf(c) != CellHealth.Settled);
+
+    private static string CellTitle(CellInfo c, CellHealth health) =>
+        $"Cell {c.Cell} · {ClusterApi.NameOf(health)} · halkada {c.RingOwner}" + (c.Holders.Count > 0 ? $" · tutan {HoldersOf(c)}" : "");
 
     private static string HoldersOf(CellInfo cell) => string.Join(", ", cell.Holders.Select(h =>
-        $"{h.NodeId} ({h.Epoch.ToString(System.Globalization.CultureInfo.InvariantCulture)}{(h.Stopping ? ", bırakıyor" : "")})"));
+        $"{h.NodeId} ({h.Epoch.ToString(CultureInfo.InvariantCulture)}{(h.Stopping ? ", bırakıyor" : "")})"));
 
     private static string CellsOf(MemberInfo member, int clusterCells)
     {
-        if (member.Reachability != Reachability.Reachable)
-        {
-            return "";
-        }
         string cells = $"{member.HostedCells.Count(c => c.HasEpoch && !c.Stopping)}/{member.HostedCells.Count}";
         return member.CellCount != clusterCells && member.Ready ? $"{cells} (cell sayısı {member.CellCount}!)" : cells;
     }
 
-    private static Color StateColor(MemberInfo m) => m.Reachability != Reachability.Reachable ? Color.Error
-        : m.Draining || !m.Ready || !m.MembershipFresh || !m.Listed ? Color.Warning
-        : Color.Success;
+    private static string StateTone(MemberInfo m) => m.Reachability != Reachability.Reachable ? "fail"
+        : m.Draining || !m.Ready || !m.MembershipFresh || !m.Listed ? "warn"
+        : "ok";
 
-    private static Color ColorOf(CellHealth health) => health switch
+    private static string HealthBadge(CellHealth health) => health switch
     {
-        CellHealth.Settled => Color.Success,
-        CellHealth.Moving => Color.Warning,
-        CellHealth.Contested => Color.Error,
-        _ => Color.Default,
+        CellHealth.Moving => "sy-badge--warn",
+        CellHealth.Contested => "sy-badge--fail",
+        _ => "",
     };
+
+    private static string Num(double v) => v.ToString(v >= 100 ? "0" : "0.#", CultureInfo.InvariantCulture);
+
+    private static string Pct(double v) => "%" + v.ToString("0", CultureInfo.InvariantCulture);
+
+    private static string Ms(double v) => v >= 1000
+        ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + " sn"
+        : v.ToString(v >= 10 ? "0" : "0.#", CultureInfo.InvariantCulture) + " ms";
 
     public void Dispose()
     {
-        _timer?.Dispose();
+        _auto?.Cancel();
+        _auto?.Dispose();
         _disposed.Cancel();
         _disposed.Dispose();
     }

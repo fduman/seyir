@@ -12,12 +12,20 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; küme görüntüsünü <see cref="ClusterDescriber"/>
 /// (cevabı kısa süre paylaşır), task queue teşhisini <see cref="Diagnostics.TaskQueueDiagnostics"/>, workflow teşhisini
-/// <see cref="Diagnostics.WorkflowDiagnostics"/> yapar.
+/// <see cref="Diagnostics.WorkflowDiagnostics"/>, küme darboğaz analizini <see cref="Diagnostics.ClusterDiagnostics"/> yapar.
 /// </summary>
 /// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
-public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows)
+public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows,
+    Diagnostics.ClusterDiagnostics cluster)
     : AdminService.AdminServiceBase
 {
+    public override Task<AnalyzeClusterResponse> AnalyzeCluster(AnalyzeClusterRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        return cluster.AnalyzeAsync(request.MaxSamples, context.CancellationToken);
+    }
+
     public override Task<DiagnoseWorkflowResponse> DiagnoseWorkflow(DiagnoseWorkflowRequest request, ServerCallContext context) =>
         workflows.DiagnoseAsync(request, context);
 

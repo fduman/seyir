@@ -246,6 +246,25 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Cluster_analysis_reads_the_load_of_every_node()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        await SplitAsync(a, b);
+        b.Services.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>().Collect();
+        a.Services.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>().Collect();
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        await Within(async () =>
+        {
+            var analysis = await admin.AnalyzeClusterAsync(new Seyir.Protocol.Admin.AnalyzeClusterRequest { MaxSamples = 1 }, cancellationToken: Ct);
+            Assert.Equal(["node-a", "node-b"], analysis.Nodes.Select(n => n.NodeId).Order(StringComparer.Ordinal));
+            Assert.All(analysis.Nodes, n => Assert.True(n.Observed, n.Error)); // node-b'ninki iç porttan DescribeLoad ile
+            Assert.All(analysis.Nodes, n => Assert.Single(n.Samples));
+        });
+    }
+
+    [Fact]
     public async Task Workflow_diagnosis_reads_a_workflow_owned_by_another_node()
     {
         await using var a = await StartNodeAsync("node-a");

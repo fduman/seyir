@@ -42,6 +42,8 @@ service NodeService {
   rpc DescribeNode(DescribeNodeRequest) returns (DescribeNodeResponse);
   // Bir lane'in teşhis gözlemi (yönetim servisinin DiagnoseTaskQueue'su). Lane bu düğümde değilse hosted=false.
   rpc DescribeLane(DescribeLaneRequest) returns (DescribeLaneResponse);
+  // Bu düğümün son yük örnekleri (yönetim servisinin küme analizi).
+  rpc DescribeLoad(DescribeLoadRequest) returns (DescribeLoadResponse);
 }
 
 message DescribeLaneRequest {
@@ -54,6 +56,18 @@ message DescribeLaneRequest {
 message DescribeLaneResponse {
   bool hosted = 1;
   seyir.admin.v1.LaneStats stats = 2;
+}
+
+message DescribeLoadRequest {
+  // En çok bu kadar örnek (en yeniler; 0: hepsi).
+  int32 max_samples = 1;
+}
+
+message DescribeLoadResponse {
+  string node_id = 1;
+  string session_id = 2;
+  // Eskiden yeniye.
+  repeated seyir.admin.v1.LoadSample samples = 3;
 }
 
 message DescribeNodeRequest {}

@@ -1,0 +1,76 @@
+@* Küçük satır içi trend grafiği (SVG): eksen ve etiket yok; boş değerler çizgide boşluk bırakır. *@
+@using System.Globalization
+@using System.Text
+
+<svg class="sy-spark sy-spark--@Tone" viewBox="0 0 @W @H" preserveAspectRatio="none" role="img" aria-label="@Label">
+    <title>@Label</title>
+    @foreach (var (line, area) in Segments())
+    {
+        <path class="sy-spark__area" d="@area" />
+        <path class="sy-spark__line" d="@line" />
+    }
+</svg>
+
+@code {
+    private const int W = 120;
+    private const int H = 28;
+
+    /// <summary>Eskiden yeniye; null: o aralıkta değer yok.</summary>
+    [Parameter, EditorRequired] public IReadOnlyList<double?> Values { get; set; } = [];
+
+    /// <summary>Çizginin rengi: "normal", "warn" ya da "fail".</summary>
+    [Parameter] public string Tone { get; set; } = "normal";
+
+    /// <summary>Ölçeğin alt sınırı olarak en az bu değer (ör. yüzde için 100): küçük dalgalanmalar abartılmasın.</summary>
+    [Parameter] public double MinScale { get; set; }
+
+    [Parameter] public string Label { get; set; } = "";
+
+    private IEnumerable<(string Line, string Area)> Segments()
+    {
+        int n = Values.Count;
+        if (n == 0)
+        {
+            yield break;
+        }
+        double max = Math.Max(MinScale, Values.Max(v => v ?? 0));
+        if (max <= 0)
+        {
+            max = 1;
+        }
+        double step = n > 1 ? (double)W / (n - 1) : 0;
+        var line = new StringBuilder();
+        var points = new List<double>();
+        double first = 0;
+        for (int i = 0; i <= n; i++)
+        {
+            double? v = i < n ? Values[i] : null;
+            if (v is { } value)
+            {
+                double x = n > 1 ? i * step : W / 2.0;
+                double y = H - 1 - (Math.Min(value, max) / max * (H - 2));
+                if (points.Count == 0)
+                {
+                    first = x;
+                }
+                line.Append(points.Count == 0 ? 'M' : 'L').Append(Fmt(x)).Append(' ').Append(Fmt(y)).Append(' ');
+                points.Add(x);
+                continue;
+            }
+            if (points.Count > 0)
+            {
+                double lastX = points[^1];
+                if (points.Count == 1)
+                {
+                    line.Append("h 0.01 "); // tek nokta da görünsün
+                }
+                string l = line.ToString();
+                yield return (l, $"{l}L{Fmt(lastX)} {H} L{Fmt(first)} {H} Z");
+                line.Clear();
+                points.Clear();
+            }
+        }
+    }
+
+    private static string Fmt(double v) => v.ToString("0.#", CultureInfo.InvariantCulture);
+}

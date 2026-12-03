@@ -101,7 +101,8 @@ code, .sy-mono { font-family: var(--sy-mono); font-size: 0.92em; }
   .sy-side { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; border-right: 0; border-bottom: 1px solid var(--sy-border); }
   .sy-side__label, .sy-side__foot { display: none; }
   .sy-side .sy-select { width: auto; margin: 0; }
-  .sy-nav { flex-direction: row; overflow-x: auto; max-width: 100%; }
+  .sy-shell > * { min-width: 0; } /* dar ekranda yatay menü sayfayı genişletmesin, kendi içinde kaysın */
+  .sy-nav { flex-direction: row; overflow-x: auto; max-width: 100%; min-width: 0; flex: 1 1 100%; }
   .sy-nav a { white-space: nowrap; }
   .sy-main { padding: 14px; }
 }
@@ -329,3 +330,33 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .mud-main-content { padding-top: 0 !important; }
 .mud-button-root { text-transform: none !important; letter-spacing: 0 !important; font-weight: 500 !important; }
 .mud-button-group-root { box-shadow: var(--sy-shadow) !important; }
+
+/* ---------------------------------------------------------------- küme: düğüm kartları, trend kutucukları, cell haritası */
+
+.sy-nodes { display: grid; gap: 12px; }
+.sy-node { scroll-margin-top: 12px; }
+.sy-node:target { outline: 2px solid var(--sy-focus); }
+.sy-card + .sy-node, .sy-node + .sy-node { margin-top: 0; }
+.sy-node__meta { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 7px 12px; border-bottom: 1px solid var(--sy-border); font-size: var(--sy-fs-xs); color: var(--sy-text-3); }
+.sy-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.sy-tile { border: 1px solid var(--sy-border); border-radius: var(--sy-radius-sm); padding: 7px 9px 5px; min-width: 0; background: var(--sy-surface); }
+.sy-tile--warn { border-color: color-mix(in srgb, var(--sy-warn) 55%, var(--sy-border)); background: color-mix(in srgb, var(--sy-warn) 6%, var(--sy-surface)); }
+.sy-tile--fail { border-color: color-mix(in srgb, var(--sy-fail) 55%, var(--sy-border)); background: color-mix(in srgb, var(--sy-fail) 6%, var(--sy-surface)); }
+.sy-tile__label { font-size: var(--sy-fs-xs); color: var(--sy-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sy-tile__value { font-size: 17px; font-weight: 600; line-height: 1.3; }
+.sy-tile--warn .sy-tile__value { color: var(--sy-warn); }
+.sy-tile--fail .sy-tile__value { color: var(--sy-fail); }
+.sy-tile__sub { font-size: var(--sy-fs-xs); color: var(--sy-text-3); min-height: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sy-spark { display: block; width: 100%; height: 28px; margin-top: 3px; overflow: visible; }
+.sy-spark__line { fill: none; stroke: var(--sy-accent); stroke-width: 1.5; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
+.sy-spark__area { fill: color-mix(in srgb, var(--sy-accent) 12%, transparent); stroke: none; }
+.sy-spark--warn .sy-spark__line { stroke: var(--sy-warn); }
+.sy-spark--warn .sy-spark__area { fill: color-mix(in srgb, var(--sy-warn) 14%, transparent); }
+.sy-spark--fail .sy-spark__line { stroke: var(--sy-fail); }
+.sy-spark--fail .sy-spark__area { fill: color-mix(in srgb, var(--sy-fail) 14%, transparent); }
+.sy-cellmap { display: flex; flex-wrap: wrap; gap: 3px; margin-bottom: 10px; }
+.sy-cellmap__c { width: 12px; height: 12px; border-radius: 2px; background: var(--sy-ok); opacity: .75; }
+.sy-cellmap__c:hover { opacity: 1; outline: 1px solid var(--sy-text); }
+.sy-cellmap__c--moving { background: var(--sy-warn); }
+.sy-cellmap__c--contested { background: var(--sy-fail); }
+.sy-cellmap__c--unknown { background: var(--sy-surface-3); outline: 1px dashed var(--sy-border-strong); }

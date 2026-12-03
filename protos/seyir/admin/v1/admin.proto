@@ -25,6 +25,73 @@ service AdminService {
   // istek iletilir), bekleyen işin alınmadığı task queue'lar için task queue teşhisi de çalışır. Kapanmış run'da bulgu
   // yoktur. Run ID boşsa güncel run.
   rpc DiagnoseWorkflow(DiagnoseWorkflowRequest) returns (DiagnoseWorkflowResponse);
+
+  // Küme darboğaz analizi: DescribeCluster görüntüsü ve her canlı üyenin son yük örnekleri (iç porttan DescribeLoad;
+  // örnekleyici her düğümde sürekli açık, 5 sn'de bir, son 10 dk bellekte). Kurallar cevaplayan düğümde çalışır.
+  // Ulaşılamayan üye analizi başarısız kılmaz (kendisi bir bulgudur).
+  rpc AnalyzeCluster(AnalyzeClusterRequest) returns (AnalyzeClusterResponse);
+}
+
+message AnalyzeClusterRequest {
+  // Düğüm başına döndürülecek en çok örnek (en yeniler; 0: hepsi).
+  int32 max_samples = 1;
+}
+
+message AnalyzeClusterResponse {
+  string answered_by = 1;
+  google.protobuf.Timestamp time = 2;
+  // Önem sırasına göre (kritik önce); sorun yoksa boş.
+  repeated Finding findings = 3;
+  repeated NodeLoad nodes = 4;
+}
+
+message NodeLoad {
+  string node_id = 1;
+  string address = 2;
+  // false: yük okunamadı (ayrıntı error'da).
+  bool observed = 3;
+  string error = 4;
+  // Eskiden yeniye.
+  repeated LoadSample samples = 5;
+}
+
+// Bir düğümün bir örnekleme aralığındaki yükü. Oranlar aralık boyunca; p95 değerleri kova üst sınırıdır (aralıktaki en
+// büyük değerle sınırlı) ve aralıkta yeterli ölçüm yoksa boştur. Npgsql ve Kestrel alanları o kaynak yoksa boştur.
+message LoadSample {
+  google.protobuf.Timestamp time = 1;
+  google.protobuf.Duration interval = 2;
+  // Süreç işlemci kullanımı, bütün çekirdeklerin yüzdesi olarak.
+  double cpu_percent = 3;
+  double working_set_mb = 4;
+  double allocated_mb_per_second = 5;
+  // Aralığın GC duraklamasında geçen yüzdesi.
+  double gc_pause_percent = 6;
+  int32 gen2_collections = 7;
+  // Thread pool'a konan bir işin başlamasına kadar geçen süre (sonda; tıkanmada beklemekte olan sondanın yaşı).
+  double thread_pool_delay_ms = 8;
+  int64 thread_pool_queue = 9;
+  int32 thread_pool_threads = 10;
+  double lock_contentions_per_second = 11;
+  // Biten RPC'ler (long poll'lar sayılmaz).
+  double rpc_per_second = 12;
+  optional double rpc_p95_ms = 13;
+  int64 rpc_errors = 14;
+  int64 rpc_resource_exhausted = 15;
+  // Store (kalıcılık ve görünürlük) çağrıları.
+  double store_per_second = 16;
+  optional double store_p95_ms = 17;
+  int64 store_errors = 18;
+  optional double schedule_to_start_p95_ms = 19;
+  // Kuyruk işleyicisinin yeniden denenen sayfa hataları ve park edilen task'lar.
+  int64 task_errors = 20;
+  int64 parked_tasks = 21;
+  optional double db_connections_used = 22;
+  optional double db_connections_max = 23;
+  optional double db_pending_requests = 24;
+  optional int64 db_timeouts = 25;
+  optional double http_connections = 26;
+  optional double http_queued_requests = 27;
+  optional double http_queued_connections = 28;
 }
 
 message DiagnoseWorkflowRequest {
@@ -121,6 +188,7 @@ message Finding {
   string task_queue = 8;
   string activity_id = 9;
   int64 event_id = 10;
+  string node_id = 11;
 }
 
 message Evidence {

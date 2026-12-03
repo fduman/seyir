@@ -16,7 +16,7 @@ namespace Seyir.Features.WorkflowApi;
 /// getirilmez ve Unavailable döner: çağıran işi kuyrukta tutup yeniden dener; burada bir daha iletilmez.
 /// </summary>
 /// <remarks>Yalnızca iç porttan gelen istekler kabul edilir (SDK portundan gelen çağrı PermissionDenied).</remarks>
-public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : NodeService.NodeServiceBase
+public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagnostics.NodeLoadMonitor load) : NodeService.NodeServiceBase
 {
     /// <summary>Motorda başlatmanın üst sınırı.</summary>
     private static readonly TimeSpan StartLimit = TimeSpan.FromSeconds(10);
@@ -223,6 +223,18 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers) : Nod
         }
         var lane = await (await node.LanesAsync(context.CancellationToken)).DescribeAsync(key, context.CancellationToken);
         return new DescribeLaneResponse { Hosted = true, Stats = Diagnostics.TaskQueueDiagnostics.ToWire(lane) };
+    }
+
+    /// <summary>Bu düğümün son yük örnekleri (yönetim servisinin küme analizi).</summary>
+    public override Task<DescribeLoadResponse> DescribeLoad(DescribeLoadRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        var self = node.Snapshot();
+        var response = new DescribeLoadResponse { NodeId = self.NodeId, SessionId = self.SessionId.ToString("N", System.Globalization.CultureInfo.InvariantCulture) };
+        response.Samples.AddRange(load.Recent(request.MaxSamples).Select(Diagnostics.ClusterDiagnostics.ToWire));
+        return Task.FromResult(response);
     }
 
     public override Task<DescribeNodeResponse> DescribeNode(DescribeNodeRequest request, ServerCallContext context)

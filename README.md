@@ -294,7 +294,11 @@ sonlandırılır. Silme yalnızca gösterilen run'ı siler.
 Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir;
 yalnızca okur. Task queue sayfası sunucunun teşhisini gösterir (`seyir.admin.v1.AdminService/DiagnoseTaskQueue`): görevler bekliyor
 ama dinleyen worker yok, worker'lar görülüyor ama iş istemiyor (slotlar dolu ya da takılmış), worker'lar yetişemiyor, kuyruğun yazma
-sırası doldu gibi bulgular kanıtı ve önerisiyle; kurallar sunucuda çalışır. Küme sayfası Seyir yönetim servisini
+sırası doldu gibi bulgular kanıtı ve önerisiyle; kurallar sunucuda çalışır. Küme sayfası darboğazları gösterir
+(`AnalyzeCluster`): her düğüm 5 sn'de bir yükünü örnekler (işlemci, thread pool gecikmesi, GC, RPC ve veritabanı p95, Npgsql havuzu,
+Kestrel kuyruğu, kuyruk işleyicisi hataları; son 10 dk bellekte, dış bağımlılık yok), sayfa bunları trend kutucuklarıyla ve
+"thread pool tıkanmış", "veritabanı bağlantı havuzu dolu", "düğüme ulaşılamıyor", "sahipsiz cell'ler" gibi bulgularla gösterir. Ayrıca
+Seyir yönetim servisini
 (`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
 tutan düğüm(ler) ile epoch'u (devirde kirayı bırakmakta olan eski sahip de görünür), uygulanmış şema sürümü ve küme biçim
 düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar (`NodeService/DescribeNode`, 3 sn, aynı anda en çok 16 üye); cevap
