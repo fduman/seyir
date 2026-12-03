@@ -108,7 +108,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
 | `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
-| `TaskQueueDiagnosticsTests.cs` | 108 | Task queue teşhis kuralları ve yönetim servisinin `DiagnoseTaskQueue`'su ([API](11-api.md)). |
+| `TaskQueueDiagnosticsTests.cs`, `WorkflowDiagnosticsTests.cs` | 108 / 161 | Task queue ve workflow teşhis kuralları, yönetim servisinin `DiagnoseTaskQueue` ve `DiagnoseWorkflow`'u ([API](11-api.md)). |
 | `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |

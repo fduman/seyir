@@ -32,6 +32,11 @@ public sealed class ClusterApi(AdminService.AdminServiceClient admin, TimeSpan? 
         await admin.DiagnoseTaskQueueAsync(new DiagnoseTaskQueueRequest { Namespace = ns, TaskQueue = taskQueue },
             deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
 
+    /// <summary>Workflow teşhisi (<c>DiagnoseWorkflow</c>, "neden takıldı?"); kurallar sunucuda.</summary>
+    public async Task<DiagnoseWorkflowResponse> DiagnoseWorkflowAsync(string ns, string workflowId, string runId, CancellationToken ct) =>
+        await admin.DiagnoseWorkflowAsync(new DiagnoseWorkflowRequest { Namespace = ns, WorkflowId = workflowId, RunId = runId },
+            deadline: DateTime.UtcNow + (timeout ?? SeyirApi.DefaultTimeout), cancellationToken: ct);
+
     public static CellHealth HealthOf(CellInfo cell)
     {
         ArgumentNullException.ThrowIfNull(cell);

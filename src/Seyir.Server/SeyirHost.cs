@@ -274,6 +274,7 @@ public static class SeyirHost
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddSingleton<ClusterDescriber>(); // yönetim servisinin görüntüsü (kısa süre paylaşılır)
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.TaskQueueDiagnostics>(); // yönetim servisinin task queue teşhisi
+        builder.Services.AddSingleton<Seyir.Features.Diagnostics.WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());

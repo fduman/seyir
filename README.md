@@ -274,8 +274,10 @@ noktaları hemen öncesindeki olayla etiketlenir. Geçmiş 1000 olaylık
 sayfalarla okunur (`GetWorkflowExecutionHistory` en çok 1000 olaylık sayfalarla döner, `MaximumPageSize` verilmezse ya da
 büyükse 1000; sayfa jetonu run'a bağlıdır; `CloseEvent` yalnızca son olayı okur), en çok 10 000
 olay gösterilir. Arayüz veri dönüştürücüsü bilmez: `json/plain` ve `json/protobuf` payload'lar JSON, küçük `binary/plain`
-base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar göreli gösterilir (üzerine gelince mutlak zaman; yerel ya da UTC). Ayrıntı sayfası sorunu en üstte gösterir (kapanış
-hatası, yeniden denenen workflow task ve activity'ler, iptal isteği); Bekleyenler sekmesinde activity'lerin deneme sayısı, son
+base64, diğerleri kodlama adı ve boyutuyla gösterilir. Zamanlar göreli gösterilir (üzerine gelince mutlak zaman; yerel ya da UTC). Ayrıntı sayfası sorunu en üstte gösterir: kapanmış run'da kapanış
+nedeni, çalışan run'da sunucunun "neden takıldı?" teşhisi (`AdminService/DiagnoseWorkflow`: nondeterminism ya da workflow kodunda
+hata, aynı hatayla yeniden denenen activity, worker'ı olmayan ya da iş istemeyen task queue, beklenen timer ya da signal, iptal
+isteği, büyüyen geçmiş; her biri kanıtı, önerisi ve ilgili yere bağlantısıyla); Bekleyenler sekmesinde activity'lerin deneme sayısı, son
 hatası ve yığın izi, heartbeat ayrıntısı ve son worker kimliği görünür. Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 

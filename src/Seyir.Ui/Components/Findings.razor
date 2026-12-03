@@ -1,5 +1,6 @@
 @* Sunucunun teşhis bulguları (DiagnoseTaskQueue ve sonraki teşhis RPC'leri): ne oluyor, neye dayanarak, ne yapılmalı. *@
 @using Seyir.Protocol.Admin
+@using Links_ = Seyir.Ui.Services.Links
 
 @if (Items is null)
 {
@@ -30,6 +31,15 @@
                     <span class="sy-dim sy-mono" title="Bulgu kodu">@f.Code</span>
                 </div>
             }
+            @if (Links(f) is { Count: > 0 } links)
+            {
+                <div class="sy-finding__links">
+                    @foreach (var (text, href) in links)
+                    {
+                        <a class="sy-btn sy-btn--xs" href="@href">@text →</a>
+                    }
+                </div>
+            }
         </div>
     </div>
 }
@@ -39,6 +49,33 @@
     [Parameter] public IReadOnlyList<Finding>? Items { get; set; }
 
     [Parameter] public string Healthy { get; set; } = "Sorun bulunmadı.";
+
+    /// <summary>Verilirse bulgunun task queue'suna bağlantı kurulur.</summary>
+    [Parameter] public string? Namespace { get; set; }
+
+    /// <summary>Activity kimliğinden bağlantı (ör. ayrıntı sayfasının Bekleyenler sekmesi).</summary>
+    [Parameter] public Func<string, string>? ActivityLink { get; set; }
+
+    /// <summary>Olay kimliğinden bağlantı (ör. geçmişte olay).</summary>
+    [Parameter] public Func<long, string>? EventLink { get; set; }
+
+    private List<(string Text, string Href)> Links(Finding f)
+    {
+        var links = new List<(string, string)>();
+        if (!string.IsNullOrEmpty(f.ActivityId) && ActivityLink is { } activity)
+        {
+            links.Add(("Activity'ye git", activity(f.ActivityId)));
+        }
+        if (f.EventId > 0 && EventLink is { } ev)
+        {
+            links.Add(($"Olay #{f.EventId}", ev(f.EventId)));
+        }
+        if (!string.IsNullOrEmpty(f.TaskQueue) && Namespace is { } ns)
+        {
+            links.Add(($"Task queue: {f.TaskQueue}", Links_.TaskQueue(ns, f.TaskQueue)));
+        }
+        return links;
+    }
 
     private static string Kind(FindingSeverity severity) => severity switch
     {

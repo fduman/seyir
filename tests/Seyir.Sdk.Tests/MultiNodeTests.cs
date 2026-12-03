@@ -246,6 +246,31 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Workflow_diagnosis_reads_a_workflow_owned_by_another_node()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (_, nodeB) = await SplitAsync(a, b);
+        var router = new CellRouter(Cells);
+        string id = Enumerable.Range(0, 200).Select(i => $"diagnosed-{i}")
+            .First(x => nodeB.HostedCells.Contains(router.Route(RealmNames.IdOf(RealmNames.Default), x)));
+
+        var client = await a.ConnectAsync(); // yalnızca node-a'ya bağlı; flow node-b'de
+        using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
+        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        await Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "diagnosed-queue"));
+            await handle.CancelAsync();
+            var diagnosed = await admin.DiagnoseWorkflowAsync(new Seyir.Protocol.Admin.DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = id },
+                cancellationToken: Ct);
+            Assert.Equal(handle.ResultRunId, diagnosed.RunId); // ayrıntı ve geçmiş sahibinden okundu
+            Assert.Contains(diagnosed.Findings, f => f.Code == "workflow.cancel_requested");
+            await handle.TerminateAsync("bitti");
+        });
+    }
+
+    [Fact]
     public async Task Queries_reach_workers_when_the_task_queue_and_the_flows_live_on_different_nodes()
     {
         await using var a = await StartNodeAsync("node-a");

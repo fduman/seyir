@@ -66,8 +66,10 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `List/Count/ScanWorkflowExecutions`, `GetSearchAttributes`, görünürlük sayfa jetonu. |
 | [….Workers.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs) | 196 | Worker heartbeat kaydı RPC'leri (kayıt sahibine yönlendirme). |
 | [OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | Temporal OperatorService: search attribute ekle/kaldır/listele, `DeleteNamespace`. |
-| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 244 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`. |
+| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 249 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`. |
 | [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 122 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
+| [Diagnostics/WorkflowDiagnostics.cs](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs) | 82 | Workflow teşhisi: ayrıntı ve son olaylar Temporal API işleyicileriyle okunur, gereken task queue'lar teşhis edilir. |
+| [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 280 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
 | [Diagnostics/TaskQueueRules.cs](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs) | 127 | Teşhis kuralları (saf): bölüm gözlemlerinden Türkçe bulgular. |
 | [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs) | 270 | `seyir.node.v1.NodeService`: `OfferTask`, `StartTask`, `Deliver`, `OfferQuery`, `ReadQueryHistory`, `DescribeNode`, `DescribeLane`. |
 | [PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs) | 395 | Düğüm başına paylaşılan `GrpcChannel`; SDK isteklerinin iletimi (`ForwardAsync`), iç servis istemcisi (`IPeerNodes`), iç port/iletim işaretleri. |
@@ -77,7 +79,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L376) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L377) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -474,7 +476,7 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 
 ## AdminService (Seyir'e özgü)
 
-`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L31)) —
+`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L36)) —
 SDK portunda, kimlik doğrulamasız, **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
 küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L52)):
 
@@ -508,7 +510,7 @@ sequenceDiagram
 - Kayıt "bu süreç mi" kararı ad + oturum kimliğiyle verilir (aynı adla yeniden başlamış süreç başkadır).
 - Paylaşılan iş `Activity.Current = null` ile başlar: ilk çağıranın trace'ine bağlanmaz.
 
-### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L24))
+### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L29))
 
 Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md), F2). Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
 
@@ -524,7 +526,29 @@ Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md
 | `task_queue.idle_pollers` | bilgi | ≥ 50 bekleyen poll, verilme < 0,1/sn, backlog yok | Poller sayısı düşürülebilir |
 | `task_queue.partition_unobserved` | uyarı | bölüm gözlenemedi | Küme sayfasında sahibi kontrol et |
 
-  Bulgular önem sırasına göre döner; metinler Türkçedir, `code` kararlıdır, `evidence` sinyal/değer/eşik taşır. Sticky ıskası ve slot bilgisi (worker heartbeat'i) bu turda kullanılmaz (.NET SDK 1.22 heartbeat göndermez).
+  Bulgular önem sırasına göre döner; metinler Türkçedir, `code` kararlıdır, `evidence` sinyal/değer/eşik taşır; `task_queue`, `activity_id`, `event_id` arayüzün bağlantı kurduğu yerlerdir. Sticky ıskası ve slot bilgisi (worker heartbeat'i) bu turda kullanılmaz (.NET SDK 1.22 heartbeat göndermez).
+
+### DiagnoseWorkflow ([AdminServiceEndpoint.cs:21](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L21))
+
+Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu yoktur (kapanış nedeni zaten görünür).
+
+- [WorkflowDiagnostics.DiagnoseAsync](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs#L27): `DescribeWorkflowExecution` ve son 500 olay (`GetWorkflowExecutionHistoryReverse`) **Temporal API'sinin kendi işleyicileriyle** okunur (`WorkflowServiceEndpoint` durumsuzdur, teşhis kendi örneğini oluşturur ve yönetim çağrısının `ServerCallContext`'ini verir): flow başka düğümdeyse istek iletilir, hatalar (ör. `NotFound`) API'deki gibi döner. Bekleyen işin alınmadığı her task queue için `TaskQueueDiagnostics` çalışır; ilgili türün bulguları kapsamı "Task queue X · …" olarak eklenir, bulgu yoksa genel `workflow.task_not_picked` / `workflow.activity_not_picked`.
+- [WorkflowRules.Evaluate](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs#L34) (eşikler sabit):
+
+| Kod | Önem | Koşul |
+| --- | --- | --- |
+| `workflow.nondeterminism` / `workflow.task_failing` / `workflow.task_timing_out` | kritik | bekleyen workflow task'ın denemesi > 1; neden son `WorkflowTaskFailed`/`TimedOut` olayından (nondeterminism'e özel öneri: sürümleme, eski kod, reset) |
+| (task queue denetimi) | — | workflow task planlandı ve > 10 sn alınmadı; activity ilk denemede > 10 sn alınmadı ya da sıradaki denemenin zamanı geçti ve alınmadı (task queue, activity'nin `ActivityTaskScheduled` olayından; bulunamazsa workflow'unki) |
+| `workflow.activity_retrying` | uyarı, ≥ 10. denemede kritik | activity ≥ 3. denemede ve son hatası var (tip, mesaj, sonraki deneme; kalıcı hatada nonRetryable/MaximumAttempts önerisi) |
+| `workflow.activity_heartbeat_old` | bilgi | çalışan activity'nin son heartbeat'i > 5 dk önce |
+| `workflow.cancel_requested` | bilgi, > 1 dk ise uyarı | iptal istendi, run sürüyor |
+| `workflow.waiting_timer` | bilgi | bekleyen iş yok, açık timer var (son olaylarda başlayıp dolmayan/iptal edilmeyen; ilki ve dolma anı) |
+| `workflow.waiting_external` | bilgi | bekleyen iş ve açık timer yok: büyük olasılıkla signal/update bekliyor |
+| `workflow.waiting_children` | bilgi | yalnızca child'lar sürüyor |
+| `workflow.history_large` | uyarı, ≥ 40 960 olay ya da 40 MB'de kritik | geçmiş ≥ 10 240 olay ya da 10 MB (Temporal sınırı 51 200 / 50 MB) |
+| `workflow.run_expiring` | uyarı | run zaman aşımına < 10 dk |
+
+  Açık timer'lar yalnızca okunan son 500 olaydan çıkarılır; daha eski bir timer "dışarıdan olay bekliyor" sayılabilir (doğrulanmadı: uzun geçmişli workflow'larda).
 
 ## NodeService (iç servis)
 
@@ -604,6 +628,7 @@ sayılıp yükselir (park kararına girer).
 | [UpdateWithStartTests.cs](../../tests/Seyir.Sdk.Tests/UpdateWithStartTests.cs) | `ExecuteMultiOperation`: yeni run, UseExisting/Fail, kapanmış run, TerminateExisting, kayıtlı sonuç. |
 | [HistoryPagingTests.cs](../../tests/Seyir.Sdk.Tests/HistoryPagingTests.cs) | İleri/ters sayfalar, workflow task geçmiş devamı, bozuk jeton. |
 | [AdminServiceTests.cs](../../tests/Seyir.Sdk.Tests/AdminServiceTests.cs) | Ulaşılamayan üye ve başka süreç durumları. |
+| [WorkflowDiagnosticsTests.cs](../../tests/Seyir.Sdk.Tests/WorkflowDiagnosticsTests.cs) | Workflow teşhis kuralları (saf) ve gerçek sunucuda timer bekleyen, kapanmış ve olmayan workflow; `MultiNodeTests.Workflow_diagnosis_reads_a_workflow_owned_by_another_node` iletimi. |
 | [TaskQueueDiagnosticsTests.cs](../../tests/Seyir.Sdk.Tests/TaskQueueDiagnosticsTests.cs) | Teşhis kuralları (saf) ve gerçek sunucuda worker'sız task queue; `MultiNodeTests.Task_queue_diagnosis_reads_a_lane_owned_by_another_node` uzak bölümü. |
 | `TaskQueueTests`, `WorkerHeartbeatTests`, `VisibilityTests`, `NamespaceTests`, `DeleteWorkflowTests`, `ActivityOperationsTests`, `StandaloneActivityTests`, `ScheduleTests`, `StartMetadataTests`, `ClusterInfoTests`, `ClusterFormatTests`, `ResetChildTests`, `ResetUpdateTests`, `TracingTests`, `MetricsTests`, `UiApiTests`, `UiViewTests`, `UiHistoryTests`, `UiScreensTests` | İlgili RPC grupları (Seyir.Sdk.Tests). |
 | [tests/Seyir.Engine.Tests/FlowDescriptionTests.cs](../../tests/Seyir.Engine.Tests/FlowDescriptionTests.cs) | `FlowDescription`. |

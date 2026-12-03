@@ -20,6 +20,26 @@ service AdminService {
   // DescribeLane) toplanır, kurallar cevaplayan düğümde çalışır. Bulguların metinleri Türkçedir (arayüz içindir);
   // code alanı kararlıdır. Kayıtsız namespace NotFound döner (teşhis namespace kaydetmez).
   rpc DiagnoseTaskQueue(DiagnoseTaskQueueRequest) returns (DiagnoseTaskQueueResponse);
+
+  // Tek bir workflow çalıştırmasının teşhisi ("neden takıldı?"): ayrıntı ve son olaylar okunur (sahibi başka düğümdeyse
+  // istek iletilir), bekleyen işin alınmadığı task queue'lar için task queue teşhisi de çalışır. Kapanmış run'da bulgu
+  // yoktur. Run ID boşsa güncel run.
+  rpc DiagnoseWorkflow(DiagnoseWorkflowRequest) returns (DiagnoseWorkflowResponse);
+}
+
+message DiagnoseWorkflowRequest {
+  string namespace = 1;
+  string workflow_id = 2;
+  string run_id = 3;
+}
+
+message DiagnoseWorkflowResponse {
+  string answered_by = 1;
+  google.protobuf.Timestamp time = 2;
+  // Önem sırasına göre (kritik önce); sorun yoksa boş.
+  repeated Finding findings = 3;
+  // Teşhis edilen run (istekte boşsa güncel run).
+  string run_id = 4;
 }
 
 message DiagnoseTaskQueueRequest {
@@ -97,6 +117,10 @@ message Finding {
   string detail = 5;
   string recommendation = 6;
   repeated Evidence evidence = 7;
+  // Bulgunun gösterdiği yerler (arayüz bağlantı kurar); ilgisizse boş.
+  string task_queue = 8;
+  string activity_id = 9;
+  int64 event_id = 10;
 }
 
 message Evidence {
