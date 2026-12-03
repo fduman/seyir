@@ -154,6 +154,63 @@ public sealed class PostgresCommitOutcomeTests(PostgresFixture fixture)
     }
 }
 
+/// <summary>
+/// Arka plan defter tutma yazılarının eşzamansız commit'i (<see cref="PostgresAsyncCommit"/>): ayar yalnızca o
+/// transaction'ın commit'ine uygulanır ve havuza dönen bağlantıda kalmaz (flow yazıları dayanıklı kalmalı).
+/// </summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresAsyncCommitTests(PostgresFixture fixture)
+{
+    [Fact]
+    public async Task Async_commit_applies_to_the_implicit_batch_transaction_only()
+    {
+        await using var db = await fixture.CreateMigratedDatabaseAsync();
+        await using var conn = await OpenDurableAsync(db);
+        await using (var batch = new NpgsqlBatch(conn))
+        {
+            PostgresAsyncCommit.Add(batch);
+            batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT current_setting('synchronous_commit')"));
+            await using var r = await batch.ExecuteReaderAsync(Ct);
+            await r.NextResultAsync(Ct);
+            Assert.True(await r.ReadAsync(Ct));
+            Assert.Equal("off", r.GetString(0)); // commit bu ayarla yapılır
+        }
+        await using var after = new NpgsqlCommand("SHOW synchronous_commit", conn);
+        Assert.Equal("on", (string?)await after.ExecuteScalarAsync(Ct)); // sonraki transaction (flow yazısı) dayanıklı
+    }
+
+    [Fact]
+    public async Task Async_commit_applies_to_the_explicit_transaction_only()
+    {
+        await using var db = await fixture.CreateMigratedDatabaseAsync();
+        await using var conn = await OpenDurableAsync(db);
+        await using (var tx = await conn.BeginTransactionAsync(Ct))
+        {
+            await using var batch = new NpgsqlBatch(conn, tx);
+            PostgresAsyncCommit.Add(batch);
+            batch.BatchCommands.Add(new NpgsqlBatchCommand("SELECT current_setting('synchronous_commit')"));
+            await using (var r = await batch.ExecuteReaderAsync(Ct))
+            {
+                await r.NextResultAsync(Ct);
+                Assert.True(await r.ReadAsync(Ct));
+                Assert.Equal("off", r.GetString(0));
+            }
+            await tx.CommitAsync(Ct);
+        }
+        await using var after = new NpgsqlCommand("SHOW synchronous_commit", conn);
+        Assert.Equal("on", (string?)await after.ExecuteScalarAsync(Ct));
+    }
+
+    /// <summary>Test konteyneri hız için synchronous_commit=off ile çalışır; oturumda üretimdeki varsayılan (on) kurulur.</summary>
+    private static async Task<NpgsqlConnection> OpenDurableAsync(NpgsqlDataSource db)
+    {
+        var conn = await db.OpenConnectionAsync(Ct);
+        await using var set = new NpgsqlCommand("SET synchronous_commit = on", conn);
+        await set.ExecuteNonQueryAsync(Ct);
+        return conn;
+    }
+}
+
 public sealed class PostgresErrorMappingTests
 {
     [Fact]

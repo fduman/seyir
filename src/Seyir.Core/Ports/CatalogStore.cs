@@ -85,7 +85,13 @@ public sealed record NamespaceRecord(
     DateTimeOffset? DeletedAt = null,
     DateTimeOffset? PurgedAt = null);
 
-/// <summary>Görünürlük deposu (Temporal: visibility store). Yazılar kuyruk işleyicisinden gelir, en az bir kez.</summary>
+/// <summary>
+/// Görünürlük deposu (Temporal: visibility store). Yazılar kuyruk işleyicisinden gelir, en az bir kez.
+/// <see cref="UpsertAsync"/> ve <see cref="DeleteExecutionAsync"/> dayanıklı commit edilmeli (eşzamansız commit yasak):
+/// dönüşlerinden sonra kaynakları olan catalog task'ı silinir. Veritabanı çöküp süreç ayakta kalırsa kaybolan bir
+/// eşzamansız yazının kaynağı, çökme sonrasında yapılan dayanıklı bir silmeyle yok olabilir ve kayıt kalıcı olarak
+/// bayat kalır.
+/// </summary>
 public interface ICatalogStore
 {
     /// <summary>Satırı ekler ya da (daha yeni ya da eşit sürümlüyse) günceller; eski sürüm sessizce yok sayılır.</summary>

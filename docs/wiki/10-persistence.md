@@ -316,7 +316,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 ### 4.8 `ICatalogStore` (Temporal: VisibilityStore + MetadataStore'un namespace kısmı)
 
-[CatalogStore.cs:89](../../src/Seyir.Core/Ports/CatalogStore.cs#L89). Ayrıntılı iş mantığı:
+[CatalogStore.cs:95](../../src/Seyir.Core/Ports/CatalogStore.cs#L95). Ayrıntılı iş mantığı:
 [08-gorunurluk-namespace.md](08-gorunurluk-namespace.md).
 
 | Yöntem grubu | Sözleşme |
@@ -641,7 +641,7 @@ Ayrıntılar:
 
 ### 7.2 Kuyruk aralığının fence'li silinmesi (PostgreSQL)
 
-Tek ifade, kira satırı `FOR SHARE` ([PostgresJournalAndQueueStores.cs:123](../../src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs#L176)):
+Tek ifade, kira satırı `FOR SHARE` ([PostgresJournalAndQueueStores.cs:123](../../src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs#L180)):
 
 ```sql
 WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $7 FOR SHARE),
@@ -776,6 +776,38 @@ sonda verir.
    bunlarla sıralanır.
 3. Kira değişimi yalnızca `WHERE epoch = expected` ile yapılır.
 
+**Dayanıklılık: hangi yazılar eşzamansız commit edilir (PostgreSQL)**
+
+Varsayılan her yazı dayanıklıdır: commit, WAL diske yazılana (fsync) kadar bekler. Yalnızca kaybı "işlenmiş işin yeniden
+görünmesi" olan arka plan silmeleri eşzamansız commit edilir: [PostgresAsyncCommit](../../src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs#L245)
+transaction'ın başına `SELECT set_config('synchronous_commit', 'off', true)` ekler (aynı batch, ek gidiş-dönüş yok;
+ayar yalnızca o transaction'a geçerli, havuza dönen bağlantıda kalmaz: `PostgresAsyncCommitTests`). Eşzamansız commit
+yük altında fsync sayısını ve fsync kuyruğunu azaltır; flow yazılarının (istemcinin beklediği) fsync'i daha az beklemesi
+amaçtır.
+
+PostgreSQL'in garantisi: WAL sırayla diske yazılır; sonraki herhangi bir eşzamanlı commit, önceki eşzamansızları da
+dayanıklı kılar; bekleyeni WAL yazıcısı en geç birkaç `wal_writer_delay` (200 ms) içinde yazar. Çökmede son eşzamansız
+commit'ler kaybolabilir (transaction hiç olmamış olur; veri bozulmaz). İki çökme türü ayrı düşünülmeli: (a) PostgreSQL
+ve Seyir birlikte yeniden başlar: bellek durumu sıfırdan kurulur, kuyruklar baştan okunur. (b) Yalnızca PostgreSQL
+çöker, Seyir ayakta kalır: cell ve lane'ler bellekte kalır (kiranın süresi yok), okuma konumları kaybolan satırların
+ötesindedir ve çökmeden **sonra** yapılan yazılar yeni WAL'de dayanıklıdır.
+
+| Yazı | Commit | Kaybolursa |
+| --- | --- | --- |
+| `ICellQueueStore.RangeCompleteAsync` | Eşzamansız | İşlenmiş task'lar yeniden görünür. (a) Kuyruk baştan okunur, yeniden işlenir. (b) Konum bellekte ilerlemiştir; sonraki devralmada yeniden işlenir. Handler'lar zaten en az bir kez çalışır (kural 5); "silinmeden çökme" ile aynı sonuç. |
+| `ICellQueueStore.ParkAsync` | Eşzamansız | Task park edilmemiş olur, asıl kuyrukta kalır ve yeniden denenir/park edilir. |
+| `ILaneStore.CompleteAsync` | Eşzamansız | Teslim edilmiş işler backlog'da yeniden görünür; lane yeniden yüklenince okunur, flow'un `RequestId` denetimi `Stale` bulur ve siler. |
+| `ICatalogStore.UpsertAsync`, `DeleteExecutionAsync` | **Dayanıklı** | (b)'de kayıp yazı geri gelmeyebilir: catalog task'ının silinmesi (A'dan sonra, çökmeden sonra yapılan, dayanıklı) kaynağı yok eder; kayıt kalıcı olarak eksik/bayat kalır (kapanmış run "Running" görünür ya da silinmiş run listede kalır). |
+| `ILaneStore.AppendAsync` | **Dayanıklı** | (b)'de aynı nedenle iş kaybolur: dispatch kaydı ekleme döndükten sonra silinir; workflow task'ının ScheduleToStart zaman aşımı yoktur, run takılı kalır. |
+| Flow yazıları, kira, lane devralma, journal, namespace, üyelik | **Dayanıklı** | İstemciye verilen sonuçlar ve fence'ler. |
+
+Kural: bir yazı ancak kaybı kendiliğinden yeniden üretilecekse eşzamansız olabilir; kaynağını sonradan bir başka yazının
+sildiği türev yazılar (görünürlük, lane'e ekleme) olamaz, çünkü (b)'de "önceki eşzamansız yazı, sonraki yazı dayanıklıysa
+dayanıklıdır" sıralaması çökmenin iki yanında geçerli değildir. Görünürlük ve lane eklemesini eşzamansız yapmak, (b)'yi
+algılayan bir mekanizma ister (ör. çökme kurtarmasında boşalan `UNLOGGED` bir tabloda cell başına "devralındı" işareti;
+işaret yoksa aralık silme reddedilir ve cell yeniden devralınır); bugün yok. SQLite'ta karşılığı gerekmez: yazı
+bağlantısı `synchronous=NORMAL` (WAL kipinde commit başına fsync zaten yok).
+
 **Optimistic concurrency**
 
 - `flow_run.state_version` (çağıran `ExpectedStateVersion` verir; yazı `+1` yazar). Postgres'te run satırı `FOR UPDATE`
@@ -808,6 +840,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Parametre | Adlı (`$cell`, `$f0`...) | Konumlu (`$1`...), tipli `NpgsqlParameter<T>` |
 | Satır sınırlı silme | `WHERE (pk...) IN (SELECT ... LIMIT n)` | journal: `ctid = ANY(ARRAY(SELECT ctid ... LIMIT n))`; diğerleri PK `IN (SELECT ... LIMIT)` |
 | Belirsiz commit | Olmaz (commit iptal edilemez) | `CommitOutcomeUnknownException` (flow commit, kira `UPDATE`, tek başına journal `INSERT`, lane commit). Catalog yazıları sarılmaz (idempotent; çağıran yeniden dener) |
+| Eşzamansız commit | Yok (`synchronous=NORMAL`, commit başına fsync yok) | Kuyruk aralığı silme, park, lane `CompleteAsync` (`synchronous_commit = off`, transaction'a yerel; §8) |
 | Tipler | `STRICT, WITHOUT ROWID` tablolar; uuid → 16 bayt BLOB; zaman → INTEGER (ms / µs / tick) | `uuid`, `timestamptz`, `smallint`, `jsonb`, `tsvector` |
 | Görünürlük | VIRTUAL generated sütunlar, FTS5, `json_each` | STORED generated sütunlar, GIN (`jsonb_path_ops`, tsvector), `COLLATE "C"` |
 | Migration kilidi | `BEGIN IMMEDIATE` | Advisory lock (5 dk zaman aşımı) |

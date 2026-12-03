@@ -23,6 +23,7 @@ replay'inde ortaya çıkar.
 | 11 | **Çekirdek altyapı bilmez.** `Seyir.Core`'a log, gRPC, DB ya da OTel girmez; olaylar port'lardan bildirilir. | Mimari testleri kırılır. | [02](02-proje-yapisi.md) |
 | 12 | **Bileşenler `TimeProvider.System`'ı doğrudan kullanmaz**, seçeneklerindeki `Time`'ı kullanır. | Motor testleri sahte saatle koşar. | [13](13-test-altyapi.md) |
 | 13 | **Geçici istisna listeleri üç yerde tutulur ve birlikte güncellenmelidir:** `NodeServiceEndpoint.IsTransient`, `PeerClients.IsUnreachable`, `PageProcessor.IsTransient`. | Eksik kalırsa görev 10 deneme ve 10 dk sonra park edilir. | [03](03-node-kume.md), [04](04-cell-kuyruklar.md) |
+| 14 | **Eşzamansız commit yalnızca kaybı kendiliğinden yeniden üretilen yazılara.** PostgreSQL'de kuyruk aralığı silme, park ve lane `CompleteAsync` `synchronous_commit = off` ile commit edilir (`PostgresAsyncCommit`). Görünürlük (`UpsertAsync`, `DeleteExecutionAsync`), lane `AppendAsync`, flow, kira ve journal yazıları dayanıklı kalmalı. | Veritabanı çöküp Seyir ayakta kalırsa kaybolan bir yazının kaynağı (kuyruk kaydı) çökmeden sonraki dayanıklı bir silmeyle yok olabilir: görünürlük kalıcı bayat kalır, iş kaybolur. Silme kaybı ise yalnızca yeniden işlemedir (kural 5). | [10](10-persistence.md) §8 |
 
 ## Tarifler
 
@@ -95,7 +96,8 @@ ya da kendi döngüsü), `CellHost.RunOwnedAsync`'te kurulum, `AfterWrite`'a `No
 
 1. `src/Seyir.Core/Ports/` içindeki arayüze ekle.
 2. **İki adapter:** `Seyir.Persistence.Sqlite` ve `Seyir.Persistence.Postgres`. Epoch/sürüm koşulları aynı
-   transaction'da olmalı. Postgres'te commit `PostgresErrors.IsOutcomeUnknown` ile sarılmalı.
+   transaction'da olmalı. Postgres'te commit `PostgresErrors.IsOutcomeUnknown` ile sarılmalı. Yazı dayanıklı mı
+   eşzamansız mı commit edilecek, kural 14'e göre karar ver ve port'un XML belgesine yaz; şüphede dayanıklı.
 3. `Seyir.Observability/MeteredStores.cs` içindeki sarmalayıcı. Arayüzü uyguladığı için eklenmezse derleme kırılır.
    İşlem adı olarak Temporal persistence adını ya da `Seyir` önekli bir ad kullan.
 4. `tests/Seyir.Persistence.Conformance` içine sözleşme testi ekle. İki adapter da geçmeli.

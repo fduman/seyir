@@ -144,7 +144,11 @@ internal static class PostgresJournalWrites
     }
 }
 
-/// <summary>ICellQueueStore'un PostgreSQL uygulaması. (fire_at, task_no) satır karşılaştırması birincil anahtar index'ini kullanır.</summary>
+/// <summary>
+/// ICellQueueStore'un PostgreSQL uygulaması. (fire_at, task_no) satır karşılaştırması birincil anahtar index'ini kullanır.
+/// Aralık silme ve park eşzamansız commit edilir (<see cref="PostgresAsyncCommit"/>): kayıpları yalnızca işlenmiş
+/// task'ların yeniden görünmesidir.
+/// </summary>
 public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStore
 {
     public async ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct)
@@ -177,21 +181,28 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
     {
         QueueRange.Validate(inclusiveMin, exclusiveMax);
         // Tek ifade: kira satırı FOR SHARE (devralmanın epoch artışı bu silme bitene kadar bekler, sonra gelen silme
-        // reddedilir); epoch tutmazsa hiçbir şey silinmez. Tekrar çalıştırılması zararsız.
-        await using var delete = db.CreateCommand(
+        // reddedilir); epoch tutmazsa hiçbir şey silinmez. Tekrar çalıştırılması zararsız. Eşzamansız commit: kaybolursa
+        // aralık yeniden işlenir (en az bir kez).
+        await using var batch = db.CreateBatch();
+        PostgresAsyncCommit.Add(batch);
+        var delete = new NpgsqlBatchCommand(
             "WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $7 FOR SHARE), " +
             "gone AS (DELETE FROM cell_queue WHERE EXISTS (SELECT 1 FROM lease) AND cell_no = $1 AND queue_kind = $2 " +
             "AND (fire_at, task_no) >= ($3, $4) AND (fire_at, task_no) < ($5, $6) RETURNING 1) " +
             "SELECT EXISTS (SELECT 1 FROM lease)");
         AddRange(delete.Parameters, cell, kind, inclusiveMin, exclusiveMax);
         delete.Parameters.Add(new NpgsqlParameter<long> { TypedValue = epoch.Value });
-        return (bool)(await delete.ExecuteScalarAsync(ct))!;
+        batch.BatchCommands.Add(delete);
+        return await PostgresAsyncCommit.ReadLastBoolAsync(batch, ct);
     }
 
     public async ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct)
     {
-        // Tek ifade: fence, taşıma atomik; tekrar çalıştırılması zararsız.
-        await using var move = db.CreateCommand(
+        // Tek ifade: fence, taşıma atomik; tekrar çalıştırılması zararsız. Eşzamansız commit: kaybolursa task park
+        // edilmemiş olur ve yeniden denenir.
+        await using var batch = db.CreateBatch();
+        PostgresAsyncCommit.Add(batch);
+        var move = new NpgsqlBatchCommand(
             "WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $6 FOR SHARE), " +
             "moved AS (DELETE FROM cell_queue WHERE EXISTS (SELECT 1 FROM lease) AND cell_no = $1 AND queue_kind = $2 AND fire_at = $3 AND task_no = $4 " +
             "RETURNING cell_no, fire_at, task_no, payload, payload_codec, payload_ver), " +
@@ -204,7 +215,8 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = key.TaskId });
         move.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)ParkedQueueKind.Of(kind) });
         move.Parameters.Add(new NpgsqlParameter<long> { TypedValue = epoch.Value });
-        return (bool)(await move.ExecuteScalarAsync(ct))!;
+        batch.BatchCommands.Add(move);
+        return await PostgresAsyncCommit.ReadLastBoolAsync(batch, ct);
     }
 
     private static void AddRange(NpgsqlParameterCollection p, CellId cell, CellQueueKind kind, QueueKey min, QueueKey max)
@@ -215,5 +227,35 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         p.Add(new NpgsqlParameter<long> { TypedValue = min.TaskId });
         p.Add(new NpgsqlParameter<long> { TypedValue = max.FireAtTicks });
         p.Add(new NpgsqlParameter<long> { TypedValue = max.TaskId });
+    }
+}
+
+/// <summary>
+/// Arka plan defter tutma yazılarının eşzamansız commit'i: transaction'ın başına
+/// <c>set_config('synchronous_commit', 'off', true)</c> eklenir. Ayar yalnızca o transaction'a geçerlidir (<c>is_local</c>);
+/// komutlar tek batch'te ve tek senkronizasyon noktasıyla gittiği için ek gidiş-dönüş yoktur ve bağlantı havuza ayarsız
+/// döner. Commit WAL'in diske yazılmasını beklemez (fsync yok); WAL sırayla yazıldığından sonraki herhangi bir eşzamanlı
+/// commit önceki eşzamansızları da dayanıklı kılar, beklemede kalanı WAL yazıcısı en geç <c>wal_writer_delay</c>'in birkaç
+/// katında yazar. PostgreSQL çökerse son eşzamansız commit'ler kaybolabilir (veri bozulmaz, transaction hiç olmamış olur).
+/// Yalnızca kaybı "işlenmiş işin yeniden görünmesi" olan yazılar için kullanılır: kuyruk aralığı silme ve park
+/// (<see cref="PostgresCellQueueStore"/>), teslim edilmiş lane işlerinin silinmesi (<see cref="PostgresLaneStore.CompleteAsync"/>).
+/// Kaynağı sonradan silinen yazılar (görünürlük, lane'e ekleme) ve flow yazıları dayanıklı kalır; gerekçe wiki
+/// 10-persistence.md §8 ve 15-degisiklik-rehberi.md.
+/// </summary>
+internal static class PostgresAsyncCommit
+{
+    public const string Sql = "SELECT set_config('synchronous_commit', 'off', true)";
+
+    public static void Add(NpgsqlBatch batch) => batch.BatchCommands.Add(new NpgsqlBatchCommand(Sql));
+
+    /// <summary>Batch'i çalıştırır ve son komutun tek bool sonucunu döner (ayar komutunun sonucu atlanır).</summary>
+    public static async ValueTask<bool> ReadLastBoolAsync(NpgsqlBatch batch, CancellationToken ct)
+    {
+        await using var r = await batch.ExecuteReaderAsync(ct);
+        for (int i = 1; i < batch.BatchCommands.Count; i++)
+        {
+            await r.NextResultAsync(ct);
+        }
+        return await r.ReadAsync(ct) && r.GetBoolean(0);
     }
 }

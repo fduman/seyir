@@ -30,6 +30,10 @@ public interface ILaneStore
     ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct);
 
     /// <summary>İşleri ekler. Lane'in epoch'u <paramref name="epoch"/> değilse hiçbir şey yazmaz ve false döner.</summary>
+    /// <remarks>
+    /// Dayanıklı commit edilmeli: dönüşten sonra dispatch kaydı silinir, ekleme kaybolursa iş kaybolur (eşzamansız commit
+    /// yasak).
+    /// </remarks>
     ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct);
 
     /// <summary><paramref name="afterTaskNo"/>'dan büyük en fazla <paramref name="limit"/> iş, task_no sırasıyla.</summary>
@@ -58,6 +62,11 @@ public interface ILaneStore
     }
 
     /// <summary>Teslim edilen (ya da bayat) işleri tek yazıda siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
+    /// <remarks>
+    /// Eşzamansız commit edilebilir (PostgreSQL: <c>synchronous_commit = off</c>): veritabanı çökerse silme kaybolabilir,
+    /// işler backlog'da yeniden görünür ve lane yeniden yüklenince okunur; flow'daki başlatma kaydı (istek kimliği) ikinci
+    /// teslimi bayat bulur.
+    /// </remarks>
     ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct);
 
     /// <summary>

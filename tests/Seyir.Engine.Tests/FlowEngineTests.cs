@@ -1415,6 +1415,46 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_lost_async_delete_is_processed_again_by_the_next_owner()
+    {
+        // PostgreSQL aralık silmeyi eşzamansız commit eder: silme "başarılı" döner ama veritabanı çökerse kaybolur. Süreç
+        // ayakta kalırsa okuma konumu bellekte ilerlemiştir, aynı sahip yeniden işlemez; sonraki sahip baştan okur, task'lar
+        // yeniden işlenir (en az bir kez) ve silinir. Hiçbir task kaybolmaz.
+        var engine = NewEngine();
+        await engine.StartAsync(Request("a", "r-a"), Ct);
+        await engine.StartAsync(Request("b", "r-b"), Ct);
+        var lost = new CompletionCountingQueueStore(_queue) { LoseCompletes = true };
+        var first = new RecordingSink();
+        var dispatch = new DispatchProcessor(_cell, lost, first, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMinutes(1), CompleteDelay = TimeSpan.Zero,
+        });
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            var loop = Task.Run(() => dispatch.RunAsync(stop.Token), Ct);
+            await WaitUntilAsync(() => first.Count == 2 && lost.Completes >= 1);
+            await stop.CancelAsync();
+            await loop;
+        }
+        Assert.Equal(2, first.Count);
+        Assert.Equal(2, await QueueLengthAsync(CellQueueKind.Dispatch)); // silme kayboldu
+
+        var second = new RecordingSink();
+        var next = new DispatchProcessor(_cell, _queue, second, new QueueProcessorOptions
+        {
+            Time = _time, IdleDelay = TimeSpan.FromMinutes(1), CompleteDelay = TimeSpan.Zero,
+        });
+        using (var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct))
+        {
+            var loop = Task.Run(() => next.RunAsync(stop.Token), Ct);
+            await WaitUntilAsync(() => second.Count == 2);
+            await WaitUntilAsync(async () => await QueueLengthAsync(CellQueueKind.Dispatch) == 0);
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
     public async Task Pending_deletes_are_written_when_the_processor_stops()
     {
         var engine = NewEngine();
@@ -1452,6 +1492,9 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         public bool FailCompletes { get; init; }
 
+        /// <summary>Silme başarılı döner ama hiçbir şey silinmez (eşzamansız commit'in çökmede kaybı).</summary>
+        public bool LoseCompletes { get; init; }
+
         /// <summary>İlk bu kadar silme başarısız olur.</summary>
         public int FailFirst { get; init; }
 
@@ -1467,7 +1510,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
                 throw new TimeoutException("store unreachable");
             }
             Interlocked.Increment(ref _completes);
-            return inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct);
+            return LoseCompletes ? ValueTask.FromResult(true) : inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct);
         }
 
         public ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct) =>

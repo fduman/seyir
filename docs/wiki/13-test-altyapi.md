@@ -77,7 +77,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `FlowEngineTests.cs` | 1 573 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence. |
+| `FlowEngineTests.cs` | 1 758 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
 | `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
@@ -98,7 +98,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
-| `PostgresContracts.cs` | 280 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu ve hata eşlemesi testleri. |
+| `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
 | `InMemoryContracts.cs` | 10 | `InMemoryCellLeaseStore` da kira sözleşmesinden geçer. |
 | `MigrationRunnerTests.cs` | 178 | Veritabanından bağımsız migration korumaları. |
 

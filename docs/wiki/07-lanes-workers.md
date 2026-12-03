@@ -417,6 +417,9 @@ başlatır".
 - Silme kalmayınca, lane kapanınca ya da `_epoch == null` iken (sahiplik yeniden doğrulanıyor) durur; epoch'u yeniden
   alan yükleme `StartDeleterIfPending` ile yeniden başlatır.
 - Silinmeden kalan işleri yeni sahip okur, teslimde bayat bulur ve siler.
+- PostgreSQL silmeyi eşzamansız commit eder (`synchronous_commit = off`): veritabanı çökerse silme kaybolabilir; sonuç
+  "silinmeden kalma" ile aynıdır. Ekleme (`AppendAsync`) ise dayanıklı kalmalı: dispatch kaydı ondan sonra silinir
+  ([10](10-persistence.md) §8).
 
 ### 4.7 Sticky lane'ler
 

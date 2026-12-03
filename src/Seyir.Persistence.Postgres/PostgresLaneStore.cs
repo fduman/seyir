@@ -7,6 +7,8 @@ namespace Seyir.Persistence.Postgres;
 /// <summary>
 /// ILaneStore'un PostgreSQL uygulaması. Yazılar ve silmeler lane satırını aynı transaction'da <c>FOR SHARE</c> ile
 /// okuyup epoch'u doğrular; devralma (epoch artışı) satırı güncellediği için bu yazılarla sıralanır.
+/// Ekleme dayanıklı commit edilir (dispatch kaydı ardından silinir); teslim edilmişlerin silinmesi eşzamansız
+/// (<see cref="PostgresAsyncCommit"/>): kaybolursa işler yeniden okunur ve flow'un istek kimliği denetimi bayat bulur.
 /// </summary>
 public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
 {
@@ -88,12 +90,15 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
             await tx.RollbackAsync(CancellationToken.None);
             return false;
         }
-        await using (var delete = new NpgsqlCommand(
-            "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = ANY($4)", conn, tx))
+        await using (var batch = new NpgsqlBatch(conn, tx))
         {
+            PostgresAsyncCommit.Add(batch);
+            var delete = new NpgsqlBatchCommand(
+                "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = ANY($4)");
             AddKey(delete.Parameters, lane);
             delete.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. taskNos] });
-            await delete.ExecuteNonQueryAsync(ct);
+            batch.BatchCommands.Add(delete);
+            await batch.ExecuteNonQueryAsync(ct);
         }
         await CommitAsync(tx);
         return true;
