@@ -339,7 +339,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1239)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1238)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
   yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.

@@ -29,7 +29,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | `tests/Seyir.Engine.Tests` | 5 228 | 163 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
-| `tests/Seyir.Architecture.Tests` | 104 | 7 test. |
+| `tests/Seyir.Architecture.Tests` | 104 + 50 | 7 katman kuralı + 5 kayıt türü testi. |
 | `bench/Seyir.Benchmarks` | 881 | BenchmarkDotNet, `Core` ve `Store` kategorileri. |
 | `bench/Seyir.LoadGen` | 865 | Açık döngü yük üreticisi (Temporal .NET SDK). |
 | `eng/` | 616 | Bütçe/karşılaştırma betikleri, features ve python-sdk koşucuları, yük ortamı, proto senkronizasyonu. |
@@ -175,6 +175,8 @@ flowchart LR
 | `Node_types_do_not_depend_on_the_transport` | `Seyir.Features.Node` isim alanındaki tiplerin alan tipleri, metot parametre ve dönüş tipleri `Grpc*` isim alanından olamaz (taşıma hataları uç noktada çevrilir: `NodeUnavailableException` → `Unavailable`). |
 | `Observability_does_not_know_storage_or_transport` | `Seyir.Observability` → veritabanı, `Seyir.Persistence*`, `Grpc`, `Seyir.Features` yasak. |
 | `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
+
+[RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
 
 Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için kural yok; `Node_types` kuralı yalnızca imzalara bakar, metot gövdesindeki kullanım yakalanmaz.
 

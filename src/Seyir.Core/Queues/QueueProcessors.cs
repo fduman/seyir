@@ -897,9 +897,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     // cell başına tek döngüden çağrılır; bir sonraki yazıya geçilince bırakılır.
     private (FlowRef Source, long Batch, long End, IReadOnlyList<HistoryEvent> Events)? _batch;
 
-    /// <summary>Bu sürümün bildiği bağlantı türleri; yeni tür eklenince buraya da eklenir.</summary>
-    internal static bool IsKnownKind(LinkKind kind) => kind is LinkKind.Signal or LinkKind.Cancel or LinkKind.Child or LinkKind.Close
-        or LinkKind.ScheduledStart;
+    /// <summary>Bu sürümün bildiği bağlantı türleri (<see cref="RecordFormats.Links"/>).</summary>
+    internal static bool IsKnownKind(LinkKind kind) => RecordFormats.IsKnown(kind);
 
     /// <summary>Kaynak run'dan bir işin teslimi için gereken anlık görüntü (kilit altında kopyalanır).</summary>
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,

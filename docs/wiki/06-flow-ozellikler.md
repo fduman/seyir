@@ -693,7 +693,7 @@ child için `started_run_id`, `started_event_id`, `parent_close_policy`; close i
   teslim edilmiş signal'ın tekrarı hedef kapandıktan sonra da `Delivered` döner, "bulunamadı"ya dönmez
   ([FlowMachine.cs:1041](../../src/Seyir.Core/Flows/FlowMachine.cs#L1041)).
 - **Kimlik silinmez:** Temporal teslim yazıldıktan sonra hedefteki kimliği siler (`RemoveSignalMutableState`). Seyir
-  silmez ([QueueProcessors.cs:984](../../src/Seyir.Core/Queues/QueueProcessors.cs#L984)): kira kaybını geç fark eden eski
+  silmez ([QueueProcessors.cs:983](../../src/Seyir.Core/Queues/QueueProcessors.cs#L983)): kira kaybını geç fark eden eski
   sahip kaydı bayat önbellekten okuyup sonradan teslim edebilir; kimlik silinmiş olsaydı signal ikinci kez yazılırdı. Eski
   sürüm göndericilerin `ForgetSignal` isteği yok sayılır. Kimlikler run başına signal sınırıyla (10 000) sınırlıdır.
 - **İptal:** hedefte `CancelRequested` zaten doğruysa ikinci istek olay yazmaz; kapanmış hedefe iptal/sonlandırma
@@ -733,7 +733,7 @@ Tarama yalnızca `Signal` türünde ve `SourceEventTime` taşıyan teslimlerde y
   başlatılmışsa, kapanış aynı soydan güncel run'a yönlendirilir ([FlowRelay.cs:127](../../src/Seyir.Core/Flows/FlowRelay.cs#L127)).
 - **Reset run'ının devraldığı başlamış child:** `VerifyChild` teslimi zincirin durumunu sorar, kapandıysa kapanış olayını
   döner ve yeni run'a yazılır (`VerifyChildAsync`, [FlowRelay.cs:334](../../src/Seyir.Core/Flows/FlowRelay.cs#L334) ve
-  [QueueProcessors.cs:994](../../src/Seyir.Core/Queues/QueueProcessors.cs#L994)).
+  [QueueProcessors.cs:993](../../src/Seyir.Core/Queues/QueueProcessors.cs#L993)).
 - **Sonuç eşlemesi:** hedefte `Invalid` signal için `SignalLimitExceeded` (Temporal: `SignalCountLimitExceeded`),
   diğerleri için `NotFound`; `LimitExceeded`/`CellLost`/`Conflict` geçici → `RelayUnavailableException` → `DeferLink`
   (1 sn → 1 dk, `RelayBackoff`, [FlowMachine.cs:2348](../../src/Seyir.Core/Flows/FlowMachine.cs#L2348)). Kaynak run'a

@@ -1,0 +1,85 @@
+using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
+
+namespace Seyir.Core.Queues;
+
+/// <summary>
+/// Kalıcı ya da düğümler arası kayıt türlerinin gerektirdiği küme biçim düzeyi (Temporal'da yeni bir özelliği "bütün
+/// hostlar yükseltilince" açan dinamik ayarların karşılığı). Karışık sürümlü kümede (kademeli yükseltme) eski sürüm bir
+/// düğüm, daha yeni bir düğümün yazdığı türü tanımaz: tanınmayan kayıt bütün kuyruk yollarında ertelenir (kaybolmaz,
+/// tıkamaz, park edilmez), ama işlenmesi cell yeni sürümlü düğüme geçene kadar gecikir. Zamanlaması ya da anlamı önemli
+/// bir tür bu yüzden bütün düğümler onu tanıyana kadar hiç yazılmamalıdır.
+/// <para>
+/// Düzey, şemanın en yüksek uygulanmış <b>contract</b> adımının sürümüdür (<c>ClusterFormat.Level</c>): contract adımı ancak
+/// bütün canlı düğümler onu bildiğinde uygulanır ve uygulandıktan sonra eski sürüm düğümler açılamaz; düzey yalnızca yükselir.
+/// Yeni bir tür kapılanacaksa her store'a (Postgres ve SQLite, aynı sürüm numarasıyla) yalnızca yorum ya da <c>SELECT 1;</c>
+/// içeren bir <c>NNNN_contract_format_&lt;ad&gt;.sql</c> adımı eklenir ve türün düzeyi o adımın sürümü (<c>NNNN</c>) yapılır.
+/// Bekleyen contract adımı sonraki expand adımlarını da bekletir. Bugün kapılı tür yoktur (hepsi 0); çalışma zamanı denetimi ilk kapılı türle birlikte gelir: türü
+/// üreten komut ya da RPC, düzey desteklenmiyorsa isteği reddeder (API'de <c>RequireFormat</c>, motorda düzey bilgisi
+/// <c>FlowEngineOptions</c> üzerinden).
+/// </para>
+/// <para>
+/// Yeni bir oneof dalı ya da <see cref="LinkKind"/> değeri eklenince buraya da eklenmelidir: mimari test
+/// (<c>RecordFormatTests</c>) tablonun her türü listelediğini zorlar. Mevcut bir türe eklenen alan ya da anlam değişikliği
+/// testle yakalanmaz; o da aynı kurala tabidir (eski düğüm yeni alanı bilmeden kaydı işler ve yeniden yazar). Yeni bir kayıt
+/// mesajı, mevcut mesaja ikinci bir oneof, yeni kuyruk türü (<c>CellQueueKind</c>) ya da flow parça türü (<c>FlowPartKind</c>)
+/// de tabloda yoktur; eklenirse aynı kural uygulanır (gerekirse buraya yeni bir sözlük ve teste satır).
+/// 
+/// </para>
+/// </summary>
+public static class RecordFormats
+{
+    /// <summary>Kapı yok: her sürüm düğüm tanır.</summary>
+    public const int Ungated = 0;
+
+    /// <summary>Alarm kuyruğu kayıt türleri (<see cref="AlarmRecord"/> work oneof'u).</summary>
+    public static IReadOnlyDictionary<AlarmRecord.WorkOneofCase, int> Alarms { get; } = new Dictionary<AlarmRecord.WorkOneofCase, int>
+    {
+        [AlarmRecord.WorkOneofCase.Timer] = Ungated,
+        [AlarmRecord.WorkOneofCase.TurnTimeout] = Ungated,
+        [AlarmRecord.WorkOneofCase.StepTimeout] = Ungated,
+        [AlarmRecord.WorkOneofCase.RunTimeout] = Ungated,
+        [AlarmRecord.WorkOneofCase.TurnRetry] = Ungated,
+        [AlarmRecord.WorkOneofCase.StepRetry] = Ungated,
+        [AlarmRecord.WorkOneofCase.FirstTurn] = Ungated,
+        [AlarmRecord.WorkOneofCase.RelayRetry] = Ungated,
+        [AlarmRecord.WorkOneofCase.Retention] = Ungated,
+        [AlarmRecord.WorkOneofCase.JournalCleanup] = Ungated,
+        [AlarmRecord.WorkOneofCase.ScheduleWake] = Ungated,
+        [AlarmRecord.WorkOneofCase.DispatchRetry] = Ungated,
+    };
+
+    /// <summary>Dispatch kuyruğu ve lane backlog'u kayıt türleri (<see cref="DispatchRecord"/> work oneof'u).</summary>
+    public static IReadOnlyDictionary<DispatchRecord.WorkOneofCase, int> Dispatches { get; } = new Dictionary<DispatchRecord.WorkOneofCase, int>
+    {
+        [DispatchRecord.WorkOneofCase.Turn] = Ungated,
+        [DispatchRecord.WorkOneofCase.Step] = Ungated,
+    };
+
+    /// <summary>Relay kuyruğundaki bağlantı türleri (<see cref="LinkInfo.Kind"/>).</summary>
+    public static IReadOnlyDictionary<LinkKind, int> Links { get; } = new Dictionary<LinkKind, int>
+    {
+        [LinkKind.Signal] = Ungated,
+        [LinkKind.Cancel] = Ungated,
+        [LinkKind.Child] = Ungated,
+        [LinkKind.Close] = Ungated,
+        [LinkKind.ScheduledStart] = Ungated,
+    };
+
+    /// <summary>Düğümler arası teslim türleri (<see cref="Delivery"/> work oneof'u; iç <c>Deliver</c> RPC'si).</summary>
+    public static IReadOnlyDictionary<Delivery.WorkOneofCase, int> Deliveries { get; } = new Dictionary<Delivery.WorkOneofCase, int>
+    {
+        [Delivery.WorkOneofCase.Signal] = Ungated,
+        [Delivery.WorkOneofCase.Cancel] = Ungated,
+        [Delivery.WorkOneofCase.Start] = Ungated,
+        [Delivery.WorkOneofCase.ChildClosed] = Ungated,
+        [Delivery.WorkOneofCase.Terminate] = Ungated,
+        [Delivery.WorkOneofCase.ScheduledStart] = Ungated,
+        [Delivery.WorkOneofCase.WatchedClosed] = Ungated,
+        [Delivery.WorkOneofCase.VerifyChild] = Ungated,
+        [Delivery.WorkOneofCase.ForgetSignal] = Ungated,
+    };
+
+    /// <summary>Bu sürüm bağlantı türünü tanıyor mu.</summary>
+    public static bool IsKnown(LinkKind kind) => Links.ContainsKey(kind);
+}

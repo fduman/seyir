@@ -1,0 +1,47 @@
+using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
+
+namespace Seyir.Architecture.Tests;
+
+/// <summary>
+/// Her kayıt türü (alarm, dispatch ve teslim oneof dalları, bağlantı türleri) <see cref="RecordFormats"/> tablosunda
+/// olmalı: yeni tür eklenince gereken küme biçim düzeyi bilinçli olarak seçilsin (karışık sürümlü kümede eski düğüm onu
+/// tanımaz). Tablo bilinmeyen tür de içermemeli.
+/// </summary>
+public sealed class RecordFormatTests
+{
+    [Fact]
+    public void Every_alarm_kind_has_a_format_level() =>
+        AssertCovers(RecordFormats.Alarms.Keys, Kinds<AlarmRecord.WorkOneofCase>(), "AlarmRecord.work");
+
+    [Fact]
+    public void Every_dispatch_kind_has_a_format_level() =>
+        AssertCovers(RecordFormats.Dispatches.Keys, Kinds<DispatchRecord.WorkOneofCase>(), "DispatchRecord.work");
+
+    [Fact]
+    public void Every_delivery_kind_has_a_format_level() =>
+        AssertCovers(RecordFormats.Deliveries.Keys, Kinds<Delivery.WorkOneofCase>(), "Delivery.work");
+
+    [Fact]
+    public void Every_link_kind_has_a_format_level() =>
+        AssertCovers(RecordFormats.Links.Keys, Enum.GetValues<LinkKind>().Where(k => k != LinkKind.Unspecified), "LinkKind");
+
+    [Fact]
+    public void Format_levels_are_not_negative() =>
+        Assert.All(RecordFormats.Alarms.Values.Concat(RecordFormats.Dispatches.Values).Concat(RecordFormats.Links.Values)
+            .Concat(RecordFormats.Deliveries.Values), level => Assert.True(level >= 0));
+
+    /// <summary>Oneof enum'unun "dal yok" (None = 0) dışındaki değerleri.</summary>
+    private static IEnumerable<T> Kinds<T>() where T : struct, Enum =>
+        Enum.GetValues<T>().Where(k => Convert.ToInt32(k, System.Globalization.CultureInfo.InvariantCulture) != 0);
+
+    private static void AssertCovers<T>(IEnumerable<T> table, IEnumerable<T> kinds, string what) where T : struct, Enum
+    {
+        var missing = kinds.Except(table).ToList();
+        var extra = table.Except(kinds).ToList();
+        Assert.True(missing.Count == 0, $"{what}: RecordFormats'ta düzeyi olmayan türler: {string.Join(", ", missing)}. " +
+            "Yeni tür bütün düğümler tanımadan yazılmamalıysa boş bir contract adımı ekleyip düzeyini onun sürümü yapın.");
+        Assert.True(extra.Count == 0, $"{what}: RecordFormats'ta tanımsız türler: {string.Join(", ", extra)}.");
+    }
+}

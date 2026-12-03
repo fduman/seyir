@@ -70,13 +70,18 @@ replay'inde ortaya çıkar.
 2. `FlowMachine.FireAlarm` switch'i ve bayatlık denetimi (deneme / olay ID / `FireTime`).
 3. `QueueProcessors.TaskTypeOf` eşlemesi. Eklenmezse span adı `SeyirUnknownTimer` olur ([12](12-host-gozlem-ui.md)).
    Not: `ScheduleWake` bugün bu eşlemede yok.
-4. Karışık sürümlü kümede eski düğüm yeni alarmı tanımaz; içeriğiyle yaklaşık 1 dk erteler (kuyruk tıkanmaz, park
-   edilmez, [04](04-cell-kuyruklar.md)). Yani alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez. Zamanlaması
-   önemli bir tür bütün düğümler yükseltildikten sonra kullanılmalı ya da bir contract/format kapısının arkasına konmalı.
+4. `RecordFormats.Alarms`'a ekle (eklenmezse `RecordFormatTests` düşer). Karışık sürümlü kümede eski düğüm yeni alarmı
+   tanımaz; içeriğiyle yaklaşık 1 dk erteler (kuyruk tıkanmaz, park edilmez, [04](04-cell-kuyruklar.md)). Yani alarm,
+   cell yeni sürümlü düğüme geçene kadar ateşlenmez. Zamanlaması ya da anlamı önemliyse kapıla: her store'a (Postgres ve
+   SQLite, **aynı sürüm numarasıyla**) yalnızca yorum ya da `SELECT 1;` içeren bir `NNNN_contract_format_<ad>.sql` adımı ekle
+   (adlandırma ve politika: [10](10-persistence.md)), türün düzeyini `NNNN` yap ve türü üreten komut/RPC'yi düzey
+   desteklenmiyorsa reddet (ilk kapılı tür motorda düzey denetimini de getirir; bkz. [04](04-cell-kuyruklar.md) §9).
+   Bekleyen contract adımı sonraki expand adımlarını da bekletir.
 
 ### Yeni bir relay iş türü (flow'dan flow'a teslim)
 
-`flow.proto` `Delivery.work` oneof'u → `RelayTarget.ApplyAsync` switch'i ve sonuç eşlemesi →
+`flow.proto` `Delivery.work` oneof'u ve gerekiyorsa yeni `LinkKind` (ikisi de `RecordFormats`'a; kapı kuralı alarmdakiyle
+aynı) → `RelayTarget.ApplyAsync` switch'i ve sonuç eşlemesi →
 `FlowMachine.RecordLinkOutcome` → tekilleştirme kimliği kuralı (`"{runId}:{initiatedEventId}"`). İç servis üzerinden
 gittiği için `node.proto`'da değişiklik gerekebilir ([06](06-flow-ozellikler.md), [03](03-node-kume.md)).
 
