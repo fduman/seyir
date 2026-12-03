@@ -116,3 +116,24 @@ document.addEventListener("keydown", e => {
     for (const menu of document.querySelectorAll("details.sy-menu[open]")) menu.open = false;
   }
 });
+
+/** Kalıcı diyalog (<dialog>.showModal); Esc engellenir ve bileşenin Dismiss'ine iletilir. */
+export function dialog(el, open, ref) {
+  if (!el) {
+    return;
+  }
+  el.__syRef = ref;
+  if (!el.__syBound) {
+    el.__syBound = true;
+    el.addEventListener("cancel", e => {
+      e.preventDefault();
+      el.__syRef?.invokeMethodAsync("Dismiss");
+    });
+  }
+  if (open && !el.open) {
+    el.showModal();
+    el.querySelector(".sy-modal__body :is(input, textarea, select)")?.focus();
+  } else if (!open && el.open) {
+    el.close();
+  }
+}

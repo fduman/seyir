@@ -473,3 +473,20 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-start__inline .sy-input { flex: 1; }
 .sy-start__actions { display: flex; gap: 8px; align-items: center; }
 .sy-start .sy-hint { margin: 0; }
+
+/* Kalıcı diyalog (<dialog>) ve işlem düğmeleri */
+.sy-actions { display: inline-flex; flex-wrap: wrap; gap: 6px; }
+.sy-btn--danger { color: var(--sy-fail); }
+.sy-btn--danger-solid { background: var(--sy-fail); border-color: var(--sy-fail); color: #fff; }
+.sy-btn--danger-solid:hover { background: color-mix(in srgb, var(--sy-fail) 88%, black); }
+.sy-modal { margin: auto; padding: 0; border: 1px solid var(--sy-border-strong); border-radius: 10px; background: var(--sy-surface); color: var(--sy-text);
+  width: min(520px, calc(100vw - 24px)); box-shadow: 0 20px 50px rgb(0 0 0 / 30%); }
+.sy-modal::backdrop { background: rgb(0 0 0 / 35%); }
+.sy-modal__box { display: flex; flex-direction: column; }
+.sy-modal__head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--sy-border); }
+.sy-modal__head h2 { flex: 1; margin: 0; font-size: var(--sy-fs); font-weight: 600; }
+.sy-modal__body { display: flex; flex-direction: column; gap: 12px; padding: 14px; }
+.sy-modal__body p { margin: 0; }
+.sy-modal__row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.sy-modal__foot { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--sy-border); }
+.sy-modal textarea.sy-input { height: auto; padding: 6px 9px; resize: vertical; }

@@ -289,7 +289,8 @@ alır (.NET'te `WorkflowStackTrace` açılmalı), workflow'un tanımladığı qu
 workflow başlatılır ("Benzerini başlat" mevcut run'ın tip, task queue, girdi ve zaman aşımlarıyla formu doldurur). Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
-İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update) liste ve ayrıntı sayfasındadır ve varsayılan olarak kapalıdır: arayüzde
+İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update; schedule'larda duraklat/devam, şimdi çalıştır,
+backfill, silme) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
 kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalı ve `AllowedHosts`
 ile host adı sınırlanmalıdır (açılışta uyarı yazılır). Salt-okunur ayarda değiştiren çağrılar arayüzün servis katmanında da
 reddedilir. Signal, iptal ve sonlandırma olaylarında kimlik `seyir-ui` görünür (reset olaylarında Temporal'daki gibi

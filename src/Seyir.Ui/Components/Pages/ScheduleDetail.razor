@@ -26,10 +26,16 @@
         <CopyButton Text="@ScheduleId" />
         @if (state?.Paused == true) { <span class="sy-pill sy-pill--warn">Duraklatıldı</span> } else { <span class="sy-pill sy-pill--ok">Aktif</span> }
         <span class="sy-spacer"></span>
-        <CliMenu Commands="@CliCommands.ForSchedule(Options, Namespace, ScheduleId ?? "")" />
+        <CliMenu Commands="@CliCommands.ForSchedule(Options, Namespace, ScheduleId ?? "", state?.Paused == true)" />
+        <ScheduleActions Namespace="@Namespace" ScheduleId="@(ScheduleId ?? "")" Paused="@(state?.Paused == true)"
+                         Overlap="@(policies?.OverlapPolicy ?? Temporalio.Api.Enums.V1.ScheduleOverlapPolicy.Unspecified)" Changed="ChangedAsync" />
         <a class="sy-btn" href="@Links.Workflows(Namespace, new WorkflowFilter(Raw: $"TemporalScheduledById = {WorkflowFilter.Quote(ScheduleId ?? "")}"))">Başlattığı workflow'lar</a>
         <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync"><Icon Name="refresh" /></button>
     </div>
+    @if (_notice is not null)
+    {
+        <Banner Kind="info" Title="@_notice" />
+    }
     @if (state?.Paused == true && !string.IsNullOrEmpty(state.Notes))
     {
         <Banner Kind="warn" Title="Duraklatma notu">@state.Notes</Banner>
@@ -164,6 +170,13 @@ else if (_error is null)
     private readonly CancellationTokenSource _disposed = new();
     private Temporalio.Api.WorkflowService.V1.DescribeScheduleResponse? _schedule;
     private string? _error;
+    private string? _notice;
+
+    private async Task ChangedAsync(string notice)
+    {
+        _notice = notice;
+        await LoadAsync();
+    }
 
     protected override Task OnParametersSetAsync() => LoadAsync();
 

@@ -138,6 +138,21 @@ public sealed class UiBrowser(IJSRuntime js) : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// <c>&lt;dialog&gt;</c> öğesini kalıcı olarak açar ya da kapatır; Esc tarayıcıda engellenir ve <paramref name="owner"/>'ın
+    /// <c>Dismiss</c>'ine iletilir (kapatıp kapatmamaya bileşen karar verir).
+    /// </summary>
+    public async Task DialogAsync<T>(Microsoft.AspNetCore.Components.ElementReference element, bool open, DotNetObjectReference<T>? owner) where T : class
+    {
+        try
+        {
+            await (await Module).InvokeVoidAsync("dialog", element, open, owner);
+        }
+        catch (Exception e) when (e is JSException or JSDisconnectedException or TaskCanceledException)
+        {
+        }
+    }
+
     public async ValueTask DisposeAsync()
     {
         if (_module is { IsCompletedSuccessfully: true })

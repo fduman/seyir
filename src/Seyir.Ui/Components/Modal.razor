@@ -1,0 +1,75 @@
+@* Kalıcı diyalog: tarayıcının <dialog> öğesi (showModal: odak içeride kalır, arka plan etkileşimsiz, Esc kapatır).
+   Esc ve arka plan tıklaması Dismissable false iken yok sayılır (işlem sürerken). *@
+@implements IAsyncDisposable
+@inject UiBrowser Browser
+
+<dialog class="sy-modal" @ref="_element" aria-labelledby="@($"{_id}-title")">
+    @if (Open)
+    {
+        <form method="dialog" class="sy-modal__box" @onsubmit="OnSubmit" @onsubmit:preventDefault="true">
+            <div class="sy-modal__head">
+                <h2 id="@($"{_id}-title")">@Title</h2>
+                <button type="button" class="sy-btn sy-btn--icon sy-btn--ghost" aria-label="Kapat" @onclick="DismissAsync" disabled="@(!Dismissable)"><Icon Name="x" /></button>
+            </div>
+            <div class="sy-modal__body">@ChildContent</div>
+            @if (Footer is not null)
+            {
+                <div class="sy-modal__foot">@Footer</div>
+            }
+        </form>
+    }
+</dialog>
+
+@code {
+    private readonly string _id = $"sy-modal-{Guid.NewGuid():N}";
+    private ElementReference _element;
+    private DotNetObjectReference<Modal>? _self;
+    private bool? _shown;
+
+    [Parameter] public bool Open { get; set; }
+
+    [Parameter] public EventCallback<bool> OpenChanged { get; set; }
+
+    [Parameter] public string Title { get; set; } = "";
+
+    /// <summary>Esc, kapat düğmesi ve vazgeçme çalışır mı (işlem sürerken false).</summary>
+    [Parameter] public bool Dismissable { get; set; } = true;
+
+    /// <summary>Formdaki Enter ya da submit düğmesi.</summary>
+    [Parameter] public EventCallback OnSubmit { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public RenderFragment? Footer { get; set; }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (_shown != Open)
+        {
+            _shown = Open;
+            _self ??= DotNetObjectReference.Create(this);
+            await Browser.DialogAsync(_element, Open, _self);
+        }
+    }
+
+    /// <summary>Tarayıcıdaki Esc (dialog "cancel" olayı).</summary>
+    [JSInvokable]
+    public Task Dismiss() => DismissAsync();
+
+    private async Task DismissAsync()
+    {
+        if (Dismissable && Open)
+        {
+            await OpenChanged.InvokeAsync(false);
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_shown == true)
+        {
+            await Browser.DialogAsync<Modal>(_element, false, null);
+        }
+        _self?.Dispose();
+    }
+}

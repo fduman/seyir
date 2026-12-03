@@ -53,6 +53,17 @@ public sealed class UiClock(TimeProvider? time = null)
         ? (Local ? TimeZoneInfo.ConvertTime(t, Zone) : t.ToUniversalTime()).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)
         : "";
 
+    /// <summary>Formdaki saat (seçili saat dilimi, ör. <c>datetime-local</c> alanı) → mutlak zaman.</summary>
+    public DateTimeOffset FromWall(DateTime wall)
+    {
+        var unspecified = DateTime.SpecifyKind(wall, DateTimeKind.Unspecified);
+        var zone = Local ? Zone : TimeZoneInfo.Utc;
+        return new DateTimeOffset(unspecified, zone.GetUtcOffset(unspecified));
+    }
+
+    /// <summary>Mutlak zaman → formdaki saat (seçili saat dilimi).</summary>
+    public DateTime ToWall(DateTimeOffset time) => (Local ? TimeZoneInfo.ConvertTime(time, Zone) : time.ToUniversalTime()).DateTime;
+
     /// <summary>Şimdiye göre kısa göreli zaman ("şimdi", "3 dk önce", "2 sa sonra").</summary>
     public string Relative(DateTimeOffset? time) => time is { } t ? RelativeText(t - Now) : "";
 

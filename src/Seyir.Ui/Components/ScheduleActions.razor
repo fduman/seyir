@@ -1,0 +1,222 @@
+@* Schedule ayrıntısındaki işlemler: duraklat/devam, şimdi çalıştır, backfill, sil. Yalnızca ReadOnly=false iken. *@
+@using Grpc.Core
+@using Temporalio.Api.Enums.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject UiClock Clock
+@inject NavigationManager Navigation
+
+@if (!Api.ReadOnly)
+{
+    <div class="sy-actions" role="group" aria-label="Schedule işlemleri">
+        <button type="button" class="sy-btn" @onclick="@(() => OpenAs(Paused ? Op.Unpause : Op.Pause))">@(Paused ? "Devam ettir" : "Duraklat")</button>
+        <button type="button" class="sy-btn" @onclick="@(() => OpenAs(Op.Trigger))">Şimdi çalıştır</button>
+        <button type="button" class="sy-btn" @onclick="@(() => OpenAs(Op.Backfill))">Backfill</button>
+        <button type="button" class="sy-btn sy-btn--danger" @onclick="@(() => OpenAs(Op.Delete))">Sil</button>
+    </div>
+
+    <Modal @bind-Open="_open" Title="@TitleOf(_op)" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            @switch (_op)
+            {
+                case Op.Pause:
+                    <p>Duraklatılan schedule yeni çalıştırma başlatmaz; çalışanlara dokunulmaz. Devam ettirilince kaçırılan anlar yakalama penceresine göre telafi edilir.</p>
+                    <label class="sy-field"><span>Not (ayrıntı sayfasında görünür)</span>
+                        <textarea class="sy-input" rows="3" maxlength="1000" @bind="_note" @bind:event="oninput" placeholder="@SeyirApi.DefaultPauseNote"></textarea></label>
+                    break;
+                case Op.Unpause:
+                    <p>Schedule takvimine göre yeniden çalışmaya başlar.</p>
+                    <label class="sy-field"><span>Not (isteğe bağlı)</span>
+                        <textarea class="sy-input" rows="2" maxlength="1000" @bind="_note" @bind:event="oninput" placeholder="@SeyirApi.DefaultUnpauseNote"></textarea></label>
+                    break;
+                case Op.Trigger:
+                    <p>Takvimi beklemeden bir çalıştırma başlatılır (duraklatılmış schedule'da da).</p>
+                    <OverlapSelect Value="_overlap" ValueChanged="@(v => _overlap = v)" Current="Overlap" />
+                    break;
+                case Op.Backfill:
+                    <p>Seçilen aralıktaki takvim anları şimdi çalıştırılır. Duraklatma ve yakalama penceresinden etkilenmez.</p>
+                    <div class="sy-modal__row">
+                        <label class="sy-field"><span>Başlangıç (@Clock.ZoneLabel)</span>
+                            <input type="datetime-local" step="1" class="sy-input" value="@Wall(_from)" @onchange="@(e => SetRangeAsync(e.Value, true))" /></label>
+                        <label class="sy-field"><span>Bitiş (@Clock.ZoneLabel)</span>
+                            <input type="datetime-local" step="1" class="sy-input" value="@Wall(_to)" @onchange="@(e => SetRangeAsync(e.Value, false))" /></label>
+                    </div>
+                    <OverlapSelect Value="_overlap" ValueChanged="@(v => _overlap = v)" Current="Overlap" />
+                    <div class="sy-hint" aria-live="polite">
+                        @if (_from >= _to) { <span>Bitiş başlangıçtan sonra olmalı.</span> }
+                        else if (_times is null) { <span>Aralıktaki anlar hesaplanıyor…</span> }
+                        else if (_times.Count == 0) { <span>Bu aralıkta takvim anı yok: backfill bir şey başlatmaz.</span> }
+                        else
+                        {
+                            <span>@(_times.Count >= MaxTimes ? $"{MaxTimes}+" : _times.Count) çalıştırma: ilki @Clock.Format(_times[0]), sonuncusu @Clock.Format(_times[^1]).</span>
+                            @if (_times.Count > 1 && (_overlap == ScheduleOverlapPolicy.Unspecified ? Overlap : _overlap) is ScheduleOverlapPolicy.Unspecified or ScheduleOverlapPolicy.Skip)
+                            {
+                                <span> "Atla" politikasında bir çalıştırma sürerken sıradakiler atlanır; hepsi çalışsın istiyorsanız "Hepsini beklet" ya da "Hepsine izin ver" seçin.</span>
+                            }
+                        }
+                    </div>
+                    break;
+                case Op.Delete:
+                    <p>Schedule <b class="sy-mono">@ScheduleId</b> kalıcı olarak silinir. Başlattığı workflow'lar silinmez ve çalışmaya devam eder.</p>
+                    break;
+            }
+            @if (_error is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_op == Op.Delete ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || (_op == Op.Backfill && (_from >= _to || _times is { Count: 0 })))">@(_busy ? "Gönderiliyor…" : TitleOf(_op))</button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    private const int MaxTimes = 1000;
+
+    private enum Op { Pause, Unpause, Trigger, Backfill, Delete }
+
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter, EditorRequired] public string ScheduleId { get; set; } = "";
+
+    [Parameter] public bool Paused { get; set; }
+
+    /// <summary>Schedule'ın kendi çakışma politikası (seçimde "schedule'ınki" olarak gösterilir).</summary>
+    [Parameter] public ScheduleOverlapPolicy Overlap { get; set; }
+
+    /// <summary>İşlem başarıyla bittiğinde (sayfa yeniden okunur); mesaj kullanıcıya gösterilecek kısa sonuçtur.</summary>
+    [Parameter] public EventCallback<string> Changed { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private Op _op;
+    private bool _open;
+    private bool _busy;
+    private string _note = "";
+    private ScheduleOverlapPolicy _overlap;
+    private DateTimeOffset _from;
+    private DateTimeOffset _to;
+    private IReadOnlyList<DateTimeOffset>? _times;
+    private (string Title, string Detail)? _error;
+    private string _requestId = "";
+    private int _generation;
+
+    private static string TitleOf(Op op) => op switch
+    {
+        Op.Pause => "Duraklat",
+        Op.Unpause => "Devam ettir",
+        Op.Trigger => "Şimdi çalıştır",
+        Op.Backfill => "Backfill",
+        _ => "Sil",
+    };
+
+    private async Task OpenAs(Op op)
+    {
+        (_op, _note, _overlap, _error, _times, _open) = (op, "", ScheduleOverlapPolicy.Unspecified, null, null, true);
+        _requestId = Guid.NewGuid().ToString(); // diyalog başına bir istek: yeniden deneme ikinci kez çalıştırmaz
+        if (op == Op.Backfill)
+        {
+            var now = Clock.Now;
+            _to = now.AddTicks(-(now.Ticks % TimeSpan.TicksPerMinute));
+            _from = _to.AddDays(-1);
+            await CountAsync();
+        }
+    }
+
+    private string Wall(DateTimeOffset t) => Clock.ToWall(t).ToString("yyyy-MM-ddTHH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+
+    private async Task SetRangeAsync(object? value, bool start)
+    {
+        if (!DateTime.TryParse(value as string, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var wall))
+        {
+            return;
+        }
+        if (start) { _from = Clock.FromWall(wall); } else { _to = Clock.FromWall(wall); }
+        _requestId = Guid.NewGuid().ToString();
+        await CountAsync();
+    }
+
+    private async Task CountAsync()
+    {
+        int generation = ++_generation;
+        _times = null;
+        if (_from >= _to)
+        {
+            return;
+        }
+        try
+        {
+            var times = await Api.ScheduleTimesAsync(Namespace, ScheduleId, _from, _to, _disposed.Token);
+            if (generation == _generation)
+            {
+                _times = times;
+            }
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = ScheduleOpText.Explain(e);
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+        _busy = true;
+        _error = null;
+        try
+        {
+            string done;
+            switch (_op)
+            {
+                case Op.Pause:
+                    await Api.PauseScheduleAsync(Namespace, ScheduleId, _note, _disposed.Token);
+                    done = "Schedule duraklatıldı.";
+                    break;
+                case Op.Unpause:
+                    await Api.UnpauseScheduleAsync(Namespace, ScheduleId, _note, _disposed.Token);
+                    done = "Schedule devam ediyor.";
+                    break;
+                case Op.Trigger:
+                    await Api.TriggerScheduleAsync(Namespace, ScheduleId, _overlap, _requestId, _disposed.Token);
+                    done = "Çalıştırma istendi; birkaç saniye içinde son çalıştırmalarda görünür.";
+                    break;
+                case Op.Backfill:
+                    await Api.BackfillScheduleAsync(Namespace, ScheduleId, _from, _to, _overlap, _requestId, _disposed.Token);
+                    done = $"Backfill istendi ({_times?.Count ?? 0} an); çalıştırmalar sırayla başlar.";
+                    break;
+                default:
+                    await Api.DeleteScheduleAsync(Namespace, ScheduleId, _disposed.Token);
+                    _open = false;
+                    Navigation.NavigateTo(Links.Schedules(Namespace));
+                    return;
+            }
+            _open = false;
+            await Changed.InvokeAsync(done);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = ScheduleOpText.Explain(e);
+        }
+        catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

@@ -66,15 +66,20 @@ public static class CliCommands
         ];
     }
 
-    public static IReadOnlyList<CliCommand> ForSchedule(UiOptions options, string ns, string scheduleId)
+    public static IReadOnlyList<CliCommand> ForSchedule(UiOptions options, string ns, string scheduleId, bool paused = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         string target = $"--schedule-id {Quote(scheduleId)}";
         return
         [
             new("Ayrıntı", Build(options, ns, "schedule describe", target)),
-            new("Şimdi çalıştır", Build(options, ns, "schedule trigger", target)),
-            new("Duraklat", Build(options, ns, "schedule toggle", target + " --pause --reason " + Quote("arayüzden"))),
+            new("Şimdi çalıştır", Build(options, ns, "schedule trigger", target), "--overlap-policy ile çakışma politikası seçilebilir."),
+            paused
+                ? new("Devam ettir", Build(options, ns, "schedule toggle", target + " --unpause --reason " + Quote("arayüzden")))
+                : new("Duraklat", Build(options, ns, "schedule toggle", target + " --pause --reason " + Quote("arayüzden"))),
+            new("Backfill", Build(options, ns, "schedule backfill", target + " --start-time <RFC3339> --end-time <RFC3339>"),
+                "Zamanları doldurun (ör. 2026-12-01T00:00:00Z); --overlap-policy isteğe bağlı."),
+            new("Sil", Build(options, ns, "schedule delete", target), "Başlattığı workflow'lar silinmez."),
         ];
     }
 

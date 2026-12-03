@@ -1,0 +1,26 @@
+@* Tetikleme ve backfill için çakışma politikası seçimi; boş seçim schedule'ın kendi politikasıdır. *@
+@using Temporalio.Api.Enums.V1
+
+<label class="sy-field"><span>Önceki çalıştırma sürüyorsa</span>
+    <select class="sy-select" value="@((int)Value)" @onchange="@(e => ValueChanged.InvokeAsync((ScheduleOverlapPolicy)int.Parse((string)e.Value!, System.Globalization.CultureInfo.InvariantCulture)))">
+        <option value="0">Schedule'ın politikası: @ScheduleText.Overlap(Current)</option>
+        @foreach (var policy in Policies)
+        {
+            <option value="@((int)policy)">@ScheduleText.Overlap(policy)</option>
+        }
+    </select>
+</label>
+
+@code {
+    private static readonly ScheduleOverlapPolicy[] Policies =
+    [
+        ScheduleOverlapPolicy.Skip, ScheduleOverlapPolicy.BufferOne, ScheduleOverlapPolicy.BufferAll,
+        ScheduleOverlapPolicy.CancelOther, ScheduleOverlapPolicy.TerminateOther, ScheduleOverlapPolicy.AllowAll,
+    ];
+
+    [Parameter] public ScheduleOverlapPolicy Value { get; set; }
+
+    [Parameter] public EventCallback<ScheduleOverlapPolicy> ValueChanged { get; set; }
+
+    [Parameter] public ScheduleOverlapPolicy Current { get; set; }
+}
