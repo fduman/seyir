@@ -102,6 +102,60 @@ public sealed class ClusterDiagnosticsTests
         return cluster;
     }
 
+    [Fact]
+    public void The_monitor_splits_schedule_to_start_by_task_type_and_keeps_the_slowest_queue()
+    {
+        using var services = Metrics();
+        var factory = services.GetRequiredService<IMeterFactory>();
+        using var monitor = new NodeLoadMonitor(factory);
+        var sts = factory.Create("Seyir").CreateHistogram<double>("task_schedule_to_start_latency");
+        void Record(double ms, string type, string queue) =>
+            sts.Record(ms, new KeyValuePair<string, object?>("task_type", type), new KeyValuePair<string, object?>("taskqueue", queue));
+        for (int i = 0; i < 10; i++)
+        {
+            Record(3, "Activity", "act-q");
+            Record(15_000, "Workflow", "wf-q");
+        }
+        Record(18_000, "Workflow", "slow-q");
+
+        var sample = monitor.Collect();
+        Assert.Equal(3, sample.ActivityScheduleToStartP95Ms); // 5 ms kovası, en büyük değerle sınırlı
+        Assert.Equal(18_000, sample.WorkflowTaskScheduleToStartP95Ms); // 30 sn kovası, en büyük değerle sınırlı
+        Assert.Equal(("slow-q", "Workflow", 18_000.0), (sample.SlowestTaskQueue, sample.SlowestTaskType, sample.SlowestScheduleToStartMs));
+        var next = monitor.Collect();
+        Assert.Equal(("", 0.0, (double?)null), (next.SlowestTaskQueue, next.SlowestScheduleToStartMs, next.WorkflowTaskScheduleToStartP95Ms));
+    }
+
+    [Fact]
+    public void Late_tasks_on_a_relaxed_server_point_at_the_workers_of_the_slowest_queue()
+    {
+        var cluster = Cluster(Healthy("a"));
+        LoadSample Late(double turns, double activities = 4, double cpu = 20, double store = 15) => Sample(s =>
+        {
+            (s.WorkflowTaskScheduleToStartP95Ms, s.ActivityScheduleToStartP95Ms, s.CpuPercent, s.StoreP95Ms) = (turns, activities, cpu, store);
+            (s.SlowestTaskQueue, s.SlowestTaskType, s.SlowestScheduleToStartMs) = ("loadgen-activity", "Workflow", turns);
+        });
+        Assert.Empty(Evaluate(cluster, Load("a", Late(5), Late(8), Late(30))));
+
+        var finding = Assert.Single(ClusterRules.Evaluate(cluster, [Load("a", Late(4000), Late(12_000), Late(18_000))]));
+        Assert.Equal(("node.schedule_to_start_high", "Workflow task'ları worker'a geç veriliyor", "loadgen-activity"),
+            (finding.Code, finding.Title, finding.TaskQueue));
+        Assert.Contains("Sunucu rahat", finding.Recommendation, StringComparison.Ordinal);
+        Assert.Contains("MaxConcurrentWorkflowTaskPolls", finding.Recommendation, StringComparison.Ordinal);
+        Assert.Contains(finding.Evidence, e => e.Signal == "en geç verilen" && e.Value.StartsWith("loadgen-activity (Workflow)", StringComparison.Ordinal));
+
+        // Sunucu da yüklüyse worker'ı suçlamaz; activity'ler de geç kalıyorsa ikisini birden söyler.
+        var busy = ClusterRules.Evaluate(cluster, [Load("a", Late(4000, 2000, store: 500), Late(5000, 3000, store: 600), Late(6000, 2500, store: 700))]);
+        var late = Assert.Single(busy, f => f.Code == "node.schedule_to_start_high");
+        Assert.Equal("Workflow task'ları ve activity'ler worker'a geç veriliyor", late.Title);
+        Assert.Contains("Sunucu da yüklü", late.Recommendation, StringComparison.Ordinal);
+        Assert.Contains(busy, f => f.Code == "node.store_slow");
+
+        // Türü ayırmayan eski düğüm: toplam değerle değerlendirilir.
+        var old = Assert.Single(ClusterRules.Evaluate(cluster, [Load("a", Sample(s => s.ScheduleToStartP95Ms = 2000), Sample(s => s.ScheduleToStartP95Ms = 3000))]));
+        Assert.Equal("Görevler worker'a geç veriliyor", old.Title);
+    }
+
     private static MemberInfo Healthy(string id) => new()
     {
         NodeId = id, Address = $"{id}:1", Reachability = Reachability.Reachable, Ready = true, MembershipFresh = true, Listed = true, CellCount = 4,

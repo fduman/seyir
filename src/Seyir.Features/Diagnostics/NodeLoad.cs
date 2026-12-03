@@ -31,6 +31,14 @@ public sealed class NodeLoadSample
     public double? StoreP95Ms { get; init; }
     public long StoreErrors { get; init; }
     public double? ScheduleToStartP95Ms { get; init; }
+    /// <summary>Workflow task'larının (turn) schedule-to-start p95'i.</summary>
+    public double? WorkflowTaskScheduleToStartP95Ms { get; init; }
+    /// <summary>Activity denemelerinin schedule-to-start p95'i.</summary>
+    public double? ActivityScheduleToStartP95Ms { get; init; }
+    /// <summary>Aralıkta en geç verilen görevin task queue'su ve türü ("Workflow" ya da "Activity"); görev yoksa boş.</summary>
+    public string SlowestTaskQueue { get; init; } = "";
+    public string SlowestTaskType { get; init; } = "";
+    public double SlowestScheduleToStartMs { get; init; }
     public long TaskErrors { get; init; }
     public long ParkedTasks { get; init; }
     public double? DbConnectionsUsed { get; init; }
@@ -138,6 +146,12 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     private readonly Latency _rpc = new();
     private readonly Latency _store = new();
     private readonly Latency _scheduleToStart = new();
+    private readonly Latency _workflowTaskScheduleToStart = new();
+    private readonly Latency _activityScheduleToStart = new();
+    private readonly Lock _slowestLock = new();
+    private double _slowestMs; // kilitsiz ön okuma için; değişiklik kilit altında
+    private string _slowestQueue = "";
+    private string _slowestType = "";
     private long _rpcErrors, _rpcExhausted, _storeErrors, _taskErrors, _parked;
     private long _dbTimeouts; // sayaç olarak yayımlanırsa aralık toplamı
     private long _httpConnections, _httpQueuedRequests, _httpQueuedConnections; // UpDownCounter: koşan toplam
@@ -275,6 +289,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 break;
             case Target.ScheduleToStart:
                 _scheduleToStart.Record(v);
+                RecordScheduleToStart(v, tags);
                 break;
             case Target.RpcErrors:
                 Interlocked.Add(ref _rpcErrors, (long)v);
@@ -391,6 +406,9 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
             var rpc = _rpc.Drain();
             var store = _store.Drain();
             var scheduleToStart = _scheduleToStart.Drain();
+            var workflowTaskScheduleToStart = _workflowTaskScheduleToStart.Drain();
+            var activityScheduleToStart = _activityScheduleToStart.Drain();
+            var slowest = DrainSlowest();
             long? dbTimeouts = null;
             if (_obsDbTimeoutsSeen)
             {
@@ -423,6 +441,11 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 StoreP95Ms = store.P95,
                 StoreErrors = Interlocked.Exchange(ref _storeErrors, 0),
                 ScheduleToStartP95Ms = scheduleToStart.P95,
+                WorkflowTaskScheduleToStartP95Ms = workflowTaskScheduleToStart.P95,
+                ActivityScheduleToStartP95Ms = activityScheduleToStart.P95,
+                SlowestTaskQueue = slowest.Queue,
+                SlowestTaskType = slowest.Type,
+                SlowestScheduleToStartMs = slowest.Ms,
                 TaskErrors = Interlocked.Exchange(ref _taskErrors, 0),
                 ParkedTasks = Interlocked.Exchange(ref _parked, 0),
                 DbConnectionsUsed = _sawNpgsql ? _obsDbUsed : null,
@@ -486,6 +509,56 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     }
 
     /// <summary>Aralık başına süre kovaları (ms); kilitsiz yazılır, örneklemede yenisiyle değiştirilir.</summary>
+    /// <summary>
+    /// Schedule-to-start'ı görev türüne göre ayırır ve aralığın en geç verilen görevinin task queue'sunu tutar
+    /// (<c>task_type</c> ve <c>taskqueue</c> etiketleri; task queue etiketi kapalıysa Seyir'in yer tutucusu).
+    /// </summary>
+    private void RecordScheduleToStart(double ms, ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    {
+        string? type = null, queue = null;
+        foreach (var tag in tags)
+        {
+            if (tag.Key == "task_type")
+            {
+                type = tag.Value as string;
+            }
+            else if (tag.Key == "taskqueue")
+            {
+                queue = tag.Value as string;
+            }
+        }
+        if (type == Core.Flows.FlowMachine.TaskTypeActivity)
+        {
+            _activityScheduleToStart.Record(ms);
+        }
+        else if (type == Core.Flows.FlowMachine.TaskTypeWorkflow)
+        {
+            _workflowTaskScheduleToStart.Record(ms);
+        }
+        if (ms > Volatile.Read(ref _slowestMs))
+        {
+            lock (_slowestLock)
+            {
+                if (ms > _slowestMs)
+                {
+                    _slowestMs = ms;
+                    _slowestQueue = queue ?? "";
+                    _slowestType = type ?? "";
+                }
+            }
+        }
+    }
+
+    private (string Queue, string Type, double Ms) DrainSlowest()
+    {
+        lock (_slowestLock)
+        {
+            var slowest = (_slowestQueue, _slowestType, _slowestMs);
+            (_slowestQueue, _slowestType, _slowestMs) = ("", "", 0);
+            return slowest;
+        }
+    }
+
     internal sealed class Latency
     {
         internal static readonly double[] Bounds = [1, 2, 5, 10, 20, 50, 100, 200, 500, 1_000, 2_000, 5_000, 10_000, 30_000, 60_000];

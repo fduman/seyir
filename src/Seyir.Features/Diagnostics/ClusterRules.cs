@@ -224,14 +224,7 @@ public static class ClusterRules
                 "Namespace RPS sınırlarını ya da istemcinin istek hızını gözden geçirin; lane yazma kuyruğu doluysa task queue teşhisine bakın.",
                 ("reddedilen", Int(exhausted), "> 0")));
         }
-        if (Hits(w, s => s.ScheduleToStartP95Ms >= ScheduleToStartSlowMs))
-        {
-            var x = Worst(w, s => s.ScheduleToStartP95Ms); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
-            findings.Add(Make("node.schedule_to_start_high", FindingSeverity.Warning, node, "Görevler worker'a geç veriliyor",
-                $"Zamanlanan görevlerin bir worker'a verilmesi (schedule-to-start) p95 {Ms(Max(w, s => s.ScheduleToStartP95Ms))} sürüyor.",
-                "Genellikle worker kapasitesi yetersizdir: Task Queue'lar sayfasında backlog'u ve worker'ları olan kuyruğu bulun.",
-                ("schedule-to-start p95", Ms(x.ScheduleToStartP95Ms), $">= {Ms(ScheduleToStartSlowMs)}")));
-        }
+        ScheduleToStart(node, w, findings);
         long parked = all.Sum(s => s.ParkedTasks);
         if (parked > 0)
         {
@@ -313,6 +306,80 @@ public static class ClusterRules
         "catalog" => "workflow listesi ve sayılar geride kalıyor (yürütme etkilenmez).",
         _ => "işler gecikiyor.",
     };
+
+    /// <summary>
+    /// Görevler worker'a geç veriliyor. Workflow task'ları ve activity'ler ayrı değerlendirilir (eski düğüm yalnızca toplamı
+    /// verir). Sunucu rahatsa (işlemci, thread pool, store, kuyruk işleyicisi eşiklerin altında) darboğaz worker
+    /// tarafındadır: hangi görev türü için hangi SDK ayarının artırılacağı söylenir ve en geç verilen task queue gösterilir.
+    /// </summary>
+    private static void ScheduleToStart(string node, List<LoadSample> w, List<Finding> findings)
+    {
+        bool split = w.Any(s => s.HasWorkflowTaskScheduleToStartP95Ms || s.HasActivityScheduleToStartP95Ms);
+        bool turns = split ? Hits(w, s => s.HasWorkflowTaskScheduleToStartP95Ms && s.WorkflowTaskScheduleToStartP95Ms >= ScheduleToStartSlowMs)
+            : Hits(w, s => s.ScheduleToStartP95Ms >= ScheduleToStartSlowMs);
+        bool activities = split && Hits(w, s => s.HasActivityScheduleToStartP95Ms && s.ActivityScheduleToStartP95Ms >= ScheduleToStartSlowMs);
+        if (!turns && !activities)
+        {
+            return;
+        }
+        bool serverBusy = Hits(w, s => s.CpuPercent >= CpuHighPercent) || Hits(w, s => s.ThreadPoolDelayMs >= ThreadPoolDelayWarnMs)
+            || Hits(w, s => s.StoreP95Ms >= StoreSlowMs) || Hits(w, s => s.QueueBehindMs >= QueueBehindWarnMs);
+        var x = Worst(w, s => s.SlowestScheduleToStartMs); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
+        string what = (turns, activities, split) switch
+        {
+            (true, true, _) => "Workflow task'ları ve activity'ler",
+            (true, false, true) => "Workflow task'ları",
+            (false, true, _) => "Activity'ler",
+            _ => "Görevler",
+        };
+        string knobs = (turns && split, activities) switch
+        {
+            (true, true) => "workflow task ve activity poller'larını ve eşzamanlı slotlarını",
+            (true, false) => "workflow task poller'larını ve eşzamanlı workflow task slotlarını",
+            (false, true) => "activity poller'larını ve eşzamanlı activity slotlarını",
+            _ => "poller'ları ve eşzamanlı slotları",
+        };
+        string recommendation = serverBusy
+            ? "Sunucu da yüklü (işlemci, thread pool, veritabanı ya da kuyruk bulgularına bakın): görevler sunucuda gecikiyor olabilir. "
+                + "Sunucu bulguları temizlenince hâlâ sürüyorsa worker kapasitesini artırın."
+            : $"Sunucu rahat: darboğaz büyük ihtimalle worker tarafında. Worker'larda {knobs} artırın (.NET SDK: MaxConcurrentWorkflowTaskPolls, "
+                + "MaxConcurrentWorkflowTasks, MaxConcurrentActivityTaskPolls, MaxConcurrentActivities; diğer SDK'larda karşılıkları) ya da worker ekleyin. "
+                + "Task Queue'lar sayfasında backlog'u ve poller'ları kontrol edin.";
+        var evidence = new List<(string, string, string)>();
+        if (split)
+        {
+            if (w.Any(s => s.HasWorkflowTaskScheduleToStartP95Ms))
+            {
+                evidence.Add(("workflow task p95", Ms(Max(w, s => s.HasWorkflowTaskScheduleToStartP95Ms ? s.WorkflowTaskScheduleToStartP95Ms : 0)), $">= {Ms(ScheduleToStartSlowMs)}"));
+            }
+            if (w.Any(s => s.HasActivityScheduleToStartP95Ms))
+            {
+                evidence.Add(("activity p95", Ms(Max(w, s => s.HasActivityScheduleToStartP95Ms ? s.ActivityScheduleToStartP95Ms : 0)), $">= {Ms(ScheduleToStartSlowMs)}"));
+            }
+        }
+        else
+        {
+            evidence.Add(("schedule-to-start p95", Ms(Max(w, s => s.ScheduleToStartP95Ms)), $">= {Ms(ScheduleToStartSlowMs)}"));
+        }
+        if (x.SlowestTaskQueue.Length > 0)
+        {
+            evidence.Add(("en geç verilen", $"{x.SlowestTaskQueue} ({x.SlowestTaskType}) {Ms(x.SlowestScheduleToStartMs)}", ""));
+        }
+        evidence.Add(("işlemci", "%" + Pct(Max(w, s => s.CpuPercent)), ""));
+        if (w.Any(s => s.HasStoreP95Ms))
+        {
+            evidence.Add(("store p95", Ms(Max(w, s => s.HasStoreP95Ms ? s.StoreP95Ms : 0)), ""));
+        }
+        var finding = Make("node.schedule_to_start_high", FindingSeverity.Warning, node, $"{what} worker'a geç veriliyor",
+            $"Zamanlanmadan bir worker'a verilene kadar geçen süre (schedule-to-start) p95 {Ms(Max(w, s => Slowest(s, turns, activities, split)))}; geciken: {what.ToLowerInvariant()}.",
+            recommendation, [.. evidence]);
+        finding.TaskQueue = x.SlowestTaskQueue;
+        findings.Add(finding);
+    }
+
+    private static double Slowest(LoadSample s, bool turns, bool activities, bool split) => !split ? s.ScheduleToStartP95Ms
+        : Math.Max(turns && s.HasWorkflowTaskScheduleToStartP95Ms ? s.WorkflowTaskScheduleToStartP95Ms : 0,
+            activities && s.HasActivityScheduleToStartP95Ms ? s.ActivityScheduleToStartP95Ms : 0);
 
     private static bool Hits(List<LoadSample> window, Func<LoadSample, bool> condition) =>
         window.Count >= MinHits && window.Count(condition) >= MinHits; // tek örnek (yeni açılan düğüm) bulgu üretmez

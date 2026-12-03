@@ -174,6 +174,17 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
         {
             wire.ScheduleToStartP95Ms = sts;
         }
+        if (s.WorkflowTaskScheduleToStartP95Ms is { } turnSts)
+        {
+            wire.WorkflowTaskScheduleToStartP95Ms = turnSts;
+        }
+        if (s.ActivityScheduleToStartP95Ms is { } activitySts)
+        {
+            wire.ActivityScheduleToStartP95Ms = activitySts;
+        }
+        wire.SlowestTaskQueue = s.SlowestTaskQueue;
+        wire.SlowestTaskType = s.SlowestTaskType;
+        wire.SlowestScheduleToStartMs = s.SlowestScheduleToStartMs;
         if (s.DbConnectionsUsed is { } used)
         {
             wire.DbConnectionsUsed = used;

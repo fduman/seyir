@@ -579,7 +579,8 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 | `node.store_slow` | uyarı ≥ 100 ms, kritik ≥ 1 sn | store p95 |
 | `node.store_errors` / `node.task_errors` / `node.rate_limited` | uyarı | pencerede store hatası / kuyruk sayfası hatası / ResourceExhausted |
 | `node.db_pool_exhausted` | uyarı, zaman aşımı varsa kritik | Npgsql havuzunda kullanım ≥ %90 ya da bağlantı bekleyen istek |
-| `node.rpc_slow` / `node.schedule_to_start_high` | uyarı | RPC p95 ≥ 500 ms / schedule-to-start p95 ≥ 1 sn |
+| `node.rpc_slow` | uyarı | RPC p95 ≥ 500 ms |
+| `node.schedule_to_start_high` | uyarı | workflow task ya da activity schedule-to-start p95 ≥ 1 sn (türler ayrı; türü ayırmayan eski düğümde toplam). Başlık geciken türü söyler; sunucu rahatsa (işlemci, thread pool, store, kuyruk işleyicisi eşiklerin altında) öneri worker tarafını (poller ve slot ayarları) gösterir, değilse sunucu bulgularına yönlendirir. Kanıtta aralığın en geç verilen task queue'su; bulgunun `task_queue` alanı arayüzde o kuyruğa bağlanır |
 | `node.tasks_parked` | kritik | bellekteki bütün örneklerde (10 dk) park edilen task |
 | `node.http_queued` | uyarı | Kestrel'de kuyrukta istek ya da bağlantı |
 | `node.queue_behind` | uyarı ≥ 5 sn, kritik ≥ 1 dk | en geride kuyruk işleyicisi: okuma sınırına yetişemeden (hep dolu sayfa ya da hata) geçen süre (kuyruğa göre etki metni: dispatch, alarm, relay, catalog) |
@@ -589,7 +590,7 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 | `cluster.view_unavailable` | uyarı | üyelik okunamadı; yalnızca bu düğüm |
 | `node.load_unobserved` | bilgi | ulaşılabilir üyenin yükü okunamadı (eski sürüm) |
 
-  **Doğrulama** ([eng/load/diagnose/run.sh](../../eng/load/diagnose/run.sh), ayrı docker projesi): bağlantı havuzu 3 → `node.db_pool_exhausted` (işlenen 142 → 46 workflow/sn); PostgreSQL 25 sn duraklatma → `node.store_slow` (kritik), `node.db_pool_exhausted` (kritik, zaman aşımları), `node.queue_behind` (≈30 sn), `node.store_errors`, `node.task_errors`, `cluster.membership_stale`, `cluster.view_unavailable` (analiz duraklama boyunca cevap verdi); SQLite'a 300/sn → `node.sqlite_writer_busy` (32 ms) ve `node.queue_behind`; `MaxCachedFlows=10` → `node.flow_cache_churn`. Thread pool tıkanması yük altında oluşturulmadı (Seyir zaman uyumsuz çalışır); kural birim testiyle sınanır. Npgsql'in `pending_requests` enstrümanı denemelerde hep 0 geldi (doğrulanmadı: neden); havuz kuralı kullanım oranına da bakar.
+  **Doğrulama** ([eng/load/diagnose/run.sh](../../eng/load/diagnose/run.sh), ayrı docker projesi): bağlantı havuzu 3 → `node.db_pool_exhausted` (işlenen 142 → 46 workflow/sn); PostgreSQL 25 sn duraklatma → `node.store_slow` (kritik), `node.db_pool_exhausted` (kritik, zaman aşımları), `node.queue_behind` (≈30 sn), `node.store_errors`, `node.task_errors`, `cluster.membership_stale`, `cluster.view_unavailable` (analiz duraklama boyunca cevap verdi); SQLite'a 300/sn → `node.sqlite_writer_busy` (32 ms) ve `node.queue_behind`; `MaxCachedFlows=10` → `node.flow_cache_churn`. Thread pool tıkanması yük altında oluşturulmadı (Seyir zaman uyumsuz çalışır); kural birim testiyle sınanır. Npgsql'in `pending_requests` enstrümanı denemelerde hep 0 geldi (doğrulanmadı: neden); havuz kuralı kullanım oranına da bakar. SDK varsayılan poller'larıyla 200/sn activity (`pollers` senaryosu, 2026-12-03) → `node.schedule_to_start_high` "Workflow task'ları worker'a geç veriliyor", p95 9,9 sn, işlemci %60–80, store p95 2–5 ms; diğer senaryolar worker darboğaz olmasın diye 20 poller'la koşar.
 
   Npgsql'in meter'ı süreç geneldir: aynı süreçte birden çok sunucu (testler) havuzlarını birlikte görür. Örnekleyici yalnızca son 10 dakikayı bilir; daha uzun geçmiş için OTLP metrikleri.
 

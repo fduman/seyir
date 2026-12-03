@@ -111,6 +111,13 @@ message LoadSample {
   string queue_behind_kind = 37;
   int32 queue_behind_cell = 38;
   int64 write_waits = 39;
+  // schedule_to_start_p95_ms'nin görev türüne göre ayrımı: workflow task'ları (turn) ve activity denemeleri.
+  optional double workflow_task_schedule_to_start_p95_ms = 40;
+  optional double activity_schedule_to_start_p95_ms = 41;
+  // Aralıkta en geç verilen görevin task queue'su, türü ("Workflow" ya da "Activity") ve süresi; görev yoksa boş.
+  string slowest_task_queue = 42;
+  string slowest_task_type = 43;
+  double slowest_schedule_to_start_ms = 44;
 }
 
 message DiagnoseWorkflowRequest {

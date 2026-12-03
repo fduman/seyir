@@ -170,10 +170,13 @@
             s => $"{Num(s.RpcPerSecond)} /sn" + (s.RpcErrors > 0 ? $" · {s.RpcErrors} hata" : ""), _ => 20, ["node.rpc_slow", "node.rate_limited"], _ => true),
         new("Store p95", "Veritabanı (kalıcılık ve görünürlük) çağrılarının p95 süresi.", s => s.HasStoreP95Ms ? s.StoreP95Ms : null, Ms,
             s => $"{Num(s.StorePerSecond)} /sn" + (s.StoreErrors > 0 ? $" · {s.StoreErrors} hata" : ""), _ => 20, ["node.store_slow", "node.store_errors"], _ => true),
-        new("Schedule-to-start p95", "Zamanlanan görevin bir worker'a verilmesine kadar geçen süre.",
-            s => s.HasScheduleToStartP95Ms ? s.ScheduleToStartP95Ms : null, Ms,
-            s => s.TaskErrors + s.ParkedTasks > 0 ? $"{s.TaskErrors} kuyruk hatası · {s.ParkedTasks} park" : "", _ => 100,
+        new("Workflow task bekleme p95", "Zamanlanan workflow task'ının (turn) bir worker'a verilmesine kadar geçen süre (schedule-to-start).",
+            s => s.HasWorkflowTaskScheduleToStartP95Ms ? s.WorkflowTaskScheduleToStartP95Ms : s.HasScheduleToStartP95Ms ? s.ScheduleToStartP95Ms : null, Ms,
+            s => s.TaskErrors + s.ParkedTasks > 0 ? $"{s.TaskErrors} kuyruk hatası · {s.ParkedTasks} park" : Slowest(s, "Workflow"), _ => 100,
             ["node.schedule_to_start_high", "node.task_errors", "node.tasks_parked"], _ => true),
+        new("Activity bekleme p95", "Zamanlanan activity denemesinin bir worker'a verilmesine kadar geçen süre (schedule-to-start).",
+            s => s.HasActivityScheduleToStartP95Ms ? s.ActivityScheduleToStartP95Ms : null, Ms, s => Slowest(s, "Activity"), _ => 100,
+            ["node.schedule_to_start_high"], samples => samples.Any(s => s.HasActivityScheduleToStartP95Ms)),
         new("GC duraklaması", "Zamanın GC duraklamasında geçen yüzdesi.", s => s.GcPausePercent, Pct,
             s => $"{Num(s.AllocatedMbPerSecond)} MB/sn ayırma", _ => 10, ["node.gc_pressure"], _ => true),
         new("Kuyruk gecikmesi", "En geride olan kuyruk işleyicisinin (dispatch, alarm, relay, catalog) yazılan işlere yetişemediği süre.",
@@ -346,6 +349,10 @@
     private static string Num(double v) => v.ToString(v >= 100 ? "0" : "0.#", CultureInfo.InvariantCulture);
 
     private static string Pct(double v) => "%" + v.ToString("0", CultureInfo.InvariantCulture);
+
+    /// <summary>Aralığın en geç verilen görevi bu türdense task queue'su.</summary>
+    private static string Slowest(LoadSample s, string type) =>
+        s.SlowestTaskType == type && s.SlowestTaskQueue.Length > 0 ? $"en geç: {s.SlowestTaskQueue}" : "";
 
     private static string Ms(double v) => v >= 1000
         ? (v / 1000).ToString("0.#", CultureInfo.InvariantCulture) + " sn"

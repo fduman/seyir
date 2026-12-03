@@ -1,7 +1,8 @@
 #!/bin/bash
 # Küme analizinin kurallarını hata oluşturarak doğrular: ortamı senaryonun ayarıyla kaldırır, yük verir, analizi izler.
 # Kullanım: eng/load/diagnose/run.sh <senaryo>
-#   baseline  sağlıklı (bulgu beklenmez; aşırı yükte node.schedule_to_start_high)
+#   baseline  sağlıklı, 20 poller (bulgu beklenmez)
+#   pollers   SDK varsayılan poller'ları, 200/sn → node.schedule_to_start_high (workflow task'ları, "Sunucu rahat": worker tarafı)
 #   pool      bağlantı havuzu 3              → node.db_pool_exhausted
 #   pause     PostgreSQL 25 sn duraklatılır  → node.store_slow, node.db_pool_exhausted, node.queue_behind, node.store_errors,
 #                                              node.task_errors, cluster.membership_stale, cluster.view_unavailable
@@ -14,14 +15,16 @@ R=$(cd "$(dirname "$0")/../../.." && pwd); D=$R/eng/load/diagnose; O=$R/eng/load
 C=(docker compose -p seyir-diag -f $D/compose.yaml)
 s=$1
 addr=localhost:7333
-load=(--Scenario=activity --Rate=150 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:30)
+# Worker'ın kendisi darboğaz olmasın (SDK varsayılan poller'ları ~180/sn'de doyar): pollers senaryosu dışında 20 poller.
+load=(--Scenario=activity --Rate=150 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:30 --WorkflowPollers=20 --ActivityPollers=20)
 watch=150
 case "$s" in
   baseline) env=() ;;
+  pollers) env=(); load=(--Scenario=activity --Rate=200 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:30) ;;
   pool) env=(DIAG_POOL=3) ;;
   pause) env=() ;;
-  cache) env=(DIAG_CACHE=10); load=(--Scenario=timer --Timer=00:00:20 --Rate=150 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:40) ;;
-  sqlite) env=(); addr=localhost:7343; load=(--Scenario=activity --Rate=300 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:30) ;;
+  cache) env=(DIAG_CACHE=10); load=(--Scenario=timer --Timer=00:00:20 --Rate=150 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:40 --WorkflowPollers=20 --ActivityPollers=20) ;;
+  sqlite) env=(); addr=localhost:7343; load=(--Scenario=activity --Rate=300 --Duration=00:01:30 --Warmup=00:00:05 --Drain=00:00:30 --WorkflowPollers=20 --ActivityPollers=20) ;;
   *) echo "bilinmeyen senaryo $s"; exit 2 ;;
 esac
 "${C[@]}" --profile sqlite down -v >/dev/null 2>&1
