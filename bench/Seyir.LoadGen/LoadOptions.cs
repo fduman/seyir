@@ -5,7 +5,7 @@ namespace Seyir.LoadGen;
 /// </summary>
 public sealed class LoadOptions
 {
-    /// <summary>Senaryo: activity, timer, signal, child, history, heartbeat, update (bkz. <see cref="Scenarios"/>).</summary>
+    /// <summary>Senaryo: activity, timer, signal, child, history, heartbeat, update, standalone (bkz. <see cref="Scenarios"/>).</summary>
     public string Scenario { get; set; } = "activity";
 
     /// <summary><c>both</c>: worker ve yük aynı süreçte; <c>worker</c>: yalnızca worker; <c>load</c>: yalnızca yük.</summary>
@@ -113,6 +113,11 @@ public sealed class LoadOptions
         if (Mode is not ("both" or "worker" or "load" or "verify"))
         {
             throw new ArgumentException($"Mode must be both, worker, load or verify, not '{Mode}'.");
+        }
+        if (Mode == "verify" && Scenario == "standalone")
+        {
+            // Doğrulayıcı workflow geçmişlerini okur; standalone activity'nin geçmişi yoktur.
+            throw new ArgumentException("verify mode does not support the standalone scenario.");
         }
         if (RateSteps.Any(r => r <= 0) || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
         {

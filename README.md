@@ -593,7 +593,8 @@ Uçuştaki iş `MaxInFlight`'a ulaşırsa başlatma atlanır ve sayılır. Isın
 
 Senaryolar (`--Scenario`): `activity` (tek activity), `timer` (`--Timer`), `signal` (`--Signals`), `child`
 (`--Children` paralel child), `history` (`--Activities` sıralı activity, `--ContinueAsNewEvery`), `heartbeat`
-(`--Heartbeats`, `--HeartbeatInterval`), `update` (`--Updates` kez query + update). Rapor: başlatılan, biten, hata,
+(`--Heartbeats`, `--HeartbeatInterval`), `update` (`--Updates` kez query + update), `standalone` (workflow'suz, istemciden
+doğrudan başlatılan tek activity; sonucu `PollActivityExecution` ile beklenir, `workflow` satırı activity'nin uçtan uca süresidir). Rapor: başlatılan, biten, hata,
 atlanan, bitmeyen; pencere içindeki tamamlanma hızı; işlem başına (`start`, `signal`, `query`, `update`, uçtan uca
 `workflow`) p50/p90/p95/p99/p99.9/max; `schedule_lag` yük üreticisinin kendi gecikmesi (büyürse üretici yetişmiyordur),
 `activity_schedule_to_start` sunucu saatiyle activity'nin planlanmasından worker'a verilmesine. Bitmeyen, atlanan ya da

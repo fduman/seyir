@@ -13,7 +13,7 @@ public static class Scenarios
 {
     public static readonly IReadOnlySet<string> Names = new HashSet<string>(StringComparer.Ordinal)
     {
-        "activity", "timer", "signal", "child", "history", "heartbeat", "update",
+        "activity", "timer", "signal", "child", "history", "heartbeat", "update", "standalone",
     };
 
     public static TemporalWorkerOptions WorkerOptions(LoadOptions o)
@@ -152,6 +152,40 @@ public static class Scenarios
                 }
                 await h.SignalAsync(wf => wf.FinishAsync());
                 await h.GetResultAsync();
+            },
+            "standalone" => async (id, m) =>
+            {
+                // Standalone activity: workflow'suz, istemciden doğrudan başlatılan activity (Echo). SDK'nın yüksek düzey
+                // istemcisi bunu sunmadığı için ham RPC; sabit istek kimliği yeniden denemede tekrarı tekilleştirir.
+                var service = client.Connection.WorkflowService;
+                var request = new Temporalio.Api.WorkflowService.V1.StartActivityExecutionRequest
+                {
+                    Namespace = client.Options.Namespace,
+                    ActivityId = id,
+                    ActivityType = new Temporalio.Api.Common.V1.ActivityType { Name = "Echo" },
+                    TaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = o.EffectiveTaskQueue },
+                    StartToCloseTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+                    Input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { client.Options.DataConverter.PayloadConverter.ToPayload(payload) } },
+                    Identity = "loadgen",
+                    RequestId = $"{id}-start",
+                };
+                var started = await Timed(rec, "start", m, () => retry.RunAsync(() => service.StartActivityExecutionAsync(request)));
+                // Sonuç uzun poll'la beklenir; süre dolarsa sunucu sonuçsuz döner, yeniden sorulur.
+                while (true)
+                {
+                    var polled = await retry.RunAsync(() => service.PollActivityExecutionAsync(new Temporalio.Api.WorkflowService.V1.PollActivityExecutionRequest
+                    {
+                        Namespace = client.Options.Namespace, ActivityId = id, RunId = started.RunId,
+                    }));
+                    if (polled.Outcome is { } outcome)
+                    {
+                        if (outcome.Failure is not null)
+                        {
+                            throw new InvalidOperationException($"standalone activity {id} başarısız: {outcome.Failure.Message}");
+                        }
+                        break;
+                    }
+                }
             },
             _ => throw new ArgumentException($"Unknown scenario '{o.Scenario}'."),
         };

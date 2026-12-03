@@ -341,7 +341,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 
 | Ayar | Varsayılan | Not |
 | --- | --- | --- |
-| `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update` |
+| `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update`, `standalone` (workflow'suz activity: ham `StartActivityExecution` + `PollActivityExecution`; `verify` modu desteklemez) |
 | `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) / `verify` (geçmiş doğrulaması, §4.5) |
 | `Address` / `Namespace` / `TaskQueue` | `localhost:7233` / `default` / `loadgen-<senaryo>` | |
 | `Rate` / `Rates` | 50 / — | `Rates=50,100,200` doyma taraması; bir basamakta bitmeyen iş kalırsa tarama durur |
