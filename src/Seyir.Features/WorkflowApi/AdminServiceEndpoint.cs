@@ -16,24 +16,50 @@ namespace Seyir.Features.WorkflowApi;
 /// </summary>
 /// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
 public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows,
-    Diagnostics.ClusterDiagnostics cluster)
+    Diagnostics.ClusterDiagnostics cluster, Diagnostics.DiagnosticsLimits limits)
     : AdminService.AdminServiceBase
 {
-    public override Task<AnalyzeClusterResponse> AnalyzeCluster(AnalyzeClusterRequest request, ServerCallContext context)
+    // Teşhis RPC'leri sınır içinde çalışır ve aynı sorunun cevabı birkaç saniye paylaşılır (DiagnosticsLimits): kimlik
+    // doğrulamasız portta birkaç sekme ya da istemci veritabanını ve diğer düğümleri katlanan işle yormasın.
+
+    public override async Task<AnalyzeClusterResponse> AnalyzeCluster(AnalyzeClusterRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        return cluster.AnalyzeAsync(request.MaxSamples, context.CancellationToken);
+        var full = await limits.Cluster.GetAsync("", () => limits.RunSharedAsync(ct => cluster.AnalyzeAsync(ct)), context.CancellationToken);
+        if (request.MaxSamples <= 0 || full.Nodes.All(n => n.Samples.Count <= request.MaxSamples))
+        {
+            return full;
+        }
+        var trimmed = full.Clone(); // paylaşılan cevap değiştirilmez
+        foreach (var node in trimmed.Nodes.Where(n => n.Samples.Count > request.MaxSamples))
+        {
+            var keep = node.Samples.Skip(node.Samples.Count - request.MaxSamples).ToList();
+            node.Samples.Clear();
+            node.Samples.AddRange(keep);
+        }
+        return trimmed;
     }
 
-    public override Task<DiagnoseWorkflowResponse> DiagnoseWorkflow(DiagnoseWorkflowRequest request, ServerCallContext context) =>
-        workflows.DiagnoseAsync(request, context);
+    /// <remarks>
+    /// Paylaşılan iş ilk çağıranın bağlamıyla (iletim, süre) çalışır; o çağıran vazgeçerse iş iptal olur ve bekleyen diğerleri
+    /// de hata alır (arayüz bir sonraki yenilemede yeniden sorar).
+    /// </remarks>
+    public override Task<DiagnoseWorkflowResponse> DiagnoseWorkflow(DiagnoseWorkflowRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        string key = $"{request.Namespace}\n{request.WorkflowId}\n{request.RunId}";
+        return limits.Workflows.GetAsync(key, () => limits.RunAsync(() => workflows.DiagnoseAsync(request, context)), context.CancellationToken);
+    }
 
     public override Task<DiagnoseTaskQueueResponse> DiagnoseTaskQueue(DiagnoseTaskQueueRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        return taskQueues.DiagnoseAsync(request.Namespace, request.TaskQueue, context.CancellationToken);
+        string key = $"{request.Namespace}\n{request.TaskQueue}";
+        return limits.TaskQueues.GetAsync(key,
+            () => limits.RunSharedAsync(ct => taskQueues.DiagnoseAsync(request.Namespace, request.TaskQueue, ct)), context.CancellationToken);
     }
 
     public override async Task<DescribeClusterResponse> DescribeCluster(DescribeClusterRequest request, ServerCallContext context)

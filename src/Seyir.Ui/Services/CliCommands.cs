@@ -9,7 +9,8 @@ public sealed record CliCommand(string Label, string Text, string? Hint = null);
 /// <summary>
 /// Arayüzde görülen şeyin Temporal CLI (<c>temporal</c>) karşılığı: Seyir Temporal API'sini konuştuğu için aynı komutlar
 /// çalışır. Komutlar arayüzün bağlandığı adresi (<see cref="UiOptions.CliAddress"/>) ve namespace'i taşır; değerler POSIX
-/// kabuğu için tırnaklanır (yalnızca gerekirse, tek tırnakla). Değiştiren komutlar (signal, iptal, sonlandırma, reset) kopyalanır,
+/// kabuğu (bash, zsh, sh) için tırnaklanır (yalnızca gerekirse, tek tırnakla). PowerShell ve cmd için güvenli değildir:
+/// <see cref="Unsafe"/> değerlerde arayüz uyarı gösterir. Değiştiren komutlar (signal, iptal, sonlandırma, reset) kopyalanır,
 /// arayüzden çalıştırılmaz.
 /// </summary>
 public static class CliCommands
@@ -93,6 +94,12 @@ public static class CliCommands
         return line.ToString();
     }
 
+    /// <summary>
+    /// Kopyalanan komutun görünenden farklı olabileceği değer: kontrol karakteri (satır sonu dahil) ya da yön değiştiren Unicode
+    /// karakterleri (Trojan Source) içerir.
+    /// </summary>
+    public static bool Unsafe(string value) => value.Any(c => char.IsControl(c) || c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069' or '\u200E' or '\u200F');
+
     /// <summary>POSIX kabuğu için: güvenli karakterlerden oluşuyorsa olduğu gibi, değilse tek tırnak içinde (<c>'</c> → <c>'\''</c>).</summary>
     public static string Quote(string value)
     {
@@ -104,5 +111,6 @@ public static class CliCommands
         return "'" + value.Replace("'", "'\\''", StringComparison.Ordinal) + "'";
     }
 
-    private static bool IsSafe(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '@' or '%' or '+' or '=' or ',';
+    // '=' (zsh'de baştaysa yol açılımı) ve '%' güvenli sayılmaz: tırnaklanır.
+    private static bool IsSafe(char c) => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/' or ':' or '@' or '+' or ',';
 }

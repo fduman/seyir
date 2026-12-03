@@ -427,3 +427,4 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-diff tr.is-diff, .sy-steps tr.is-diff { background: color-mix(in srgb, var(--sy-warn) 8%, transparent); }
 .sy-steps tr.is-first td { box-shadow: inset 0 2px 0 var(--sy-warn); }
 .sy-steps td a { color: inherit; }
+.sy-cli__warn { margin: 4px 6px 6px; padding: 6px 8px; border-radius: var(--sy-radius-sm); background: color-mix(in srgb, var(--sy-warn) 14%, transparent); color: var(--sy-text); font-size: var(--sy-fs-xs); }

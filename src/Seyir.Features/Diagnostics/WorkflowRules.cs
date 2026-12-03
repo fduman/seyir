@@ -54,7 +54,10 @@ public static class WorkflowRules
             {
                 findings.Add(TaskFailing(task, failed));
             }
-            if (task.State == PendingWorkflowTaskState.Scheduled && task.ScheduledTime is { } scheduled && now - scheduled.ToDateTimeOffset() > NotPicked)
+            // Yeniden denenen workflow task'ı sunucu tarafında bekletilir (1, 2, 4 … sn); bu bekleme "worker almıyor" değildir ve
+            // bitiş anı dışarı verilmez: yalnızca ilk deneme denetlenir (yeniden denemeyi yukarıdaki bulgu açıklar).
+            if (task.Attempt <= 1 && task.State == PendingWorkflowTaskState.Scheduled && task.ScheduledTime is { } scheduled
+                && now - scheduled.ToDateTimeOffset() > NotPicked)
             {
                 checks.Add(new TaskQueueCheck(taskQueue, TaskKind.Workflow, "workflow task'ı", now - scheduled.ToDateTimeOffset(), null));
             }
@@ -70,17 +73,15 @@ public static class WorkflowRules
             if (a.Attempt >= RetryingAttempt && a.LastFailure is { } failure)
             {
                 findings.Add(Retrying(a, failure));
-                // Sıradaki denemenin zamanı geldi ama bir worker almadı: task queue'ya da bakılır.
-                if (a.State == PendingActivityState.Scheduled && a.NextAttemptScheduleTime is null && a.LastAttemptCompleteTime is { } done
-                    && now - done.ToDateTimeOffset() > NotPicked)
-                {
-                    checks.Add(new TaskQueueCheck(queue, TaskKind.Activity, $"{a.ActivityType?.Name} activity'sinin {a.Attempt}. denemesi",
-                        now - done.ToDateTimeOffset(), a.ActivityId));
-                }
             }
-            else if (a.State == PendingActivityState.Scheduled && a.Attempt <= 1 && a.ScheduledTime is { } at && now - at.ToDateTimeOffset() > NotPicked)
+            // Kuyrukta bekleyen deneme bir worker'a verilmedi: ilk denemede zamanlandığından, sonrakilerde sıradaki denemenin
+            // zamanından beri (o zaman geçmişse; henüz gelmediyse bekleme yeniden deneme aralığıdır).
+            if (a.State == PendingActivityState.Scheduled
+                && (a.Attempt <= 1 ? a.ScheduledTime : a.NextAttemptScheduleTime) is { } due && now - due.ToDateTimeOffset() > NotPicked)
             {
-                checks.Add(new TaskQueueCheck(queue, TaskKind.Activity, $"{a.ActivityType?.Name} activity'si", now - at.ToDateTimeOffset(), a.ActivityId));
+                checks.Add(new TaskQueueCheck(queue, TaskKind.Activity,
+                    a.Attempt <= 1 ? $"{a.ActivityType?.Name} activity'si" : $"{a.ActivityType?.Name} activity'sinin {a.Attempt}. denemesi",
+                    now - due.ToDateTimeOffset(), a.ActivityId));
             }
             if (a.State == PendingActivityState.Started && a.LastHeartbeatTime is { } beat && a.Attempt >= 1
                 && d.PendingActivities.Count > 0 && now - beat.ToDateTimeOffset() > TimeSpan.FromMinutes(5))

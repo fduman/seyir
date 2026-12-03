@@ -148,7 +148,7 @@ Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın ku
 - `EngineAsync` / `EngineIfRunning` / `RunningEpoch` / `IsRunning`: istek yolları ve yönetim görüntüsü için.
 - `StopAsync` / `DisposeAsync`: `_stop` iptal, `_run` beklenir; istisna fırlatmaz.
 
-> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L580)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
+> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L592)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
 
 ### `CellRing` ([CellRing.cs:24](../../src/Seyir.Cluster/Membership/CellRing.cs#L24))
 
@@ -197,7 +197,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L333)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L334)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -375,7 +375,7 @@ sequenceDiagram
     Note over M: Diğerleri sonraki heartbeat'te halkayı günceller ve devralır
 ```
 
-Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L417)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:362](../../src/Seyir.Server/SeyirHost.cs#L374)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+Sıra bilinçlidir ([SeyirNode.cs:400](../../src/Seyir.Features/Node/SeyirNode.cs#L417)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:362](../../src/Seyir.Server/SeyirHost.cs#L375)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 

@@ -27,6 +27,7 @@ public static class ClusterRules
     public const double QueueBehindCriticalMs = 60_000;
     public const double WriteWaitWarnMs = 20;
     public const long SlowWriteWaitsWarn = 5;
+    public const long WriteWaitMinCount = 10;
     public const double SqliteWaitWarnMs = 20;
     public const double FlowCacheMissRatio = 0.2;
     public const long FlowCacheMinLookups = 50;
@@ -38,7 +39,8 @@ public static class ClusterRules
         var findings = new List<Finding>();
         Membership(cluster, findings);
         Cells(cluster, findings);
-        var members = cluster.Members.ToDictionary(m => m.NodeId, StringComparer.Ordinal);
+        // Aynı adla iki süreç (yeniden başlatma, yanlış yapılandırma) iki üye olarak gelebilir: biri yeter.
+        var members = cluster.Members.GroupBy(m => m.NodeId, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
         foreach (var load in loads)
         {
             if (!load.Observed)
@@ -257,11 +259,11 @@ public static class ClusterRules
                 + "geliyor olabilir; düğüm eklemek yükü cell'lere böler.",
                 ("geride", Ms(x.QueueBehindMs), $">= {Ms(QueueBehindWarnMs)}"), ("kuyruk", x.QueueBehindKind, ""), ("cell", Int(x.QueueBehindCell), "")));
         }
-        if (Hits(w, s => s.WriteWaitAvgMs >= WriteWaitWarnMs || s.SlowWriteWaits >= SlowWriteWaitsWarn))
+        if (Hits(w, s => (s.WriteWaits >= WriteWaitMinCount && s.WriteWaitAvgMs >= WriteWaitWarnMs) || s.SlowWriteWaits >= SlowWriteWaitsWarn))
         {
             var x = Worst(w, s => s.WriteWaitAvgMs + s.SlowWriteWaits); // kanıt pencerenin en kötü örneğinden (son örnek düzelmiş olabilir)
             findings.Add(Make("node.write_wait", FindingSeverity.Warning, node, "Cell yazıları sıra bekliyor",
-                $"Cell yazıları başlamadan önce ortalama {Ms(x.WriteWaitAvgMs)} bekliyor ({x.SlowWriteWaits} yazı 100 ms'den uzun). Yazı bileti task ID "
+                $"{x.WriteWaits} cell yazısı başlamadan önce ortalama {Ms(x.WriteWaitAvgMs)} bekledi ({x.SlowWriteWaits} yazı 100 ms'den uzun). Yazı bileti task ID "
                 + "bloğu dolunca kira yenilenene ve uçuştaki yazılar bitene kadar bekler.",
                 "Genellikle kira yenilemesi (veritabanı) yavaştır: store ve bağlantı havuzu bulgularına bakın. Sürekliyse kira hatalarını (seyir_cell_lease_errors) kontrol edin.",
                 ("ortalama bekleme", Ms(x.WriteWaitAvgMs), $">= {Ms(WriteWaitWarnMs)}"), ("100 ms'yi aşan", Int(x.SlowWriteWaits), $">= {SlowWriteWaitsWarn}")));
@@ -280,7 +282,8 @@ public static class ClusterRules
             findings.Add(Make("node.flow_cache_churn", FindingSeverity.Warning, node, "Flow önbelleği yetmiyor",
                 $"Son {Seconds(w)} içinde flow'ların %{Pct(100.0 * misses / (hits + misses))}'i önbellekte bulunamayıp veritabanından yeniden kuruldu ve "
                 + $"{evictions} flow önbellek dolduğu için atıldı. Her yeniden kurma geçmişi okur ve veritabanını yorar.",
-                "Seyir:Engine:MaxCachedFlows'u (cell başına, varsayılan 10000) artırın; bellek yetmiyorsa düğüm ekleyin.",
+                "Seyir:Engine:MaxCachedFlows'u artırın (cell başına, varsayılan 10000, en çok 100000; düğümdeki toplam = değer × tuttuğu cell sayısı, "
+                + "belleği buna göre hesaplayın); bellek yetmiyorsa düğüm ekleyin.",
                 ("ıska oranı", "%" + Pct(100.0 * misses / (hits + misses)), $">= %{Pct(FlowCacheMissRatio * 100)}"), ("atılan", Int(evictions), "> 0")));
         }
         if (Hits(w, s => (s.HasHttpQueuedRequests && s.HttpQueuedRequests > 0) || (s.HasHttpQueuedConnections && s.HttpQueuedConnections > 0)))
@@ -312,7 +315,7 @@ public static class ClusterRules
     };
 
     private static bool Hits(List<LoadSample> window, Func<LoadSample, bool> condition) =>
-        window.Count(condition) >= Math.Min(MinHits, window.Count);
+        window.Count >= MinHits && window.Count(condition) >= MinHits; // tek örnek (yeni açılan düğüm) bulgu üretmez
 
     private static LoadSample Worst(List<LoadSample> window, Func<LoadSample, double> value) => window.MaxBy(value)!;
 

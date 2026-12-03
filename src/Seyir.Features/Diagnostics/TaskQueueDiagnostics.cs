@@ -29,12 +29,16 @@ public sealed class TaskQueueDiagnostics(SeyirNode node, PeerClients peers, Time
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "A valid task queue name is required."));
         }
+        // Yalnızca okur: bilinmeyen namespace kaydedilmez (AutoRegister açık olsa da) ve kayıt tablosu ad başına sınırlı
+        // sıklıkla yeniden okunur (kimlik doğrulamasız bir döngü veritabanını istek hızında okutmasın).
+        string name = string.IsNullOrEmpty(ns) ? "default" : ns;
         RealmId realm;
         try
         {
-            realm = (await node.Namespaces.ResolveAsync(string.IsNullOrEmpty(ns) ? "default" : ns, false, ct, mustExist: true)).Id;
+            realm = (await node.Namespaces.FindAsync(name, ct)
+                ?? throw new RpcException(new Status(StatusCode.NotFound, $"Namespace {name} is not found."))).Id;
         }
-        catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
+        catch (Exception ex) when (ex is not RpcException && NamespaceErrors.ToRpc(ex) is { } rpc)
         {
             throw rpc;
         }
@@ -87,8 +91,10 @@ public sealed class TaskQueueDiagnostics(SeyirNode node, PeerClients peers, Time
                 part.Error = "sahibi henüz bilinmiyor";
             }
         }
-        catch (Exception ex) when (!ct.IsCancellationRequested && ex is RpcException or TimeoutException or OperationCanceledException or LaneUnavailableException)
+        catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
+            // Ulaşılamayan sahip, kapanan düğüm (NodeUnavailableException) ya da yerel sayımda veritabanı hatası: bölüm gözlenemedi
+            // sayılır, teşhis başarısız olmaz (bölüm uzakta da yerelde de aynı davranış).
             part.Error = ex is RpcException rpc ? $"{rpc.StatusCode}: {rpc.Status.Detail}" : ex.Message;
         }
         return part;

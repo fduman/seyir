@@ -12,6 +12,7 @@ namespace Seyir.Features.Diagnostics;
 /// <see cref="NodeLoadMonitor"/>). Kurallar <see cref="ClusterRules"/>. Yükü okunamayan üye analizi başarısız kılmaz.
 /// </summary>
 public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients peers, NodeLoadMonitor monitor, Node.SeyirNode node, TimeProvider? time = null)
+    : IDisposable
 {
     private static readonly TimeSpan PeerTimeout = TimeSpan.FromSeconds(3);
 
@@ -20,7 +21,11 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
-    public async Task<AnalyzeClusterResponse> AnalyzeAsync(int maxSamples, CancellationToken ct)
+    /// <summary>Aynı anda en çok bu kadar üyeye sorulur.</summary>
+    private readonly SemaphoreSlim _peerSlots = new(ClusterDescriber.MaxParallelPeers);
+
+    /// <summary>Analiz; her üyenin bellekteki bütün örnekleriyle (kurallar bütün pencereye bakar, kırpmayı çağıran yapar).</summary>
+    public async Task<AnalyzeClusterResponse> AnalyzeAsync(CancellationToken ct)
     {
         DescribeClusterResponse cluster;
         string? viewError = null;
@@ -33,7 +38,9 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is RpcException or OperationCanceledException)
         {
             // Üyelik veritabanından okunur: veritabanı yanıt vermiyorsa analiz bu düğümün kendi görüntüsü ve yüküyle sürer.
-            viewError = ex is RpcException rpc ? rpc.Status.Detail : $"{ViewTimeout.TotalSeconds:0} sn içinde gelmedi";
+            viewError = ex is RpcException { StatusCode: StatusCode.Unavailable } rpc && rpc.Status.Detail == "Node is not ready."
+                ? "düğüm henüz hazır değil"
+                : ex is RpcException other ? other.Status.Detail : $"{ViewTimeout.TotalSeconds:0} sn içinde gelmedi";
             cluster = SelfView();
         }
         var loads = await Task.WhenAll(cluster.Members.Select(m => LoadOfAsync(cluster, m, ct)));
@@ -53,16 +60,7 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
         var ordered = response.Findings.OrderByDescending(f => f.Severity).ToList();
         response.Findings.Clear();
         response.Findings.AddRange(ordered);
-        foreach (var load in loads)
-        {
-            if (maxSamples > 0 && load.Samples.Count > maxSamples)
-            {
-                var keep = load.Samples.Skip(load.Samples.Count - maxSamples).ToList();
-                load.Samples.Clear();
-                load.Samples.AddRange(keep);
-            }
-            response.Nodes.Add(load);
-        }
+        response.Nodes.AddRange(loads);
         return response;
     }
 
@@ -95,6 +93,7 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
             load.Samples.AddRange(monitor.Recent().Select(ToWire));
             return load;
         }
+        await _peerSlots.WaitAsync(ct);
         try
         {
             var answer = await peers.DescribeLoadAsync(member.Address, new DescribeLoadRequest(), PeerTimeout, ct);
@@ -113,6 +112,10 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
         catch (Exception ex) when (!ct.IsCancellationRequested && ex is not OutOfMemoryException)
         {
             load.Error = ex.Message;
+        }
+        finally
+        {
+            _peerSlots.Release();
         }
         return load;
     }
@@ -143,6 +146,7 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
             ParkedTasks = s.ParkedTasks,
             WriteWaitAvgMs = s.WriteWaitAvgMs,
             SlowWriteWaits = s.SlowWriteWaits,
+            WriteWaits = s.WriteWaits,
             FlowCacheHits = s.FlowCacheHits,
             FlowCacheMisses = s.FlowCacheMisses,
             FlowCacheEvictions = s.FlowCacheEvictions,
@@ -200,4 +204,6 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
         }
         return wire;
     }
+
+    public void Dispose() => _peerSlots.Dispose();
 }

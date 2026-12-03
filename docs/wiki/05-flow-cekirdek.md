@@ -653,7 +653,7 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
   kullanılmayan (`LastUsed`, monoton `_useClock`) girişler; kullanımda olan ya da spekülatif turn'ü olan girişler
   atılmaz ([FlowEngine.cs:2032](../../src/Seyir.Core/Flows/FlowEngine.cs#L2032)). (Sözlük sırasıyla atmak sıcak
   flow'ları atıyordu; yorumda açıklanmış.)
-- Sınır `Seyir:Engine:MaxCachedFlows` ile ayarlanır (cell başına; 10 – 1 000 000). Her işlemin ilk denemesinde isabet ya da ıska, atmada atılan sayısı `FlowEngineOptions.Counters`'a (`NodeCounters`, düğümün bütün motorları paylaşır) yazılır; küme analizi ıska oranı yüksekken atma da varsa `node.flow_cache_churn` bulgusu verir ([API](11-api.md)).
+- Sınır `Seyir:Engine:MaxCachedFlows` ile ayarlanır (cell başına; 10 – 100 000; düğümdeki toplam = değer × tuttuğu cell sayısı). Her işlemin ilk denemesinde isabet ya da ıska, atmada atılan sayısı `FlowEngineOptions.Counters`'a (`NodeCounters`, düğümün bütün motorları paylaşır) yazılır; küme analizi ıska oranı yüksekken atma da varsa `node.flow_cache_churn` bulgusu verir ([API](11-api.md)).
 - **Ana invariant:** *bellekteki durum asla kayıttan ileride kalmaz.* Bir işlem çağrıldıktan sonraki her hata,
   iptal ya da belirsiz sonuçta `entry.Forget()` çağrılır; sonraki istek kayıttan yükler
   ([FlowEngine.cs:150-158](../../src/Seyir.Core/Flows/FlowEngine.cs#L153), [908-913](../../src/Seyir.Core/Flows/FlowEngine.cs#L915)).

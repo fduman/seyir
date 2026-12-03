@@ -1,53 +1,93 @@
+using System.Runtime.InteropServices;
+
 namespace Seyir.Core;
 
 /// <summary>
-/// Düğüm genelinde kümülatif iç sayaçlar: yük örnekleyicisi (küme analizi) her örnekte okur ve farkını alır. Sıcak yolda
-/// yalnızca <see cref="Interlocked"/> artırımı yapılır; kilit ya da ayırma yoktur. Bir düğümün bütün cell'leri, flow
-/// motorları ve SQLite yazarı aynı örneği paylaşır (composition root verir); verilmezse her sahibin kendi örneği vardır
-/// ve kimse okumaz.
+/// Düğüm genelinde kümülatif iç sayaçlar: yük örnekleyicisi (küme analizi) her örnekte okur ve farkını alır. Bir düğümün bütün
+/// cell'leri, flow motorları ve SQLite yazarı aynı örneği paylaşır (composition root verir); verilmezse her sahibin kendi
+/// örneği vardır ve kimse okumaz.
 /// </summary>
+/// <remarks>
+/// Sayaçlar işlemci başına şeritlidir (<see cref="Thread.GetCurrentProcessorId"/>; her şerit kendi cache satırlarında): çok
+/// çekirdekte paralel cell'ler aynı satırı birbirinden çekmez. Yazma yalnızca kendi şeridine <see cref="Interlocked"/>;
+/// okuma bütün şeritleri toplar (örnekleyici, 5 sn'de bir). Thread şerit değiştirse de toplam doğru kalır.
+/// </remarks>
 public sealed class NodeCounters
 {
     /// <summary>Bu süreden uzun süren yazı bileti beklemesi "yavaş" sayılır.</summary>
     public static readonly TimeSpan SlowWriteWait = TimeSpan.FromMilliseconds(100);
 
-    private long _writeWaits;
-    private long _writeWaitTicks;
-    private long _slowWriteWaits;
-    private long _cacheHits;
-    private long _cacheMisses;
-    private long _cacheEvictions;
-    private long _sqliteWrites;
-    private long _sqliteWaitTicks;
+    /// <summary>Bir şerit: sekiz sayaç (64 bayt) ve komşu şeritle aynı satırı (ve önceden getirilen komşu satırı) paylaşmamak için dolgu.</summary>
+    [StructLayout(LayoutKind.Explicit, Size = 128)]
+    private struct Stripe
+    {
+        [FieldOffset(0)] public long WriteWaits;
+        [FieldOffset(8)] public long WriteWaitTicks;
+        [FieldOffset(16)] public long SlowWriteWaits;
+        [FieldOffset(24)] public long CacheHits;
+        [FieldOffset(32)] public long CacheMisses;
+        [FieldOffset(40)] public long CacheEvictions;
+        [FieldOffset(48)] public long SqliteWrites;
+        [FieldOffset(56)] public long SqliteWaitTicks;
+    }
 
-    /// <summary>Bir cell yazısı bilet (task ID ayırma, kira yenilemesi bitene kadar bekleme) için bu kadar bekledi.</summary>
+    private readonly Stripe[] _stripes = new Stripe[(int)Math.Min(64, System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Environment.ProcessorCount))];
+
+    private ref Stripe Mine => ref _stripes[Thread.GetCurrentProcessorId() & (_stripes.Length - 1)];
+
+    /// <summary>Bir cell yazısı bilet için (kapı, kira yenilemesi) bu kadar bekledi; beklemeden alınan biletler sayılmaz.</summary>
     public void WriteTicketWaited(TimeSpan wait)
     {
-        Interlocked.Increment(ref _writeWaits);
-        Interlocked.Add(ref _writeWaitTicks, wait.Ticks);
+        ref var s = ref Mine;
+        Interlocked.Increment(ref s.WriteWaits);
+        Interlocked.Add(ref s.WriteWaitTicks, wait.Ticks);
         if (wait >= SlowWriteWait)
         {
-            Interlocked.Increment(ref _slowWriteWaits);
+            Interlocked.Increment(ref s.SlowWriteWaits);
         }
     }
 
     /// <summary>Flow motoru bir flow'u önbellekte buldu (<paramref name="hit"/>) ya da veritabanından yeniden kurdu.</summary>
-    public void FlowCacheLookup(bool hit) => Interlocked.Increment(ref hit ? ref _cacheHits : ref _cacheMisses);
+    public void FlowCacheLookup(bool hit)
+    {
+        ref var s = ref Mine;
+        Interlocked.Increment(ref hit ? ref s.CacheHits : ref s.CacheMisses);
+    }
 
     /// <summary>Önbellek dolduğu için boştaki flow'lar atıldı.</summary>
-    public void FlowCacheEvicted(int count) => Interlocked.Add(ref _cacheEvictions, count);
+    public void FlowCacheEvicted(int count)
+    {
+        if (count > 0)
+        {
+            Interlocked.Add(ref Mine.CacheEvictions, count);
+        }
+    }
 
     /// <summary>SQLite'ın tek yazar kapısında bu kadar beklendi.</summary>
     public void SqliteWriterWaited(TimeSpan wait)
     {
-        Interlocked.Increment(ref _sqliteWrites);
-        Interlocked.Add(ref _sqliteWaitTicks, wait.Ticks);
+        ref var s = ref Mine;
+        Interlocked.Increment(ref s.SqliteWrites);
+        Interlocked.Add(ref s.SqliteWaitTicks, wait.Ticks);
     }
 
-    public NodeCountersSnapshot Read() => new(
-        Interlocked.Read(ref _writeWaits), Interlocked.Read(ref _writeWaitTicks), Interlocked.Read(ref _slowWriteWaits),
-        Interlocked.Read(ref _cacheHits), Interlocked.Read(ref _cacheMisses), Interlocked.Read(ref _cacheEvictions),
-        Interlocked.Read(ref _sqliteWrites), Interlocked.Read(ref _sqliteWaitTicks));
+    public NodeCountersSnapshot Read()
+    {
+        long a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0;
+        for (int i = 0; i < _stripes.Length; i++)
+        {
+            ref var s = ref _stripes[i];
+            a += Volatile.Read(ref s.WriteWaits);
+            b += Volatile.Read(ref s.WriteWaitTicks);
+            c += Volatile.Read(ref s.SlowWriteWaits);
+            d += Volatile.Read(ref s.CacheHits);
+            e += Volatile.Read(ref s.CacheMisses);
+            f += Volatile.Read(ref s.CacheEvictions);
+            g += Volatile.Read(ref s.SqliteWrites);
+            h += Volatile.Read(ref s.SqliteWaitTicks);
+        }
+        return new(a, b, c, d, e, f, g, h);
+    }
 }
 
 /// <summary>Sayaçların bir anki değeri; iki okumanın farkı bir aralığın değeridir.</summary>

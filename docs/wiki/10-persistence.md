@@ -162,7 +162,7 @@ classDiagram
 - **`CommitOutcomeUnknownException`:** Commit gönderildi ama cevabı alınamadı (zaman aşımı, bağlantı kopması, iptal).
   Asla koşul hatası olarak raporlanmaz; çağıran veritabanını yeniden okuyarak karar verir. Örn. `CellContext` kira
   güncellemesinde (epoch artırma; periyodik değil, bkz. [04-cell-kuyruklar.md](04-cell-kuyruklar.md)) bu istisnayı yakalayıp `AssertLeaseAsync(cell, next, owner)` ile "yazım işledi mi"yi sorar
-  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L442)). Bu yüzden kira kaydı **epoch + sahip jetonu**
+  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L454)). Bu yüzden kira kaydı **epoch + sahip jetonu**
   (`owner_token`) taşır: araya giren başka bir düğümün aynı epoch'a geçişi bizimki sanılmasın
   ([StoreContracts.cs](../../src/Seyir.Core/Ports/StoreContracts.cs#L17)). Yalnızca PostgreSQL adapter'ı atar
   (`PostgresErrors`, [PostgresCellLeaseStore.cs](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L98));
@@ -308,7 +308,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1278](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1370)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1278](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1378)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
 | `CountAsync(CatalogCountRequest)` | Toplam ya da `GROUP BY` (yalnızca bilinen sütun). |
@@ -660,11 +660,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L333), iki geçişli `MigrateAsync`
-[SeyirHost.cs:434](../../src/Seyir.Server/SeyirHost.cs#L446), izleyici [SeyirHost.cs:493](../../src/Seyir.Server/SeyirHost.cs#L505),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L578). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L334), iki geçişli `MigrateAsync`
+[SeyirHost.cs:434](../../src/Seyir.Server/SeyirHost.cs#L447), izleyici [SeyirHost.cs:493](../../src/Seyir.Server/SeyirHost.cs#L506),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L579). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L323)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L324)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -929,7 +929,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:158](../../src/Seyir.Server/SeyirHost.cs#L158))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:299](../../src/Seyir.Server/SeyirHost.cs#L311)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:299](../../src/Seyir.Server/SeyirHost.cs#L312)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

@@ -232,9 +232,9 @@ public static class SeyirHost
                 : nodeOptions.CellCount,
             // Cell başına bellekte tutulan flow sayısı (Temporal: history.cacheMaxSize); küme analizinin flow cache bulgusu bunu önerir.
             Engine = config["Seyir:Engine:MaxCachedFlows"] is { } cachedText
-                ? int.TryParse(cachedText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 1_000_000
+                ? int.TryParse(cachedText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 100_000
                     ? nodeOptions.Engine with { MaxCachedFlows = cached }
-                    : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 1000000, not '{cachedText}'.")
+                    : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
                 : nodeOptions.Engine,
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
@@ -286,6 +286,7 @@ public static class SeyirHost
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>());
         builder.Services.AddSingleton<Seyir.Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
+        builder.Services.AddSingleton<Seyir.Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());

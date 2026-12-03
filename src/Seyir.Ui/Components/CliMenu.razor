@@ -5,6 +5,10 @@
     <details class="sy-menu">
         <summary class="sy-btn" title="Bunu Temporal CLI ile yapmak için komutlar"><Icon Name="summary" Size="14" /> CLI</summary>
         <div class="sy-menu__panel sy-cli">
+            @if (Commands.Any(c => CliCommands.Unsafe(c.Text)))
+            {
+                <div class="sy-cli__warn" role="alert">Kimlikte görünmeyen ya da yön değiştiren karakter var: kopyalanan komut görünenden farklı olabilir, çalıştırmadan önce kontrol edin.</div>
+            }
             @foreach (var c in Commands)
             {
                 <div class="sy-cli__row">
@@ -12,7 +16,7 @@
                     <div class="sy-cli__line"><code>@c.Text</code><CopyButton Text="@c.Text" Title="Komutu kopyala" /></div>
                 </div>
             }
-            <div class="sy-cli__foot sy-dim">Seyir Temporal API'sini konuşur: komutlar <span class="sy-mono">temporal</span> CLI ile çalışır.</div>
+            <div class="sy-cli__foot sy-dim">Seyir Temporal API'sini konuşur: komutlar <span class="sy-mono">temporal</span> CLI ile çalışır. Tırnaklama bash/zsh içindir (PowerShell için değil).</div>
         </div>
     </details>
 }

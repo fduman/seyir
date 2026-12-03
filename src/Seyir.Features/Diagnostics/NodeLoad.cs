@@ -41,6 +41,7 @@ public sealed class NodeLoadSample
     public double? HttpQueuedRequests { get; init; }
     public double? HttpQueuedConnections { get; init; }
     public double WriteWaitAvgMs { get; init; }
+    public long WriteWaits { get; init; }
     public long SlowWriteWaits { get; init; }
     public long FlowCacheHits { get; init; }
     public long FlowCacheMisses { get; init; }
@@ -433,6 +434,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 HttpQueuedConnections = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpQueuedConnections)) : null,
                 WriteWaitAvgMs = c.WriteWaits > 0 ? TimeSpan.FromTicks(c.WriteWaitTicks).TotalMilliseconds / c.WriteWaits : 0,
                 SlowWriteWaits = Math.Max(0, c.SlowWriteWaits),
+                WriteWaits = Math.Max(0, c.WriteWaits),
                 FlowCacheHits = Math.Max(0, c.FlowCacheHits),
                 FlowCacheMisses = Math.Max(0, c.FlowCacheMisses),
                 FlowCacheEvictions = Math.Max(0, c.FlowCacheEvictions),
@@ -472,12 +474,15 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
         Volatile.Write(ref _probeStart, 0);
     }
 
+    /// <remarks>
+    /// <see cref="_stop"/> atılmaz: örnekleme thread'i bir saniyede bitmezse (uzun bir örnek) sonraki <c>Wait</c>'i atılmış nesnede
+    /// yakalanmayan istisna verirdi. Olay nesnesi küçük ve yönetilen; GC toplar.
+    /// </remarks>
     public void Dispose()
     {
         _stop.Set();
         _listener.Dispose();
         _thread?.Join(TimeSpan.FromSeconds(1));
-        _stop.Dispose();
     }
 
     /// <summary>Aralık başına süre kovaları (ms); kilitsiz yazılır, örneklemede yenisiyle değiştirilir.</summary>

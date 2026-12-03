@@ -66,13 +66,14 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `List/Count/ScanWorkflowExecutions`, `GetSearchAttributes`, görünürlük sayfa jetonu. |
 | [….Workers.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs) | 196 | Worker heartbeat kaydı RPC'leri (kayıt sahibine yönlendirme). |
 | [OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | Temporal OperatorService: search attribute ekle/kaldır/listele, `DeleteNamespace`. |
-| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 258 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`. |
-| [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 122 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
-| [Diagnostics/NodeLoad.cs](../../src/Seyir.Features/Diagnostics/NodeLoad.cs) | 539 | Düğümün sürekli açık yük örnekleyicisi (`NodeLoadMonitor`, 5 sn'de bir, son 10 dk bellekte) ve örnek tipi. |
-| [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 203 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
-| [Diagnostics/ClusterRules.cs](../../src/Seyir.Features/Diagnostics/ClusterRules.cs) | 351 | Küme darboğaz kuralları (saf): üyelik, cell ve düğüm yükü bulguları. |
-| [Diagnostics/WorkflowDiagnostics.cs](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs) | 82 | Workflow teşhisi: ayrıntı ve son olaylar Temporal API işleyicileriyle okunur, gereken task queue'lar teşhis edilir. |
-| [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 280 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
+| [AdminServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs) | 284 | `seyir.admin.v1.AdminService`: `DescribeCluster` ve `ClusterDescriber` (paylaşılan, önbellekli küme görüntüsü), `DiagnoseTaskQueue`, `DiagnoseWorkflow`, `AnalyzeCluster`. |
+| [Diagnostics/TaskQueueDiagnostics.cs](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs) | 128 | Task queue teşhisi: bölümlerin gözlemini sahiplerinden toplar (yerelde `LaneRegistry.DescribeAsync`, uzakta `DescribeLane`). |
+| [Diagnostics/DiagnosticsLimits.cs](../../src/Seyir.Features/Diagnostics/DiagnosticsLimits.cs) | 108 | Teşhis RPC'lerinin sınırı (aynı anda 8, fazlası `ResourceExhausted`) ve aynı sorunun cevabını 2 sn paylaşan önbellek (`ResultCache`). |
+| [Diagnostics/NodeLoad.cs](../../src/Seyir.Features/Diagnostics/NodeLoad.cs) | 544 | Düğümün sürekli açık yük örnekleyicisi (`NodeLoadMonitor`, 5 sn'de bir, son 10 dk bellekte) ve örnek tipi. |
+| [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 209 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
+| [Diagnostics/ClusterRules.cs](../../src/Seyir.Features/Diagnostics/ClusterRules.cs) | 354 | Küme darboğaz kuralları (saf): üyelik, cell ve düğüm yükü bulguları. |
+| [Diagnostics/WorkflowDiagnostics.cs](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs) | 98 | Workflow teşhisi: ayrıntı ve son olaylar Temporal API işleyicileriyle okunur, gereken task queue'lar teşhis edilir. |
+| [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 281 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
 | [Diagnostics/TaskQueueRules.cs](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs) | 127 | Teşhis kuralları (saf): bölüm gözlemlerinden Türkçe bulgular. |
 | [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs) | 291 | `seyir.node.v1.NodeService`: `OfferTask`, `StartTask`, `Deliver`, `OfferQuery`, `ReadQueryHistory`, `DescribeNode`, `DescribeLane`, `DescribeLoad`. |
 | [PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs) | 408 | Düğüm başına paylaşılan `GrpcChannel`; SDK isteklerinin iletimi (`ForwardAsync`), iç servis istemcisi (`IPeerNodes`), iç port/iletim işaretleri. |
@@ -82,7 +83,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L388) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L389) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -479,9 +480,9 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 
 ## AdminService (Seyir'e özgü)
 
-`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L44)) —
+`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L70)) —
 SDK portunda, kimlik doğrulamasız, **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
-küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L60)):
+küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L86)):
 
 ```mermaid
 sequenceDiagram
@@ -513,7 +514,11 @@ sequenceDiagram
 - Kayıt "bu süreç mi" kararı ad + oturum kimliğiyle verilir (aynı adla yeniden başlamış süreç başkadır).
 - Paylaşılan iş `Activity.Current = null` ile başlar: ilk çağıranın trace'ine bağlanmaz.
 
-### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L27))
+### Teşhis RPC'lerinin yük sınırı
+
+`DiagnoseTaskQueue`, `DiagnoseWorkflow` ve `AnalyzeCluster` kimlik doğrulamasız SDK portunda sunulur ve her biri veritabanı okuması ya da düğümler arası çağrı yapar. Bu yüzden ([DiagnosticsLimits.cs](../../src/Seyir.Features/Diagnostics/DiagnosticsLimits.cs)): aynı sorunun (namespace + task queue; namespace + workflow + run; küme) cevabı **2 sn paylaşılır** (süren iş de paylaşılır; başarısız iş paylaşılmaz), aynı anda en çok **8** teşhis çalışır ve fazlası beklemeden `ResourceExhausted` alır. Task queue ve küme işleri çağıranların iptalinden bağımsız, 20 sn sınırlı kendi belirteçleriyle; workflow teşhisi iletim için ilk çağıranın bağlamıyla çalışır (o vazgeçerse bekleyen diğerleri de hata alır). Küme analizi üyelere en çok 16'sı aynı anda sorar; `max_samples` paylaşılan cevabın kopyasında kırpılır. Teşhis namespace kaydetmez ve bilinmeyen adla kayıt tablosunu ad başına sınırlı sıklıkta okutur (`FindAsync`). Bölüm gözlemindeki her hata (kapanan düğüm, yerel sayımda veritabanı hatası) o bölümün gözlenemediği bulgusu olur; workflow teşhisi task queue okunamasa da kendi bulgularıyla döner. Arayüz canlı izlemede workflow teşhisini en çok 10 sn'de bir ve tek çağrı olarak ister.
+
+### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L42))
 
 Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md), F2). Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
 
@@ -535,7 +540,7 @@ Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md
 
 Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu yoktur (kapanış nedeni zaten görünür).
 
-- [WorkflowDiagnostics.DiagnoseAsync](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs#L27): `DescribeWorkflowExecution` ve son 500 olay (`GetWorkflowExecutionHistoryReverse`) **Temporal API'sinin kendi işleyicileriyle** okunur (`WorkflowServiceEndpoint` durumsuzdur, teşhis kendi örneğini oluşturur ve yönetim çağrısının `ServerCallContext`'ini verir): flow başka düğümdeyse istek iletilir, hatalar (ör. `NotFound`) API'deki gibi döner. Bekleyen işin alınmadığı her task queue için `TaskQueueDiagnostics` çalışır; ilgili türün bulguları kapsamı "Task queue X · …" olarak eklenir, bulgu yoksa genel `workflow.task_not_picked` / `workflow.activity_not_picked`.
+- [WorkflowDiagnostics.DiagnoseAsync](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs#L36): `DescribeWorkflowExecution` ve son 500 olay (`GetWorkflowExecutionHistoryReverse`) **Temporal API'sinin kendi işleyicileriyle** okunur (`WorkflowServiceEndpoint` durumsuzdur, teşhis kendi örneğini oluşturur ve yönetim çağrısının `ServerCallContext`'ini verir): flow başka düğümdeyse istek iletilir, hatalar (ör. `NotFound`) API'deki gibi döner. Bekleyen işin alınmadığı her task queue için `TaskQueueDiagnostics` çalışır; ilgili türün bulguları kapsamı "Task queue X · …" olarak eklenir, bulgu yoksa genel `workflow.task_not_picked` / `workflow.activity_not_picked`.
 - [WorkflowRules.Evaluate](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs#L34) (eşikler sabit):
 
 | Kod | Önem | Koşul |
@@ -557,9 +562,9 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 
 Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına döndürülecek en yeni örnek; 0 hepsi; kurallar her zaman bütün örneklere bakar).
 
-- [NodeLoadMonitor](../../src/Seyir.Features/Diagnostics/NodeLoad.cs#L56) her düğümde sürekli açık (hosted service, kendi thread'i): 5 sn'de bir örnek, son 120 örnek (10 dk) bellekte. Kaynaklar: işlemci (`Environment.CpuUsage`), çalışma kümesi, ayırma hızı, GC duraklaması ve gen2 (`GC`), thread pool kuyruğu ve thread sayısı, kilit çekişmesi; **thread pool gecikmesi** her örnekte thread pool'a konan bir sondanın başlama gecikmesidir (sonda bekliyorsa yaşı: tıkanma örnekleme thread'ini durdurmaz). Bir `MeterListener` bu host'un `IMeterFactory`'sinden gelen `Seyir` meter'ını (`service_latency` long poll'lar hariç, `service_errors`, `service_errors_resource_exhausted`, `persistence_*` ve `visibility_persistence_*` süre ve hataları, `task_schedule_to_start_latency`, `task_errors`, `task_terminal_failures`) ve Kestrel'i (`kestrel.active_connections`, `queued_requests`, `queued_connections`), süreç genelindeki `Npgsql` meter'ını (`db.client.connection.count` `used`, `.max`, `.npgsql.pending_requests`, `.npgsql.timeouts`) okur. p95 değerleri kendi kovalarından (1 ms – 60 sn), aralıktaki en büyük değerle sınırlı; aralıkta 5'ten az ölçüm varsa boş. İç sinyaller: düğümün `NodeCounters`'ı (cell yazı bileti beklemesi, flow cache isabet/ıska/atma, SQLite yazar kapısında bekleme; kümülatif, örnekleyici farkını alır) ve `SeyirNode.WorstQueueLag` (en geride kuyruk işleyicisi, türü ve cell'i; [04](04-cell-kuyruklar.md)).
+- [NodeLoadMonitor](../../src/Seyir.Features/Diagnostics/NodeLoad.cs#L57) her düğümde sürekli açık (hosted service, kendi thread'i): 5 sn'de bir örnek, son 120 örnek (10 dk) bellekte. Kaynaklar: işlemci (`Environment.CpuUsage`), çalışma kümesi, ayırma hızı, GC duraklaması ve gen2 (`GC`), thread pool kuyruğu ve thread sayısı, kilit çekişmesi; **thread pool gecikmesi** her örnekte thread pool'a konan bir sondanın başlama gecikmesidir (sonda bekliyorsa yaşı: tıkanma örnekleme thread'ini durdurmaz). Bir `MeterListener` bu host'un `IMeterFactory`'sinden gelen `Seyir` meter'ını (`service_latency` long poll'lar hariç, `service_errors`, `service_errors_resource_exhausted`, `persistence_*` ve `visibility_persistence_*` süre ve hataları, `task_schedule_to_start_latency`, `task_errors`, `task_terminal_failures`) ve Kestrel'i (`kestrel.active_connections`, `queued_requests`, `queued_connections`), süreç genelindeki `Npgsql` meter'ını (`db.client.connection.count` `used`, `.max`, `.npgsql.pending_requests`, `.npgsql.timeouts`) okur. p95 değerleri kendi kovalarından (1 ms – 60 sn), aralıktaki en büyük değerle sınırlı; aralıkta 5'ten az ölçüm varsa boş. İç sinyaller: düğümün `NodeCounters`'ı (cell yazı bileti beklemesi, flow cache isabet/ıska/atma, SQLite yazar kapısında bekleme; kümülatif, örnekleyici farkını alır) ve `SeyirNode.WorstQueueLag` (en geride kuyruk işleyicisi, türü ve cell'i; [04](04-cell-kuyruklar.md)).
 - [ClusterDiagnostics.AnalyzeAsync](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs#L20): `ClusterDescriber` görüntüsü (≈1 sn paylaşılır), cevaplayan düğümün yükü doğrudan, diğer ulaşılabilir üyelerinki iç porttan `DescribeLoad` (3 sn); okunamayan üye `observed=false` ve hatasıyla döner. Üyelik veritabanından okunduğundan küme görüntüsü 4 sn'de gelmezse ya da okunamazsa (`ClusterDiagnostics.ViewTimeout`) analiz yalnızca bu düğümün görüntüsü ve yüküyle sürer ve `cluster.view_unavailable` ekler: veritabanı yanıt vermezken de cevap verir. Cevap dayandığı küme görüntüsünü de taşır (`cluster`); arayüz tek çağrıyla yetinir.
-- [ClusterRules.Evaluate](../../src/Seyir.Features/Diagnostics/ClusterRules.cs#L27): yük kuralları son 3 örneğe bakar ve koşulun en az 2'sinde sağlanmasını ister (tek sıçrama bulgu üretmez); metin ve kanıtlar pencerenin en kötü örneğinden (son örnek düzelmiş olabilir); bulgunun `node_id`'si düğümdür.
+- [ClusterRules.Evaluate](../../src/Seyir.Features/Diagnostics/ClusterRules.cs#L27): yük kuralları son 3 örneğe bakar ve koşulun en az 2'sinde sağlanmasını ister (tek sıçrama ve tek örnek bulgu üretmez; aynı adla iki üye gelirse biri alınır); metin ve kanıtlar pencerenin en kötü örneğinden (son örnek düzelmiş olabilir); bulgunun `node_id`'si düğümdür.
 
 | Kod | Önem | Koşul |
 | --- | --- | --- |
@@ -577,8 +582,8 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 | `node.rpc_slow` / `node.schedule_to_start_high` | uyarı | RPC p95 ≥ 500 ms / schedule-to-start p95 ≥ 1 sn |
 | `node.tasks_parked` | kritik | bellekteki bütün örneklerde (10 dk) park edilen task |
 | `node.http_queued` | uyarı | Kestrel'de kuyrukta istek ya da bağlantı |
-| `node.queue_behind` | uyarı ≥ 5 sn, kritik ≥ 1 dk | en geride kuyruk işleyicisi (kuyruğa göre etki metni: dispatch, alarm, relay, catalog) |
-| `node.write_wait` | uyarı | cell yazı bileti beklemesi ortalama ≥ 20 ms ya da aralıkta ≥ 5 yazı 100 ms'yi aşmış |
+| `node.queue_behind` | uyarı ≥ 5 sn, kritik ≥ 1 dk | en geride kuyruk işleyicisi: okuma sınırına yetişemeden (hep dolu sayfa ya da hata) geçen süre (kuyruğa göre etki metni: dispatch, alarm, relay, catalog) |
+| `node.write_wait` | uyarı | aralıkta ≥ 10 yazı bilet için bekledi ve ortalaması ≥ 20 ms, ya da ≥ 5 yazı 100 ms'yi aştı (beklemeden bilet alanlar sayılmaz) |
 | `node.sqlite_writer_busy` | uyarı | SQLite yazar kapısında ortalama bekleme ≥ 20 ms |
 | `node.flow_cache_churn` | uyarı | pencerede atma var, ≥ 50 erişim ve ıska oranı ≥ %20 |
 | `cluster.view_unavailable` | uyarı | üyelik okunamadı; yalnızca bu düğüm |

@@ -22,6 +22,15 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
     public const int RecentEvents = 500;
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+    /// <summary>Bekleyen işin alınmamasını açıklayan task queue bulguları.</summary>
+    private static readonly HashSet<string> Explains = new(StringComparer.Ordinal)
+    {
+        "task_queue.no_worker", "task_queue.pollers_stalled", "task_queue.falling_behind", "task_queue.lane_busy", "task_queue.partition_unobserved",
+    };
+
+    /// <summary>Bir teşhiste en çok bu kadar task queue'ya bakılır.</summary>
+    public const int MaxTaskQueues = 8;
+
     private readonly WorkflowServiceEndpoint _api = new(node, peers, format, catalog);
 
     public async Task<DiagnoseWorkflowResponse> DiagnoseAsync(DiagnoseWorkflowRequest request, ServerCallContext context)
@@ -44,21 +53,28 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
         var now = _time.GetUtcNow();
         var (findings, checks) = WorkflowRules.Evaluate(described, recent.History.Events, now);
         var all = new List<Finding>(findings);
-        foreach (var group in checks.GroupBy(c => c.TaskQueue))
+        // Task queue'lar paralel ve en çok MaxTaskQueues tanesi teşhis edilir (uzak bölüm başına 3 sn sınırı sırayla birikmesin).
+        var groups = checks.GroupBy(c => c.TaskQueue).Take(MaxTaskQueues).ToList();
+        var queues = await Task.WhenAll(groups.Select(async Task<DiagnoseTaskQueueResponse?> (g) =>
         {
-            DiagnoseTaskQueueResponse? queue = null;
             try
             {
-                queue = await taskQueues.DiagnoseAsync(request.Namespace, group.Key, context.CancellationToken);
+                return await taskQueues.DiagnoseAsync(request.Namespace, g.Key, context.CancellationToken);
             }
-            catch (RpcException) when (!context.CancellationToken.IsCancellationRequested)
+            catch (Exception) when (!context.CancellationToken.IsCancellationRequested)
             {
-                // Task queue okunamazsa genel "alınmadı" bulgusu kalır.
+                return null; // task queue okunamazsa genel "alınmadı" bulgusu kalır; workflow bulguları kaybolmaz
             }
+        }));
+        for (int i = 0; i < groups.Count; i++)
+        {
+            var group = groups[i];
+            var queue = queues[i];
             foreach (var check in group)
             {
                 string scope = check.Kind == TaskKind.Activity ? "Activity görevleri" : "Workflow görevleri";
-                var related = queue?.Findings.Where(f => f.Scope == scope || f.Code == "task_queue.partition_unobserved").ToList() ?? [];
+                // Yalnızca alınmamayı açıklayan bulgular (ör. "boşta poll var" bilgisi açıklamaz: tam tersine iş kuyruğa hiç yazılmamış olabilir).
+                var related = queue?.Findings.Where(f => f.Scope == scope && Explains.Contains(f.Code)).ToList() ?? [];
                 if (related.Count == 0)
                 {
                     all.Add(WorkflowRules.NotPickedUp(check));

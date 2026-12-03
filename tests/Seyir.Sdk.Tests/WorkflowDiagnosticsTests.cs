@@ -73,7 +73,7 @@ public sealed class WorkflowDiagnosticsTests
         Assert.Equal(FindingSeverity.Critical, WorkflowRules.Evaluate(Running(x => x.PendingActivities.Add(Activity(12))), [], Now).Findings[0].Severity);
         // Sıradaki denemenin zamanı geçti ve kimse almadı: task queue'ya da bakılır.
         var due = Activity(5);
-        due.LastAttemptCompleteTime = Ago(40);
+        due.NextAttemptScheduleTime = Ago(40);
         var check = Assert.Single(WorkflowRules.Evaluate(Running(x => x.PendingActivities.Add(due)), [], Now).Checks);
         Assert.Equal(("orders", TaskKind.Activity, "1"), (check.TaskQueue, check.Kind, check.ActivityId));
     }
@@ -151,7 +151,9 @@ public sealed class WorkflowDiagnosticsTests
             Assert.Equal(handle.ResultRunId, diagnosed.RunId);
 
             await handle.TerminateAsync("bitti");
-            var closed = await admin.DiagnoseWorkflowAsync(new DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = handle.Id }, cancellationToken: Ct);
+            // Run ID ile (güncel run'ın cevabı birkaç saniye paylaşılır; kapanmış run'ı sorunca hemen güncel sonuç gelir).
+            var closed = await admin.DiagnoseWorkflowAsync(new DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = handle.Id, RunId = handle.ResultRunId! },
+                cancellationToken: Ct);
             Assert.Empty(closed.Findings);
             var missing = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
                 await admin.DiagnoseWorkflowAsync(new DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = "yok-" + Guid.NewGuid() }, cancellationToken: Ct));

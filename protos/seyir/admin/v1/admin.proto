@@ -95,7 +95,8 @@ message LoadSample {
   optional double http_connections = 26;
   optional double http_queued_requests = 27;
   optional double http_queued_connections = 28;
-  // Cell yazılarının bilet (task ID ayırma, kira yenilemesi) beklemesi: ortalama ve 100 ms'yi aşanların sayısı.
+  // Cell yazılarının bilet (kapı, kira yenilemesi) beklemesi: bekleyen yazıların ortalaması ve 100 ms'yi aşanların sayısı
+  // (beklemeden bilet alan yazılar sayılmaz; kaç yazının beklediği write_waits).
   double write_wait_avg_ms = 29;
   int64 slow_write_waits = 30;
   // Flow motoru önbelleği: bulunan, veritabanından yeniden kurulan ve önbellek dolduğu için atılan flow'lar.
@@ -109,6 +110,7 @@ message LoadSample {
   double queue_behind_ms = 36;
   string queue_behind_kind = 37;
   int32 queue_behind_cell = 38;
+  int64 write_waits = 39;
 }
 
 message DiagnoseWorkflowRequest {

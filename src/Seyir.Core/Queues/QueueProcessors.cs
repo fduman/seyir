@@ -382,6 +382,10 @@ internal sealed class ImmediateQueueLoop
                         {
                             return; // cell kaybedildi
                         }
+                        if (page.NextKey is null)
+                        {
+                            Lag.Idle(); // okuma sınırına yetişildi: sürekli yazı alan sağlıklı cell geride sayılmasın
+                        }
                         // Sayfanın sonuna gelinmediyse (bir task park edildi, arkasındakiler kaldı; önceki sahibinkiler
                         // bildirilmemiş olabilir) bir sonraki tur da okur.
                         force |= from.CompareTo(page.Tasks[^1].Key) <= 0;
@@ -492,6 +496,10 @@ public sealed class AlarmProcessor
                         if (!keepGoing)
                         {
                             return; // cell kaybedildi
+                        }
+                        if (page.NextKey is null)
+                        {
+                            Lag.Idle(); // zamanı gelmiş alarmlara yetişildi
                         }
                         continue;
                     }

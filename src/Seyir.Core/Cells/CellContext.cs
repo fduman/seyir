@@ -218,18 +218,30 @@ public sealed class CellContext : IAsyncDisposable
     /// Doğruluk kuralı 2: alarm okuyucusu bu yazı commit edilene kadar o zamanı geçmez; okuyucu zaten daha ileri
     /// okuduysa yazı, alarmlarını <see cref="WriteTicket.AlarmFloorTicks"/>'e öteler (geçmişe yazılan alarm kaybolmaz).
     /// </summary>
-    public async ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, DateTimeOffset? earliestAlarm, CancellationToken ct)
+    public ValueTask<WriteTicket?> BeginWriteAsync(int taskCount, DateTimeOffset? earliestAlarm, CancellationToken ct)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(taskCount, 1);
-        ArgumentOutOfRangeException.ThrowIfGreaterThan(taskCount, 1 << _options.TaskIdBlockBits);
-        long started = _options.Time.GetTimestamp();
-        var ticket = await ReserveAsync(taskCount, earliestAlarm, ct);
-        _options.Counters.WriteTicketWaited(_options.Time.GetElapsedTime(started));
-        return ticket;
+        // Hızlı yol (kapı boş, ID bloğunda yer var): bekleme yok, ölçülmez ve sayılmaz. Yalnızca gerçekten beklenen yazılar
+        // (kapı, kira yenilemesi) NodeCounters'a yazılır: sıcak yolda zaman damgası, ikinci durum makinesi ve paylaşılan sayaç yok.
+        var pending = ReserveAsync(taskCount, earliestAlarm, ct);
+        return pending.IsCompleted ? pending : WaitedAsync(pending, _options.Time.GetTimestamp());
+    }
+
+    private async ValueTask<WriteTicket?> WaitedAsync(ValueTask<WriteTicket?> pending, long started)
+    {
+        try
+        {
+            return await pending;
+        }
+        finally
+        {
+            _options.Counters.WriteTicketWaited(_options.Time.GetElapsedTime(started));
+        }
     }
 
     private async ValueTask<WriteTicket?> ReserveAsync(int taskCount, DateTimeOffset? earliestAlarm, CancellationToken ct)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(taskCount, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(taskCount, 1 << _options.TaskIdBlockBits);
         await _gate.WaitAsync(ct);
         try
         {

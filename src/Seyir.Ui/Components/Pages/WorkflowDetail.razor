@@ -397,7 +397,6 @@ else if (_error is null)
     private bool _following;
     private string? _liveError;
     private IReadOnlyList<Seyir.Protocol.Admin.Finding>? _findings; // null: teşhis yok (kapanmış run, eski sunucu, okunamadı)
-    private int _diagnoseTick;
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private Dictionary<long, string> _childNamespaces = [];
     private bool _truncated;
@@ -607,7 +606,7 @@ else if (_error is null)
                     _version++;
                     Summarize(_events, IsClose(_events[^1].EventType) ? _events[^1] : null);
                     await RefreshDescribeAsync(run, generation, ct);
-                    _ = DiagnoseAsync(run, generation, ct);
+                    _ = DiagnoseAsync(run, generation, ct, force: false); // yoğun workflow'da en çok DiagnoseEvery'de bir
                 }
                 _liveError = null;
                 if (token.IsEmpty || _describe?.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running)
@@ -645,10 +644,7 @@ else if (_error is null)
             try
             {
                 await RefreshDescribeAsync(run, generation, ct);
-                if (++_diagnoseTick % 3 == 0)
-                {
-                    await DiagnoseAsync(run, generation, ct);
-                }
+                await DiagnoseAsync(run, generation, ct, force: false);
                 StateHasChanged();
             }
             catch (Exception) when (ct.IsCancellationRequested)
@@ -667,8 +663,19 @@ else if (_error is null)
     /// Sunucunun teşhisi. Okunamazsa (eski sunucu, geçici hata) bant gösterilmez; sayfanın geri kalanı etkilenmez. Run kapanınca
     /// teşhis kalkar.
     /// </summary>
-    private async Task DiagnoseAsync(string run, int generation, CancellationToken ct)
+    /// <summary>Canlı izlemede teşhis en çok bu aralıkla ve aynı anda tek çağrı olarak istenir (sunucuda teşhis veritabanı okur).</summary>
+    private static readonly TimeSpan DiagnoseEvery = TimeSpan.FromSeconds(10);
+
+    private long _lastDiagnose;
+    private bool _diagnosing;
+
+    private async Task DiagnoseAsync(string run, int generation, CancellationToken ct, bool force = true)
     {
+        if (_diagnosing || (!force && System.Diagnostics.Stopwatch.GetElapsedTime(_lastDiagnose) < DiagnoseEvery))
+        {
+            return;
+        }
+        (_diagnosing, _lastDiagnose) = (true, System.Diagnostics.Stopwatch.GetTimestamp());
         try
         {
             var diagnosed = await Cluster.DiagnoseWorkflowAsync(Namespace, WorkflowId!, run, ct);
@@ -687,6 +694,10 @@ else if (_error is null)
         }
         catch (OperationCanceledException)
         {
+        }
+        finally
+        {
+            _diagnosing = false;
         }
     }
 

@@ -175,7 +175,8 @@ public sealed class ClusterDiagnosticsTests
         Assert.Equal([("node.queue_behind", FindingSeverity.Critical)], Evaluate(cluster, Load("a", Behind(70_000), Behind(75_000), Behind(80_000))));
 
         Assert.Equal([("node.write_wait", FindingSeverity.Warning)],
-            Evaluate(cluster, Load("a", Sample(s => s.WriteWaitAvgMs = 30), Sample(s => s.SlowWriteWaits = 6), Sample())));
+            Evaluate(cluster, Load("a", Sample(s => (s.WriteWaits, s.WriteWaitAvgMs) = (12, 30)), Sample(s => s.SlowWriteWaits = 6), Sample())));
+        Assert.Empty(Evaluate(cluster, Load("a", Sample(s => (s.WriteWaits, s.WriteWaitAvgMs) = (2, 300)), Sample(s => (s.WriteWaits, s.WriteWaitAvgMs) = (3, 300)), Sample()))); // birkaç yazının beklemesi gürültü
         Assert.Equal([("node.sqlite_writer_busy", FindingSeverity.Warning)],
             Evaluate(cluster, Load("a", Sample(s => s.SqliteWriteWaitAvgMs = 25), Sample(s => s.SqliteWriteWaitAvgMs = 40), Sample(s => s.SqliteWriteWaitAvgMs = 1))));
 
@@ -203,6 +204,52 @@ public sealed class ClusterDiagnosticsTests
     }
 
     [Fact]
+    public async Task Shared_results_are_reused_briefly_and_failures_are_not()
+    {
+        var time = new ManualTime();
+        var cache = new ResultCache<int>(TimeSpan.FromSeconds(2), time);
+        int runs = 0;
+        var gate = new TaskCompletionSource();
+        async Task<int> Work()
+        {
+            Interlocked.Increment(ref runs);
+            await gate.Task;
+            return runs;
+        }
+        var first = cache.GetAsync("k", Work, CancellationToken.None);
+        var second = cache.GetAsync("k", Work, CancellationToken.None); // süren iş paylaşılır
+        gate.SetResult();
+        Assert.Equal((1, 1), (await first, await second));
+        Assert.Equal(1, await cache.GetAsync("k", Work, CancellationToken.None)); // süresi içinde yeniden kullanılır
+        time.Now += TimeSpan.FromSeconds(3).Ticks * TimeProvider.System.TimestampFrequency / TimeSpan.TicksPerSecond;
+        Assert.Equal(2, await cache.GetAsync("k", Work, CancellationToken.None)); // süresi geçince yeniden
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => cache.GetAsync("bad", () => throw new InvalidOperationException(), CancellationToken.None));
+        Assert.Equal(7, await cache.GetAsync("bad", () => Task.FromResult(7), CancellationToken.None)); // hata paylaşılmaz
+
+        using var canceled = new CancellationTokenSource();
+        var slow = new TaskCompletionSource<int>();
+        var waiting = cache.GetAsync("slow", () => slow.Task, canceled.Token);
+        canceled.Cancel(); // çağıranın iptali yalnızca kendi beklemesini keser
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        slow.SetResult(5);
+        Assert.Equal(5, await cache.GetAsync("slow", () => Task.FromResult(0), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Diagnostics_beyond_the_limit_are_rejected_without_waiting()
+    {
+        using var limits = new DiagnosticsLimits();
+        var hold = new TaskCompletionSource<int>();
+        var running = Enumerable.Range(0, DiagnosticsLimits.MaxConcurrent).Select(_ => limits.RunAsync(() => hold.Task)).ToList();
+        var rejected = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => limits.RunAsync(() => Task.FromResult(1)));
+        Assert.Equal(Grpc.Core.StatusCode.ResourceExhausted, rejected.StatusCode);
+        hold.SetResult(1);
+        await Task.WhenAll(running);
+        Assert.Equal(2, await limits.RunAsync(() => Task.FromResult(2))); // yer açılınca çalışır
+    }
+
+    [Fact]
     public async Task The_admin_service_analyzes_the_cluster_through_the_api()
     {
         await using var server = await TestServer.StartAsync();
@@ -217,5 +264,13 @@ public sealed class ClusterDiagnosticsTests
         Assert.True(node.Samples[^1].HasHttpConnections); // Kestrel meter'ı bu host'unki
         Assert.True(node.Samples[^1].HasSqliteWriteWaitAvgMs); // test sunucusu SQLite deposunda; sayaçlar düğümünkü
         Assert.DoesNotContain(analysis.Findings, f => f.Severity == FindingSeverity.Critical);
+    }
+
+    /// <summary>Elle ilerletilen zaman damgası (yalnızca süre ölçümü için).</summary>
+    private sealed class ManualTime : TimeProvider
+    {
+        public long Now { get; set; } = 1;
+
+        public override long GetTimestamp() => Now;
     }
 }
