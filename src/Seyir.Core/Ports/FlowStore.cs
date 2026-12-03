@@ -4,14 +4,21 @@ namespace Seyir.Core.Ports;
 
 /// <summary>
 /// Temporal: ExecutionStore'un execution kısmı. Bir flow çalıştırmasının özet durumu (FlowState), haritaları,
-/// bekleyen gelen kutusu ve o yazıyla doğan kuyruk task'ları TEK transaction'da yazılır (doğruluk kuralı 4).
-/// Her yazı cell'in epoch'unu koşul olarak taşır; epoch tutmazsa hiçbir şey yazılmaz ve
+/// bekleyen gelen kutusu, o yazıyla doğan kuyruk task'ları ve yazının journal düğümleri TEK transaction'da yazılır
+/// (doğruluk kuralı 4). Her yazı cell'in epoch'unu koşul olarak taşır; epoch tutmazsa hiçbir şey yazılmaz ve
 /// <see cref="FlowWriteOutcome.LeaseLost"/> döner.
 /// </summary>
 public interface IFlowStore
 {
+    /// <summary>
+    /// Koşullar tutarsa run'ı ve <see cref="CreateFlowRequest.Journal"/> düğümlerini birlikte commit eder; tutmazsa hiçbiri
+    /// yazılmaz. Journal düğümlerinin <see cref="IJournalStore.AppendAsync"/> ile aynı tekrar kuralı vardır: aynı (düğüm, txn)
+    /// aynı içerikle zaten varsa kabul edilir, farklı içerikle varsa hiçbir şey yazılmaz ve
+    /// <see cref="JournalConflictException"/> atılır.
+    /// </summary>
     ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct);
 
+    /// <summary>Koşullar tutarsa durumu ve <see cref="UpdateFlowRequest.Journal"/> düğümlerini birlikte commit eder (bkz. <see cref="CreateAsync"/>).</summary>
     ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct);
 
     ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct);
@@ -115,7 +122,17 @@ public enum FlowCreateMode : byte
     ReplaceClosed = 2,
 }
 
-public sealed record CreateFlowRequest(CellId Cell, Epoch Epoch, FlowCreateMode Mode, FlowSnapshot Snapshot, Guid? PreviousRunId = null);
+public sealed record CreateFlowRequest(CellId Cell, Epoch Epoch, FlowCreateMode Mode, FlowSnapshot Snapshot, Guid? PreviousRunId = null)
+{
+    /// <summary>
+    /// Yazının journal düğümleri (yeni run'ın ilk olayları). Run kaydıyla aynı transaction'da, koşullardan sonra yazılır:
+    /// yazı commit edilmezse düğümler de yazılmaz (sahipsiz düğüm kalmaz).
+    /// </summary>
+    public IReadOnlyList<JournalAppend> Journal { get; init; } = [];
+
+    /// <summary>Adapter'lar yazmadan önce çağırır.</summary>
+    public void Validate() => JournalAppend.ValidateCell(Journal, Cell);
+}
 
 /// <summary>Koşul hatasında <see cref="Existing"/> gerçek current'ı taşır; çağıran dedup ve politika kararını buna göre verir.</summary>
 public sealed record CreateFlowResult(FlowWriteOutcome Outcome, CurrentRun? Existing)
@@ -146,9 +163,16 @@ public sealed record UpdateFlowRequest(CellId Cell, Epoch Epoch, FlowUpdateMode 
     /// </summary>
     public FlowRef? NewRunBase { get; init; }
 
+    /// <summary>
+    /// Yazının journal düğümleri (çalıştırmanın yeni olayları; continue-as-new ve reset'te ardıl run'ın ilk olayları da).
+    /// Durum yazısıyla aynı transaction'da, koşullardan sonra yazılır: yazı commit edilmezse düğümler de yazılmaz.
+    /// </summary>
+    public IReadOnlyList<JournalAppend> Journal { get; init; } = [];
+
     /// <summary>Adapter'lar yazmadan önce çağırır.</summary>
     public void Validate()
     {
+        JournalAppend.ValidateCell(Journal, Cell);
         if (NewRun is not { } next)
         {
             return;

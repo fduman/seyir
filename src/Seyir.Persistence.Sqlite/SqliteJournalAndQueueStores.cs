@@ -1,10 +1,14 @@
+using Microsoft.Data.Sqlite;
 using Seyir.Core;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 
 namespace Seyir.Persistence.Sqlite;
 
-/// <summary>IJournalStore'un SQLite uygulaması.</summary>
+/// <summary>
+/// IJournalStore'un SQLite uygulaması. Motorun düğümleri flow yazısının transaction'ında gider
+/// (<see cref="SqliteFlowStore"/>); <see cref="AppendAsync"/> tek başına, kendi transaction'ında yazar.
+/// </summary>
 public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
 {
     public async ValueTask AppendAsync(JournalAppend append, CancellationToken ct)
@@ -12,33 +16,7 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
         ArgumentNullException.ThrowIfNull(append);
         await db.WriteAsync(async (conn, tx, token) =>
         {
-            await using var insert = conn.CreateCommand();
-            insert.Transaction = tx;
-            insert.CommandText =
-                "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
-                "VALUES ($cell, $tree, $branch, $node, $txn, $prev, $ev, $data, $codec, $ver) " +
-                "ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING;";
-            AddNodeKey(insert, append);
-            insert.Parameters.AddWithValue("$prev", append.PrevTxnId);
-            insert.Parameters.AddWithValue("$ev", append.EventVersion);
-            SqliteBlobs.Add(insert, append.Events);
-            if (await insert.ExecuteNonQueryAsync(token) == 1)
-            {
-                return true;
-            }
-
-            // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar (belirsiz commit sonrası), farklıysa mantık hatası.
-            await using var existing = conn.CreateCommand();
-            existing.Transaction = tx;
-            existing.CommandText =
-                "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $cell AND tree_id = $tree AND branch_id = $branch AND node_no = $node AND txn_no = $txn;";
-            AddNodeKey(existing, append);
-            await using var r = await existing.ExecuteReaderAsync(token);
-            await r.ReadAsync(token);
-            if (r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
-            {
-                throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
-            }
+            await SqliteJournalWrites.AppendAsync(conn, tx, append, token);
             return true;
         }, ct);
     }
@@ -64,7 +42,7 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
         return JournalPaging.Page(rows, full, read);
     }
 
-    private static async ValueTask<List<JournalRow>> ReadRowsAsync(Microsoft.Data.Sqlite.SqliteConnection conn, JournalRead read, long from, long to, int limit, CancellationToken ct)
+    private static async ValueTask<List<JournalRow>> ReadRowsAsync(SqliteConnection conn, JournalRead read, long from, long to, int limit, CancellationToken ct)
     {
         await using var select = conn.CreateCommand();
         select.CommandText =
@@ -87,7 +65,58 @@ public sealed class SqliteJournalStore(SqliteDatabase db) : IJournalStore
         return rows;
     }
 
-    private static void AddNodeKey(Microsoft.Data.Sqlite.SqliteCommand c, JournalAppend append)
+}
+
+/// <summary>
+/// Journal düğümü yazısı: tek başına yazı (<see cref="SqliteJournalStore.AppendAsync"/>) ve flow yazısı
+/// (<see cref="SqliteFlowStore"/>) aynı SQL'i ve aynı tekrar kuralını kullanır. Aynı (düğüm, txn) aynı içerikle varsa
+/// tekrar sayılır, farklı içerikle varsa <see cref="JournalConflictException"/> (çağıranın transaction'ı geri alınır).
+/// </summary>
+internal static class SqliteJournalWrites
+{
+    public static async ValueTask AppendAllAsync(SqliteConnection conn, SqliteTransaction tx,
+        IReadOnlyList<JournalAppend> appends, CancellationToken ct)
+    {
+        foreach (var append in appends)
+        {
+            await AppendAsync(conn, tx, append, ct);
+        }
+    }
+
+    public static async ValueTask AppendAsync(SqliteConnection conn, SqliteTransaction tx,
+        JournalAppend append, CancellationToken ct)
+    {
+        await using (var insert = conn.CreateCommand())
+        {
+            insert.Transaction = tx;
+            insert.CommandText =
+                "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
+                "VALUES ($cell, $tree, $branch, $node, $txn, $prev, $ev, $data, $codec, $ver) " +
+                "ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING;";
+            AddNodeKey(insert, append);
+            insert.Parameters.AddWithValue("$prev", append.PrevTxnId);
+            insert.Parameters.AddWithValue("$ev", append.EventVersion);
+            SqliteBlobs.Add(insert, append.Events);
+            if (await insert.ExecuteNonQueryAsync(ct) == 1)
+            {
+                return;
+            }
+        }
+
+        // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar (belirsiz commit sonrası), farklıysa mantık hatası.
+        await using var existing = conn.CreateCommand();
+        existing.Transaction = tx;
+        existing.CommandText =
+            "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $cell AND tree_id = $tree AND branch_id = $branch AND node_no = $node AND txn_no = $txn;";
+        AddNodeKey(existing, append);
+        await using var r = await existing.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
+        {
+            throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
+        }
+    }
+
+    private static void AddNodeKey(SqliteCommand c, JournalAppend append)
     {
         c.Parameters.AddWithValue("$cell", append.Cell.Value);
         c.Parameters.AddWithValue("$tree", append.TreeId.ToByteArray());

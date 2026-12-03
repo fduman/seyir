@@ -92,7 +92,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `StoreSetContract.cs` | 661 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, gelen kutusu, aralık silme). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
+| `StoreSetContract.cs` | 799 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
 | `CatalogStoreContract.cs` | 345 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |

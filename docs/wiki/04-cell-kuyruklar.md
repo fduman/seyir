@@ -29,7 +29,7 @@ Bu alan, bir cell'in tek bir düğümde **doğru** yazılmasını ve cell'e bağ
 | `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (oku, aralık sil, park et), `QueuePage` |
 | `src/Seyir.Core/Identity.cs` | 53 | `RealmId`, `FlowRef`, `CellId`, `Epoch`, `RealmNames` |
 
-İlgili ama başka dosyada: `ICellLeaseStore`, `CellLease`, `LeaseResult` ([StoreContracts.cs:22](../../src/Seyir.Core/Ports/StoreContracts.cs#L22)); `QueuedTask` ([FlowStore.cs:230](../../src/Seyir.Core/Ports/FlowStore.cs#L230)); `PendingTask` ([FlowMachine.cs:322](../../src/Seyir.Core/Flows/FlowMachine.cs#L322)); `FlowCodec.AssignKeys`/`EarliestAlarm` ([FlowCodec.cs:67](../../src/Seyir.Core/Flows/FlowCodec.cs#L67)).
+İlgili ama başka dosyada: `ICellLeaseStore`, `CellLease`, `LeaseResult` ([StoreContracts.cs:22](../../src/Seyir.Core/Ports/StoreContracts.cs#L22)); `QueuedTask` ([FlowStore.cs:230](../../src/Seyir.Core/Ports/FlowStore.cs#L254)); `PendingTask` ([FlowMachine.cs:322](../../src/Seyir.Core/Flows/FlowMachine.cs#L322)); `FlowCodec.AssignKeys`/`EarliestAlarm` ([FlowCodec.cs:67](../../src/Seyir.Core/Flows/FlowCodec.cs#L67)).
 
 ## 3. Temel tipler ve sorumlulukları
 
@@ -118,7 +118,7 @@ classDiagram
 
 ### `QueueKey`, `TaskIdBlock`, `CellQueueKind` (`QueueKeys.cs`)
 
-- `QueueKey(FireAtTicks, TaskId)` ([QueueKeys.cs:34](../../src/Seyir.Core/Queues/QueueKeys.cs#L34)): önce zaman sonra ID'ye göre sıralı `readonly record struct`. Hemen işlenen kuyruklarda `FireAtTicks = 0`; alarm kuyruğunda UTC tick. Veritabanında `cell_queue (cell_no, queue_kind, fire_at, task_no)` olarak saklanır ve okuma `(fire_at, task_no)` satır karşılaştırmasıyla yapılır ([SqliteJournalAndQueueStores.cs:111](../../src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs#L111)).
+- `QueueKey(FireAtTicks, TaskId)` ([QueueKeys.cs:34](../../src/Seyir.Core/Queues/QueueKeys.cs#L34)): önce zaman sonra ID'ye göre sıralı `readonly record struct`. Hemen işlenen kuyruklarda `FireAtTicks = 0`; alarm kuyruğunda UTC tick. Veritabanında `cell_queue (cell_no, queue_kind, fire_at, task_no)` olarak saklanır ve okuma `(fire_at, task_no)` satır karşılaştırmasıyla yapılır ([SqliteJournalAndQueueStores.cs:111](../../src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs#L140)).
 - `TaskIdBlock` ([:56](../../src/Seyir.Core/Queues/QueueKeys.cs#L56)): bir epoch'un ID aralığı `[epoch << bits, (epoch+1) << bits)`; varsayılan `bits = 20` (epoch başına ~1M ID). İki epoch asla aynı ID'yi üretemez ve sonraki epoch'un ID'leri hep daha büyüktür. Blok bitince kira yenilenip (epoch+1) yeni blok alınır. Bu ID'ler hem kuyruk task'larına hem journal düğümlerinin txn kimliklerine verilir.
 - `CellQueueKind` ([:4](../../src/Seyir.Core/Queues/QueueKeys.cs#L4)):
 
@@ -244,7 +244,7 @@ flowchart TD
 - Tanınmayan iş türü (`WorkCase == None`): sticky ve bekleme süresi denetimlerinden önce doğrudan `defer`'e verilir; motor
   kaydı flow'a dokunmadan `DispatchRetry` alarmıyla erteler (bkz. aşağıda "Tanınmayan kayıt türleri"). `defer` yoksa hata.
 - Sticky kayıt: sticky task queue bekleme süresinde değilse önce sticky teslim denenir; olmazsa kayıt "unstick" edilip normal kuyruğa verilir.
-- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1748](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
+- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1748](../../src/Seyir.Core/Flows/FlowEngine.cs#L1760)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
 - `TryOfferAsync` ([:205](../../src/Seyir.Core/Queues/QueueProcessors.cs#L205)): `LaneBusyException` → yalnızca bu iş ertelenir, task queue bekleme süresine alınmaz. `LaneUnavailableException` → `(realm, queue, step mi)` anahtarı `UnreachableCooldown` = 5 sn × 2^(hata−1), en az başarısız denemenin süresinin 2 katı, en çok 5 dk bekleme süresine alınır. Sözlük en çok 1024 girdi (dolunca süresi geçenler temizlenir). Durum yalnızca işleyici döngüsünden erişilir (tek iş parçacığı, kilit yok).
 - `defer` verilmezse (testler) sink hatası doğrudan yükselir ve aralık yeniden işlenir.
 
@@ -266,22 +266,21 @@ Bütün işleyiciler **en az bir kez** teslim eder; handler'lar tekrara dayanık
 
 ### 4.1 Bir flow yazısı (FlowEngine ↔ CellContext ↔ store ↔ işleyiciler)
 
-`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:695](../../src/Seyir.Core/Flows/FlowEngine.cs#L698)) ve güncelleme yolu ([FlowEngine.cs:1503](../../src/Seyir.Core/Flows/FlowEngine.cs#L1510)) aynı kalıbı izler:
+`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:695](../../src/Seyir.Core/Flows/FlowEngine.cs#L698)) ve güncelleme yolu ([FlowEngine.cs:1503](../../src/Seyir.Core/Flows/FlowEngine.cs#L1511)) aynı kalıbı izler:
 
 ```mermaid
 sequenceDiagram
     participant E as FlowEngine
     participant C as CellContext
-    participant J as IJournalStore
     participant F as IFlowStore
     participant P as İşleyiciler
     E->>C: BeginWriteAsync(journal düğümü + task sayısı, en erken alarm)
     C-->>E: WriteTicket(Epoch, Start, End, MinKey, AlarmFloor)
     E->>C: IsRealmClosed? biletten sonra bakılır
-    E->>J: AppendJournal, düğümler txn = Start..
+    E->>E: AddJournalAppends, düğümler txn = Start..
     E->>E: FlowCodec.AssignKeys, task'lar sonraki ID'ler, alarmlar >= AlarmFloor
-    E->>F: Create/UpdateAsync(cell, ticket.Epoch, mutation + tasks)
-    Note over F: Aynı transaction: cell_lease.epoch = ticket.Epoch mi?<br/>Değilse LeaseLost. Evetse flow + task'lar yazılır
+    E->>F: Create/UpdateAsync(cell, ticket.Epoch, mutation + tasks + Journal)
+    Note over F: Aynı transaction: cell_lease.epoch = ticket.Epoch mi?<br/>Değilse LeaseLost. Evetse journal + flow + task'lar yazılır
     F-->>E: Committed / LeaseLost / ConditionFailed / istisna
     E->>C: CompleteWriteAsync(ticket, outcomeKnown) finally içinde
     E->>C: NoteQueued(queued)
@@ -293,10 +292,10 @@ sequenceDiagram
     end
 ```
 
-- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L729)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
+- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L730)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
 - Realm kapalıysa bilet hemen `outcomeKnown: true` ile kapatılır ve `AfterWrite` çağrılır (bilet okuma sınırını tutuyordu).
-- Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L504)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
-- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1795](../../src/Seyir.Core/Flows/FlowEngine.cs#L1802)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
+- Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L511)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
+- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1795](../../src/Seyir.Core/Flows/FlowEngine.cs#L1807)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
 
 ### 4.2 ID bloğu tükenince yenileme
 

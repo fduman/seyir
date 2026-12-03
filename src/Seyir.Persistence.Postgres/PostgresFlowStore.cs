@@ -9,7 +9,9 @@ namespace Seyir.Persistence.Postgres;
 /// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction'dır (kural 8). Koşul okumaları: cell satırı
 /// <c>FOR SHARE</c> (her yazıda güncellenmez; kira değişimi bu paylaşımlı kilidi bekler), run ve current satırları
 /// <c>FOR UPDATE</c>. Güncelleme iki gidiş-dönüştür: koşullar ve yazılar tek batch'te (koşul tutmazsa ROLLBACK), sonra
-/// commit. Oluşturma üç: koşullar, yazılar, commit. Commit'in sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>.
+/// commit. Oluşturma üç: koşullar, yazılar, commit. Yazının journal düğümleri (<see cref="CreateFlowRequest.Journal"/>,
+/// <see cref="UpdateFlowRequest.Journal"/>) yazılar batch'inde, koşulların ardından gider: yazı başına tek commit (tek WAL
+/// fsync'i). Commit'in sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>.
 /// Current işaretçisi asla koşulsuz yazılmaz: BrandNew'de <c>INSERT ... ON CONFLICT DO NOTHING</c> ilk yazıdır ve etkilenen
 /// satır yoksa yarışı başka bir yazı kazanmıştır; taşımada <c>UPDATE ... WHERE run_id = önceki</c> tek satırı değiştirmelidir.
 /// </summary>
@@ -18,6 +20,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     public async ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        request.Validate();
         var s = request.Snapshot;
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
@@ -75,12 +78,14 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         }
 
         await using var writes = new NpgsqlBatch(conn, tx);
+        var journal = PostgresJournalWrites.AddInserts(writes, request.Journal);
         if (request.Mode == FlowCreateMode.ReplaceClosed)
         {
             AddMoveCurrent(writes, request.Cell, request.PreviousRunId!.Value, s);
         }
         AddInsertRun(writes, request.Cell, s);
         await writes.ExecuteNonQueryAsync(ct);
+        await CheckJournalAsync(conn, tx, request.Journal, journal, ct);
         await CommitAsync(tx, ct);
         return CreateFlowResult.Committed;
     }
@@ -111,6 +116,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             var baseRow = Add(batch, "SELECT 1 FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 FOR SHARE");
             AddRunKey(baseRow.Parameters, request.Cell, rb);
         }
+        var journal = PostgresJournalWrites.AddInserts(batch, request.Journal);
         AddUpdateWrites(batch, request);
 
         long? epoch = null, version = null;
@@ -157,6 +163,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             await RollbackAsync(tx);
             return outcome;
         }
+        await CheckJournalAsync(conn, tx, request.Journal, journal, ct);
         // 2. gidiş-dönüş: commit.
         await CommitAsync(tx, ct);
         return FlowWriteOutcome.Committed;
@@ -542,6 +549,24 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     }
 
     private static Task RollbackAsync(NpgsqlTransaction tx) => tx.RollbackAsync(CancellationToken.None);
+
+    /// <summary>
+    /// Eklenmeyen journal düğümü varsa içeriği karşılaştırır (olağan yolda ek gidiş-dönüş yok). Farklı içerik: transaction
+    /// geri alınır ve <see cref="JournalConflictException"/> yayılır; yazının hiçbir parçası commit edilmez.
+    /// </summary>
+    private static async ValueTask CheckJournalAsync(NpgsqlConnection conn, NpgsqlTransaction tx, IReadOnlyList<JournalAppend> appends,
+        NpgsqlBatchCommand[] commands, CancellationToken ct)
+    {
+        try
+        {
+            await PostgresJournalWrites.CheckInsertedAsync(conn, tx, appends, commands, ct);
+        }
+        catch (JournalConflictException)
+        {
+            await RollbackAsync(tx);
+            throw;
+        }
+    }
 
     private static NpgsqlBatchCommand AddInsertCurrent(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
     {

@@ -5,37 +5,27 @@ using Seyir.Core.Queues;
 
 namespace Seyir.Persistence.Postgres;
 
-/// <summary>IJournalStore'un PostgreSQL uygulaması.</summary>
+/// <summary>
+/// IJournalStore'un PostgreSQL uygulaması. Motorun düğümleri flow yazısının transaction'ında gider
+/// (<see cref="PostgresJournalWrites"/>, <see cref="PostgresFlowStore"/>); <see cref="AppendAsync"/> tek başına, kendi
+/// (autocommit) yazısıdır.
+/// </summary>
 public sealed class PostgresJournalStore(NpgsqlDataSource db) : IJournalStore
 {
     public async ValueTask AppendAsync(JournalAppend append, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(append);
         int inserted;
-        await using (var insert = db.CreateCommand(
-            "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING"))
+        await using (var insert = db.CreateCommand(PostgresJournalWrites.InsertSql))
         {
-            AddNodeKey(insert.Parameters, append);
-            insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.PrevTxnId });
-            insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = append.EventVersion });
-            PostgresFlowStore.AddBlob(insert.Parameters, append.Events);
+            PostgresJournalWrites.AddInsertValues(insert.Parameters, append);
             // Journal yazısı idempotenttir: belirsiz bir sonuçtan sonra aynı düğüm tekrar yazılabilir.
             inserted = await PostgresErrors.ExecuteWriteAsync(insert, ct);
         }
-        if (inserted == 1)
+        if (inserted != 1)
         {
-            return;
-        }
-
-        // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar, farklıysa mantık hatası.
-        await using var existing = db.CreateCommand(
-            "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $1 AND tree_id = $2 AND branch_id = $3 AND node_no = $4 AND txn_no = $5");
-        AddNodeKey(existing.Parameters, append);
-        await using var r = await existing.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct) || r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
-        {
-            throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
+            await using var conn = await db.OpenConnectionAsync(ct);
+            await PostgresJournalWrites.ThrowIfDifferentAsync(conn, null, append, ct);
         }
     }
 
@@ -79,6 +69,69 @@ public sealed class PostgresJournalStore(NpgsqlDataSource db) : IJournalStore
             rows.Add(new JournalRow(r.GetInt64(0), r.GetInt64(1), r.GetInt64(2), PostgresFlowStore.ReadBlob(r, 3)));
         }
         return rows;
+    }
+}
+
+/// <summary>
+/// Journal düğümü yazısının ortak parçaları: tek başına yazı (<see cref="PostgresJournalStore.AppendAsync"/>) ve flow
+/// yazısının batch'i (<see cref="PostgresFlowStore"/>) aynı SQL'i ve aynı tekrar kuralını kullanır. Ekleme
+/// <c>ON CONFLICT DO NOTHING</c>'dir; satır eklenmediyse (aynı düğüm, txn zaten var) içerik karşılaştırılır.
+/// </summary>
+internal static class PostgresJournalWrites
+{
+    public const string InsertSql =
+        "INSERT INTO journal_node (cell_no, tree_id, branch_id, node_no, txn_no, prev_txn_no, event_version, events, events_codec, events_ver) " +
+        "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (cell_no, tree_id, branch_id, node_no, txn_no) DO NOTHING";
+
+    /// <summary>Düğümleri batch'e ekler; sonuçlarına (<see cref="NpgsqlBatchCommand.RecordsAffected"/>) bakmak için komutları döner.</summary>
+    public static NpgsqlBatchCommand[] AddInserts(NpgsqlBatch batch, IReadOnlyList<JournalAppend> appends)
+    {
+        var commands = new NpgsqlBatchCommand[appends.Count];
+        for (int i = 0; i < appends.Count; i++)
+        {
+            var command = new NpgsqlBatchCommand(InsertSql);
+            AddInsertValues(command.Parameters, appends[i]);
+            batch.BatchCommands.Add(command);
+            commands[i] = command;
+        }
+        return commands;
+    }
+
+    /// <summary>
+    /// Batch çalıştıktan sonra: eklenmeyen düğüm varsa aynı transaction'da içeriği karşılaştırır; aynıysa tekrar sayılır,
+    /// farklıysa <see cref="JournalConflictException"/> (çağıran transaction'ı geri alır).
+    /// </summary>
+    public static async ValueTask CheckInsertedAsync(NpgsqlConnection conn, NpgsqlTransaction tx, IReadOnlyList<JournalAppend> appends,
+        NpgsqlBatchCommand[] commands, CancellationToken ct)
+    {
+        for (int i = 0; i < commands.Length; i++)
+        {
+            if (commands[i].RecordsAffected != 1)
+            {
+                await ThrowIfDifferentAsync(conn, tx, appends[i], ct);
+            }
+        }
+    }
+
+    public static async ValueTask ThrowIfDifferentAsync(NpgsqlConnection conn, NpgsqlTransaction? tx, JournalAppend append, CancellationToken ct)
+    {
+        // Aynı (düğüm, txn) zaten var: aynı içerikse tekrar, farklıysa mantık hatası.
+        await using var existing = new NpgsqlCommand(
+            "SELECT prev_txn_no, events FROM journal_node WHERE cell_no = $1 AND tree_id = $2 AND branch_id = $3 AND node_no = $4 AND txn_no = $5", conn, tx);
+        AddNodeKey(existing.Parameters, append);
+        await using var r = await existing.ExecuteReaderAsync(ct);
+        if (!await r.ReadAsync(ct) || r.GetInt64(0) != append.PrevTxnId || !r.GetFieldValue<byte[]>(1).AsSpan().SequenceEqual(append.Events.Data.Span))
+        {
+            throw new JournalConflictException($"Journal node {append.NodeId}/{append.TxnId} already exists with different content.");
+        }
+    }
+
+    public static void AddInsertValues(NpgsqlParameterCollection p, JournalAppend append)
+    {
+        AddNodeKey(p, append);
+        p.Add(new NpgsqlParameter<long> { TypedValue = append.PrevTxnId });
+        p.Add(new NpgsqlParameter<long> { TypedValue = append.EventVersion });
+        PostgresFlowStore.AddBlob(p, append.Events);
     }
 
     private static void AddNodeKey(NpgsqlParameterCollection p, JournalAppend append)

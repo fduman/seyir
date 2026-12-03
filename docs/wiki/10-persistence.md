@@ -57,7 +57,7 @@ Temporal'dan önemli farklar:
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
   `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L310)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
-  ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L29)).
+  ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
 
 ## 3. Dosya haritası
@@ -66,9 +66,9 @@ Temporal'dan önemli farklar:
 | --- | --- | --- |
 | `src/Seyir.Core/Ports/StoreContracts.cs` | 58 | `Blob`, `BlobFormat`, `CellLease`, `LeaseResult`, `ICellLeaseStore` (Temporal: ShardStore) |
 | `src/Seyir.Core/Ports/StoreErrors.cs` | 12 | `CommitOutcomeUnknownException`, `StateTooLargeException` |
-| `src/Seyir.Core/Ports/FlowStore.cs` | 230 | `IFlowStore` ve istek/sonuç tipleri (`FlowSnapshot`, `FlowMutation`, `CurrentRun`, `FlowWriteOutcome` ...) |
+| `src/Seyir.Core/Ports/FlowStore.cs` | 254 | `IFlowStore` ve istek/sonuç tipleri (`FlowSnapshot`, `FlowMutation`, `CurrentRun`, `FlowWriteOutcome` ...) |
 | `src/Seyir.Core/Ports/FlowParts.cs` | 66 | `FlowPartKind` ve haritaları `flow_part` satırlarına çeviren ortak yardımcı |
-| `src/Seyir.Core/Ports/JournalStore.cs` | 157 | `IJournalStore`, `JournalConflictException`, sahipsiz düğüm eleme (`JournalChain`) ve ortak sayfalama (`JournalPaging`) |
+| `src/Seyir.Core/Ports/JournalStore.cs` | 174 | `IJournalStore`, `JournalConflictException`, sahipsiz düğüm eleme (`JournalChain`) ve ortak sayfalama (`JournalPaging`) |
 | `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (okuma, aralık silme, park etme) |
 | `src/Seyir.Core/Ports/LaneStore.cs` | 70 | `ILaneStore`, `LaneKey`, `LaneKind`, `LaneTask` |
 | `src/Seyir.Core/Ports/MembershipStore.cs` | 51 | `IMembershipStore`, `IClusterSettingsStore` |
@@ -80,8 +80,8 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence/EmbeddedSqlSteps.cs` | 86 | Gömülü `Schema/NNNN_ad.sql` kaynaklarından `SqlStep` üretimi, checksum, `_notx`/`contract_` ad kuralları |
 | `src/Seyir.Persistence.Sqlite/SqliteDatabase.cs` | 143 | Tek yazar kapısı (bekleme `NodeCounters`'a), WAL, yazı bağlantısı |
 | `src/Seyir.Persistence.Sqlite/SqliteSchema.cs` | 99 | SQLite adımları ve `SqliteSchemaSession` |
-| `src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs` | 593 | `IFlowStore` + `SqliteBlobs` yardımcıları |
-| `src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs` | 186 | `IJournalStore`, `ICellQueueStore` |
+| `src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs` | 596 | `IFlowStore` + `SqliteBlobs` yardımcıları |
+| `src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs` | 215 | `IJournalStore`, `ICellQueueStore`, `SqliteJournalWrites` (journal ekleme, flow yazısıyla ortak) |
 | `src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs` | 99 | `ICellLeaseStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteLaneStore.cs` | 130 | `ILaneStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteMembershipStore.cs` | 84 | `IMembershipStore` (süreç saatiyle) |
@@ -90,8 +90,8 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs` | 124 | `CatalogFilter` → SQLite SQL (json_each, FTS5) |
 | `src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql` | 345 | SQLite şeması (gömülü kaynak) |
 | `src/Seyir.Persistence.Postgres/PostgresSchema.cs` | 149 | PostgreSQL adımları ve `PostgresSchemaSession` (advisory lock, `_notx`) |
-| `src/Seyir.Persistence.Postgres/PostgresFlowStore.cs` | 651 | `IFlowStore` (güncelleme 2, oluşturma 3 gidiş-dönüş), blob yardımcıları |
-| `src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs` | 166 | `IJournalStore`, `ICellQueueStore` |
+| `src/Seyir.Persistence.Postgres/PostgresFlowStore.cs` | 676 | `IFlowStore` (güncelleme 2, oluşturma 3 gidiş-dönüş), blob yardımcıları |
+| `src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs` | 219 | `IJournalStore`, `ICellQueueStore`, `PostgresJournalWrites` (journal ekleme, flow yazısıyla ortak) |
 | `src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs` | 122 | `ICellLeaseStore` + `PostgresErrors` (belirsiz commit eşlemesi) |
 | `src/Seyir.Persistence.Postgres/PostgresLaneStore.cs` | 147 | `ILaneStore` |
 | `src/Seyir.Persistence.Postgres/PostgresMembershipStore.cs` | 61 | `IMembershipStore` (`clock_timestamp()`) |
@@ -170,13 +170,14 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L733)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L734)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
-  (Temporal: `ConditionFailedError`).
+  (Temporal: `ConditionFailedError`). Flow yazısıyla gelen düğümde (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`)
+  bütün yazı geri alınır; sonuç kesindir (motor bunu belirsiz saymaz).
 - **Blob'lar** `ReadOnlyMemory<byte>` olarak geçer; adapter mümkünse kopyalamadan sürücüye verir (Postgres:
-  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L577)).
+  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L580)).
 - Hiçbir port `IClock` almaz; zaman ya veritabanı saatinden ya da çağırandan gelir (istisnalar §5.4'te).
 
 ### 4.2 `ICellLeaseStore` — cell kirası (Temporal: ShardStore)
@@ -196,7 +197,8 @@ classDiagram
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
 
 [FlowStore.cs:11](../../src/Seyir.Core/Ports/FlowStore.cs#L11). **Doğruluk kuralı 4**: run'ın özet durumu (`FlowInfo`),
-haritaları, gelen kutusu ve o yazıyla doğan kuyruk task'ları **tek transaction'da** yazılır; her yazı cell epoch'unu
+haritaları, gelen kutusu, o yazıyla doğan kuyruk task'ları ve yazının journal düğümleri (`Journal`) **tek transaction'da**
+yazılır; her yazı cell epoch'unu
 koşul olarak taşır (numaralı "doğruluk kuralları" koddaki yorumlarda anılıyor; tam listesi repoda — README dahil — bulunamadı).
 
 Veri tipleri:
@@ -205,7 +207,7 @@ Veri tipleri:
   `StepInputs` haritaları; `Tasks` (aynı transaction'da kuyruğa yazılacak `QueuedTask`'lar); `JournalTreeId`.
 - `FlowMutation` (Temporal: WorkflowMutation): delta. Haritalar *upsert + delete* kümeleri; `AppendInbox` bir
   **eklemedir, değiştirme değil**; `ClearInbox` eklemeden önce uygulanır (yorum: "Mongo plugin'indeki buffered events
-  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L200)). Koşul: kayıttaki `state_version ==
+  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L224)). Koşul: kayıttaki `state_version ==
   ExpectedStateVersion`; yazıdan sonra sürüm `+1`.
 - `CurrentRun` (Temporal: `current_executions`): run kimliği, `CreateRequestId` (aynı start isteğinin tekrarını tanımak),
   `Status` (Running/Closed), `ExecutionStatus` (Temporal enum değeri), `StartTime`, `LastWriteVersion`. ID yeniden kullanım
@@ -214,8 +216,8 @@ Veri tipleri:
 
 | Yöntem | Koşullar | Atomik olarak yazılan |
 | --- | --- | --- |
-| `CreateAsync(CreateFlowRequest)` | epoch; `BrandNew`: current yok; `ReplaceClosed`: current `PreviousRunId`'yi göstermeli ve `Closed` olmalı | `flow_current` (ekle ya da taşı), `flow_run`, bütün `flow_part`'lar, `cell_queue` task'ları. Koşul hatasında `CreateFlowResult.Existing` gerçek current'ı taşır (dedup/politika için). |
-| `UpdateAsync(UpdateFlowRequest)` | epoch; `state_version`; `UpdateCurrent` ise run current olmalı, `BypassCurrent` ise olmamalı (ör. continue-as-new sonrası eski run'a geç gelen yazı); `NewRunBase` verilmişse taban run hâlâ var olmalı | `flow_run` güncelleme, parça silme/upsert, inbox temizleme/ekleme, task'lar; `UpdateCurrent` + `NewRun` (continue-as-new / reset): yeni run eklenir ve current ona taşınır; aksi halde current'ın durum alanları güncellenir |
+| `CreateAsync(CreateFlowRequest)` | epoch; `BrandNew`: current yok; `ReplaceClosed`: current `PreviousRunId`'yi göstermeli ve `Closed` olmalı | `journal_node` (`Journal`: yeni run'ın ilk olayları), `flow_current` (ekle ya da taşı), `flow_run`, bütün `flow_part`'lar, `cell_queue` task'ları. Koşul hatasında `CreateFlowResult.Existing` gerçek current'ı taşır (dedup/politika için). |
+| `UpdateAsync(UpdateFlowRequest)` | epoch; `state_version`; `UpdateCurrent` ise run current olmalı, `BypassCurrent` ise olmamalı (ör. continue-as-new sonrası eski run'a geç gelen yazı); `NewRunBase` verilmişse taban run hâlâ var olmalı | `journal_node` (`Journal`: run'ın yeni olayları, ardıl run'ınkiler dahil), `flow_run` güncelleme, parça silme/upsert, inbox temizleme/ekleme, task'lar; `UpdateCurrent` + `NewRun` (continue-as-new / reset): yeni run eklenir ve current ona taşınır; aksi halde current'ın durum alanları güncellenir |
 | `GetAsync` | — | Tek anlık görüntüden okuma (SQLite: deferred okuma transaction'ı + WAL; Postgres: `REPEATABLE READ`) |
 | `GetCurrentAsync`, `ListRunsAsync(cell, after, limit)` | — | `(realm, flow, run)` sırasıyla cell taraması |
 | `DeleteRunAsync(DeleteRunRequest)` | epoch; sürüm | run'ın durumu, parçaları, inbox'ı, run'ı gösteriyorsa current; `Tasks` (görünürlük ve journal temizliği) aynı transaction'da. Journal'a dokunmaz. |
@@ -226,7 +228,13 @@ Veri tipleri:
 
 `UpdateFlowRequest.Validate()` adapter'lar yazmadan önce çağırır: `NewRun` yalnızca `UpdateCurrent` ile, eski run
 `Closed` olmalı, yeni run aynı realm/flow ID'yi ve farklı run ID'yi taşımalı
-([FlowStore.cs:150](../../src/Seyir.Core/Ports/FlowStore.cs#L150)).
+([FlowStore.cs:173](../../src/Seyir.Core/Ports/FlowStore.cs#L173)). `CreateFlowRequest.Validate()` ve
+`UpdateFlowRequest.Validate()` journal düğümlerinin yazının cell'inde olduğunu da denetler (`JournalAppend.ValidateCell`).
+
+Journal düğümleri koşullardan sonra, aynı transaction'da yazılır; koşul tutmazsa (`LeaseLost`, `ConditionFailed`) ya da
+yazı commit edilmezse düğümler de yazılmaz. Tekrar kuralı `IJournalStore.AppendAsync` ile aynıdır: aynı (düğüm, txn) aynı
+içerikle zaten varsa kabul, farklı içerikle varsa transaction geri alınır ve `JournalConflictException`. Uygulama iki
+adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJournalWrites`).
 
 `FlowParts` ([FlowParts.cs](../../src/Seyir.Core/Ports/FlowParts.cs)) haritaları `flow_part` satırlarına çevirir; anahtar
 `long` ise invariant kültürle metne yazılır. Önemli ayrıntı: **step silinince `StepInput` parçası da silinir**
@@ -234,23 +242,28 @@ Veri tipleri:
 
 ### 4.4 `IJournalStore` — geçmiş (Temporal: history_node)
 
-[JournalStore.cs:9](../../src/Seyir.Core/Ports/JournalStore.cs#L9)
+[JournalStore.cs:9](../../src/Seyir.Core/Ports/JournalStore.cs#L12)
 
 - Bir **journal düğümü** bir toplu yazıdaki olaylardır; anahtarı ilk olayın ID'si (`NodeId`). Her yazı bir **txn** kimliği
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
-- Düğümler flow transaction'ından **önce** ve ayrı transaction'larda yazılır
-  ([FlowEngine.cs:1592](../../src/Seyir.Core/Flows/FlowEngine.cs#L1599)). Flow yazısı başarısız olursa düğümler
-  "sahipsiz" kalır; okumada `JournalChain.Select` onları eler, sonra scavenger siler.
+- Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1592)): yazı başına tek commit, başarısız
+  yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
+  Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
+  Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
+- `AppendAsync` tek başına (kendi transaction'ında) yazar; motor kullanmaz (testler ve araçlar). Eski sürümlerin ayrı
+  journal yazısından ya da bu yoldan kalmış **sahipsiz** düğümler hâlâ olabilir: okumada `JournalChain.Select` onları
+  eler, yetim ağaçları scavenger siler. Bu mekanizmalar korunur.
 - `AppendAsync`: aynı (düğüm, txn) **aynı içerikle** ikinci kez yazılırsa sessizce kabul (belirsiz commit sonrası tekrar);
   farklı içerikse `JournalConflictException`. Uygulama: `INSERT ... ON CONFLICT DO NOTHING`, etkilenen satır yoksa mevcut
   satırın `prev_txn_no` ve baytları karşılaştırılır.
 - `ReadAsync`: `[MinNodeId, ExclusiveMaxNodeId)` aralığındaki geçerli zinciri en çok `PageSize` düğüm olarak döner.
-- **`JournalChain.Select`** ([JournalStore.cs:66](../../src/Seyir.Core/Ports/JournalStore.cs#L66)): satırlar `node asc,
+- **`JournalChain.Select`** ([JournalStore.cs:66](../../src/Seyir.Core/Ports/JournalStore.cs#L83)): satırlar `node asc,
   txn desc` gelir; çapa yoksa ilk düğümde en yüksek txn seçilir, sonraki her düğümde `prev_txn == önceki seçilen txn` olan
   en yüksek txn. Eşleşen yazısı olmayan düğüm tümüyle sahipsizdir ve atlanır (Temporal ile aynı). `JournalPageStatus.Broken`
   "geriye uyum için" duruyor, artık hiç dönmez.
-- **`JournalPaging`** ([JournalStore.cs:100](../../src/Seyir.Core/Ports/JournalStore.cs#L100)): adapter `PageSize*4` ham
+- **`JournalPaging`** ([JournalStore.cs:100](../../src/Seyir.Core/Ports/JournalStore.cs#L117)): adapter `PageSize*4` ham
   satır okur; ham sayfa doluysa son düğüm eksik olabilir, o düğüm sonraki sayfaya kalır. Ham sayfa tek bir düğümün
   (çok sayıda sahipsiz) satırlarıyla dolduysa adapter o düğümün tamamını ayrıca okur (`NeedsWholeNode`), yoksa yanlış
   "zincir bitti" sonucu çıkardı. Bu mantık iki adapter'da birebir aynı biçimde kullanılır.
@@ -565,15 +578,11 @@ Proto'ların derlenmesi ve `Seyir.Protocol` projesi için [02-proje-yapisi.md](0
 sequenceDiagram
     participant E as FlowEngine
     participant C as CellContext
-    participant J as IJournalStore
     participant F as IFlowStore
     participant DB as Veritabanı
     E->>C: BeginWriteAsync(ids, earliestAlarm) → WriteTicket(epoch, txn/task id bloğu)
-    loop her journal düğümü
-        E->>J: AppendAsync(cell, tree, branch, node, txn, prevTxn, events)
-        J->>DB: INSERT journal_node ON CONFLICT DO NOTHING (ayrı tx)
-    end
-    E->>F: UpdateAsync(UpdateFlowRequest: epoch, mutation, newRun?)
+    E->>E: AddJournalAppends: düğüm başına JournalAppend(txn = ticket.Start + i, prevTxn), FlowInfo zincir ucu ilerler
+    E->>F: UpdateAsync(UpdateFlowRequest: epoch, mutation, newRun?, Journal)
     F->>DB: BEGIN
     F->>DB: epoch oku (PG: FOR SHARE) + state_version + current (PG: FOR UPDATE) [+ reset tabanı FOR SHARE]
     alt epoch farklı
@@ -581,7 +590,8 @@ sequenceDiagram
     else sürüm/current/taban tutmadı
         F-->>E: ConditionFailed (rollback)
     else hepsi tuttu
-        F->>DB: UPDATE flow_run, flow_part sil/upsert, flow_inbox, INSERT cell_queue, current güncelle/taşı
+        F->>DB: INSERT journal_node ON CONFLICT DO NOTHING, UPDATE flow_run, flow_part sil/upsert, flow_inbox, INSERT cell_queue, current güncelle/taşı
+        F->>DB: eklenmeyen düğüm varsa içerik karşılaştır (farklıysa ROLLBACK + JournalConflictException)
         F->>DB: COMMIT
         F-->>E: Committed  (PG'de cevap gelmezse CommitOutcomeUnknownException)
     end
@@ -591,7 +601,10 @@ sequenceDiagram
 Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
-  delinmesin"); yalnızca `StateTooLargeException` hariç ([FlowEngine.cs:1544](../../src/Seyir.Core/Flows/FlowEngine.cs#L1551)).
+  delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1555](../../src/Seyir.Core/Flows/FlowEngine.cs#L1555)).
+- PostgreSQL'de journal düğümleri yazılar batch'inde, koşulların ardından gider: güncellemede koşullar + düğümler + yazılar
+  tek batch, oluşturmada yazılar batch'inin başında. Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşul okumaları (epoch `FOR SHARE`, run ve current
   `FOR UPDATE`, reset tabanı `FOR SHARE`) ve bütün yazılar tek `NpgsqlBatch`'te gider. Koşul tutmazsa istemci `ROLLBACK`,
   tutarsa `COMMIT` gönderir. Yazılar koşullardan sonra çalıştığı için anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata
@@ -600,7 +613,7 @@ Ayrıntılar:
   `state_version` koşulu taşır. `flow_current` güncellemesi `IS DISTINCT FROM` ile yalnızca durum değiştiğinde satır yazar.
   **Oluşturma üç gidiş-dönüştür:** koşullar, yazılar, commit
   ([PostgresFlowStore.cs:8](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L8),
-  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L88)). `BrandNew`
+  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L93)). `BrandNew`
   create'te epoch okuması ile `INSERT ... ON CONFLICT DO NOTHING` aynı batch'tedir; etkilenen satır yoksa yarışı başkası
   kazanmıştır ve current ayrıca okunup döndürülür.
 - Postgres'te **kira satırı her flow yazısında güncellenmez**, `FOR SHARE` ile okunur. Kira değişimi (`UPDATE cell_lease`)
@@ -608,14 +621,14 @@ Ayrıntılar:
   yazı commit edildiyse, yeni sahip ondan sonra devralır ([PostgresCellLeaseStore.cs:11](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L11)).
 - Current işaretçisi asla koşulsuz yazılmaz: taşıma `UPDATE ... WHERE run_id = önceki`. SQLite'ta taşıma 1 satırı
   değiştirmezse `InvalidOperationException` ("Current run changed inside a write transaction") atılır; tek yazar kilidi
-  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L451)).
+  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L454)).
 - SQLite'ın tek yazar kapısında beklenen süre ([SqliteDatabase.cs:62](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L62)) düğümün `NodeCounters`'ına yazılır (composition root verir); küme analizi bundan `node.sqlite_writer_busy` bulgusunu üretir.
 - SQLite'ta her yazı `SqliteDatabase.WriteAsync` içinde `BEGIN IMMEDIATE` transaction'ıdır; koşullar tek tek okunur ama
   tek yazar olduğundan transaction boyunca değişmez ([SqliteFlowStore.cs:7](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L7)).
 
 ### 7.2 Kuyruk aralığının fence'li silinmesi (PostgreSQL)
 
-Tek ifade, kira satırı `FOR SHARE` ([PostgresJournalAndQueueStores.cs:123](../../src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs#L123)):
+Tek ifade, kira satırı `FOR SHARE` ([PostgresJournalAndQueueStores.cs:123](../../src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs#L176)):
 
 ```sql
 WITH lease AS (SELECT 1 FROM cell_lease WHERE cell_no = $1 AND epoch = $7 FOR SHARE),
@@ -781,7 +794,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Toplu işlem | Her ifade ayrı komut ama aynı süreç içi transaction'da (gidiş-dönüş maliyeti yok) | `NpgsqlBatch`: flow güncellemesi 2, oluşturma 3 gidiş-dönüş; realm silmede `unnest($3::text[], $4::uuid[])` ile toplu silme; lane `CompleteAsync`'te `task_no = ANY($4)` |
 | Parametre | Adlı (`$cell`, `$f0`...) | Konumlu (`$1`...), tipli `NpgsqlParameter<T>` |
 | Satır sınırlı silme | `WHERE (pk...) IN (SELECT ... LIMIT n)` | journal: `ctid = ANY(ARRAY(SELECT ctid ... LIMIT n))`; diğerleri PK `IN (SELECT ... LIMIT)` |
-| Belirsiz commit | Olmaz (commit iptal edilemez) | `CommitOutcomeUnknownException` (flow commit, kira `UPDATE`, journal `INSERT`, lane commit). Catalog yazıları sarılmaz (idempotent; çağıran yeniden dener) |
+| Belirsiz commit | Olmaz (commit iptal edilemez) | `CommitOutcomeUnknownException` (flow commit, kira `UPDATE`, tek başına journal `INSERT`, lane commit). Catalog yazıları sarılmaz (idempotent; çağıran yeniden dener) |
 | Tipler | `STRICT, WITHOUT ROWID` tablolar; uuid → 16 bayt BLOB; zaman → INTEGER (ms / µs / tick) | `uuid`, `timestamptz`, `smallint`, `jsonb`, `tsvector` |
 | Görünürlük | VIRTUAL generated sütunlar, FTS5, `json_each` | STORED generated sütunlar, GIN (`jsonb_path_ops`, tsvector), `COLLATE "C"` |
 | Migration kilidi | `BEGIN IMMEDIATE` | Advisory lock (5 dk zaman aşımı) |
@@ -794,7 +807,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Port | Çağıranlar |
 | --- | --- |
 | `IFlowStore` | `FlowEngine` ([05-flow-cekirdek.md](05-flow-cekirdek.md)), `CellHost`, `SeyirNode` (silme/scavenger) |
-| `IJournalStore` | `FlowEngine.AppendJournalAsync`, `JournalReader` |
+| `IJournalStore` | `JournalReader` (okuma); `AppendAsync`'i motor kullanmaz (yazılar `IFlowStore` üzerinden), yalnızca testler |
 | `ICellQueueStore` | `QueueProcessors` ([04-cell-kuyruklar.md](04-cell-kuyruklar.md)), `CellHost` |
 | `ICellLeaseStore` | `CellContext` (kira, belirsiz commit çözümü) |
 | `ILaneStore` | `Lane`, `LaneRegistry`, `NamespacePurger` ([07-lanes-workers.md](07-lanes-workers.md)) |
@@ -809,7 +822,7 @@ dekoratörüyle verir ([SeyirHost.cs:24](../../src/Seyir.Server/SeyirHost.cs#L24
 **`MeteredStores` (dekoratör, yüzeysel):** her çağrıyı `persistence_requests`/`persistence_latency`/hata metriklerine
 (görünürlük işlemlerinde `visibility_persistence_*`) yazar ve yalnızca bir ebeveyn span varsa `persistence.<Store>/<Method>`
 yaprak span'ı açar. İşlem adları Temporal'ınkiler (`CreateWorkflowExecution`, `AppendHistoryNodes`, `GetTransferTasks`,
-`UpdateShard`...); Temporal'da karşılığı olmayanlar `Seyir` önekli (`SeyirEnqueueTasks`, `SeyirDeleteRealmExecutions`...).
+`UpdateShard`...; journal düğümleri flow yazısının içinde gittiğinden olağan çalışmada `AppendHistoryNodes` görülmez); Temporal'da karşılığı olmayanlar `Seyir` önekli (`SeyirEnqueueTasks`, `SeyirDeleteRealmExecutions`...).
 `OperationCanceledException` ve `JournalConflictException` "beklenen" sayılır, `persistence_errors`'a girmez
 ([MeteredStores.cs:68](../../src/Seyir.Observability/MeteredStores.cs#L68)). Senkron tamamlanan çağrı allocation'sızdır.
 Ayrıntı: [12-host-gozlem-ui.md](12-host-gozlem-ui.md).
@@ -836,7 +849,7 @@ sınıfları** testleri içerir; her adapter yalnızca bir fabrika yöntemini uy
 
 | Sözleşme sınıfı | Fabrika | Kapsam (örnek testler) |
 | --- | --- | --- |
-| `StoreSetContract` ([StoreSetContract.cs](../../tests/Seyir.Persistence.Conformance/StoreSetContract.cs)) | `CreateStoresAsync() → StoreSet(Leases, Flows, Journal, Queue)` | Create/get gidiş-dönüşü, eşzamanlı `BrandNew`'de tek kazanan, eski epoch hiçbir şey yazmaz (task'lar dahil), yanlış sürüm, inbox ekleme, realm silme partileri ve fence, orphan ağaç taraması, reset tabanı koşulu, delta parçalar, `StepInput` ayrı parça, continue-as-new current taşıma, kuyruk sırası/sayfalama/park/fence, journal sahipsiz düğüm eleme, dallar, sayfalar arası zincir |
+| `StoreSetContract` ([StoreSetContract.cs](../../tests/Seyir.Persistence.Conformance/StoreSetContract.cs)) | `CreateStoresAsync() → StoreSet(Leases, Flows, Journal, Queue)` | Create/get gidiş-dönüşü, eşzamanlı `BrandNew`'de tek kazanan, eski epoch hiçbir şey yazmaz (task'lar dahil), yanlış sürüm, inbox ekleme, realm silme partileri ve fence, orphan ağaç taraması, flow yazısıyla journal düğümleri (commit'te birlikte, koşul hatasında hiçbiri, çakışmada bütün yazı geri alınır), reset tabanı koşulu, delta parçalar, `StepInput` ayrı parça, continue-as-new current taşıma, kuyruk sırası/sayfalama/park/fence, journal sahipsiz düğüm eleme, dallar, sayfalar arası zincir |
 | `CellLeaseStoreContract` | `CreateStoreAsync()` | epoch 0 başlangıç, eski epoch reddi, jeton eşleşmesi, eksik cell `-1`, eşzamanlı güncellemede tek kazanan, bayt-bayt durum |
 | `LaneStoreContract` | `CreateStoreAsync()` | epoch artışı, realm silme ve fence, sıra, eski sahip reddi, idempotentlik, sayım üst sınırı, izolasyon |
 | `MembershipStoreContract` | `CreateStoreAsync()`, `AdvanceAsync(TimeSpan)` | store saatiyle sona erme, oturum önceliği, süresi dolmuş kaydın eski saatle yeniden başlaması, leave/prune |
@@ -946,7 +959,8 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
   devraldıktan sonra eski sahibin yazısı commit edilebilir.
 - Commit sonucu bilinemiyorsa `CommitOutcomeUnknownException`; sunucunun kesin reddi kendi istisnasıyla. Asla `Lost` /
   `ConditionFailed` değil.
-- Journal ekleme idempotent (aynı içerik) ve çakışmada `JournalConflictException`; okuma `JournalPaging`/`JournalChain`'i
+- Journal ekleme idempotent (aynı içerik) ve çakışmada `JournalConflictException`; flow yazısıyla gelen düğümler
+  (`Journal`) o yazının transaction'ında, koşullardan sonra yazılmalı. Okuma `JournalPaging`/`JournalChain`'i
   kullanmalı (`node asc, txn desc` sırası).
 - Kuyruk okuma `(fire_at, task_no)` sözlük sırası, aralık `[min, max)`; satır-değer karşılaştırmasını desteklemeyen
   depolarda eşdeğer `(a > x) OR (a = x AND b >= y)` yazımı gerekir.
@@ -976,8 +990,9 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
 - SQLite yazıları tek yazar iş parçacığına / grup commit'e taşınmadı (sınıf yorumundaki plan).
 - Şema yorumlarında eksik: `flow_part.part_kind` 4 (StepInput) anılmıyor; `lane_kind` 3 (StickyTurn, bellekte) anılmıyor.
 - Görünürlükte metin uzunlukları sınırsız (README); `StateTransitionCount` hep NULL.
-- Başarısız yazılardan kalan sahipsiz journal düğümleri namespace silmede silinmez (README "Namespace'ler"); scavenger
-  yalnızca epoch'u geçmiş, hiçbir run'ın kullanmadığı ağaçları siler.
+- Eski sürümlerin başarısız yazılarından (ya da tek başına `AppendAsync`'ten) kalmış sahipsiz journal düğümleri namespace
+  silmede silinmez (README "Namespace'ler"); scavenger yalnızca epoch'u geçmiş, hiçbir run'ın kullanmadığı ağaçları siler.
+  Motorun yazıları artık sahipsiz düğüm bırakmaz.
 - Çok kümeli replikasyon (`event_version`, `last_write_version`) yalnızca şemada; davranış yok (Faz 8).
 - Ayrı `history_tree` tablosu yok; dal bilgisi `FlowInfo`'da, dolayısıyla run silinince dal meta verisi de gider (ağaç
   düğümleri `journal_tree_id` ile bulunur).

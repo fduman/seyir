@@ -115,15 +115,14 @@ sequenceDiagram
     participant FE as FlowEngine
     participant FM as FlowMachine
     participant CC as CellContext
-    participant J as IJournalStore
     participant FS as IFlowStore
     E->>E: RequestId yoksa üret (iletimden önce)
     E->>FE: StartAsync(FlowStartRequest)
     FE->>FE: DecideStartAsync (reuse/conflict politikası, current run)
     FE->>FM: Start(...) → Started + WorkflowTaskScheduled olayları
     FE->>CC: BeginWriteAsync (yazı bileti, task ID'leri, epoch)
-    FE->>J: journal düğümü (önce journal)
-    FE->>FS: CreateAsync: flow kaydı + current + parçalar + Dispatch/Alarm/Catalog görevleri (tek transaction, epoch koşullu)
+    FE->>FE: journal düğümlerini hazırla (AddJournalAppends)
+    FE->>FS: CreateAsync: journal düğümleri + flow kaydı + current + parçalar + Dispatch/Alarm/Catalog görevleri (tek transaction, epoch koşullu)
     FE->>CC: CompleteWriteAsync, NoteQueued, AfterWrite → işleyicileri uyandır
     FE-->>E: RunId
 ```
@@ -133,14 +132,15 @@ sequenceDiagram
 | RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L94) |
 | Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L466) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
 | Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L470) |
-| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L698) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L221) → `IFlowStore.CreateAsync` ([FlowEngine.cs:722](../../src/Seyir.Core/Flows/FlowEngine.cs#L725)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L291) |
+| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L698) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L221) → `IFlowStore.CreateAsync` ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L726)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L291) |
 
 Önemli noktalar:
 
 - **Transactional outbox:** Dispatch, Alarm, Catalog ve Relay görevleri flow kaydıyla **aynı transaction'da** yazılır.
   Ya hepsi olur ya hiçbiri. İş kaybolmaz; en az bir kez işlenir.
-- **Önce journal:** olaylar flow kaydından önce yazılır. Flow yazısı düşerse sahipsiz journal düğümü kalır. Okuyucu
-  zinciri izlediği için bu düğüm okunmaz; temizleyici sonradan siler ([05](05-flow-cekirdek.md), [10](10-persistence.md)).
+- **Journal aynı transaction'da:** olaylar flow kaydıyla birlikte commit edilir (başlatma başına tek commit, PostgreSQL'de
+  tek WAL fsync'i). Flow yazısı düşerse journal düğümü de kalmaz. Eski sürümlerden kalmış sahipsiz düğümleri okuyucu
+  zinciri izleyerek atlar, temizleyici siler ([05](05-flow-cekirdek.md), [10](10-persistence.md)).
 - **Epoch:** yazı, cell'in kira satırındaki epoch tutmazsa reddedilir. Böylece eski sahip yazamaz ([04](04-cell-kuyruklar.md)).
 - **Eager başlatma:** `RequestEagerExecution` istenmişse (start delay ve cron yoksa) ilk turn aynı yazıda başlatılır ve yanıtta döner. Bu durumda
   dispatch/poll adımları atlanır.
@@ -236,9 +236,9 @@ Ayrıntı: [05 §4.3–4.5](05-flow-cekirdek.md), [06](06-flow-ozellikler.md).
 | Adım | Kod |
 | --- | --- |
 | RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L657): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
-| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1116) |
+| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1117) |
 | Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L734): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
-| Yazı | `WriteAsync` ([FlowEngine.cs:1490](../../src/Seyir.Core/Flows/FlowEngine.cs#L1497)) |
+| Yazı | `WriteAsync` ([FlowEngine.cs:1490](../../src/Seyir.Core/Flows/FlowEngine.cs#L1498)) |
 
 `CompleteTurn` bir transaction'ın içinde şunları üretir:
 
@@ -346,8 +346,8 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 | Adım | Kod |
 | --- | --- |
 | Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3333) |
-| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:806–811](../../src/Seyir.Core/Flows/FlowEngine.cs#L813)) |
-| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1524–1541](../../src/Seyir.Core/Flows/FlowEngine.cs#L1531)): kapanan run ve ardılı aynı transaction'da |
+| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:806–811](../../src/Seyir.Core/Flows/FlowEngine.cs#L814)) |
+| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1524–1541](../../src/Seyir.Core/Flows/FlowEngine.cs#L1534)): kapanan run ve ardılı aynı transaction'da |
 
 Retry ve cron ardılları da aynı yolu kullanır. Sıkı continue-as-new döngüsüne karşı ardılın ilk turn'ü, ömrü 1 sn'den
 kısaysa bekletilir ([05 §4.10](05-flow-cekirdek.md)).
@@ -387,11 +387,11 @@ Child zinciri kapanınca `AddCloseLink` bir kapanış bağlantısı ekler. Relay
 Ayrıntı: [06](06-flow-ozellikler.md) (Update, Speculative).
 
 1. [`UpdateWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L23) →
-   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1165): update **bellekte** `FlowUpdates`'e kabul edilir.
+   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1166): update **bellekte** `FlowUpdates`'e kabul edilir.
 2. Bekleyen turn yoksa `RequestTurnForUpdate` ([FlowMachine.Updates.cs:61](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L61))
    → `OpenSpeculative` ([FlowMachine.Speculative.cs:113](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L113)):
    yalnızca bellekte duran, olayları yazılmayan bir turn açılır.
-3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:950](../../src/Seyir.Core/Flows/FlowEngine.cs#L957)).
+3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:950](../../src/Seyir.Core/Flows/FlowEngine.cs#L958)).
 4. Worker turn'ü alır. `FlowTaskStarter` sentezlenmiş `Scheduled`/`Started` olaylarını ve update mesajlarını ekler.
 5. `CompleteTurnAsync`: worker yalnızca reddettiyse turn atılır (`TryDiscardSpeculative`) ve history'de iz kalmaz.
    Kabul, komut ya da araya giren olay varsa turn `Materialize` edilip normal turn olarak yazılır. Sonuçlar
@@ -429,7 +429,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
    (`AddRetentionAlarm`, [FlowMachine.cs:3850](../../src/Seyir.Core/Flows/FlowMachine.cs#L3850)).
-2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1624) kapanış işlerine
+2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1629) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.
 3. Journal ağacı sınırlı transaction'larla ayrıca silinir. Büyük ağacın kalanı için yeni bir alarm kurulur, böylece

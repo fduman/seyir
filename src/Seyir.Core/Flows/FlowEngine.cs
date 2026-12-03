@@ -717,14 +717,15 @@ public sealed partial class FlowEngine
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
-            await AppendJournalAsync(machine, nodes, t, write.Token);
+            var journal = new List<JournalAppend>(nodes.Count);
+            AddJournalAppends(journal, machine, nodes, t); // snapshot'tan önce: zincir ucu (FlowInfo) ilerler
             queued = FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count);
             var snapshot = FlowCodec.ToSnapshot(machine, queued);
             try
             {
-                created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous), write.Token);
+                created = await _flows.CreateAsync(new CreateFlowRequest(_cell.Cell, t.Epoch, mode, snapshot, previous) { Journal = journal }, write.Token);
             }
-            catch (Exception ex) when (ex is not StateTooLargeException)
+            catch (Exception ex) when (ex is not (StateTooLargeException or JournalConflictException))
             {
                 outcomeKnown = false; // sözleşme dışı bir hata da belirsiz sayılır (kural 1 delinmesin)
                 throw;
@@ -1527,10 +1528,12 @@ public sealed partial class FlowEngine
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
-            await AppendJournalAsync(machine, nodes, t, write.Token);
+            // Mutation ve ardıl snapshot'tan önce: zincir ucu (FlowInfo) ilerler.
+            var journal = new List<JournalAppend>(nodes.Count + nextNodes.Count);
+            AddJournalAppends(journal, machine, nodes, t);
             if (next is not null)
             {
-                await AppendJournalAsync(next, nextNodes, t, write.Token, firstNode: nodes.Count);
+                AddJournalAppends(journal, next, nextNodes, t, firstNode: nodes.Count);
             }
             long firstTask = t.Start + nodes.Count + nextNodes.Count;
             queued = FlowCodec.AssignKeys(changes.Tasks, t, firstTask);
@@ -1545,10 +1548,11 @@ public sealed partial class FlowEngine
                 var update = new UpdateFlowRequest(_cell.Cell, t.Epoch, mode, mutation, nextSnapshot)
                 {
                     NewRunBase = next?.ResetBaseRunId is { } resetBase ? entry.Flow with { RunId = resetBase } : null,
+                    Journal = journal,
                 };
                 outcome = await _flows.UpdateAsync(update, write.Token);
             }
-            catch (Exception ex) when (ex is not StateTooLargeException)
+            catch (Exception ex) when (ex is not (StateTooLargeException or JournalConflictException))
             {
                 outcomeKnown = false; // sözleşme dışı bir hata da belirsiz sayılır (kural 1 delinmesin)
                 throw;
@@ -1581,10 +1585,11 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>
-    /// Düğümleri sırayla yazar (her biri biletten kendi txn'ini alır ve bir öncekine bağlanır) ve flow bilgisindeki
-    /// zincir ucunu ilerletir.
+    /// Yazının journal düğümlerini sırayla hazırlar (her biri biletten kendi txn'ini alır ve bir öncekine bağlanır) ve flow
+    /// bilgisindeki zincir ucunu ilerletir. Düğümler flow yazısıyla aynı transaction'da gider (<see cref="CreateFlowRequest.Journal"/>,
+    /// <see cref="UpdateFlowRequest.Journal"/>): yazı başına tek commit, başarısız yazı sahipsiz düğüm bırakmaz.
     /// </summary>
-    private async ValueTask AppendJournalAsync(FlowMachine machine, IReadOnlyList<JournalNodeBatch> nodes, WriteTicket ticket, CancellationToken ct, int firstNode = 0)
+    private void AddJournalAppends(List<JournalAppend> into, FlowMachine machine, IReadOnlyList<JournalNodeBatch> nodes, WriteTicket ticket, int firstNode = 0)
     {
         if (nodes.Count == 0)
         {
@@ -1596,7 +1601,7 @@ public sealed partial class FlowEngine
         for (int i = 0; i < nodes.Count; i++)
         {
             long txn = FlowCodec.TxnIdOf(ticket, firstNode + i);
-            await _journal.AppendAsync(new JournalAppend(_cell.Cell, tree, branch, nodes[i].NodeId, txn, info.LastJournalTxnId, info.LastWriteVersion, nodes[i].Events), ct);
+            into.Add(new JournalAppend(_cell.Cell, tree, branch, nodes[i].NodeId, txn, info.LastJournalTxnId, info.LastWriteVersion, nodes[i].Events));
             info.LastJournalNodeId = nodes[i].NodeId;
             info.LastJournalTxnId = txn;
         }

@@ -1,8 +1,11 @@
 namespace Seyir.Core.Ports;
 
 /// <summary>
-/// Temporal: ExecutionStore'un history kısmı. Düğümler flow transaction'ından ÖNCE yazılır (doğruluk kuralı 4);
-/// flow transaction'ı başarısız olursa sahipsiz düğümler okumada <see cref="JournalChain"/> ile elenir.
+/// Temporal: ExecutionStore'un history kısmı. Motorun yazdığı düğümler flow yazısıyla aynı transaction'da gider
+/// (<see cref="CreateFlowRequest.Journal"/>, <see cref="UpdateFlowRequest.Journal"/>; doğruluk kuralı 4): yazı commit
+/// edilmezse düğüm de kalmaz. <see cref="AppendAsync"/> tek başına (kendi transaction'ında) yazar; eski sürümlerin
+/// ayrı journal yazısından ya da bu yoldan kalmış sahipsiz düğümler okumada <see cref="JournalChain"/> ile elenir ve
+/// yetim ağaçları scavenger temizler.
 /// Blob'lar Temporal HistoryEvent protobuf baytlarıdır; okuma yolunda parse edilmeden aktarılır.
 /// Reset yeni dalı base'in düğümlerinden çatallar (olaylar kopyalanmaz); dal silme arşiv/GC işiyle gelecek.
 /// </summary>
@@ -28,7 +31,21 @@ public sealed class JournalConflictException(string message) : Exception(message
 /// Bir journal düğümü (bir toplu yazıdaki olaylar). <see cref="PrevTxnId"/>: bu düğümden önceki geçerli düğümün txn'i
 /// (zincir doğrulaması), <see cref="EventVersion"/>: çok kümeli replikasyon için failover sürümü (Faz 8, ilk günden şemada).
 /// </summary>
-public sealed record JournalAppend(CellId Cell, Guid TreeId, Guid BranchId, long NodeId, long TxnId, long PrevTxnId, long EventVersion, Blob Events);
+public sealed record JournalAppend(CellId Cell, Guid TreeId, Guid BranchId, long NodeId, long TxnId, long PrevTxnId, long EventVersion, Blob Events)
+{
+    /// <summary>Flow yazısıyla giden düğümler yazının cell'inde olmalı (cell epoch'u onları da korur).</summary>
+    public static void ValidateCell(IReadOnlyList<JournalAppend> appends, CellId cell)
+    {
+        ArgumentNullException.ThrowIfNull(appends);
+        foreach (var append in appends)
+        {
+            if (append.Cell != cell)
+            {
+                throw new ArgumentException($"Journal node {append.NodeId}/{append.TxnId} belongs to cell {append.Cell}, not {cell}.", nameof(appends));
+            }
+        }
+    }
+}
 
 /// <summary>
 /// <see cref="AnchorTxnId"/>: <see cref="MinNodeId"/>'den önceki geçerli düğümün txn'i. Bilinmiyorsa (geçmişin başından

@@ -653,6 +653,84 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Create_commits_its_journal_nodes_with_the_run()
+    {
+        var (snap, tree) = (Snapshot("journal-create"), Guid.NewGuid());
+        var request = new CreateFlowRequest(Cell, Epoch, FlowCreateMode.BrandNew, snap) { Journal = [Node(tree, 1, 10, 0, 1), Node(tree, 3, 11, 10, 2)] };
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(request, Ct)).Outcome);
+
+        Assert.Equal(new long[] { 10, 11 }, (await ReadTree(tree)).Select(n => n.TxnId));
+    }
+
+    [Fact]
+    public async Task Failed_create_leaves_no_journal_nodes()
+    {
+        // Koşul hatası (ID zaten var) ve eski epoch: run da journal düğümleri de yazılmaz (sahipsiz düğüm kalmaz).
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("journal-dup")), Ct);
+        var dupTree = Guid.NewGuid();
+        var dup = new CreateFlowRequest(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("journal-dup")) { Journal = [Node(dupTree, 1, 20, 0, 1)] };
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, (await Stores.Flows.CreateAsync(dup, Ct)).Outcome);
+        Assert.Empty(await ReadTree(dupTree));
+
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct);
+        var staleTree = Guid.NewGuid();
+        var stale = new CreateFlowRequest(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("journal-stale")) { Journal = [Node(staleTree, 1, 21, 0, 1)] };
+        Assert.Equal(FlowWriteOutcome.LeaseLost, (await Stores.Flows.CreateAsync(stale, Ct)).Outcome);
+        Assert.Empty(await ReadTree(staleTree));
+    }
+
+    [Fact]
+    public async Task Update_commits_its_journal_nodes_only_when_the_write_commits()
+    {
+        var (snap, tree) = (Snapshot("journal-update"), Guid.NewGuid());
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap) { Journal = [Node(tree, 1, 10, 0, 1)] }, Ct);
+
+        var wrongVersion = new UpdateFlowRequest(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 7)) { Journal = [Node(tree, 3, 30, 10, 9)] };
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, await Stores.Flows.UpdateAsync(wrongVersion, Ct));
+        var ok = new UpdateFlowRequest(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1)) { Journal = [Node(tree, 3, 40, 10, 3)] };
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(ok, Ct));
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct);
+        var stale = new UpdateFlowRequest(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2)) { Journal = [Node(tree, 5, 50, 40, 5)] };
+        Assert.Equal(FlowWriteOutcome.LeaseLost, await Stores.Flows.UpdateAsync(stale, Ct));
+
+        var rows = await ReadTree(tree);
+        Assert.Equal(new long[] { 10, 40 }, rows.Select(n => n.TxnId));
+    }
+
+    [Fact]
+    public async Task Conflicting_journal_node_rolls_back_the_whole_flow_write()
+    {
+        var (snap, tree) = (Snapshot("journal-conflict"), Guid.NewGuid());
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap) { Journal = [Node(tree, 1, 10, 0, 1)] }, Ct);
+
+        // Aynı (düğüm, txn) aynı içerikle: tekrar sayılır, yazı commit edilir.
+        var same = new UpdateFlowRequest(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1)) { Journal = [Node(tree, 1, 10, 0, 1)] };
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(same, Ct));
+
+        // Farklı içerik: hata, durum yazısı da geri alınır.
+        var tasks = new[] { new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 900), B(9)) };
+        var different = new UpdateFlowRequest(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 2, tasks: tasks))
+        {
+            Journal = [Node(tree, 3, 30, 10, 3), Node(tree, 1, 10, 0, 2)],
+        };
+        await Assert.ThrowsAsync<JournalConflictException>(() => Stores.Flows.UpdateAsync(different, Ct).AsTask());
+        Assert.Equal(2, (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.StateVersion);
+        Assert.Equal(new long[] { 10 }, (await ReadTree(tree)).Select(n => n.TxnId));
+        Assert.Empty((await ReadQueue(CellQueueKind.Dispatch)).Tasks);
+
+        var create = new CreateFlowRequest(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("journal-conflict-2")) { Journal = [Node(tree, 1, 10, 0, 7)] };
+        await Assert.ThrowsAsync<JournalConflictException>(() => Stores.Flows.CreateAsync(create, Ct).AsTask());
+        Assert.Null(await Stores.Flows.GetCurrentAsync(Cell, Realm, "journal-conflict-2", Ct));
+    }
+
+    [Fact]
+    public void Journal_nodes_of_another_cell_are_rejected()
+    {
+        var other = new JournalAppend(new CellId(Cell.Value + 1), Guid.NewGuid(), Guid.NewGuid(), 1, 1, 0, 0, B(1));
+        Assert.Throws<ArgumentException>(() => new CreateFlowRequest(Cell, Epoch, FlowCreateMode.BrandNew, Snapshot("x")) { Journal = [other] }.Validate());
+    }
+
+    [Fact]
     public async Task Journal_pages_continue_the_chain()
     {
         var (tree, branch) = (Guid.NewGuid(), Guid.NewGuid());
@@ -689,6 +767,11 @@ public abstract class StoreSetContract : IAsyncLifetime
             read = JournalPaging.NextRead(read, next);
         }
     }
+
+    private async Task<IReadOnlyList<JournalRow>> ReadTree(Guid tree) =>
+        (await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, tree, 1, 100, PageSize: 100), Ct)).Nodes;
+
+    private static JournalAppend Node(Guid tree, long node, long txn, long prev, byte b) => new(Cell, tree, tree, node, txn, prev, EventVersion: 0, B(b));
 
     private Task<QueuePage> ReadQueue(CellQueueKind kind) =>
         Stores.Queue.ReadAsync(Cell, kind, QueueKey.Min, new QueueKey(long.MaxValue - 1, 0), 100, Ct).AsTask();

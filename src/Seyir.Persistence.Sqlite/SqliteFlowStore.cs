@@ -7,7 +7,7 @@ namespace Seyir.Persistence.Sqlite;
 /// <summary>
 /// IFlowStore'un SQLite uygulaması. Her yazı tek bir BEGIN IMMEDIATE transaction'ıdır: önce bütün koşullar
 /// (cell epoch'u, kayıt sürümü, current işaretçisi) kontrol edilir, hiçbiri tutmazsa hiçbir şey yazılmadan sonuç döner;
-/// tutarsa durum, haritalar, gelen kutusu ve kuyruk task'ları birlikte yazılır (doğruluk kuralı 4).
+/// tutarsa yazının journal düğümleri, durum, haritalar, gelen kutusu ve kuyruk task'ları birlikte yazılır (doğruluk kuralı 4).
 /// SQLite tek yazarlı olduğundan okunan koşullar transaction boyunca değişmez.
 /// </summary>
 public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
@@ -15,6 +15,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
     public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
+        request.Validate();
         return db.WriteAsync(async (conn, tx, token) =>
         {
             var s = request.Snapshot;
@@ -35,6 +36,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
                 return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, current);
             }
 
+            await SqliteJournalWrites.AppendAllAsync(conn, tx, request.Journal, token);
             if (request.Mode == FlowCreateMode.BrandNew)
             {
                 await InsertCurrentAsync(conn, tx, request.Cell, s, token);
@@ -84,6 +86,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
             }
 
             // Bütün koşullar tuttu: yaz.
+            await SqliteJournalWrites.AppendAllAsync(conn, tx, request.Journal, token);
             await ExecAsync(conn, tx,
                 "UPDATE flow_run SET status = $status, exec_status = $exec, state_version = $version, next_entry_id = $next, last_write_version = $lwv, " +
                 "info = $data, info_codec = $codec, info_ver = $ver " +

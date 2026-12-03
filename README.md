@@ -106,7 +106,7 @@ kalıcılık çağrıları `namespace="_unknown_"`; boş namespace uç noktalard
 | `service_requests` (istek başında), `service_latency` | `operation` (RPC adı; long poll'lu history okuması `PollWorkflowExecutionHistory`; OperatorService ve AdminService Temporal gibi önekli: `OperatorAddSearchAttributes`, `AdminDescribeCluster`), `namespace` |
 | `service_error_with_type` | + `error_type` (Temporal değerleri: `serviceerror.NotFound`, `serviceerror.WorkflowExecutionAlreadyStarted`, `serviceerror.NamespaceNotFound`, `context.DeadlineExceeded`, ...) |
 | `service_errors` | yalnızca beklenmeyen hatalar; istemci hataları, sınır aşımı (`ResourceExhausted`) ve iptal sayılmaz, süre dolması sayılır (Temporal gibi) |
-| `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `AppendHistoryNodes`, `GetTransferTasks`, `GetTimerTasks`, ...); iptal ve journal çakışması `persistence_errors`'a girmez |
+| `persistence_requests`, `persistence_latency`, `persistence_error_with_type`, `persistence_errors` | `operation` (Temporal'ın işlem adları: `CreateWorkflowExecution`, `UpdateWorkflowExecution`, `GetTransferTasks`, `GetTimerTasks`, ...; journal düğümleri flow yazısının içinde gider, ayrı `AppendHistoryNodes` çağrısı yoktur); iptal ve journal çakışması `persistence_errors`'a girmez |
 | `visibility_persistence_requests`, `visibility_persistence_latency`, `visibility_persistence_error_with_type`, `visibility_persistence_errors` | görünürlük deposu: `UpsertWorkflowExecution`, `ListWorkflowExecutions`, `CountWorkflowExecutions` |
 | `sharditem_created_count`, `sharditem_removed_count` | cell devralma ve kaybetme (Temporal: shard) |
 | `task_errors`, `task_terminal_failures` | `task_category` (`transfer`, `timer`, `outbound`, `visibility`): yeniden denenecek hata, park edilen task |
@@ -243,7 +243,7 @@ kayıttan çözülür.
   (`default` dahil) kendiliğinden yeniden açılmaz; yeniden kaydedilebilir. `Seyir:Namespaces:Protected` (virgülle
   ayrılmış) silinemeyen namespace'leri verir (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve
   `temporal-system`, boş değer hiçbirini korumaz. Korumalı listeyi ve bekleme süresini bütün düğümlerde aynı verin. Sınırlar: zamanı uzak alarm görevleri (ör. uzun
-  workflow zaman aşımı) kuyrukta zamanları gelince atılır; başarısız yazılardan kalan sahipsiz journal düğümleri silinmez;
+  workflow zaman aşımı) kuyrukta zamanları gelince atılır; eski sürümlerin başarısız yazılarından kalmış sahipsiz journal düğümleri silinmez;
   run'lar sonlandırılmadan silinir: silinen namespace'teki ebeveynin başka namespace'lerdeki child'larına kapanış politikası
   uygulanmaz, başka namespace'teki ebeveyn silinen child'ın kapanışını duymaz (kendi zaman aşımına kadar bekler);
   kapalı realm listesi cell kira durumunda kalır (namespace başına 16 bayt).
@@ -391,8 +391,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Continue-as-new:** kapanan run ile ardılı aynı transaction'da yazılır; zincirin ilk run'ı ve bitiş anı korunur.
   İlk turn gecikmesi (başlatma gecikmesi, `BackoffStartInterval`) sırasında gelen signal ve iptal isteği journal'a
   yazılır ama turn'ü erkene almaz (Temporal ile aynı).
-  Ardıl run'ın journal'ı flow yazısından önce yazılır; yazı düşerse o ağaç sahipsiz kalır ve düzenli bir temizleyici
-  (Temporal: history scavenger; `JournalScavengeInterval`, varsayılan 6 saat) onu siler: yalnızca hiçbir run'ın
+  Journal düğümleri (ardılınkiler dahil) flow yazısıyla aynı transaction'da yazılır; yazı düşerse düğüm de kalmaz.
+  Eski sürümlerden ya da tek başına journal yazısından kalmış sahipsiz ağaçları düzenli bir temizleyici
+  (Temporal: history scavenger; `JournalScavengeInterval`, varsayılan 6 saat) siler: yalnızca hiçbir run'ın
   kullanmadığı ve önceki bir kira döneminde (epoch) yazılmış, yani yazısı artık commit edilemeyecek ağaçlar.
   Sıkı döngüye karşı (Temporal: `ContinueAsNewMinBackoff`, `history.workflowIdReuseMinimalInterval`): run'ın ömrü
   (yürütme zamanından) ile istenen gecikmenin toplamı 1 sn'den kısaysa ardılın (continue-as-new, retry ya da cron) ilk
