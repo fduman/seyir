@@ -93,6 +93,7 @@
     <nav class="sy-tabs">
         <a href="@TabLink("overview")" class="@(Tab == "overview" ? "active" : "")"><Icon Name="summary" Size="14" /> Özet</a>
         <a href="@TabLink("history")" class="@(Tab == "history" ? "active" : "")"><Icon Name="history" Size="14" /> Geçmiş <span class="sy-count">@_events.Count</span></a>
+        <a href="@TabLink("timeline")" class="@(Tab == "timeline" ? "active" : "")"><Icon Name="clock" Size="14" /> Zaman çizelgesi</a>
         <a href="@TabLink("pending")" class="@(Tab == "pending" ? "active" : "")">
             <Icon Name="pending" Size="14" /> Bekleyenler
             <span class="sy-count @(PendingTrouble(d) ? "sy-count--warn" : "")">@PendingCount(d)</span>
@@ -106,6 +107,15 @@
                           Truncated="_truncated" Loading="_loadingHistory" Live="_following" Error="@_historyError" View="@HistoryView"
                           SelectedEventId="SelectedEvent" ShowWorkflowTasks="@(WorkflowTasksParameter == "1")"
                           PendingActivities="d.PendingActivities" />
+            break;
+
+        case "timeline":
+            <Timeline Items="@HistoryGroups.Build(_events, WorkflowTasksParameter == "1")" Loading="_loadingHistory"
+                      Start="@(info.StartTime?.ToDateTimeOffset() ?? Clock.Now)" End="@(info.CloseTime?.ToDateTimeOffset() ?? Clock.Now)" Now="@Clock.Now"
+                      Running="status == WorkflowExecutionStatus.Running" ShowWorkflowTasks="@(WorkflowTasksParameter == "1")"
+                      EventLink="@(id => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["tab"] = "history", ["view"] = "all", ["event"] = id }))"
+                      WorkflowTasksLink="@(on => Navigation.GetUriWithQueryParameter("wft", on ? "1" : null))" />
+            @if (_truncated) { <div class="sy-dim" style="margin-top: 6px">Geçmiş çok uzun: yalnızca ilk @MaxEvents olay çizildi.</div> }
             break;
 
         case "pending":
@@ -251,6 +261,11 @@
                                 <dd><a class="sy-mono" href="@Links.Workflow(_parentNamespace ?? Namespace, parent.WorkflowId, parent.RunId)">@parent.WorkflowId</a>
                                     @if (_parentNamespace is { } pns && pns != Namespace) { <span class="sy-dim"> (@pns)</span> }</dd>
                             }
+                            <dt>Karşılaştır</dt>
+                            <dd>
+                                @if (_previousRun is { } prev) { <a href="@Links.Compare(Namespace, info.Execution.WorkflowId, info.Execution.RunId, info.Execution.WorkflowId, prev)">önceki run ile</a><span class="sy-dim"> · </span> }
+                                <a href="@Links.Compare(Namespace, info.Execution.WorkflowId, info.Execution.RunId)">başka bir run ile</a>
+                            </dd>
                             <dt>Başladı</dt><dd><Time Value="info.StartTime?.ToDateTimeOffset()" Absolute="true" /></dd>
                             @if (info.ExecutionTime is { } executionTime && executionTime != info.StartTime)
                             {
@@ -283,6 +298,29 @@
                 </div>
             </div>
 
+            @if (_children.Count > 0)
+            {
+                <div class="sy-section-title">Child workflow'lar <span class="sy-count">@_children.Count</span></div>
+                <div class="sy-table-wrap">
+                    <table>
+                        <thead><tr><th>Workflow ID</th><th>Tip</th><th>Durum</th><th>Başladı</th><th>Süre</th></tr></thead>
+                        <tbody>
+                            @foreach (var c in _children)
+                            {
+                                var child = c.Child!.Value;
+                                <tr>
+                                    <td class="sy-mono"><a href="@Links.Workflow(child.Namespace ?? Namespace, child.WorkflowId, child.RunId)">@child.WorkflowId</a>
+                                        @if (child.Namespace is { } cns && cns != Namespace) { <span class="sy-dim"> (@cns)</span> }</td>
+                                    <td>@c.Title</td>
+                                    <td><span class="sy-pill sy-pill--@c.Tone">@c.State</span></td>
+                                    <td><Time Value="c.Start" /></td>
+                                    <td class="sy-num">@(c.Duration is { } cd ? TimelineLayout.Span(cd) : c.Open ? "sürüyor" : "")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
             @if (info.SearchAttributes is { IndexedFields.Count: > 0 } attributes)
             {
                 <div class="sy-section-title">Search attribute'lar</div>
@@ -334,7 +372,7 @@ else if (_error is null)
     /// <summary>Sekme: <c>overview</c> (varsayılan), <c>history</c>, <c>pending</c>. Bağlantıda taşınır.</summary>
     [SupplyParameterFromQuery(Name = "tab")] public string? TabParameter { get; set; }
 
-    private string Tab => TabParameter is "history" or "pending" ? TabParameter : "overview";
+    private string Tab => TabParameter is "history" or "pending" or "timeline" ? TabParameter : "overview";
 
     /// <summary>Geçmiş görünümü: <c>grouped</c> (varsayılan), <c>all</c>, <c>json</c>.</summary>
     [SupplyParameterFromQuery(Name = "view")] public string? ViewParameter { get; set; }
@@ -367,6 +405,7 @@ else if (_error is null)
     private string _input = "";
     private WorkflowOutcome _outcome = WorkflowOutcome.None;
     private string? _previousRun;
+    private IReadOnlyList<HistoryItem> _children = [];
     private string? _parentNamespace;
     private string? _error;
     private string? _historyError;
@@ -393,7 +432,7 @@ else if (_error is null)
         StopLive();
         (_events, _truncated, _resetPoints, _childNamespaces) = ([], false, [], []);
         _version++;
-        (_input, _outcome, _previousRun, _parentNamespace) = ("", WorkflowOutcome.None, null, null);
+        (_input, _outcome, _previousRun, _parentNamespace, _children) = ("", WorkflowOutcome.None, null, null, []);
     }
 
     /// <summary>
@@ -492,6 +531,7 @@ else if (_error is null)
             $"#{p.EventId} · {Clock.Format(p.Time)} {Clock.ZoneLabel}{(p.After.Length > 0 ? $" · {p.After} sonrası" : "")}"))];
         _childNamespaces = events.Where(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated)
             .ToDictionary(e => e.EventId, e => e.StartChildWorkflowExecutionInitiatedEventAttributes.Namespace is { Length: > 0 } ns ? ns : Namespace);
+        _children = [.. HistoryGroups.Build(events).Where(i => i.Kind == HistoryKind.Child && i.Child is not null)];
     }
 
     private static bool IsClose(EventType type) => type is EventType.WorkflowExecutionCompleted or EventType.WorkflowExecutionFailed

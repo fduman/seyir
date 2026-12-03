@@ -1,0 +1,96 @@
+@* Zaman çizelgesi: activity, timer, child, workflow task ve signal'lar run'ın süresi boyunca çubuk ya da nokta olarak; satıra tıklayınca geçmişteki olay. *@
+
+@if (Loading && Items.Count == 0)
+{
+    <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 50%"></span></div></div>
+    return;
+}
+@{ var (rows, ticks, truncated) = TimelineLayout.Build(Items, Start, End, Now); }
+<div class="sy-tl-toolbar">
+    <div class="sy-seg" role="group" aria-label="Workflow task'ları">
+        <a href="@WorkflowTasksLink(false)" class="@(ShowWorkflowTasks ? "" : "is-on")">İşler</a>
+        <a href="@WorkflowTasksLink(true)" class="@(ShowWorkflowTasks ? "is-on" : "")" title="Workflow task'larını da göster: worker'ın workflow kodunu çalıştırdığı adımlar">+ Workflow task'ları</a>
+    </div>
+    <span class="sy-dim sy-num">@rows.Count satır · toplam @TimelineLayout.Span(End - Start)@(Running ? " (sürüyor)" : "")</span>
+    <span class="sy-spacer"></span>
+    <span class="sy-tl-legend">
+        <span><i class="sy-tl-sw sy-tl-sw--ok"></i>tamamlandı</span>
+        <span><i class="sy-tl-sw sy-tl-sw--running"></i>sürüyor</span>
+        <span><i class="sy-tl-sw sy-tl-sw--fail"></i>hata / zaman aşımı</span>
+        <span><i class="sy-tl-sw sy-tl-sw--warn"></i>iptal</span>
+    </span>
+</div>
+@if (rows.Count == 0)
+{
+    <div class="sy-empty"><div class="sy-empty__title">Çizilecek iş yok</div>Bu run'da activity, timer, child ya da signal yok.</div>
+    return;
+}
+<div class="sy-tl" role="table" aria-label="Zaman çizelgesi">
+    <div class="sy-tl__scale" role="row">
+        <div class="sy-tl__label" role="columnheader"></div>
+        <div class="sy-tl__track" role="columnheader">
+            @foreach (var t in ticks)
+            {
+                <span class="sy-tl__tick" style="left: @Pct(t.Left)"><span>@t.Label</span></span>
+            }
+        </div>
+    </div>
+    @foreach (var row in rows)
+    {
+        var item = row.Item;
+        <a class="sy-tl__row" role="row" href="@EventLink(item.FirstEventId)" title="@Tooltip(item)">
+            <div class="sy-tl__label" role="cell">
+                <span class="sy-tl__kind">@HistoryGroups.KindLabel(item.Kind)</span>
+                <span class="sy-tl__name">@item.Title</span>
+                @if (item.Attempt > 1) { <span class="sy-badge sy-badge--warn">@item.Attempt. deneme</span> }
+            </div>
+            <div class="sy-tl__track" role="cell">
+                @foreach (var t in ticks.Skip(1).SkipLast(1))
+                {
+                    <span class="sy-tl__grid" style="left: @Pct(t.Left)"></span>
+                }
+                @if (row.Point)
+                {
+                    <span class="sy-tl__point sy-tl--@item.Tone" style="left: @Pct(row.Left)"></span>
+                }
+                else
+                {
+                    <span class="sy-tl__bar sy-tl--@item.Tone @(item.Open ? "is-open" : "")" style="left: @Pct(row.Left); width: @Pct(row.Width)"></span>
+                }
+            </div>
+        </a>
+    }
+</div>
+@if (truncated)
+{
+    <div class="sy-dim" style="margin-top: 6px">İlk @TimelineLayout.MaxRows satır gösteriliyor; hepsi için Geçmiş sekmesi.</div>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<HistoryItem> Items { get; set; } = [];
+
+    [Parameter, EditorRequired] public DateTimeOffset Start { get; set; }
+
+    /// <summary>Ölçeğin sonu: kapanış ya da (sürüyorsa) şimdi.</summary>
+    [Parameter, EditorRequired] public DateTimeOffset End { get; set; }
+
+    [Parameter] public DateTimeOffset Now { get; set; }
+
+    [Parameter] public bool Running { get; set; }
+
+    [Parameter] public bool Loading { get; set; }
+
+    [Parameter] public bool ShowWorkflowTasks { get; set; }
+
+    [Parameter, EditorRequired] public Func<long, string> EventLink { get; set; } = _ => "";
+
+    [Parameter, EditorRequired] public Func<bool, string> WorkflowTasksLink { get; set; } = _ => "";
+
+    private static string Pct(double value) => value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture) + "%";
+
+    private static string Tooltip(HistoryItem item)
+    {
+        string duration = item.Duration is { } d ? TimelineLayout.Span(d) : item.Open ? "sürüyor" : "";
+        return string.Join(" · ", new[] { item.Title, item.Detail, item.State, duration }.Where(s => !string.IsNullOrEmpty(s)));
+    }
+}

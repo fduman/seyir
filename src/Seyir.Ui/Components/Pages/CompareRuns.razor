@@ -1,0 +1,274 @@
+@page "/namespaces/{Namespace}/compare"
+@using Temporalio.Api.Enums.V1
+@using Temporalio.Api.History.V1
+@using Temporalio.Api.WorkflowService.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject NavigationManager Navigation
+
+<PageTitle>Run karşılaştırma · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.Workflows(Namespace)">Workflow'lar</a><Icon Name="chevron" Size="12" />
+    @if (!string.IsNullOrEmpty(Id)) { <a class="sy-mono" href="@Links.Workflow(Namespace, Id, A ?? "")">@Id</a><Icon Name="chevron" Size="12" /> }
+    <span>Karşılaştır</span>
+</div>
+<div class="sy-head"><h1>Run karşılaştırma</h1></div>
+
+@if (string.IsNullOrEmpty(Id))
+{
+    <Banner Kind="info" Title="Karşılaştırılacak run seçilmedi">Bir workflow'un ayrıntı sayfasındaki "Karşılaştır" bağlantısını kullanın.</Banner>
+    return;
+}
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Run'lar okunamadı">@_error</Banner>
+}
+
+@if (string.IsNullOrEmpty(B) && string.IsNullOrEmpty(BId))
+{
+    <div class="sy-section-title">Hangi run ile? <span class="sy-dim" style="font-weight: 400">· aynı workflow ID'nin run'ları</span></div>
+    @if (_runs is null)
+    {
+        <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 40%"></span></div></div>
+    }
+    else if (_runs.Count == 0)
+    {
+        <div class="sy-empty"><div class="sy-empty__title">Bu workflow ID'nin başka run'ı yok</div>Aşağıya başka bir workflow'un kimliğini yazabilirsiniz.</div>
+    }
+    else
+    {
+        <div class="sy-table-wrap">
+            <table>
+                <thead><tr><th>Run</th><th>Durum</th><th>Başladı</th><th></th></tr></thead>
+                <tbody>
+                    @foreach (var r in _runs)
+                    {
+                        <tr>
+                            <td class="sy-mono">@r.RunId</td>
+                            <td><StatusPill Status="r.Status" /></td>
+                            <td><Time Value="r.Start" /></td>
+                            <td><a class="sy-btn sy-btn--xs" href="@Link(Id, A, r.WorkflowId, r.RunId)">Karşılaştır →</a></td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    <form class="sy-filters" style="margin-top: 12px" @onsubmit="PickOther" @onsubmit:preventDefault="true">
+        <label class="sy-field">Başka workflow ID<input class="sy-input sy-input--mono" @bind="_otherId" placeholder="ör. payment-042" /></label>
+        <label class="sy-field">Run ID (boş: güncel)<input class="sy-input sy-input--mono" @bind="_otherRun" /></label>
+        <div class="sy-filters__actions"><button class="sy-btn sy-btn--primary" type="submit" disabled="@string.IsNullOrWhiteSpace(_otherId)">Karşılaştır</button></div>
+    </form>
+    return;
+}
+
+@if (_diff is null)
+{
+    @if (_error is null) { <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 60%"></span></div></div> }
+    return;
+}
+
+@{ var diff = _diff; }
+<div class="sy-table-wrap sy-diff">
+    <table>
+        <thead>
+            <tr>
+                <th style="width: 18%"></th>
+                <th>A · <a class="sy-mono" href="@Links.Workflow(Namespace, _a!.WorkflowExecutionInfo.Execution.WorkflowId, _a.WorkflowExecutionInfo.Execution.RunId)">@Label(_a)</a></th>
+                <th>B · <a class="sy-mono" href="@Links.Workflow(Namespace, _b!.WorkflowExecutionInfo.Execution.WorkflowId, _b.WorkflowExecutionInfo.Execution.RunId)">@Label(_b)</a></th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var f in diff.Fields.Where(f => f.A.Length > 0 || f.B.Length > 0))
+            {
+                <tr class="@(f.Same ? "" : "is-diff")">
+                    <th scope="row">@f.Label @if (!f.Same) { <span class="sy-badge sy-badge--warn">farklı</span> }</th>
+                    <td><pre class="sy-diff__val">@Clip(f.A)</pre></td>
+                    <td><pre class="sy-diff__val">@Clip(f.B)</pre></td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+
+<div class="sy-section-title">Adımlar <span class="sy-dim" style="font-weight: 400">· workflow'un komutları ve dışarıdan gelen olaylar, sırasıyla</span></div>
+@if (diff.FirstDivergence is { } at)
+{
+    <Banner Kind="warn" Title="@($"Run'lar {at + 1}. adımda ayrışıyor")">
+        A: <b>@(at < diff.StepsA.Count ? diff.StepsA[at].Key : "(adım yok)")</b> · B: <b>@(at < diff.StepsB.Count ? diff.StepsB[at].Key : "(adım yok)")</b>.
+        @(diff.Fields.First(f => f.Label == "Girdi").Same
+            ? "Girdiler aynı: ayrışma kodun (sürüm, reset) ya da dış sistemlerin (activity sonuçları, signal'lar) farklı davrandığı yerdir."
+            : "Girdiler farklı: ayrışma büyük olasılıkla girdiden kaynaklanıyor.")
+    </Banner>
+}
+else
+{
+    <div class="sy-ok-line"><Icon Name="check" Size="14" /> İki run aynı adımları aynı sırayla izliyor.</div>
+}
+<div class="sy-table-wrap sy-steps">
+    <table>
+        <thead><tr><th style="width: 48px">#</th><th>A</th><th>B</th></tr></thead>
+        <tbody>
+            @for (int i = 0; i < Math.Min(Math.Max(diff.StepsA.Count, diff.StepsB.Count), MaxSteps); i++)
+            {
+                var sa = i < diff.StepsA.Count ? diff.StepsA[i] : null;
+                var sb = i < diff.StepsB.Count ? diff.StepsB[i] : null;
+                bool differs = sa?.Key != sb?.Key;
+                <tr class="@(differs ? "is-diff" : "") @(diff.FirstDivergence == i ? "is-first" : "")">
+                    <td class="sy-num sy-dim">@(i + 1)</td>
+                    <td>@if (sa is not null) { <a href="@EventLink(_a!, sa.EventId)">@sa.Key</a> }</td>
+                    <td>@if (sb is not null) { <a href="@EventLink(_b!, sb.EventId)">@sb.Key</a> }</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+</div>
+@if (Math.Max(diff.StepsA.Count, diff.StepsB.Count) > MaxSteps) { <div class="sy-dim" style="margin-top: 6px">İlk @MaxSteps adım gösteriliyor.</div> }
+
+<div class="sy-grid2" style="margin-top: 12px">
+    <div>
+        <div class="sy-section-title">Activity'ler</div>
+        @if (diff.Activities.Count == 0)
+        {
+            <div class="sy-dim">İki run'da da activity yok.</div>
+        }
+        else
+        {
+            <div class="sy-table-wrap">
+                <table>
+                    <thead><tr><th>Tip</th><th>A (hata)</th><th>B (hata)</th></tr></thead>
+                    <tbody>
+                        @foreach (var x in diff.Activities)
+                        {
+                            <tr class="@(x.CountA != x.CountB || x.FailedA != x.FailedB ? "is-diff" : "")">
+                                <td class="sy-mono">@x.Type</td>
+                                <td class="sy-num">@x.CountA @if (x.FailedA > 0) { <span class="sy-badge sy-badge--fail">@x.FailedA</span> }</td>
+                                <td class="sy-num">@x.CountB @if (x.FailedB > 0) { <span class="sy-badge sy-badge--fail">@x.FailedB</span> }</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+    <div>
+        <div class="sy-section-title">Sayısı farklı olay tipleri</div>
+        @if (diff.EventCounts.Count == 0)
+        {
+            <div class="sy-dim">Olay tiplerinin sayıları aynı.</div>
+        }
+        else
+        {
+            <div class="sy-table-wrap">
+                <table>
+                    <thead><tr><th>Olay</th><th>A</th><th>B</th></tr></thead>
+                    <tbody>
+                        @foreach (var (type, ca, cb) in diff.EventCounts)
+                        {
+                            <tr><td>@type</td><td class="sy-num">@ca</td><td class="sy-num">@cb</td></tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </div>
+</div>
+@if (_truncated)
+{
+    <div class="sy-dim" style="margin-top: 8px">Geçmişi @MaxEvents olaydan uzun run'larda yalnızca ilk @MaxEvents olay karşılaştırıldı.</div>
+}
+
+@code {
+    private const int MaxEvents = 10_000;
+    private const int MaxSteps = 500;
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    [SupplyParameterFromQuery(Name = "id")] public string? Id { get; set; }
+
+    [SupplyParameterFromQuery(Name = "a")] public string? A { get; set; }
+
+    /// <summary>B'nin workflow ID'si (boşsa A'nınki).</summary>
+    [SupplyParameterFromQuery(Name = "bid")] public string? BId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "b")] public string? B { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private DescribeWorkflowExecutionResponse? _a;
+    private DescribeWorkflowExecutionResponse? _b;
+    private RunDiffResult? _diff;
+    private IReadOnlyList<WorkflowRow>? _runs;
+    private string? _error;
+    private bool _truncated;
+    private string? _otherId;
+    private string? _otherRun;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        (_diff, _runs, _error, _truncated) = (null, null, null, false);
+        if (string.IsNullOrEmpty(Id))
+        {
+            return;
+        }
+        var ct = _disposed.Token;
+        try
+        {
+            if (string.IsNullOrEmpty(B) && string.IsNullOrEmpty(BId))
+            {
+                var page = await Api.ListWorkflowsAsync(Namespace, $"WorkflowId = {WorkflowFilter.Quote(Id)}", 50, null, ct);
+                _runs = [.. page.Rows.Where(r => r.RunId != A)];
+                return;
+            }
+            string bid = string.IsNullOrEmpty(BId) ? Id : BId;
+            var aTask = LoadAsync(Id, A ?? "", ct);
+            var bTask = LoadAsync(bid, B ?? "", ct);
+            var (a, eventsA) = await aTask;
+            var (b, eventsB) = await bTask;
+            (_a, _b) = (a, b);
+            _truncated = eventsA.Count > MaxEvents || eventsB.Count > MaxEvents;
+            _diff = RunDiff.Compare(a, eventsA.Take(MaxEvents).ToList(), b, eventsB.Take(MaxEvents).ToList());
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task<(DescribeWorkflowExecutionResponse, IReadOnlyList<HistoryEvent>)> LoadAsync(string id, string run, CancellationToken ct)
+    {
+        var describe = await Api.DescribeAsync(Namespace, id, run, ct);
+        var events = await Api.HistoryAsync(Namespace, id, describe.WorkflowExecutionInfo.Execution.RunId, MaxEvents + 1, ct);
+        return (describe, events);
+    }
+
+    private void PickOther()
+    {
+        if (!string.IsNullOrWhiteSpace(_otherId))
+        {
+            Navigation.NavigateTo(Link(Id!, A, _otherId.Trim(), _otherRun?.Trim() ?? ""));
+        }
+    }
+
+    private string Link(string id, string? a, string bid, string b) => Links.Compare(Namespace, id, a ?? "", bid, b);
+
+    private string EventLink(DescribeWorkflowExecutionResponse d, long eventId) =>
+        $"{Links.Workflow(Namespace, d.WorkflowExecutionInfo.Execution.WorkflowId, d.WorkflowExecutionInfo.Execution.RunId)}&tab=history&view=all&event={eventId}";
+
+    private static string Label(DescribeWorkflowExecutionResponse d)
+    {
+        var e = d.WorkflowExecutionInfo.Execution;
+        return $"{e.WorkflowId} / {e.RunId[..Math.Min(8, e.RunId.Length)]}";
+    }
+
+    private static string Clip(string text) => text.Length > 600 ? text[..600] + " …" : text;
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

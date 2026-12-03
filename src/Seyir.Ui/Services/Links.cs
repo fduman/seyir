@@ -59,6 +59,20 @@ public static class Links
     public static string Activity(string ns, string activityId, string runId) =>
         $"{Ns(ns)}/activity?id={Uri.EscapeDataString(activityId)}&run={Uri.EscapeDataString(runId)}";
 
+    /// <summary>
+    /// İki run'ın karşılaştırması: <paramref name="runId"/> (A) ile öteki (B: <paramref name="otherWorkflowId"/>, boşsa aynı workflow;
+    /// <paramref name="otherRunId"/>, boşsa güncel run). B hiç verilmezse sayfa aynı workflow'un run'larından seçtirir.
+    /// </summary>
+    public static string Compare(string ns, string workflowId, string runId, string otherWorkflowId = "", string otherRunId = "")
+    {
+        var parts = new List<string>();
+        Add(parts, "id", workflowId);
+        Add(parts, "a", runId);
+        Add(parts, "bid", otherWorkflowId == workflowId ? null : otherWorkflowId);
+        Add(parts, "b", otherRunId);
+        return $"{Ns(ns)}/compare?{string.Join('&', parts)}";
+    }
+
     public static string Workflow(string ns, string workflowId, string runId) =>
         $"/namespaces/{Uri.EscapeDataString(ns)}/workflow?id={Uri.EscapeDataString(workflowId)}&run={Uri.EscapeDataString(runId)}";
 }
