@@ -90,7 +90,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs` | 124 | `CatalogFilter` → SQLite SQL (json_each, FTS5) |
 | `src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql` | 345 | SQLite şeması (gömülü kaynak) |
 | `src/Seyir.Persistence.Postgres/PostgresSchema.cs` | 149 | PostgreSQL adımları ve `PostgresSchemaSession` (advisory lock, `_notx`) |
-| `src/Seyir.Persistence.Postgres/PostgresFlowStore.cs` | 676 | `IFlowStore` (güncelleme 2, oluşturma 3 gidiş-dönüş), blob yardımcıları |
+| `src/Seyir.Persistence.Postgres/PostgresFlowStore.cs` | 690 | `IFlowStore` (güncelleme ve oluşturma 2 gidiş-dönüş), blob yardımcıları |
 | `src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs` | 219 | `IJournalStore`, `ICellQueueStore`, `PostgresJournalWrites` (journal ekleme, flow yazısıyla ortak) |
 | `src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs` | 122 | `ICellLeaseStore` + `PostgresErrors` (belirsiz commit eşlemesi) |
 | `src/Seyir.Persistence.Postgres/PostgresLaneStore.cs` | 147 | `ILaneStore` |
@@ -616,19 +616,23 @@ Ayrıntılar:
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
   hiçbir şey yazmamıştır; [FlowEngine.cs:1555](../../src/Seyir.Core/Flows/FlowEngine.cs#L1555)).
-- PostgreSQL'de journal düğümleri yazılar batch'inde, koşulların ardından gider: güncellemede koşullar + düğümler + yazılar
-  tek batch, oluşturmada yazılar batch'inin başında. Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
+- PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
+  koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşul okumaları (epoch `FOR SHARE`, run ve current
   `FOR UPDATE`, reset tabanı `FOR SHARE`) ve bütün yazılar tek `NpgsqlBatch`'te gider. Koşul tutmazsa istemci `ROLLBACK`,
   tutarsa `COMMIT` gönderir. Yazılar koşullardan sonra çalıştığı için anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata
   verirse koşul sonuçları zaten okunmuştur: koşul tutmuyorsa (ör. sonucu belirsiz commit'in tekrarında ardıl run ya da
   görev anahtarı zaten var) sonuç koşula göre döner, tutuyorsa hata yeniden atılır. `flow_run` güncellemesi ayrıca
   `state_version` koşulu taşır. `flow_current` güncellemesi `IS DISTINCT FROM` ile yalnızca durum değiştiğinde satır yazar.
-  **Oluşturma üç gidiş-dönüştür:** koşullar, yazılar, commit
+  **Oluşturma da iki gidiş-dönüştür**, aynı düzenle
   ([PostgresFlowStore.cs:8](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L8),
-  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L93)). `BrandNew`
-  create'te epoch okuması ile `INSERT ... ON CONFLICT DO NOTHING` aynı batch'tedir; etkilenen satır yoksa yarışı başkası
-  kazanmıştır ve current ayrıca okunup döndürülür.
+  [`CreateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L20),
+  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L107)): epoch `FOR SHARE`, `BrandNew`'de
+  current'ın `INSERT ... ON CONFLICT DO NOTHING RETURNING 1` ile şartlı eklenmesi (satır dönmezse yarışı başkası
+  kazanmıştır ve current rollback'ten sonra ayrıca okunup döndürülür), `ReplaceClosed`'da current `FOR UPDATE`; ardından
+  düğümler, current taşıma, run, parçalar ve task'lar. Koşul tutmazsa `ROLLBACK`; sonuçlar (`LeaseLost`, `ConditionFailed`
+  ve gerçek current, `JournalConflictException`) eskisiyle aynıdır. Başlatma eskiden üç gidiş-dönüştü (koşullar, yazılar,
+  commit).
 - Postgres'te **kira satırı her flow yazısında güncellenmez**, `FOR SHARE` ile okunur. Kira değişimi (`UPDATE cell_lease`)
   bu paylaşımlı kilidi bekler; dolayısıyla epoch artışı ile devam eden flow yazıları sıralanır ve eski epoch'la başlayan
   yazı commit edildiyse, yeni sahip ondan sonra devralır ([PostgresCellLeaseStore.cs:11](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L11)).
@@ -836,7 +840,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Varsayılan bağlantı | `Seyir:Sqlite:ConnectionString` yoksa `Data Source=seyir.db` | `Seyir:Postgres:ConnectionString` zorunlu |
 | Bağlantı havuzu | Okumalar sürücü havuzundan; yazılar tek kalıcı bağlantı | Npgsql havuzu; Seyir boyut ayarlamaz (bağlantı dizesinden) |
 | Prepared statement | Açık hazırlama yok; komutlar her çağrıda kurulur (`CompleteAsync`'te tek komut, parametre değeri döngüde değişir) | `Max Auto Prepare=64`: sık ifadeler sunucuda otomatik hazırlanır. Şema değişince izleyici `NpgsqlDataSource.Clear()` ile havuzu boşaltır. PgBouncer transaction modunda `Max Auto Prepare=0` önerilir (README) |
-| Toplu işlem | Her ifade ayrı komut ama aynı süreç içi transaction'da (gidiş-dönüş maliyeti yok) | `NpgsqlBatch`: flow güncellemesi 2, oluşturma 3 gidiş-dönüş; realm silmede `unnest($3::text[], $4::uuid[])` ile toplu silme; lane `CompleteAsync`'te `task_no = ANY($4)` |
+| Toplu işlem | Her ifade ayrı komut ama aynı süreç içi transaction'da (gidiş-dönüş maliyeti yok) | `NpgsqlBatch`: flow güncellemesi ve oluşturması 2 gidiş-dönüş; realm silmede `unnest($3::text[], $4::uuid[])` ile toplu silme; lane `CompleteAsync`'te `task_no = ANY($4)` |
 | Parametre | Adlı (`$cell`, `$f0`...) | Konumlu (`$1`...), tipli `NpgsqlParameter<T>` |
 | Satır sınırlı silme | `WHERE (pk...) IN (SELECT ... LIMIT n)` | journal: `ctid = ANY(ARRAY(SELECT ctid ... LIMIT n))`; diğerleri PK `IN (SELECT ... LIMIT)` |
 | Belirsiz commit | Olmaz (commit iptal edilemez) | `CommitOutcomeUnknownException` (flow commit, kira `UPDATE`, tek başına journal `INSERT`, lane commit). Catalog yazıları sarılmaz (idempotent; çağıran yeniden dener) |
@@ -895,7 +899,7 @@ sınıfları** testleri içerir; her adapter yalnızca bir fabrika yöntemini uy
 
 | Sözleşme sınıfı | Fabrika | Kapsam (örnek testler) |
 | --- | --- | --- |
-| `StoreSetContract` ([StoreSetContract.cs](../../tests/Seyir.Persistence.Conformance/StoreSetContract.cs)) | `CreateStoresAsync() → StoreSet(Leases, Flows, Journal, Queue)` | Create/get gidiş-dönüşü, eşzamanlı `BrandNew`'de tek kazanan, eski epoch hiçbir şey yazmaz (task'lar dahil), yanlış sürüm, inbox ekleme, realm silme partileri ve fence, orphan ağaç taraması, flow yazısıyla journal düğümleri (commit'te birlikte, koşul hatasında hiçbiri, çakışmada bütün yazı geri alınır), reset tabanı koşulu, delta parçalar, `StepInput` ayrı parça, continue-as-new current taşıma, kuyruk sırası/sayfalama/park/fence, journal sahipsiz düğüm eleme, dallar, sayfalar arası zincir |
+| `StoreSetContract` ([StoreSetContract.cs](../../tests/Seyir.Persistence.Conformance/StoreSetContract.cs)) | `CreateStoresAsync() → StoreSet(Leases, Flows, Journal, Queue)` | Create/get gidiş-dönüşü, eşzamanlı `BrandNew`'de tek kazanan, commit edilmiş başlatmanın tekrarı (`ConditionFailed` + gerçek current; eski epoch'la `LeaseLost`), eski epoch hiçbir şey yazmaz (task'lar dahil), yanlış sürüm, inbox ekleme, realm silme partileri ve fence, orphan ağaç taraması, flow yazısıyla journal düğümleri (commit'te birlikte, koşul hatasında hiçbiri, çakışmada bütün yazı geri alınır), reset tabanı koşulu, delta parçalar, `StepInput` ayrı parça, continue-as-new current taşıma, kuyruk sırası/sayfalama/park/fence, journal sahipsiz düğüm eleme, dallar, sayfalar arası zincir |
 | `CellLeaseStoreContract` | `CreateStoreAsync()` | epoch 0 başlangıç, eski epoch reddi, jeton eşleşmesi, eksik cell `-1`, eşzamanlı güncellemede tek kazanan, bayt-bayt durum |
 | `LaneStoreContract` | `CreateStoreAsync()` | epoch artışı, realm silme ve fence, sıra, eski sahip reddi, idempotentlik, sayım üst sınırı, izolasyon |
 | `MembershipStoreContract` | `CreateStoreAsync()`, `AdvanceAsync(TimeSpan)` | store saatiyle sona erme, oturum önceliği, süresi dolmuş kaydın eski saatle yeniden başlaması, leave/prune |

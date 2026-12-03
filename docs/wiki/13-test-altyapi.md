@@ -92,7 +92,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `StoreSetContract.cs` | 799 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
+| `StoreSetContract.cs` | 827 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme, commit edilmiş başlatma ve continue-as-new'in tekrarı). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
 | `CatalogStoreContract.cs` | 348 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |

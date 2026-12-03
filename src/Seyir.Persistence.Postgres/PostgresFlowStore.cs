@@ -8,8 +8,8 @@ namespace Seyir.Persistence.Postgres;
 /// <summary>
 /// IFlowStore'un PostgreSQL uygulaması. Her yazı tek transaction'dır (kural 8). Koşul okumaları: cell satırı
 /// <c>FOR SHARE</c> (her yazıda güncellenmez; kira değişimi bu paylaşımlı kilidi bekler), run ve current satırları
-/// <c>FOR UPDATE</c>. Güncelleme iki gidiş-dönüştür: koşullar ve yazılar tek batch'te (koşul tutmazsa ROLLBACK), sonra
-/// commit. Oluşturma üç: koşullar, yazılar, commit. Yazının journal düğümleri (<see cref="CreateFlowRequest.Journal"/>,
+/// <c>FOR UPDATE</c>. Güncelleme ve oluşturma iki gidiş-dönüştür: koşullar ve yazılar tek batch'te (koşul tutmazsa
+/// ROLLBACK), sonra commit. Yazının journal düğümleri (<see cref="CreateFlowRequest.Journal"/>,
 /// <see cref="UpdateFlowRequest.Journal"/>) yazılar batch'inde, koşulların ardından gider: yazı başına tek commit (tek WAL
 /// fsync'i). Commit'in sonucu bilinemezse <see cref="CommitOutcomeUnknownException"/>.
 /// Current işaretçisi asla koşulsuz yazılmaz: BrandNew'de <c>INSERT ... ON CONFLICT DO NOTHING</c> ilk yazıdır ve etkilenen
@@ -25,67 +25,81 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
+        // 1. gidiş-dönüş: denetimler ve bütün yazılar tek batch'te (UpdateAsync gibi). Denetimler önce çalışır: epoch
+        // FOR SHARE; BrandNew'de current'ın şartlı eklenmesi (INSERT ... ON CONFLICT DO NOTHING, etkilenen satır yoksa
+        // yarışı başka bir yazı kazanmıştır), ReplaceClosed'da current FOR UPDATE. Denetim tutmazsa yazılar geri alınır
+        // (ROLLBACK), yani anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata verirse (ör. sonucu belirsiz bir yazının
+        // tekrarında run zaten var) denetim sonuçları önceden okunmuştur ve sonuç onlara göre verilir.
+        await using var batch = new NpgsqlBatch(conn, tx);
+        AddEpochCheck(batch, request.Cell);
         if (request.Mode == FlowCreateMode.BrandNew)
         {
-            // Epoch kontrolü ve current'ın şartlı eklenmesi tek gidiş-dönüşte.
-            await using var guard = new NpgsqlBatch(conn, tx);
-            AddEpochCheck(guard, request.Cell);
-            var insertCurrent = AddInsertCurrent(guard, request.Cell, s);
-            long? epoch;
-            await using (var r = await guard.ExecuteReaderAsync(ct))
-            {
-                epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
-                while (await r.NextResultAsync(ct))
-                {
-                }
-            }
-            long inserted = insertCurrent.RecordsAffected;
-            if (epoch != request.Epoch.Value)
-            {
-                await RollbackAsync(tx);
-                return CreateFlowResult.LeaseLost;
-            }
-            if (inserted != 1)
-            {
-                await RollbackAsync(tx);
-                return new CreateFlowResult(FlowWriteOutcome.ConditionFailed,
-                    await ReadCurrentAsync(conn, null, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: false, ct));
-            }
+            AddInsertCurrent(batch, request.Cell, s);
         }
         else
         {
-            await using var check = new NpgsqlBatch(conn, tx);
-            AddEpochCheck(check, request.Cell);
-            AddSelectCurrent(check, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: true);
-            long? epoch;
-            CurrentRun? current;
-            await using (var r = await check.ExecuteReaderAsync(ct))
-            {
-                epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
-                await r.NextResultAsync(ct);
-                current = await ReadCurrentRowAsync(r, ct);
-            }
-            if (epoch != request.Epoch.Value)
-            {
-                await RollbackAsync(tx);
-                return CreateFlowResult.LeaseLost;
-            }
-            if (current is not { Status: FlowRunStatus.Closed } || current.RunId != request.PreviousRunId)
-            {
-                await RollbackAsync(tx);
-                return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, current);
-            }
+            AddSelectCurrent(batch, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: true);
         }
-
-        await using var writes = new NpgsqlBatch(conn, tx);
-        var journal = PostgresJournalWrites.AddInserts(writes, request.Journal);
+        var journal = PostgresJournalWrites.AddInserts(batch, request.Journal);
         if (request.Mode == FlowCreateMode.ReplaceClosed)
         {
-            AddMoveCurrent(writes, request.Cell, request.PreviousRunId!.Value, s);
+            AddMoveCurrent(batch, request.Cell, request.PreviousRunId!.Value, s);
         }
-        AddInsertRun(writes, request.Cell, s);
-        await writes.ExecuteNonQueryAsync(ct);
+        AddInsertRun(batch, request.Cell, s);
+
+        long? epoch = null;
+        CurrentRun? current = null;
+        bool inserted = false, checksRead = false;
+        FlowWriteOutcome Decide()
+        {
+            if (epoch != request.Epoch.Value)
+            {
+                return FlowWriteOutcome.LeaseLost;
+            }
+            bool holds = request.Mode == FlowCreateMode.BrandNew
+                ? inserted
+                : current is { Status: FlowRunStatus.Closed } && current.RunId == request.PreviousRunId;
+            return holds ? FlowWriteOutcome.Committed : FlowWriteOutcome.ConditionFailed;
+        }
+        try
+        {
+            await using var r = await batch.ExecuteReaderAsync(ct);
+            epoch = await r.ReadAsync(ct) ? r.GetInt64(0) : null;
+            await r.NextResultAsync(ct);
+            if (request.Mode == FlowCreateMode.BrandNew)
+            {
+                inserted = await r.ReadAsync(ct); // RETURNING: satır eklendiyse bir sonuç satırı
+            }
+            else
+            {
+                current = await ReadCurrentRowAsync(r, ct);
+            }
+            checksRead = true;
+            while (await r.NextResultAsync(ct))
+            {
+                // yazıların sonuçları: hata varsa burada atılır
+            }
+        }
+        catch (PostgresException) when (checksRead && Decide() != FlowWriteOutcome.Committed)
+        {
+            // Denetim zaten tutmuyordu: yazının hatası bunun sonucu (ör. run zaten yazılmış). Geri alınır.
+        }
+
+        var outcome = Decide();
+        if (outcome != FlowWriteOutcome.Committed)
+        {
+            await RollbackAsync(tx);
+            if (outcome == FlowWriteOutcome.LeaseLost)
+            {
+                return CreateFlowResult.LeaseLost;
+            }
+            // Koşul hatasında gerçek current döner (dedup ve ID politikaları için); BrandNew'de ayrıca okunur.
+            return new CreateFlowResult(FlowWriteOutcome.ConditionFailed, request.Mode == FlowCreateMode.BrandNew
+                ? await ReadCurrentAsync(conn, null, request.Cell, s.Flow.Realm, s.Flow.FlowId, forUpdate: false, ct)
+                : current);
+        }
         await CheckJournalAsync(conn, tx, request.Journal, journal, ct);
+        // 2. gidiş-dönüş: commit.
         await CommitAsync(tx, ct);
         return CreateFlowResult.Committed;
     }
@@ -568,13 +582,13 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         }
     }
 
-    private static NpgsqlBatchCommand AddInsertCurrent(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
+    /// <summary>Current'ın şartlı eklenmesi; eklendiyse tek satırlık bir sonuç döner (RETURNING), yoksa boş.</summary>
+    private static void AddInsertCurrent(NpgsqlBatch batch, CellId cell, FlowSnapshot s)
     {
         var c = Add(batch,
             "INSERT INTO flow_current (cell_no, realm_id, flow_id, run_id, create_request_id, status, exec_status, start_time, last_write_version) " +
-            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (cell_no, realm_id, flow_id) DO NOTHING");
+            "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (cell_no, realm_id, flow_id) DO NOTHING RETURNING 1");
         AddCurrentValues(c.Parameters, cell, s);
-        return c;
     }
 
     /// <summary>Current'ı yalnızca hâlâ <paramref name="fromRunId"/>'yi gösteriyorsa taşır (satır FOR UPDATE ile kilitli).</summary>

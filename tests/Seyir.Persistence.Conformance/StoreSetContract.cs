@@ -97,6 +97,34 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Repeating_a_committed_create_fails_its_condition_without_an_error()
+    {
+        // Sonucu belirsiz başlatmanın tekrarı: run, current ve görevler zaten yazılmış. Tekrar hata değil ConditionFailed
+        // ve gerçek current döner; hiçbir şey değişmez (adapter yazıları denetimlerle aynı gidiş-dönüşte gönderse bile).
+        var task = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 4_000), B(1));
+        var first = Snapshot("create-again", tasks: [task]);
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct)).Outcome);
+        var again = await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, first), Ct);
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, again.Outcome);
+        Assert.Equal(first.Flow.RunId, again.Existing!.RunId);
+
+        // Kapanmış run'ın yerine geçme de: ikinci deneme current'ı çalışan yeni run'da bulur.
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(first.Flow, 1, status: FlowRunStatus.Closed)), Ct);
+        var second = Snapshot("create-again", tasks: [task with { Key = new QueueKey(0, 4_001) }]);
+        var replace = new CreateFlowRequest(Cell, Epoch, FlowCreateMode.ReplaceClosed, second, first.Flow.RunId);
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(replace, Ct)).Outcome);
+        var replayed = await Stores.Flows.CreateAsync(replace, Ct);
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, replayed.Outcome);
+        Assert.Equal(second.Flow.RunId, replayed.Existing!.RunId);
+        Assert.Equal(2, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Count);
+
+        // Eski epoch'la tekrar: yazılar da hata verirdi, ama sonuç LeaseLost'tur.
+        await Stores.Leases.UpdateAsync(Cell, Epoch, Epoch.Next(), Guid.NewGuid(), B(), Ct);
+        Assert.Equal(FlowWriteOutcome.LeaseLost, (await Stores.Flows.CreateAsync(replace, Ct)).Outcome);
+        Assert.Equal(second.Flow.RunId, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "create-again", Ct))!.RunId);
+    }
+
+    [Fact]
     public async Task Replace_requires_the_previous_run_to_be_closed()
     {
         var first = Snapshot("reuse");
