@@ -176,6 +176,19 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Updating_a_run_that_does_not_exist_writes_nothing()
+    {
+        // Run silinmiş ya da hiç yazılmamış: sürüm koşullu güncelleme hiçbir satırı değiştirmez, ardından gelen yazılar
+        // (parçalar, gelen kutusu) da geri alınır.
+        var missing = Snapshot("missing");
+        var outcome = await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.BypassCurrent,
+            Mutation(missing.Flow, 0, upsertSteps: new() { [9] = B(9) }, appendInbox: B(1))), Ct);
+
+        Assert.Equal(FlowWriteOutcome.ConditionFailed, outcome);
+        Assert.Null(await Stores.Flows.GetAsync(Cell, missing.Flow, Ct));
+    }
+
+    [Fact]
     public async Task Inbox_appends_never_replace()
     {
         // Mongo plugin dersi: iki ekleme iki kayıt bırakmalı, ikincisi birincinin yerine geçmemeli.

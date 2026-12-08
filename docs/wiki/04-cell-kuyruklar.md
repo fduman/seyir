@@ -305,7 +305,7 @@ sequenceDiagram
 
 - Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L730)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
 - Realm kapalıysa bilet hemen `outcomeKnown: true` ile kapatılır ve `AfterWrite` çağrılır (bilet okuma sınırını tutuyordu).
-- Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L523)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
+- Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L534)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
 - Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1795](../../src/Seyir.Core/Flows/FlowEngine.cs#L1807)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
 
 ### 4.2 ID bloğu tükenince yenileme

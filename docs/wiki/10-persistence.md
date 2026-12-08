@@ -598,13 +598,13 @@ sequenceDiagram
     E->>E: AddJournalAppends: düğüm başına JournalAppend(txn = ticket.Start + i, prevTxn), FlowInfo zincir ucu ilerler
     E->>F: UpdateAsync(UpdateFlowRequest: epoch, mutation, newRun?, Journal)
     F->>DB: BEGIN
-    F->>DB: epoch oku (PG: FOR SHARE) + state_version + current (PG: FOR UPDATE) [+ reset tabanı FOR SHARE]
+    F->>DB: epoch oku (PG: FOR SHARE) + run'ı sürüm koşuluyla güncelle (PG: RETURNING; SQLite: state_version oku) + current (PG: FOR UPDATE) [+ reset tabanı FOR SHARE]
     alt epoch farklı
         F-->>E: LeaseLost (rollback)
     else sürüm/current/taban tutmadı
         F-->>E: ConditionFailed (rollback)
     else hepsi tuttu
-        F->>DB: INSERT journal_node ON CONFLICT DO NOTHING, UPDATE flow_run, flow_part sil/upsert, flow_inbox, INSERT cell_queue, current güncelle/taşı
+        F->>DB: INSERT journal_node ON CONFLICT DO NOTHING, flow_part sil/upsert, flow_inbox, INSERT cell_queue, current güncelle/taşı (PG; run satırı denetimde güncellendi)
         F->>DB: eklenmeyen düğüm varsa içerik karşılaştır (farklıysa ROLLBACK + JournalConflictException)
         F->>DB: COMMIT
         F-->>E: Committed  (PG'de cevap gelmezse CommitOutcomeUnknownException)
@@ -619,16 +619,18 @@ Ayrıntılar:
   hiçbir şey yazmamıştır; [FlowEngine.cs:1555](../../src/Seyir.Core/Flows/FlowEngine.cs#L1555)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
-- PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşul okumaları (epoch `FOR SHARE`, run ve current
-  `FOR UPDATE`, reset tabanı `FOR SHARE`) ve bütün yazılar tek `NpgsqlBatch`'te gider. Koşul tutmazsa istemci `ROLLBACK`,
+- PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
+  güncellemesi, current `FOR UPDATE`, reset tabanı `FOR SHARE`) ve bütün yazılar tek `NpgsqlBatch`'te gider. Run denetimi
+  ayrı bir kilitli okuma değil, `UPDATE flow_run ... WHERE state_version = beklenen RETURNING 1`'in kendisidir: satır dönmezse
+  run yok ya da sürümü başka (`ConditionFailed`). Güncelleme satırı commit'e kadar zaten kilitler ve kilit sırası (kira, run,
+  current) aynıdır; yazı başına bir ifade ve bir satır kilidi WAL kaydı (`Heap/LOCK`) eksilir. Koşul tutmazsa istemci `ROLLBACK`,
   tutarsa `COMMIT` gönderir. Yazılar koşullardan sonra çalıştığı için anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata
   verirse koşul sonuçları zaten okunmuştur: koşul tutmuyorsa (ör. sonucu belirsiz commit'in tekrarında ardıl run ya da
-  görev anahtarı zaten var) sonuç koşula göre döner, tutuyorsa hata yeniden atılır. `flow_run` güncellemesi ayrıca
-  `state_version` koşulu taşır. `flow_current` güncellemesi `IS DISTINCT FROM` ile yalnızca durum değiştiğinde satır yazar.
+  görev anahtarı zaten var) sonuç koşula göre döner, tutuyorsa hata yeniden atılır. `flow_current` güncellemesi `IS DISTINCT FROM` ile yalnızca durum değiştiğinde satır yazar.
   **Oluşturma da iki gidiş-dönüştür**, aynı düzenle
   ([PostgresFlowStore.cs:8](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L8),
-  [`CreateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L20),
-  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L107)): epoch `FOR SHARE`, `BrandNew`'de
+  [`CreateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L21),
+  [`UpdateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L108)): epoch `FOR SHARE`, `BrandNew`'de
   current'ın `INSERT ... ON CONFLICT DO NOTHING RETURNING 1` ile şartlı eklenmesi (satır dönmezse yarışı başkası
   kazanmıştır ve current rollback'ten sonra ayrıca okunup döndürülür), `ReplaceClosed`'da current `FOR UPDATE`; ardından
   düğümler, current taşıma, run, parçalar ve task'lar. Koşul tutmazsa `ROLLBACK`; sonuçlar (`LeaseLost`, `ConditionFailed`
@@ -815,8 +817,9 @@ bağlantısı `synchronous=NORMAL` (WAL kipinde commit başına fsync zaten yok)
 
 **Optimistic concurrency**
 
-- `flow_run.state_version` (çağıran `ExpectedStateVersion` verir; yazı `+1` yazar). Postgres'te run satırı `FOR UPDATE`
-  kilitlenir; bu, inbox ekindeki `MAX(seq)+1` yarışını da önler.
+- `flow_run.state_version` (çağıran `ExpectedStateVersion` verir; yazı `+1` yazar). Postgres'te güncellemede run satırı sürüm
+  koşullu `UPDATE` ile (oluşturma ve silme yollarında `FOR UPDATE` ile) kilitlenir; bu, inbox ekindeki `MAX(seq)+1` yarışını
+  da önler.
 - `namespaces.version` (`UpdateNamespaceAsync`).
 - `executions_visibility.version` (eskiyi ezmez, eşit sürüm yazılır: en az bir kez teslim).
 
