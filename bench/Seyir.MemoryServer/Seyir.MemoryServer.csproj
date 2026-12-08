@@ -1,0 +1,9 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Yalnızca yük testi: bellek içi depoyla tek düğümlü Seyir sunucusu (eng/load/compose.yaml, profil "memory"). -->
+  <PropertyGroup><OutputType>Exe</OutputType><IsBenchmarkProject>true</IsBenchmarkProject><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />
+    <ProjectReference Include="../Seyir.MemoryStore/Seyir.MemoryStore.csproj" />
+  </ItemGroup>
+</Project>

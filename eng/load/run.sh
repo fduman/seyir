@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Yük testi: ortamı kaldırır (yoksa), yük üreticisini koşturur, raporu eng/load/results altına yazar.
 #
-# Kullanım: eng/load/run.sh [postgres|sqlite] [LoadGen ayarları...]
+# Kullanım: eng/load/run.sh [postgres|sqlite|memory] [LoadGen ayarları...]
 #   eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00
 #   eng/load/run.sh sqlite --Scenario=timer --Rate=100
 # Ortam: SEYIR_ADDR verilirse ortam kaldırılmaz, o adrese yük verilir (ör. Temporal sunucusu).
-#        FRESH=1 önce ortamı verisiyle kaldırır (önceki koşuların workflow'ları ölçümü etkilemesin).
+#        FRESH=1 önce ortamı verisiyle kaldırır (önceki koşuların workflow'ları ölçümü etkilemesin); memory'de yalnızca
+#        bellek sunucusunu yeniden yaratır. memory'de veri koşular arasında birikir: ayrı ölçümler için FRESH=1 verin.
 # Doyma taraması: --Rates=50,100,200,400 (her basamak --Duration kadar; rapor basamak listesi).
 # Canlı izleme: http://localhost:18888 (Aspire Dashboard; sunucu ve yük üreticisinin metrikleri).
 set -euo pipefail
@@ -15,13 +16,19 @@ compose=(docker compose -f "$root/eng/load/compose.yaml")
 case "$store" in
   postgres) addr=${SEYIR_ADDR:-localhost:7233}; profile=() ;;
   sqlite) addr=${SEYIR_ADDR:-localhost:7243}; profile=(--profile sqlite) ;;
-  *) echo "depo postgres ya da sqlite olmalı: $store" >&2; exit 2 ;;
+  memory) addr=${SEYIR_ADDR:-localhost:7263}; profile=(--profile memory) ;;
+  *) echo "depo postgres, sqlite ya da memory olmalı: $store" >&2; exit 2 ;;
 esac
 if [ -z "${SEYIR_ADDR:-}" ]; then
-  if [ "${FRESH:-}" = 1 ]; then
+  if [ "$store" != memory ] && [ "${FRESH:-}" = 1 ]; then
     "${compose[@]}" --profile '*' down -v --remove-orphans
   fi
-  "${compose[@]}" ${profile[@]+"${profile[@]}"} up -d --build --wait
+  if [ "$store" = memory ]; then
+    recreate=(); [ "${FRESH:-}" = 1 ] && recreate=(--force-recreate)
+    "${compose[@]}" "${profile[@]}" up -d --build --wait ${recreate[@]+"${recreate[@]}"} seyir-memory aspire
+  else
+    "${compose[@]}" ${profile[@]+"${profile[@]}"} up -d --build --wait
+  fi
 fi
 mkdir -p "$root/eng/load/results"
 commit=$(git -C "$root" rev-parse --short HEAD)$(git -C "$root" diff --quiet HEAD -- src || echo "+kirli")

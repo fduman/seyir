@@ -609,10 +609,18 @@ Aspire Dashboard (http://localhost:18888; sunucu ve yük üreticisinin metrikler
 ```bash
 eng/load/run.sh postgres --Scenario=activity --Rate=200 --Duration=00:02:00   # rapor: eng/load/results/
 eng/load/run.sh sqlite --Scenario=timer --Rate=100
+FRESH=1 eng/load/run.sh memory --Scenario=child --Rate=100   # yalnız test: bellek içi depo, 7263
 SEYIR_ADDR=localhost:7233 eng/load/run.sh postgres --Scenario=signal          # ortamı kaldırmadan, verilen adrese
 docker compose -f eng/load/compose.yaml --profile sqlite down -v              # ortamı ve verisini kaldır
 eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
 ```
+
+`memory` profili yalnızca test içindir: `bench/Seyir.MemoryServer`, depoyu `SeyirHost.BuildAsync`'e
+`StoreRegistration` ile veren tek düğümlü bir sunucudur (üretim sunucusu bu depoyu içermez). PostgreSQL'i denklemden
+çıkararak darboğazın depoda mı motorda mı olduğunu ayırmaya yarar. Depo bütün cell'ler için tek kilit kullanır ve yazılarda
+kayıtları kopyalar, bu yüzden ölçülen kapasite motorun **alt sınırıdır**. Veriler koşular arasında birikir; ayrı ölçümler için
+`FRESH=1` bellek sunucusunu yeniden yaratır (PostgreSQL'e dokunmaz). Metin arama sonuçları SQL depolarınınkiyle birebir
+aynı olmayabilir.
 
 Karşılaştırma için aynı ortamda Temporal sunucusu (`--profile temporal`, 7253; aynı PostgreSQL ve kaynak sınırları,
 16 shard, 100 bağlantı; sürüm `TEMPORAL_VERSION`, varsayılan 1.32.2):

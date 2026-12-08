@@ -14,14 +14,15 @@
 
 ## 1. Özet
 
-Bu alan Seyir'in **dış kabuğudur**. `Seyir.Server` composition root'tur: depo adapter'ını (SQLite ya da PostgreSQL) seçer, store'ları ölçüm sarmalayıcılarıyla DI'a kaydeder, açılışta şema migration'ını çalıştırır, Kestrel'i iki h2c portunda (SDK portu 7233 ve iç port) açar, gRPC servislerini, health check'i ve telemetri interceptor'larını bağlar, çekirdeğin işletim olaylarını (`INodeEvents`) ILogger'a ve metriklere çevirir. `Seyir.Observability` Temporal sunucusunun metrik adlarını ve etiketlerini birebir taklit eden `SeyirMetrics`'i ve store çağrılarını ölçen `Metered*Store` sarmalayıcılarını içerir. `Seyir.Core/SeyirTracing.cs` çekirdeğin OTel bilmeden span açmasını sağlayan `ActivitySource`'tur; `TracingClientInterceptor` düğümler arası iletilen isteklere trace bağlamını taşır. `Seyir.Ui` ise motordan tamamen ayrı, Seyir'e yalnızca Temporal gRPC API'si (ve Seyir'in salt-okunur `AdminService`'i) üzerinden bağlanan bir Blazor Server uygulamasıdır.
+Bu alan Seyir'in **dış kabuğudur**. `Seyir.Server` composition root'tur: depo adapter'ını (SQLite ya da PostgreSQL; test ve yük sunucuları `StoreRegistration` ile dışarıdan da verebilir) seçer, store'ları ölçüm sarmalayıcılarıyla DI'a kaydeder, kendi depolarında açılışta şema migration'ını çalıştırır, Kestrel'i iki h2c portunda (SDK portu 7233 ve iç port) açar, gRPC servislerini, health check'i ve telemetri interceptor'larını bağlar, çekirdeğin işletim olaylarını (`INodeEvents`) ILogger'a ve metriklere çevirir. `Seyir.Observability` Temporal sunucusunun metrik adlarını ve etiketlerini birebir taklit eden `SeyirMetrics`'i ve store çağrılarını ölçen `Metered*Store` sarmalayıcılarını içerir. `Seyir.Core/SeyirTracing.cs` çekirdeğin OTel bilmeden span açmasını sağlayan `ActivitySource`'tur; `TracingClientInterceptor` düğümler arası iletilen isteklere trace bağlamını taşır. `Seyir.Ui` ise motordan tamamen ayrı, Seyir'e yalnızca Temporal gRPC API'si (ve Seyir'in salt-okunur `AdminService`'i) üzerinden bağlanan bir Blazor Server uygulamasıdır.
 
 ## 2. Dosya haritası
 
 | Dosya | Satır | Sorumluluk |
 | --- | ---: | --- |
 | [src/Seyir.Server/Program.cs](../../src/Seyir.Server/Program.cs) | 4 | `SeyirHost.BuildAsync(args)` + `RunAsync`. |
-| [src/Seyir.Server/SeyirHost.cs](../../src/Seyir.Server/SeyirHost.cs) | 693 | Composition root: yapılandırma, DI, Kestrel, OTel, migration (açılış + izleyici), servis eşlemeleri, `ClusterLog`/`MigrationLog`. |
+| [src/Seyir.Server/SeyirHost.cs](../../src/Seyir.Server/SeyirHost.cs) | 733 | Composition root: yapılandırma, DI, Kestrel, OTel, migration (açılış + izleyici), servis eşlemeleri, `ClusterLog`/`MigrationLog`. |
+| [src/Seyir.Server/StoreRegistration.cs](../../src/Seyir.Server/StoreRegistration.cs) | 50 | Dışarıdan verilen depo kaydı (test ve yük sunucuları): somut store tipleri, şema sürümü, tek düğüm kısıtı. |
 | [src/Seyir.Server/TelemetryInterceptor.cs](../../src/Seyir.Server/TelemetryInterceptor.cs) | 272 | Sunucu tarafı gRPC interceptor'ı: `service_*` metrikleri, RPC sunucu span'ı, Temporal hata türü eşlemesi. |
 | [src/Seyir.Server/ChaosTimeProvider.cs](../../src/Seyir.Server/ChaosTimeProvider.cs) | 45 | Kaos testinin kaydırılabilir duvar saati (`Seyir:Chaos:Enabled`); yalnızca `GetUtcNow` kayar, zamanlayıcı ve monoton saat gerçek. Testler: `ChaosClockTests`, `TransientStoreErrorTests`. |
 | [src/Seyir.Server/TracingClientInterceptor.cs](../../src/Seyir.Server/TracingClientInterceptor.cs) | 124 | Düğümler arası istemci span'ı ve W3C `traceparent` taşıma; `RpcName` (span adı/öznitelik önbelleği). |
@@ -87,18 +88,19 @@ Bu alan Seyir'in **dış kabuğudur**. `Seyir.Server` composition root'tur: depo
 
 ### 3.1 `SeyirHost` (composition root)
 
-`public static class SeyirHost` ([SeyirHost.cs:21](../../src/Seyir.Server/SeyirHost.cs#L21)). Program ve **uçtan uca SDK testleri aynı kurulumu** kullanır (`TestServer`, bkz. [Test altyapısı](13-test-altyapi.md)); bu yüzden bütün kurulum `BuildAsync` içinde toplanmıştır ve `WebApplication` döner, çalıştırmaz.
+`public static class SeyirHost` ([SeyirHost.cs:22](../../src/Seyir.Server/SeyirHost.cs#L22)). Program ve **uçtan uca SDK testleri aynı kurulumu** kullanır (`TestServer`, bkz. [Test altyapısı](13-test-altyapi.md)); bu yüzden bütün kurulum `BuildAsync` içinde toplanmıştır ve `WebApplication` döner, çalıştırmaz.
 
-- `BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps)` ([L143](../../src/Seyir.Server/SeyirHost.cs#L143)): tek giriş. `schemaSteps` testlerin sahte bir contract adımı vererek kademeli yükseltmeyi denemesi içindir (`ClusterFormatTests`).
-- `AddStores<TLease,…,TCatalog>` ([L26](../../src/Seyir.Server/SeyirHost.cs#L26)): somut store tiplerini singleton kaydeder, **port arayüzlerini** (`IFlowStore`, `ICellLeaseStore`, …) ise `Metered*Store` sarmalayıcısıyla verir. Çekirdek ve Features yalnızca arayüzleri istediği için bütün kalıcılık çağrıları ölçülür; somut tipi doğrudan çözen biri ölçümü atlar. Üyelik store'u bir fabrika delegesiyle verilir (`SqliteMembershipStore`/`PostgresMembershipStore` generic listede yok).
-- `AddTelemetryExport` ([L58](../../src/Seyir.Server/SeyirHost.cs#L58)): OTLP adresi verilmiş sinyal için OTel kurar (aşağıda 7. bölüm).
-- `PostgresConnectionString` ([L108](../../src/Seyir.Server/SeyirHost.cs#L108)): bağlantı dizesinde yoksa `No Reset On Close=true` ve `Max Auto Prepare=64` ekler; `Options` verilmemişse `-c idle_in_transaction_session_timeout=10s` de ekler (transaction ortasında donan ya da ağdan kopan düğümün oturumu sunucuda sonlandırılır, cell kirasındaki `FOR SHARE` kilidi devralmayı süresiz bekletmez; PgBouncer başlangıç seçeneklerini reddettiği için `Options=` boş verilince eklenmez, boş değerli anahtar ham metinden de tanınır). Gerekçe kod yorumunda: Seyir oturum durumu kullanmaz (tek istisna migration advisory lock'u, onu `PostgresSchemaSession` koşulsuz bırakır), her havuz dönüşündeki `DISCARD ALL` gereksiz; sık ifadeler sunucuda hazırlanır. Hazırlanmış ifadeler şema değişince bayatlayabileceği için şema izleyicisi sürüm değişince havuzu boşaltır ([L497](../../src/Seyir.Server/SeyirHost.cs#L497)).
-- `StartMigrationAsync` ([L429](../../src/Seyir.Server/SeyirHost.cs#L429)): açılış migration'ı, `verifySchema` temsilcisi ve şema izleyicisinin kaydı; `BuildAsync` bunu `builder.Build()` sonrasında çağırır.
-- `MigrateAsync` ([L509](../../src/Seyir.Server/SeyirHost.cs#L509)) ve `WatchSchemaAsync` ([L568](../../src/Seyir.Server/SeyirHost.cs#L568)): iki geçişli migration ve düzenli şema/küme biçimi denetimi (5. bölüm). Migration çatısının kendisi [Persistence](10-persistence.md) sayfasında.
-- `IntervalOf` / `WatchIntervalOf` ([L402](../../src/Seyir.Server/SeyirHost.cs#L402), [L414](../../src/Seyir.Server/SeyirHost.cs#L414)): "saniye ya da `hh:mm:ss`" ayrıştırma; sınır dışı değer **açılışı durdurur**.
-- `ClusterLog` (EventId 1101–1102) ve `MigrationLog` (1001–1007) ([L644](../../src/Seyir.Server/SeyirHost.cs#L644), [L665](../../src/Seyir.Server/SeyirHost.cs#L665)): `app.Logger` üzerinden kaynak üretilmiş log mesajları.
+- `BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps, StoreRegistration? stores)` ([L163](../../src/Seyir.Server/SeyirHost.cs#L163)): kurulumun tek gövdesi; kısa overload'lar buna yönlendirir. `schemaSteps` testlerin sahte bir contract adımı vererek kademeli yükseltmeyi denemesi içindir (`ClusterFormatTests`). `stores` dışarıdan verilen depodur (aşağıda `StoreRegistration`); verilince `Seyir:Store` seçimi ve migration çalışmaz, `Seyir:Store` ya da `schemaSteps` da verilmişse açılış durur (çelişen girdi sessiz geçmez). Üretim `Program.cs` yalnızca `args` verir.
+- `AddStores<TLease,…,TCatalog>` ([L27](../../src/Seyir.Server/SeyirHost.cs#L27), `internal`): somut store tiplerini singleton kaydeder, **port arayüzlerini** (`IFlowStore`, `ICellLeaseStore`, …) ise `Metered*Store` sarmalayıcısıyla verir. Çekirdek ve Features yalnızca arayüzleri istediği için bütün kalıcılık çağrıları ölçülür; somut tipi doğrudan çözen biri ölçümü atlar. Üyelik store'u bir fabrika delegesiyle verilir (`SqliteMembershipStore`/`PostgresMembershipStore` generic listede yok).
+- `AddTelemetryExport` ([L61](../../src/Seyir.Server/SeyirHost.cs#L61)): OTLP adresi verilmiş sinyal için OTel kurar (aşağıda 7. bölüm).
+- `PostgresConnectionString` ([L121](../../src/Seyir.Server/SeyirHost.cs#L121)): bağlantı dizesinde yoksa `No Reset On Close=true` ve `Max Auto Prepare=64` ekler; `Options` verilmemişse `-c idle_in_transaction_session_timeout=10s` de ekler (transaction ortasında donan ya da ağdan kopan düğümün oturumu sunucuda sonlandırılır, cell kirasındaki `FOR SHARE` kilidi devralmayı süresiz bekletmez; PgBouncer başlangıç seçeneklerini reddettiği için `Options=` boş verilince eklenmez, boş değerli anahtar ham metinden de tanınır). Gerekçe kod yorumunda: Seyir oturum durumu kullanmaz (tek istisna migration advisory lock'u, onu `PostgresSchemaSession` koşulsuz bırakır), her havuz dönüşündeki `DISCARD ALL` gereksiz; sık ifadeler sunucuda hazırlanır. Hazırlanmış ifadeler şema değişince bayatlayabileceği için şema izleyicisi sürüm değişince havuzu boşaltır ([L537](../../src/Seyir.Server/SeyirHost.cs#L537)).
+- `StoreRegistration` ([StoreRegistration.cs](../../src/Seyir.Server/StoreRegistration.cs)): dışarıdan verilen depo kaydı. `Create<TLease,…,TCatalog>(name, schemaVersion, singleNode, membership)` somut tipleri alır ve `AddStores`'a verir; böylece dış depo da ölçüm sarmalayıcılarıyla kaydedilir. Migration çalışmadığı için şema sürümünü kayıt bildirir: düğüm bu sürümü ilan eder, `ClusterFormat` adım listesiz kurulur (her sürüm bir biçim düzeyi) ve `Observe(schemaVersion)` ile bütün özellikler açılır (0 verilseydi biçim düzeyine bağlı özellikler kapanırdı). `singleNode` ise `Seyir:Address` verilince açılışı durdurur. Tek kullanıcı `bench/Seyir.MemoryServer`'dır (bellek içi depo, yalnızca yük testi; [Test altyapısı](13-test-altyapi.md)); `LayerRulesTests.Server_does_not_ship_test_stores` sunucunun test depolarına referans vermediğini denetler.
+- `StartMigrationAsync` ([L469](../../src/Seyir.Server/SeyirHost.cs#L469)): açılış migration'ı, `verifySchema` temsilcisi ve şema izleyicisinin kaydı; `BuildAsync` bunu `builder.Build()` sonrasında çağırır.
+- `MigrateAsync` ([L549](../../src/Seyir.Server/SeyirHost.cs#L549)) ve `WatchSchemaAsync` ([L608](../../src/Seyir.Server/SeyirHost.cs#L608)): iki geçişli migration ve düzenli şema/küme biçimi denetimi (5. bölüm). Migration çatısının kendisi [Persistence](10-persistence.md) sayfasında.
+- `IntervalOf` / `WatchIntervalOf` ([L442](../../src/Seyir.Server/SeyirHost.cs#L442), [L454](../../src/Seyir.Server/SeyirHost.cs#L454)): "saniye ya da `hh:mm:ss`" ayrıştırma; sınır dışı değer **açılışı durdurur**.
+- `ClusterLog` (EventId 1101–1102) ve `MigrationLog` (1001–1007) ([L684](../../src/Seyir.Server/SeyirHost.cs#L684), [L705](../../src/Seyir.Server/SeyirHost.cs#L705)): `app.Logger` üzerinden kaynak üretilmiş log mesajları.
 
-Genel ilke (kodun her yerinde yorumlarda tekrarlanır): **yanlış yazılmış ayar sessizce varsayılana düşmez**; `bool`, port, cell sayısı, aralık, URI hatalıysa `InvalidOperationException` ile açılış durur. `GetValue<T>` trim uyarısı (IL2026) verdiği için ayarlar elle ayrıştırılır ([L295](../../src/Seyir.Server/SeyirHost.cs#L308)); proje AOT uyumlu derlenir (`Directory.Build.targets`).
+Genel ilke (kodun her yerinde yorumlarda tekrarlanır): **yanlış yazılmış ayar sessizce varsayılana düşmez**; `bool`, port, cell sayısı, aralık, URI hatalıysa `InvalidOperationException` ile açılış durur. `GetValue<T>` trim uyarısı (IL2026) verdiği için ayarlar elle ayrıştırılır ([L328](../../src/Seyir.Server/SeyirHost.cs#L341)); proje AOT uyumlu derlenir (`Directory.Build.targets`).
 
 ### 3.2 `TelemetryInterceptor`
 
@@ -116,7 +118,7 @@ Her çağrıda:
 
 ### 3.3 `TracingClientInterceptor` ve `RpcName`
 
-`PeerClients`'a verilir ([SeyirHost.cs:271](../../src/Seyir.Server/SeyirHost.cs#L279)); düğümler arası her unary çağrıda ([TracingClientInterceptor.cs:16](../../src/Seyir.Server/TracingClientInterceptor.cs#L16)):
+`PeerClients`'a verilir ([SeyirHost.cs:303](../../src/Seyir.Server/SeyirHost.cs#L311)); düğümler arası her unary çağrıda ([TracingClientInterceptor.cs:16](../../src/Seyir.Server/TracingClientInterceptor.cs#L16)):
 - Dinleyici yoksa çağrıya dokunmaz.
 - `SeyirTracing.StartLeaf(..., ActivityKind.Client)` ile **yaprak** istemci span'ı açar, `traceparent`/`tracestate` başlıklarını mevcut başlıklara ekler; yanıt bitince durum kodunu yazar ve span'ı durdurur (istemci span'ı OK dışındaki her kodda hatalı).
 - Span örneklenmediyse (null) ama `Activity.Current` Seyir kaynağından ve canlıysa, bağlam yine taşınır: karşı düğüm yeni kök trace açıp örneklemeyi bozmasın ([L26–L31](../../src/Seyir.Server/TracingClientInterceptor.cs#L26)).
@@ -144,7 +146,7 @@ Kuyruk türü → Temporal kategori adı: Dispatch → `transfer`, Alarm → `ti
 
 ### 3.5 `NodeHealthCheck`
 
-`node.Snapshot()` hazır ve drain etmiyorsa Healthy ([NodeHealthCheck.cs:15](../../src/Seyir.Server/NodeHealthCheck.cs#L15)). Üyelik bayatsa da sağlıklı sayılır (istekler kısa süre sonra yeniden denenir); kapanırken sağlıksızdır ki yük dengeleyici yeni istek göndermesin. `grpc.health.v1` servisinde tanınan adlar boş ad ve `temporal.api.workflowservice.v1.WorkflowService` (Temporal'ın bildirdiği ad); diğerleri `NOT_FOUND` ([SeyirHost.cs:283](../../src/Seyir.Server/SeyirHost.cs#L296)).
+`node.Snapshot()` hazır ve drain etmiyorsa Healthy ([NodeHealthCheck.cs:15](../../src/Seyir.Server/NodeHealthCheck.cs#L15)). Üyelik bayatsa da sağlıklı sayılır (istekler kısa süre sonra yeniden denenir); kapanırken sağlıksızdır ki yük dengeleyici yeni istek göndermesin. `grpc.health.v1` servisinde tanınan adlar boş ad ve `temporal.api.workflowservice.v1.WorkflowService` (Temporal'ın bildirdiği ad); diğerleri `NOT_FOUND` ([SeyirHost.cs:315](../../src/Seyir.Server/SeyirHost.cs#L329)).
 
 ### 3.6 `SeyirMetrics`
 
@@ -152,10 +154,10 @@ Kuyruk türü → Temporal kategori adı: Dispatch → `transfer`, Alarm → `ti
 
 1. **RPC metrikleri** — `RecordRequestStarted`/`RecordRequestFinished` ([L329](../../src/Seyir.Observability/SeyirMetrics.cs#L329), [L338](../../src/Seyir.Observability/SeyirMetrics.cs#L338)); `service_requests` Temporal gibi **isteğin başında** sayılır (bekleyen long poll'lar da görünür).
 2. **Kalıcılık metrikleri** — `RecordPersistence` ([L367](../../src/Seyir.Observability/SeyirMetrics.cs#L367)); store çağrıları namespace bilmez, etiket her zaman `_unknown_`.
-3. **Motor gözlemleri** — `IFlowObserver.Observed(ns, workflowType, taskQueue, observations)` ([L197](../../src/Seyir.Observability/SeyirMetrics.cs#L197)): motor yalnızca **commit edilmiş** yazıların gözlemlerini verir (bkz. `FlowObserverTests`); kapanış sayaçları, activity sonuçları, `task_schedule_to_start_latency`, spekülatif turn sayaçları. Bağlantı noktası: `nodeOptions.Engine with { Observer = SeyirMetrics }` ([SeyirHost.cs:254–258](../../src/Seyir.Server/SeyirHost.cs#L261)). Gözlem türleri [Flow çekirdeği](05-flow-cekirdek.md) sayfasında (`FlowObservation`).
+3. **Motor gözlemleri** — `IFlowObserver.Observed(ns, workflowType, taskQueue, observations)` ([L197](../../src/Seyir.Observability/SeyirMetrics.cs#L197)): motor yalnızca **commit edilmiş** yazıların gözlemlerini verir (bkz. `FlowObserverTests`); kapanış sayaçları, activity sonuçları, `task_schedule_to_start_latency`, spekülatif turn sayaçları. Bağlantı noktası: `nodeOptions.Engine with { Observer = SeyirMetrics }` ([SeyirHost.cs:286–290](../../src/Seyir.Server/SeyirHost.cs#L293)). Gözlem türleri [Flow çekirdeği](05-flow-cekirdek.md) sayfasında (`FlowObservation`).
 
 **Kardinalite koruması:** istemcinin uydurduğu adlar seri sınırını doldurmasın diye:
-- `NamespaceKnown` (`node.Namespaces.IsKnown`, [SeyirHost.cs:330](../../src/Seyir.Server/SeyirHost.cs#L330)): yalnızca kayıtlı namespace'ler etiket olur. Atanmamışsa (testler, benchmark) her ad kabul edilir.
+- `NamespaceKnown` (`node.Namespaces.IsKnown`, [SeyirHost.cs:370](../../src/Seyir.Server/SeyirHost.cs#L370)): yalnızca kayıtlı namespace'ler etiket olur. Atanmamışsa (testler, benchmark) her ad kabul edilir.
 - `Bound` ([L172](../../src/Seyir.Observability/SeyirMetrics.cs#L172)): namespace için 1000 (`MaxNamespaces`), task queue / workflow tipi / activity tipi için ayrı ayrı 1000 (`MaxTagValues`) ayrı değer; sonrası `_unknown_`. Eşzamanlı eklemede sınır az aşılabilir (kod yorumu).
 - `BreakdownByTaskQueue=false` → `taskqueue="__omitted__"`.
 - OTel tarafında metrik başına 20 000 seri (`MetricCardinalityLimit`, [SeyirHost.cs:47](../../src/Seyir.Server/SeyirHost.cs#L47)); aşılırsa OTel'in taşma serisi.
@@ -250,7 +252,7 @@ sequenceDiagram
     participant N as SeyirNode (hosted)
     P->>H: BuildAsync(args)
     H->>H: Log varsayılanları (en alttaki kaynak), Seyir:Store
-    H->>DI: AddStores (somut + Metered* arayüzler), TimeProvider
+    H->>DI: AddStores (somut + Metered* arayüzler; ya da StoreRegistration), TimeProvider
     H->>H: Port, InternalPort, Bind → ConfigureKestrel (h2c, 2 port)
     H->>H: SeyirNodeOptions (NodeId, CellCount, Sticky, Namespaces...)
     H->>DI: SeyirMetrics, LoggingNodeEvents, PeerClients(+TracingClientInterceptor), SeyirNode, ClusterDescriber
@@ -272,7 +274,7 @@ sequenceDiagram
 
 Dikkat edilecek ayrıntılar:
 - Migration **`BuildAsync` içinde**, `app.Run`'dan önce yapılır: veritabanı sunucudan yeniyse ya da uygulanmış bir adımın checksum'ı değiştiyse `BuildAsync` istisnayla biter, sunucu hiç dinlemeye başlamaz.
-- `VerifySchemaAfterJoin` DI fabrikasında `verifySchema` değişkenini **çağrı anında** okuyan bir lambda olarak kaydedilir ([L244–L248](../../src/Seyir.Server/SeyirHost.cs#L261)); değişken migration'dan sonra atanır ([L323](../../src/Seyir.Server/SeyirHost.cs#L323)). Düğüm üyeliğe kaydolduktan sonra, cell sahiplenmeden önce şemayı kilit altında yeniden denetler: kilidi beklerken katılan eski sürüm bir düğüm kaçmasın. `SchemaIncompatibleException` → `Environment.ExitCode = 1` ve yeniden fırlatma; diğer hatalar 200 ms'den 10 sn'ye geri çekilerek yeniden denenir, bu sürede cell sahiplenilmez.
+- `VerifySchemaAfterJoin` DI fabrikasında `verifySchema` değişkenini **çağrı anında** okuyan bir lambda olarak kaydedilir ([L244–L280](../../src/Seyir.Server/SeyirHost.cs#L293)); değişken migration'dan sonra atanır ([L362](../../src/Seyir.Server/SeyirHost.cs#L362)). Düğüm üyeliğe kaydolduktan sonra, cell sahiplenmeden önce şemayı kilit altında yeniden denetler: kilidi beklerken katılan eski sürüm bir düğüm kaçmasın. `SchemaIncompatibleException` → `Environment.ExitCode = 1` ve yeniden fırlatma; diğer hatalar 200 ms'den 10 sn'ye geri çekilerek yeniden denenir, bu sürede cell sahiplenilmez.
 - `EnsureDefaultAsync` başarısızsa yalnızca uyarı (`ClusterLog` 1102): `default` ilk kullanımda da kaydedilir.
 
 ### 4.2 Bir SDK isteği: interceptor, uç nokta, store
@@ -347,7 +349,7 @@ stateDiagram-v2
     Kapan --> [*]: ExitCode=1, StopApplication
 ```
 
-Her turda ayrıca: diğer canlı üyelerden şema sürümü küme biçim düzeyinin (`format.Level`) altında olan varsa kritik log (`MigrationLog` 1006); başka bir düğüm şemayı yükselttiyse (`plan.CurrentVersion > format.AppliedVersion`) `format.Observe` ve Postgres havuzunun boşaltılması. `PlanAsync` kilitsiz okur; uygulama `MigrateAsync` ile kilit altında olur. `ClearTicksBeforeContract = 3` ([L641](../../src/Seyir.Server/SeyirHost.cs#L641)): duraklamış, kaydı geçici düşmüş eski bir düğüm tek turda biçimi kapatmasın.
+Her turda ayrıca: diğer canlı üyelerden şema sürümü küme biçim düzeyinin (`format.Level`) altında olan varsa kritik log (`MigrationLog` 1006); başka bir düğüm şemayı yükselttiyse (`plan.CurrentVersion > format.AppliedVersion`) `format.Observe` ve Postgres havuzunun boşaltılması. `PlanAsync` kilitsiz okur; uygulama `MigrateAsync` ile kilit altında olur. `ClearTicksBeforeContract = 3` ([L681](../../src/Seyir.Server/SeyirHost.cs#L681)): duraklamış, kaydı geçici düşmüş eski bir düğüm tek turda biçimi kapatmasın.
 
 ### 4.6 Arayüz: ayrıntı sayfası ve işlem
 
@@ -409,27 +411,27 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 
 | Anahtar | Varsayılan | Doğrulama / not | Kod |
 | --- | --- | --- | --- |
-| `Seyir:Store` | `sqlite` | `sqlite` ya da `postgres`; başka değer `NotSupportedException` | [L158](../../src/Seyir.Server/SeyirHost.cs#L158) |
-| `Seyir:Sqlite:ConnectionString` | `Data Source=seyir.db` | **çalışma dizinine göreli** dosya | [L164](../../src/Seyir.Server/SeyirHost.cs#L164) |
-| `Seyir:Postgres:ConnectionString` | — | postgres için zorunlu; `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` verilmemişse eklenir | [L169](../../src/Seyir.Server/SeyirHost.cs#L170), [L108](../../src/Seyir.Server/SeyirHost.cs#L108) |
-| `Seyir:Port` | `7233` | 1–65535, yoksa açılış durur | [L181](../../src/Seyir.Server/SeyirHost.cs#L182) |
-| `Seyir:InternalPort` | `Port + 1` | 1–65535, `Port`'tan farklı olmalı | [L183](../../src/Seyir.Server/SeyirHost.cs#L184) |
-| `Seyir:Bind` | `Seyir:Address` yoksa `loopback`, varsa `any` | `loopback` / `any` (büyük-küçük harf duyarsız) | [L190](../../src/Seyir.Server/SeyirHost.cs#L191) |
-| `Seyir:NodeId` | makine adı | yeniden başlatmada aynı kalmalı | [L222](../../src/Seyir.Server/SeyirHost.cs#L223), [SeyirNode.cs:21](../../src/Seyir.Features/Node/SeyirNode.cs#L21) |
-| `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L223](../../src/Seyir.Server/SeyirHost.cs#L224) |
-| `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L226](../../src/Seyir.Server/SeyirHost.cs#L227) |
-| `Seyir:Engine:MaxCachedFlows` | `10000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı) | [L234](../../src/Seyir.Server/SeyirHost.cs#L234) |
-| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L228](../../src/Seyir.Server/SeyirHost.cs#L229), [SeyirNode.cs:531](../../src/Seyir.Features/Node/SeyirNode.cs#L548) |
-| `Seyir:StickyExecution` | `true` | bool | [L233](../../src/Seyir.Server/SeyirHost.cs#L240) |
-| `Seyir:Namespaces:AutoRegister` | `false` | bool; geliştirme kolaylığı | [L236](../../src/Seyir.Server/SeyirHost.cs#L243) |
-| `Seyir:Namespaces:Protected` | (yok → `default`, `temporal-system`) | virgüllü liste; boş değer hiçbirini korumaz | [L239](../../src/Seyir.Server/SeyirHost.cs#L246) |
-| `Seyir:Namespaces:DeleteGrace` | 90 sn (`NamespaceRegistry.DefaultDeleteGrace`) | `MinimumDeleteGrace` (README: 70 sn) – 1 sa | [L244](../../src/Seyir.Server/SeyirHost.cs#L251) |
-| `Seyir:Testing:NamespaceDeleteGrace` | — | yalnızca testler; 100 ms – 1 sa; `DeleteGrace`'i ezer | [L242](../../src/Seyir.Server/SeyirHost.cs#L249) |
-| `Seyir:Namespaces:PurgeInterval` | 5 sn | 100 ms – 10 dk | [L247](../../src/Seyir.Server/SeyirHost.cs#L254) |
-| `Seyir:Metrics:BreakdownByTaskQueue` | `true` | bool | [L263](../../src/Seyir.Server/SeyirHost.cs#L270) |
-| `Seyir:Migration:ContractGateOpen` | `false` | bool; contract adımlarını küme kapısını beklemeden uygula | [L436](../../src/Seyir.Server/SeyirHost.cs#L436) |
-| `Seyir:Migration:WatchInterval` | 30 sn | saniye ya da `hh:mm:ss`, 100 ms – 1 sa | [L414](../../src/Seyir.Server/SeyirHost.cs#L414) |
-| `Seyir:Chaos:Enabled` | `false` | bool; **yalnızca kaos testi** (`eng/load/chaos3.sh`): düğümün `TimeProvider`'ı `ChaosTimeProvider` olur ve `GET`/`POST /seyir/chaos/clock?offsetMs=N` (HTTP/2 h2c, kimlik doğrulamasız, ±1 gün) duvar saatini kaydırır; açılışta uyarı (`ChaosLog` 1901), her değişiklikte uyarı (1902) | [L180](../../src/Seyir.Server/SeyirHost.cs#L180), [MapChaos](../../src/Seyir.Server/SeyirHost.cs#L359) |
+| `Seyir:Store` | `sqlite` | `sqlite` ya da `postgres`; başka değer `NotSupportedException`. `StoreRegistration` verilmişse ayarlanmamalı | [L194](../../src/Seyir.Server/SeyirHost.cs#L194) |
+| `Seyir:Sqlite:ConnectionString` | `Data Source=seyir.db` | **çalışma dizinine göreli** dosya | [L171](../../src/Seyir.Server/SeyirHost.cs#L171) |
+| `Seyir:Postgres:ConnectionString` | — | postgres için zorunlu; `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` verilmemişse eklenir | [L176](../../src/Seyir.Server/SeyirHost.cs#L177), [L108](../../src/Seyir.Server/SeyirHost.cs#L108) |
+| `Seyir:Port` | `7233` | 1–65535, yoksa açılış durur | [L181](../../src/Seyir.Server/SeyirHost.cs#L213) |
+| `Seyir:InternalPort` | `Port + 1` | 1–65535, `Port`'tan farklı olmalı | [L214](../../src/Seyir.Server/SeyirHost.cs#L215) |
+| `Seyir:Bind` | `Seyir:Address` yoksa `loopback`, varsa `any` | `loopback` / `any` (büyük-küçük harf duyarsız) | [L190](../../src/Seyir.Server/SeyirHost.cs#L223) |
+| `Seyir:NodeId` | makine adı | yeniden başlatmada aynı kalmalı | [L254](../../src/Seyir.Server/SeyirHost.cs#L255), [SeyirNode.cs:21](../../src/Seyir.Features/Node/SeyirNode.cs#L21) |
+| `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L255](../../src/Seyir.Server/SeyirHost.cs#L256) |
+| `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L226](../../src/Seyir.Server/SeyirHost.cs#L259) |
+| `Seyir:Engine:MaxCachedFlows` | `10000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı) | [L266](../../src/Seyir.Server/SeyirHost.cs#L266) |
+| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L228](../../src/Seyir.Server/SeyirHost.cs#L261), [SeyirNode.cs:531](../../src/Seyir.Features/Node/SeyirNode.cs#L548) |
+| `Seyir:StickyExecution` | `true` | bool | [L233](../../src/Seyir.Server/SeyirHost.cs#L272) |
+| `Seyir:Namespaces:AutoRegister` | `false` | bool; geliştirme kolaylığı | [L236](../../src/Seyir.Server/SeyirHost.cs#L275) |
+| `Seyir:Namespaces:Protected` | (yok → `default`, `temporal-system`) | virgüllü liste; boş değer hiçbirini korumaz | [L239](../../src/Seyir.Server/SeyirHost.cs#L278) |
+| `Seyir:Namespaces:DeleteGrace` | 90 sn (`NamespaceRegistry.DefaultDeleteGrace`) | `MinimumDeleteGrace` (README: 70 sn) – 1 sa | [L276](../../src/Seyir.Server/SeyirHost.cs#L315) |
+| `Seyir:Testing:NamespaceDeleteGrace` | — | yalnızca testler; 100 ms – 1 sa; `DeleteGrace`'i ezer | [L274](../../src/Seyir.Server/SeyirHost.cs#L281) |
+| `Seyir:Namespaces:PurgeInterval` | 5 sn | 100 ms – 10 dk | [L279](../../src/Seyir.Server/SeyirHost.cs#L286) |
+| `Seyir:Metrics:BreakdownByTaskQueue` | `true` | bool | [L295](../../src/Seyir.Server/SeyirHost.cs#L302) |
+| `Seyir:Migration:ContractGateOpen` | `false` | bool; contract adımlarını küme kapısını beklemeden uygula | [L476](../../src/Seyir.Server/SeyirHost.cs#L476) |
+| `Seyir:Migration:WatchInterval` | 30 sn | saniye ya da `hh:mm:ss`, 100 ms – 1 sa | [L454](../../src/Seyir.Server/SeyirHost.cs#L454) |
+| `Seyir:Chaos:Enabled` | `false` | bool; **yalnızca kaos testi** (`eng/load/chaos3.sh`): düğümün `TimeProvider`'ı `ChaosTimeProvider` olur ve `GET`/`POST /seyir/chaos/clock?offsetMs=N` (HTTP/2 h2c, kimlik doğrulamasız, ±1 gün) duvar saatini kaydırır; açılışta uyarı (`ChaosLog` 1901), her değişiklikte uyarı (1902) | [L211](../../src/Seyir.Server/SeyirHost.cs#L211), [MapChaos](../../src/Seyir.Server/SeyirHost.cs#L399) |
 | `Seyir:Otlp:Endpoint` | — | mutlak URI; `OTEL_EXPORTER_OTLP_ENDPOINT` boşsa ona kopyalanır | [L60](../../src/Seyir.Server/SeyirHost.cs#L60) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` / `_METRICS_ENDPOINT` / `_TRACES_ENDPOINT` | — | ortak adres metrik ve trace'i, sinyale özgü adres yalnızca kendini açar; hiçbiri (loglarınki dahil) yoksa OTel hiç kurulmaz | [L71–L77](../../src/Seyir.Server/SeyirHost.cs#L71) |
 | `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` | — | yalnızca bu anahtar logları açar (ortak adres açmaz); OTLP'ye yalnızca `Warning` ve üstü gider (`OtlpLogLevel`, sağlayıcıya özgü filtre, koddaki kural yapılandırmadakini ezer), `IncludeFormattedMessage`; konsol logu değişmez. Yük ortamı (`eng/load/compose*.yaml`) Aspire'a verir | [L77](../../src/Seyir.Server/SeyirHost.cs#L77) |
@@ -437,7 +439,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `OTEL_TRACES_SAMPLER(_ARG)`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `..._HEADERS` | OTel varsayılanı (her trace örneklenir) | Seyir kodu okumaz, OTel SDK'sı okur | — |
 | `Logging:LogLevel:Default` / `:Microsoft.AspNetCore` | `Information` / `Warning` | istek başına "Request starting/finished" satırları yükte konsol kuyruğunu doldurmasın | [L150](../../src/Seyir.Server/SeyirHost.cs#L150) |
 
-Yapılandırmayla **değiştirilemeyen**, kodda sabit değerler: Kestrel HTTP/2 `MaxStreamsPerConnection = 10 000` (bir worker bütün long poll'larını tek bağlantıdan açar; 100'lük varsayılan yanıtları poll'ların arkasına düşürürdü), `KeepAlivePingDelay = 30 sn`, `KeepAlivePingTimeout = 20 sn` (yarı açık bağlantıdaki poll iş alıp kimseye veremesin) ([L187–L206](../../src/Seyir.Server/SeyirHost.cs#L198)); her iki port **yalnızca HTTP/2** (h2c, TLS yok): HTTP/1.1 istemcisi bağlanamaz. `SeyirNodeOptions`'taki `LongPollTimeout` (55 sn), `HeartbeatInterval` (2 sn), `MembershipTtl` (10 sn), `JournalScavengeInterval` (6 sa) ve `Engine`/`Queues`/`Lanes` seçenekleri yalnızca kodla (testler) değişir ([SeyirNode.cs:18–88](../../src/Seyir.Features/Node/SeyirNode.cs#L18)).
+Yapılandırmayla **değiştirilemeyen**, kodda sabit değerler: Kestrel HTTP/2 `MaxStreamsPerConnection = 10 000` (bir worker bütün long poll'larını tek bağlantıdan açar; 100'lük varsayılan yanıtları poll'ların arkasına düşürürdü), `KeepAlivePingDelay = 30 sn`, `KeepAlivePingTimeout = 20 sn` (yarı açık bağlantıdaki poll iş alıp kimseye veremesin) ([L187–L238](../../src/Seyir.Server/SeyirHost.cs#L230)); her iki port **yalnızca HTTP/2** (h2c, TLS yok): HTTP/1.1 istemcisi bağlanamaz. `SeyirNodeOptions`'taki `LongPollTimeout` (55 sn), `HeartbeatInterval` (2 sn), `MembershipTtl` (10 sn), `JournalScavengeInterval` (6 sa) ve `Engine`/`Queues`/`Lanes` seçenekleri yalnızca kodla (testler) değişir ([SeyirNode.cs:18–88](../../src/Seyir.Features/Node/SeyirNode.cs#L18)).
 
 ### 7.2 Metrikler (bütün enstrümanlar)
 

@@ -12,6 +12,7 @@ public sealed class LayerRulesTests
     private static readonly Assembly Observability = typeof(Seyir.Observability.SeyirMetrics).Assembly;
     private static readonly Assembly Sqlite = typeof(Seyir.Persistence.Sqlite.SqliteDatabase).Assembly;
     private static readonly Assembly Postgres = typeof(Seyir.Persistence.Postgres.PostgresFlowStore).Assembly;
+    private static readonly Assembly Server = typeof(Seyir.Server.SeyirHost).Assembly;
 
     private static readonly string[] Infrastructure =
         ["Npgsql", "Microsoft.Data.Sqlite", "Microsoft.AspNetCore", "Grpc", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging", "OpenTelemetry"];
@@ -44,6 +45,13 @@ public sealed class LayerRulesTests
         // Uç noktalar ve düğüm store portlarını kullanır; adapter seçimi composition root'un (Server) işidir.
         AssertNoReference(Features, Databases);
         AssertNoReference(Features, ["OpenTelemetry", "Seyir.Observability", "Seyir.Server"]);
+    }
+
+    [Fact]
+    public void Server_does_not_ship_test_stores()
+    {
+        // Bellek deposu yalnızca bench/Seyir.MemoryServer'dan StoreRegistration ile verilir; üretim ikilisi onu içermez.
+        AssertNoReference(Server, ["Seyir.MemoryStore", "Seyir.MemoryServer", "Seyir.Testing"]);
     }
 
     [Fact]

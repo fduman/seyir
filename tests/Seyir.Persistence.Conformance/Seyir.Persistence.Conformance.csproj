@@ -8,6 +8,7 @@
     <PackageReference Include="Microsoft.Extensions.TimeProvider.Testing" />
     <ProjectReference Include="../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
     <ProjectReference Include="../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
+    <ProjectReference Include="../../bench/Seyir.MemoryStore/Seyir.MemoryStore.csproj" />
     <ProjectReference Include="../Seyir.Testing/Seyir.Testing.csproj" />
   </ItemGroup>
 </Project>

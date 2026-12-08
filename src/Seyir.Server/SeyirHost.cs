@@ -24,7 +24,7 @@ public static class SeyirHost
     /// <summary>
     /// Store'lar kendi tipleriyle kaydedilir, arayüzlerden ise ölçüm sarmalayıcısıyla verilir (persistence_* metrikleri).
     /// </summary>
-    private static void AddStores<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLease, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFlow, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TJournal,
+    internal static void AddStores<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLease, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFlow, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TJournal,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TQueue, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLane, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSettings,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCatalog>(
         IServiceCollection services,
@@ -153,7 +153,14 @@ public static class SeyirHost
     /// <param name="args">Komut satırı (yapılandırma).</param>
     /// <param name="schemaSteps">Şema adımları; verilmezse deponun adımları. Testler kademeli yükseltmeyi sahte bir
     /// contract adımıyla dener.</param>
-    public static async Task<WebApplication> BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps)
+    public static Task<WebApplication> BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps) =>
+        BuildAsync(args, schemaSteps, stores: null);
+
+    /// <param name="args">Komut satırı (yapılandırma).</param>
+    /// <param name="schemaSteps">Şema adımları; verilmezse deponun adımları. <paramref name="stores"/> ile birlikte verilemez.</param>
+    /// <param name="stores">Dışarıdan verilen depo (yük testi ve test sunucuları, bkz. <see cref="StoreRegistration"/>);
+    /// verilirse <c>Seyir:Store</c> seçimi ve şema migration'ı çalışmaz. Üretim sunucusu vermez.</param>
+    public static async Task<WebApplication> BuildAsync(string[] args, IReadOnlyList<ISchemaStep>? schemaSteps, StoreRegistration? stores)
     {
         var builder = WebApplication.CreateBuilder(args);
         var config = builder.Configuration;
@@ -168,25 +175,50 @@ public static class SeyirHost
                 ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
             },
         });
-        string store = config["Seyir:Store"] ?? "sqlite";
-        IReadOnlyList<ISchemaStep> steps = schemaSteps ?? (store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps);
-
-        switch (store)
+        if (stores is not null)
         {
-            case "sqlite":
-                builder.Services.AddSingleton(sp => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db",
-                    sp.GetRequiredService<Seyir.Core.NodeCounters>()));
-                AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
-                    SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
-                break;
-            case "postgres":
-                builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(
-                    config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required."))));
-                AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
-                    PostgresClusterSettingsStore, PostgresCatalogStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
-                break;
-            default:
-                throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
+            // Çelişen girdi sessizce yok sayılmaz: dışarıdan verilen depo varken yapılandırmadaki seçim ya da şema adımları hatadır.
+            if (config["Seyir:Store"] is { } configured)
+            {
+                throw new InvalidOperationException($"Seyir:Store ('{configured}') must not be set when the host is given the '{stores.Name}' store.");
+            }
+            if (schemaSteps is not null)
+            {
+                throw new ArgumentException($"Schema steps cannot be given with the '{stores.Name}' store: it runs no migration.", nameof(schemaSteps));
+            }
+            if (stores.SingleNode && !string.IsNullOrEmpty(config["Seyir:Address"]))
+            {
+                throw new InvalidOperationException($"The '{stores.Name}' store supports a single node only; Seyir:Address must not be set.");
+            }
+        }
+        string store = stores?.Name ?? config["Seyir:Store"] ?? "sqlite";
+        // Dışarıdan verilen depoda şema adımı yok (migration çalışmaz); şema sürümünü kayıt bildirir.
+        IReadOnlyList<ISchemaStep>? steps = stores is not null ? null
+            : schemaSteps ?? (store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps);
+
+        if (stores is not null)
+        {
+            stores.Register(builder.Services);
+        }
+        else
+        {
+            switch (store)
+            {
+                case "sqlite":
+                    builder.Services.AddSingleton(sp => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db",
+                        sp.GetRequiredService<Seyir.Core.NodeCounters>()));
+                    AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
+                        SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
+                    break;
+                case "postgres":
+                    builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(
+                        config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required."))));
+                    AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
+                        PostgresClusterSettingsStore, PostgresCatalogStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
+                    break;
+                default:
+                    throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
+            }
         }
 
         // Kaos testi (eng/load/chaos3.sh): kaydırılabilir duvar saati ve onu ayarlayan uç nokta. Üretimde kapalı.
@@ -233,7 +265,7 @@ public static class SeyirHost
             }
         });
 
-        int schemaVersion = new MigrationRunner(steps, TimeProvider.System).LatestVersion;
+        int schemaVersion = steps is null ? stores!.SchemaVersion : new MigrationRunner(steps, TimeProvider.System).LatestVersion;
         var nodeOptions = new SeyirNodeOptions { SchemaVersion = schemaVersion };
         nodeOptions = nodeOptions with
         {
@@ -281,7 +313,8 @@ public static class SeyirHost
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Seyir.Core.NodeCounters>() },
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
         });
-        var format = new ClusterFormat(steps
+        // Şema adımı yoksa (dışarıdan verilen depo) her sürüm bir biçim düzeyidir: bütün özellikler açık.
+        var format = new ClusterFormat(steps?
             .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
         builder.Services.AddSingleton(format);
         // Temporal: metrics.breakdownByTaskQueue (varsayılan açık); yüksek kardinalitede kapatılabilir.
@@ -320,7 +353,14 @@ public static class SeyirHost
 
         var app = builder.Build();
 
-        verifySchema = await StartMigrationAsync(app, config, store, steps, nodeOptions, format);
+        if (steps is null)
+        {
+            format.Observe(schemaVersion); // migration yok: düğüm kaydın bildirdiği şemayla açılır
+        }
+        else
+        {
+            verifySchema = await StartMigrationAsync(app, config, store, steps, nodeOptions, format);
+        }
 
         // Kapanış: sunucu bağlantıları boşaltmadan önce long poll'lar bırakılır (yoksa kapanış süresi dolana kadar
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).

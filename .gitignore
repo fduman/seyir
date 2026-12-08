@@ -10,3 +10,5 @@ BenchmarkDotNet.Artifacts/
 TestResults/
 .tools/
 eng/load/results/
+.junie/
+.DS_Store

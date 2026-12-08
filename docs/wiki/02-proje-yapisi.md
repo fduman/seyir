@@ -27,6 +27,8 @@ test zamanında da `Seyir.Architecture.Tests` ile (derlenmiş assembly referansl
 | `src/Seyir.Ui` | 800 + razor | Ayrı Blazor uygulaması; Seyir'e motorun içinden değil Temporal gRPC API'siyle bağlanır | Protocol | QuickGrid, MudBlazor (geçiş süresince), Grpc.Net.Client |
 | `bench/Seyir.Benchmarks` | 900 | BenchmarkDotNet mikro ölçümleri (Core + Store) | Core, Observability, Sqlite, Postgres | BenchmarkDotNet, Testcontainers |
 | `bench/Seyir.LoadGen` | 850 | Resmî Temporal .NET SDK'sıyla açık döngü yük üretici | — | Temporalio, M.E.Configuration.*, OTLP |
+| `bench/Seyir.MemoryStore` | 1 150 | Yalnızca test: süreç içi, kalıcı olmayan store adapter'ları (sözleşme testlerinden geçer) | Core | — |
+| `bench/Seyir.MemoryServer` | 30 | Yalnızca yük testi: bellek içi depolu tek düğümlü sunucu (`StoreRegistration`) | Server, MemoryStore | — |
 | `tests/*` | 20 000 | Ayrıntısı [13-test-altyapi.md](13-test-altyapi.md) sayfasında | | xunit.v3, Testcontainers, Temporalio |
 
 ```mermaid
@@ -74,6 +76,7 @@ Bu test, derlenmiş assembly'lerin referanslarına bakar. Kurallardan biri çiğ
 | Düğüm taşıma bilmez | `Seyir.Features.Node` isim alanındaki tiplerin alan, parametre ve dönüş tiplerinde `Grpc.*` geçemez. Taşıma hataları uç noktada çevrilir (`NodeUnavailableException` → `Unavailable`) | `Node_types_do_not_depend_on_the_transport` |
 | Gözlem depo/taşıma bilmez | `Seyir.Observability` | `Observability_does_not_know_storage_or_transport` |
 | Adapter'lar Features/taşıma bilmez | Sqlite ve Postgres | `Persistence_adapters_do_not_know_features_or_transport` |
+| Sunucu test depolarını içermez | `Seyir.Server`, `Seyir.MemoryStore`, `Seyir.MemoryServer` ve `Seyir.Testing`'e referans veremez; bellek deposu yalnızca `StoreRegistration` ile dışarıdan verilir | `Server_does_not_ship_test_stores` |
 
 > **Sonuç:** Çekirdeğe log, metrik ya da trace eklemek istersen doğrudan `ILogger`/`Meter` kullanamazsın. Çekirdek
 > bunun yerine olayları kendi port'larına bildirir (`Ports/NodeEvents.cs`, `Ports/FlowObserver.cs`), dış katman da

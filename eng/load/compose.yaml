@@ -86,6 +86,34 @@ services:
     ports:
       - "7243:7233"
 
+  # Yalnızca test: bellek içi depolu tek düğümlü sunucu (profil "memory", 7263). PostgreSQL'i denklemden çıkarır; depo tek
+  # kilitli ve kopyalayan olduğu için ölçülen kapasite motorun alt sınırıdır. Veriler konteyner yeniden yaratılınca gider.
+  seyir-memory:
+    profiles: ["memory"]
+    build:
+      context: ../..
+      dockerfile: eng/load/Dockerfile
+      args:
+        SEYIR_RUNTIME_ASYNC: ${SEYIR_RUNTIME_ASYNC:-false}
+        SEYIR_PROJECT: bench/Seyir.MemoryServer/Seyir.MemoryServer.csproj
+        SEYIR_APP: Seyir.MemoryServer
+    image: seyir-memory-server:load
+    environment:
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir-memory
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7263:7233"
+
   # Karşılaştırma için Temporal sunucusu (profil "temporal", 7253): aynı PostgreSQL'i (ayrı veritabanları) ve aynı
   # kaynak sınırlarını kullanır. Shard sayısı Seyir'in cell sayısıyla (16), bağlantı havuzu Seyir'inkiyle (100) aynı.
   # Aynı anda yalnızca biri ölçülmeli (PostgreSQL ortak):

@@ -99,7 +99,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
 | `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
-| `InMemoryContracts.cs` | 10 | `InMemoryCellLeaseStore` da kira sözleşmesinden geçer. |
+| `InMemoryContracts.cs`, `InMemoryIsolationTests.cs` | 54 / 35 | `InMemoryCellLeaseStore` kira sözleşmesinden; `bench/Seyir.MemoryStore` adapter'ları (store kümesi, lane, catalog, üyelik, küme ayarları) kendi sözleşmelerinden geçer. Ayrıca veri kopyalama ve eşzamanlı ilk yazı testleri. |
 | `MigrationRunnerTests.cs` | 178 | Veritabanından bağımsız migration korumaları. |
 
 ### 2.6 `tests/Seyir.Sdk.Tests` (resmî .NET SDK ↔ gerçek sunucu)
@@ -132,6 +132,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `bench/Seyir.Benchmarks/CellRouterBenchmarks.cs`, `CellContextBenchmarks.cs`, `Core/*.cs` | 21–113 | `Core` kategorisi (aşağıda 3.7). |
 | `bench/Seyir.Benchmarks/Store/BenchStore.cs`, `FlowEngineStoreBenchmarks.cs` | 99 / 140 | `Store` kategorisi: SQLite geçici dosya (WAL) ya da PostgreSQL (Testcontainers). |
 | `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`, `Verifier` (geçmiş doğrulaması). |
+| `bench/Seyir.MemoryStore/*.cs` | 17–488 | Yalnızca test: bellek içi `InMemoryStoreSet` (kira, flow, journal, cell kuyruğu tek kilitte), `InMemoryLaneStore`, `InMemoryCatalogStore`, `InMemoryMembershipStore`, `InMemoryClusterSettingsStore`. Veriler süreç bitince kaybolur. |
+| `bench/Seyir.MemoryServer/Program.cs` | 26 | Bellek içi depolu tek düğümlü sunucu: depoyu `SeyirHost.BuildAsync`'e `StoreRegistration` ile verir, şema sürümü PostgreSQL şemasının son sürümü. |
 | `eng/allocation-budget.json`, `eng/check-allocation-budget.sh` | 22 / 41 | Core benchmark'larının bayt/işlem bütçeleri ve denetimi. |
 | `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
 | `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
@@ -162,6 +164,7 @@ flowchart LR
     ET --> T
     PC[Seyir.Persistence.Conformance] --> SQ
     PC --> PG[Seyir.Persistence.Postgres]
+    PC --> MS[Seyir.MemoryStore]
     PC --> T
     PC -. Testcontainers .-> D[(Docker)]
     ST[Seyir.Sdk.Tests] --> S[Seyir.Server]
@@ -187,6 +190,7 @@ flowchart LR
 | `Node_types_do_not_depend_on_the_transport` | `Seyir.Features.Node` isim alanındaki tiplerin alan tipleri, metot parametre ve dönüş tipleri `Grpc*` isim alanından olamaz (taşıma hataları uç noktada çevrilir: `NodeUnavailableException` → `Unavailable`). |
 | `Observability_does_not_know_storage_or_transport` | `Seyir.Observability` → veritabanı, `Seyir.Persistence*`, `Grpc`, `Seyir.Features` yasak. |
 | `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
+| `Server_does_not_ship_test_stores` | `Seyir.Server` → `Seyir.MemoryStore`, `Seyir.MemoryServer`, `Seyir.Testing` yok: test depoları üretim ikilisine girmez, `StoreRegistration` ile dışarıdan verilir. |
 
 [RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
 
@@ -405,9 +409,9 @@ sequenceDiagram
 
 ### 4.4 Yük testi ortamı
 
-`eng/load/compose.yaml` servisleri: `postgres` (17-alpine, `pg_stat_statements`, `max_connections=200`, host'ta 55432), `seyir` (Dockerfile'dan, PostgreSQL, 7233, OTLP → Aspire; loglar `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` ile yalnızca Warning ve üstü, trace örnekleme `SEYIR_TRACE_RATIO` varsayılan %1), `seyir-sqlite` (profil `sqlite`, 7243, `seyir-sqlite` birimi), `temporal-schema` + `temporal` + `temporal-namespace` (profil `temporal`, 7253, `TEMPORAL_VERSION` varsayılan 1.32.2, 16 shard, 100 bağlantı, dinamik ayar boş), `aspire` (Dashboard http://localhost:18888, OTLP host'ta 4317), `omes-worker` (profil `omes`) ve `omes` CLI (profil `omes-cli`). Kaynak sınırları `SEYIR_CPUS`/`SEYIR_MEMORY`/`PG_CPUS`/`PG_MEMORY` (4 / 4g). `eng/load/Dockerfile` sunucuyu `dotnet publish` eder ve `Seyir__Bind=any` verir.
+`eng/load/compose.yaml` servisleri: `postgres` (17-alpine, `pg_stat_statements`, `max_connections=200`, host'ta 55432), `seyir` (Dockerfile'dan, PostgreSQL, 7233, OTLP → Aspire; loglar `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` ile yalnızca Warning ve üstü, trace örnekleme `SEYIR_TRACE_RATIO` varsayılan %1), `seyir-sqlite` (profil `sqlite`, 7243, `seyir-sqlite` birimi), `seyir-memory` (profil `memory`, 7263; `bench/Seyir.MemoryServer`, yalnızca test, PostgreSQL'siz), `temporal-schema` + `temporal` + `temporal-namespace` (profil `temporal`, 7253, `TEMPORAL_VERSION` varsayılan 1.32.2, 16 shard, 100 bağlantı, dinamik ayar boş), `aspire` (Dashboard http://localhost:18888, OTLP host'ta 4317), `omes-worker` (profil `omes`) ve `omes` CLI (profil `omes-cli`). Kaynak sınırları `SEYIR_CPUS`/`SEYIR_MEMORY`/`PG_CPUS`/`PG_MEMORY` (4 / 4g). `eng/load/Dockerfile` sunucuyu `dotnet publish` eder ve `Seyir__Bind=any` verir; yayımlanan proje ve başlatılan derleme `SEYIR_PROJECT`/`SEYIR_APP` build argümanlarıyla seçilir (varsayılan `Seyir.Server`, `seyir-memory` için `Seyir.MemoryServer`).
 
-`eng/load/run.sh [postgres|sqlite] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur.
+`eng/load/run.sh [postgres|sqlite|memory] [LoadGen ayarları]`: `SEYIR_ADDR` verilmemişse ortamı `up -d --build --wait` ile kaldırır (`FRESH=1` önce verisiyle siler; `memory`'de yalnızca `seyir-memory` ve `aspire` kalkar, `FRESH=1` bellek sunucusunu yeniden yaratır, PostgreSQL'e dokunmaz), sonra host'ta `dotnet run -c Release --project bench/Seyir.LoadGen -- --Address=… --OtlpEndpoint=http://localhost:4317 --RunId=… --Label="<depo> seyir=<commit> …" --Output=eng/load/results/<run>-<depo>.json`. Etiket için `git rev-parse` çağırır: depo git deposu değilse betik durmaz (atamadaki son komut ikamesi `git diff … || echo "+kirli"` başarılı döndüğü için `set -e` tetiklenmez); git hata mesajı basılır ve etiket `seyir=+kirli` olur. `memory` sonuçları motor kapasitesinin **alt sınırıdır** (depo tek kilitli ve yazılarda kopyalar); veri koşular arasında birikir, ayrı ölçümler için `FRESH=1` verin.
 
 Ham örnek dökümü (teşhis): LoadGen'e `SEYIR_LOADGEN_RAW=<yol>` ortam değişkeni verilirse `LatencyRecorder` her örneği (ısınma dahil) bellekte biriktirir ve her `TakeSummaries` çağrısında `start_unix_ms,op,ms,measured` sütunlarıyla CSV'ye ekler (dosya yoksa başlık yazar). Yavaş işlemlerin zamana dağılımını (toplu takılma mı, tek tek mi, periyot) görmek içindir; değişken verilmezse davranış değişmez.
 

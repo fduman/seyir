@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Yalnızca test: süreç içi, kalıcı olmayan store adapter'ları (bench/Seyir.MemoryServer ve sözleşme testleri). -->
+  <PropertyGroup><IsBenchmarkProject>true</IsBenchmarkProject><IsPackable>false</IsPackable></PropertyGroup>
+  <ItemGroup><ProjectReference Include="../../src/Seyir.Core/Seyir.Core.csproj" /></ItemGroup>
+</Project>
