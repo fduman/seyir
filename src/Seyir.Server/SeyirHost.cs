@@ -320,72 +320,7 @@ public static class SeyirHost
 
         var app = builder.Build();
 
-        // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
-        // Contract adımları küme çapında kapılıdır: diğer canlı düğümlerin bildiği en eski şema sürümüne kadar
-        // uygulanır. Operatör kapıyı elle açabilir (ör. eski düğümlerin kapandığından eminse).
-        // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
-        bool operatorOpenedGate = config["Seyir:Migration:ContractGateOpen"] is { } gateText && (bool.TryParse(gateText, out bool gate)
-            ? gate : throw new InvalidOperationException($"Seyir:Migration:ContractGateOpen must be true or false, not '{gateText}'."));
-        var members = app.Services.GetRequiredService<IMembershipStore>();
-        MigrationRunner runner;
-        Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open;
-        if (store == "sqlite")
-        {
-            var db = app.Services.GetRequiredService<SqliteDatabase>();
-            runner = new MigrationRunner(steps, TimeProvider.System);
-            open = async ct =>
-            {
-                var conn = await db.OpenAsync(ct);
-                return (conn, new SqliteSchemaSession(conn));
-            };
-        }
-        else
-        {
-            var db = app.Services.GetRequiredService<NpgsqlDataSource>();
-            runner = new MigrationRunner(steps, TimeProvider.System);
-            open = async ct =>
-            {
-                var conn = await db.OpenConnectionAsync(ct);
-                return (conn, new PostgresSchemaSession(conn));
-            };
-        }
-        format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true, startup: true));
-        verifySchema = async ct =>
-        {
-            // Kapalı kapıyla migration: kilit altında uyumluluk denetimi. Bilinmeyen contract adımı düğümü durdurur; geçici
-            // hatalar (kilit bekleme, bağlantı) geri çekilerek yeniden denenir, bu sürede cell sahiplenilmez.
-            for (var delay = TimeSpan.FromMilliseconds(200); ; delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(10).Ticks)))
-            {
-                try
-                {
-                    var (connection, session) = await open(ct);
-                    await using (connection)
-                    await using (session)
-                    {
-                        await runner.MigrateAsync(session, runner.LatestVersion, MigrationRunner.ContractGateClosed, ct);
-                    }
-                    return;
-                }
-                catch (SchemaIncompatibleException ex)
-                {
-                    MigrationLog.Incompatible(app.Logger, ex);
-                    Environment.ExitCode = 1; // süreç yöneticisi bunu hata olarak görsün
-                    throw;
-                }
-                catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
-                {
-                    MigrationLog.VerifyRetry(app.Logger, ex);
-                    await Task.Delay(delay, ct);
-                }
-            }
-        };
-        // Bekleyen contract adımı eski düğümler ayrılınca uygulanır (yeniden başlatma beklemeden); bilinmeyen bir
-        // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
-        var watch = WatchIntervalOf(config["Seyir:Migration:WatchInterval"]);
-        app.Lifetime.ApplicationStarted.Register(() =>
-            _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger,
-                // Şema değişti: havuzdaki bağlantıların sunucuda hazırlanmış ifadeleri eski tabloya göre; yeniden açılsınlar.
-                store == "postgres" ? app.Services.GetRequiredService<NpgsqlDataSource>().Clear : null));
+        verifySchema = await StartMigrationAsync(app, config, store, steps, nodeOptions, format);
 
         // Kapanış: sunucu bağlantıları boşaltmadan önce long poll'lar bırakılır (yoksa kapanış süresi dolana kadar
         // beklerdi ve cell'ler bırakılıp üyelikten ayrılınmadan süreç çıkabilirdi).
@@ -463,13 +398,6 @@ public static class SeyirHost
             || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
     }
 
-    /// <summary>
-    /// İki geçişli migration: önce kapı kapalıyken (yalnızca ilk contract adımına kadarki expand adımları; üyelik
-    /// tablosu da bunların içinde), sonra diğer canlı düğümlerin yayımladığı şema sürümlerinden hesaplanan kapıyla.
-    /// Aynı adla kayıtlı eski bir süreç (yeniden başlatma) sayılmaz. Bekleyen contract adımı, eski düğümler
-    /// ayrıldıktan sonra izleyicide (<see cref="WatchSchemaAsync"/>) ya da sonraki açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
-    /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
-    /// </summary>
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)
     {
@@ -494,6 +422,89 @@ public static class SeyirHost
             : interval;
     }
 
+    /// <summary>
+    /// Açılış migration'ı ve şema izleyicisi (SQLite ve PostgreSQL). Düğüm kümeye katıldıktan sonra çalışacak şema
+    /// doğrulama temsilcisini döner (<see cref="SeyirNodeOptions.VerifySchemaAfterJoin"/>).
+    /// </summary>
+    private static async Task<Func<CancellationToken, ValueTask>> StartMigrationAsync(WebApplication app, ConfigurationManager config,
+        string store, IReadOnlyList<ISchemaStep> steps, SeyirNodeOptions nodeOptions, ClusterFormat format)
+    {
+        // Açılışta migration: veritabanı sunucudan yeniyse ya da uygulanmış bir adım değişmişse sunucu başlamaz.
+        // Contract adımları küme çapında kapılıdır: diğer canlı düğümlerin bildiği en eski şema sürümüne kadar
+        // uygulanır. Operatör kapıyı elle açabilir (ör. eski düğümlerin kapandığından eminse).
+        // GetValue<T> trim uyarısı (IL2026) verdiği için elle ayrıştırılıyor.
+        bool operatorOpenedGate = config["Seyir:Migration:ContractGateOpen"] is { } gateText && (bool.TryParse(gateText, out bool gate)
+            ? gate : throw new InvalidOperationException($"Seyir:Migration:ContractGateOpen must be true or false, not '{gateText}'."));
+        var members = app.Services.GetRequiredService<IMembershipStore>();
+        MigrationRunner runner;
+        Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open;
+        if (store == "sqlite")
+        {
+            var db = app.Services.GetRequiredService<SqliteDatabase>();
+            runner = new MigrationRunner(steps, TimeProvider.System);
+            open = async ct =>
+            {
+                var conn = await db.OpenAsync(ct);
+                return (conn, new SqliteSchemaSession(conn));
+            };
+        }
+        else
+        {
+            var db = app.Services.GetRequiredService<NpgsqlDataSource>();
+            runner = new MigrationRunner(steps, TimeProvider.System);
+            open = async ct =>
+            {
+                var conn = await db.OpenConnectionAsync(ct);
+                return (conn, new PostgresSchemaSession(conn));
+            };
+        }
+        format.Observe(await MigrateAsync(runner, open, members, nodeOptions, operatorOpenedGate, app.Logger, logWaits: true, startup: true));
+        Func<CancellationToken, ValueTask> verifySchema = async ct =>
+        {
+            // Kapalı kapıyla migration: kilit altında uyumluluk denetimi. Bilinmeyen contract adımı düğümü durdurur; geçici
+            // hatalar (kilit bekleme, bağlantı) geri çekilerek yeniden denenir, bu sürede cell sahiplenilmez.
+            for (var delay = TimeSpan.FromMilliseconds(200); ; delay = TimeSpan.FromTicks(Math.Min(delay.Ticks * 2, TimeSpan.FromSeconds(10).Ticks)))
+            {
+                try
+                {
+                    var (connection, session) = await open(ct);
+                    await using (connection)
+                    await using (session)
+                    {
+                        await runner.MigrateAsync(session, runner.LatestVersion, MigrationRunner.ContractGateClosed, ct);
+                    }
+                    return;
+                }
+                catch (SchemaIncompatibleException ex)
+                {
+                    MigrationLog.Incompatible(app.Logger, ex);
+                    Environment.ExitCode = 1; // süreç yöneticisi bunu hata olarak görsün
+                    throw;
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+                {
+                    MigrationLog.VerifyRetry(app.Logger, ex);
+                    await Task.Delay(delay, ct);
+                }
+            }
+        };
+        // Bekleyen contract adımı eski düğümler ayrılınca uygulanır (yeniden başlatma beklemeden); bilinmeyen bir
+        // contract adımı görülürse düğüm kendini kapatır (daha yeni bir küme biçimine geçilmiş).
+        var watch = WatchIntervalOf(config["Seyir:Migration:WatchInterval"]);
+        app.Lifetime.ApplicationStarted.Register(() =>
+            _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger,
+                // Şema değişti: havuzdaki bağlantıların sunucuda hazırlanmış ifadeleri eski tabloya göre; yeniden açılsınlar.
+                store == "postgres" ? app.Services.GetRequiredService<NpgsqlDataSource>().Clear : null));
+        return verifySchema;
+    }
+
+    /// <summary>
+    /// İki geçişli migration: önce kapı kapalıyken (yalnızca ilk contract adımına kadarki expand adımları; üyelik
+    /// tablosu da bunların içinde), sonra diğer canlı düğümlerin yayımladığı şema sürümlerinden hesaplanan kapıyla.
+    /// Aynı adla kayıtlı eski bir süreç (yeniden başlatma) sayılmaz. Bekleyen contract adımı, eski düğümler
+    /// ayrıldıktan sonra izleyicide (<see cref="WatchSchemaAsync"/>) ya da sonraki açılışta uygulanır. Kapı geçtikten sonra katılan eski bir düğüm, bilmediği contract
+    /// adımını görüp başlamayı reddeder (<see cref="MigrationRunner"/>).
+    /// </summary>
     /// <returns>Uygulanmış en yüksek şema sürümü (küme biçimi).</returns>
     private static async Task<int> MigrateAsync(MigrationRunner runner,
         Func<CancellationToken, Task<(IAsyncDisposable Connection, ISchemaSession Session)>> open,

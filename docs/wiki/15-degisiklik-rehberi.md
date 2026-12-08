@@ -206,7 +206,7 @@ Wiki yazılırken kodda göze çarpan, düzeltilmesi düşünülebilecek noktala
 | Log EventId çakışması | `LoggingNodeEvents` ile `MigrationLog`/`ClusterLog` aynı numaraları kullanıyor | [12](12-host-gozlem-ui.md) |
 | Sonlandırılan standalone activity | Step kaydı silinmiyor; `StandaloneStep` yorumu "kapanmışsa null" diyor | [06](06-flow-ozellikler.md) |
 | Ölü kod | `CompiledScheduleSpec.Clean`, `JournalPageStatus.Broken`, `EventVersion`/`LastWriteVersion` (hep 0) | [09](09-schedule.md), [05](05-flow-cekirdek.md) |
-| Belge kusurları | Kaymış ya da çift `<summary>`: `FlowEngine.cs:15-20`, `FlowMachine.cs:1259, 1604`, `ScheduleCalendar.cs:326`, `SeyirHost.cs:390`, `CellHost.cs:217` ("DisposeAsync kirayı bırakır" yanıltıcı) | ilgili sayfalar |
+| Belge kusurları | Kaymış ya da çift `<summary>`: `FlowEngine.cs:15-20`, `FlowMachine.cs:1259, 1604`, `ScheduleCalendar.cs:326`, `CellHost.cs:217` ("DisposeAsync kirayı bırakır" yanıltıcı) | ilgili sayfalar |
 | README güncel değil | `StateTransitionCount` "hep boş" deniyor ama kod sayıyor; `GROUP BY TemporalSchedulePaused` anılmıyor; `src/Seyir.Features/README.md` RPC tablosu eski, `DescribeNamespace` "her adı kabul eder" diyor | [08](08-gorunurluk-namespace.md), [11](11-api.md) |
 | CI ve README test komutu | CI `dotnet test Seyir.slnx … --logger trx` (VSTest), README `dotnet test --solution` (MTP) | [13](13-test-altyapi.md) |
 | Şema yorumları | `part_kind` 4 (StepInput) ve `lane_kind` 3 (StickyTurn) anılmıyor | [10](10-persistence.md) |

@@ -57,11 +57,11 @@ sequenceDiagram
 | --- | --- |
 | Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L156) |
 | Store seçimi | [SeyirHost.cs:158](../../src/Seyir.Server/SeyirHost.cs#L158) (`Seyir:Store`: `sqlite` / `postgres`) |
-| Migration | [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L334), iki geçiş: [SeyirHost.cs:434–485](../../src/Seyir.Server/SeyirHost.cs#L447) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L314) (şema doğrulama temsilcisi [SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L324)) |
-| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:362](../../src/Seyir.Server/SeyirHost.cs#L375)) |
-| Default namespace | [SeyirHost.cs:367](../../src/Seyir.Server/SeyirHost.cs#L380) |
-| Servis eşlemeleri | [SeyirHost.cs:376–381](../../src/Seyir.Server/SeyirHost.cs#L389) |
+| Migration | [SeyirHost.cs:323](../../src/Seyir.Server/SeyirHost.cs#L323) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L429), iki geçiş: [SeyirHost.cs:509–566](../../src/Seyir.Server/SeyirHost.cs#L509) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L314) (şema doğrulama temsilcisi [SeyirHost.cs:462](../../src/Seyir.Server/SeyirHost.cs#L462)) |
+| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:325](../../src/Seyir.Server/SeyirHost.cs#L325)) |
+| Default namespace | [SeyirHost.cs:333](../../src/Seyir.Server/SeyirHost.cs#L333) |
+| Servis eşlemeleri | [SeyirHost.cs:342–347](../../src/Seyir.Server/SeyirHost.cs#L342) |
 
 ## 2. Her RPC'nin ortak girişi ve yönlendirme
 

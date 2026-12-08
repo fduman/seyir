@@ -690,11 +690,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:321](../../src/Seyir.Server/SeyirHost.cs#L334), iki geçişli `MigrateAsync`
-[SeyirHost.cs:434](../../src/Seyir.Server/SeyirHost.cs#L447), izleyici [SeyirHost.cs:493](../../src/Seyir.Server/SeyirHost.cs#L506),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L579). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:429](../../src/Seyir.Server/SeyirHost.cs#L429), iki geçişli `MigrateAsync`
+[SeyirHost.cs:509](../../src/Seyir.Server/SeyirHost.cs#L509), izleyici [SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L568),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:641](../../src/Seyir.Server/SeyirHost.cs#L641). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:322](../../src/Seyir.Server/SeyirHost.cs#L324)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:462](../../src/Seyir.Server/SeyirHost.cs#L462)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -992,7 +992,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:158](../../src/Seyir.Server/SeyirHost.cs#L158))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:299](../../src/Seyir.Server/SeyirHost.cs#L312)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:445](../../src/Seyir.Server/SeyirHost.cs#L445)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).
