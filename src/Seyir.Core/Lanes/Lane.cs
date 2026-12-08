@@ -22,7 +22,14 @@ public sealed record PollRequest(string Identity, string RequestId, DateTime Dea
 }
 
 /// <summary>Bir runner'a verilen ve motorda başlatılmış iş (yanıt hazırlamak için gereken her şey).</summary>
-public abstract record StartedTask(FlowRef Flow);
+public abstract record StartedTask(FlowRef Flow)
+{
+    /// <summary>
+    /// Worker'a poller sayısı önerisi (Temporal: PollerScalingDecision.poll_request_delta_suggestion): +1 artır, -1 azalt,
+    /// 0 öneri yok. Lane poll yanıtında doldurur; SDK yalnızca poller ölçekleme açıksa dikkate alır.
+    /// </summary>
+    public int ScalingDelta { get; init; }
+}
 
 /// <summary>
 /// Dispatch kaydını motorda başlatır (turn için RecordTurnStarted, step için RecordStepStarted). Eşleşme, işi
@@ -119,6 +126,36 @@ public sealed record LaneOptions
     /// <summary>Lane başına hatırlanan en çok worker kimliği; dolunca en eskisi unutulur.</summary>
     public int MaxPollerHistory { get; init; } = 1_000;
 
+    /// <summary>
+    /// Poll yanıtlarına poller ölçekleme kararı eklenir mi (Temporal: PollerScalingDecision). SDK'nın poller ölçeklemesi
+    /// (PollerBehavior.Autoscaling) bu önerilerle poller ekler ya da azaltır; kapalıysa yanıtlar öneri taşımaz.
+    /// </summary>
+    public bool PollerScaling { get; init; } = true;
+
+    /// <summary>
+    /// Backlog'dan verilen iş lane'e girdiğinden beri en az bu kadar beklemişse poller artırma önerilir (Temporal:
+    /// matching.pollerScalingMinimumBacklog, backlog yaşı).
+    /// </summary>
+    public TimeSpan PollerScalingTaskAge { get; init; } = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// Senkron eşleşen bir iş için poll en az bu kadar beklemişse (poller'lar boşta) poller azaltma önerilir (Temporal:
+    /// matching.pollerScalingWaitTime).
+    /// </summary>
+    public TimeSpan PollerScalingWaitTime { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Lane'in saniyede verdiği en çok artırma kararı, poll eden worker başına (Temporal: matching.pollerScalingDecisionsPerSecond):
+    /// poller sayısı birden fırlamasın.
+    /// </summary>
+    public double PollerScalingDecisionsPerSecond { get; init; } = 10;
+
+    /// <summary>
+    /// Son 30 sn'de eklenen işin verilen işe oranı bunu aşarsa poller artırma önerilir (Temporal:
+    /// matching.pollerScalingTaskAddToDispatchRatio).
+    /// </summary>
+    public double PollerScalingAddToDispatchRatio { get; init; } = 1.2;
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
 }
 
@@ -140,7 +177,8 @@ public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long Bac
 /// <summary>Son 30 saniyede saniye başına olay (Temporal: task queue stats'ın 30 sn ortalaması). Kilidi çağıran tutar.</summary>
 internal sealed class RateWindow(TimeProvider time)
 {
-    private const int Seconds = 30;
+    public const int WindowSeconds = 30;
+    private const int Seconds = WindowSeconds;
     private readonly long[] _counts = new long[Seconds];
     private readonly long[] _second = new long[Seconds]; // her kovanın ait olduğu saniye
 
@@ -219,6 +257,12 @@ public sealed class Lane : IDisposable
     private long _lastPoll = long.MinValue; // son poll'un başladığı an (TimeProvider zaman damgası); hiç yoksa MinValue
     private long _lastDispatch = long.MinValue; // son verilen işin anı (gözlem için); hiç yoksa MinValue
     private long _busyTotal; // yazma kuyruğu dolu olduğu için reddedilen işler (gözlem için)
+    private long _scalingTokens; // poller ölçekleme kararları için jeton kovası, milyonda bir jeton (_lock altında)
+    private long _scalingRefill = long.MinValue; // kovanın son dolduğu an
+    // Backlog işinin lane'e girdiği an (backlog yaşı için; _lock altında). Lane'in kendi saati: düğümler arası saat farkı
+    // ve dispatch hattının gecikmesi yaşa girmez. Store'dan okunan, burada kaydı olmayan iş okunduğu anı alır.
+    private readonly Dictionary<long, long> _acceptedAt = [];
+    private readonly RateWindow _drained; // backlog'da bayat bulunup atılan işler (eklenen/verilen oranının paydasına)
     // Kimlik başına son poll, en yeni başta (Temporal: pollerHistory). Sınır dolunca ve süresi geçenler sondan atılır.
     private readonly Dictionary<string, LinkedListNode<PollerSeen>> _pollers = [];
     private readonly LinkedList<PollerSeen> _pollerOrder = new();
@@ -251,6 +295,7 @@ public sealed class Lane : IDisposable
         _created = _options.Time.GetTimestamp();
         _added = new RateWindow(_options.Time);
         _dispatched = new RateWindow(_options.Time);
+        _drained = new RateWindow(_options.Time);
         _busy = new RateWindow(_options.Time);
     }
 
@@ -416,11 +461,11 @@ public sealed class Lane : IDisposable
                 waiter.Complete(null); // poller boş döner ve yeniden poll eder; iş dispatch'te yeniden denenir
                 throw;
             }
-            waiter.Complete(started); // bayatsa (null) poller boş döner; SDK hemen yeniden poll eder
             if (started is not null)
             {
-                NoteAdded();
+                NoteAdded(); // poller'ın ölçekleme kararından önce: eklenen/verilen oranı bu işi de görsün
             }
+            waiter.Complete(started); // bayatsa (null) poller boş döner; SDK hemen yeniden poll eder
             return;
         }
         await AppendToBacklogAsync(record, ct);
@@ -615,19 +660,76 @@ public sealed class Lane : IDisposable
     /// </summary>
     public async ValueTask<StartedTask?> PollAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
-        var started = await PollCoreAsync(poll, timeout, ct);
+        long pollStart = _options.Time.GetTimestamp();
+        var (started, backlogSince) = await PollCoreAsync(poll, timeout, ct);
         if (started is not null and not StartedQuery)
         {
+            int delta;
             lock (_lock)
             {
                 _lastDispatch = _options.Time.GetTimestamp();
                 _dispatched.Add(_lastDispatch);
+                delta = DecideScalingLocked(pollStart, backlogSince, _lastDispatch);
+            }
+            if (delta != 0)
+            {
+                started = started with { ScalingDelta = delta };
             }
         }
         return started;
     }
 
-    private async ValueTask<StartedTask?> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
+    /// <summary>
+    /// Poller ölçekleme kararı (Temporal: physicalTaskQueueManager.makePollerScalingDecisionImpl, sırası aynı):
+    /// 1. Senkron eşleşen iş için poll <see cref="LaneOptions.PollerScalingWaitTime"/>'dan uzun beklediyse poller'lar boşta:
+    ///    -1 (sınırsız; backlog'dan gelen işte bekleme okumadan olabilir, sayılmaz).
+    /// 2. Karar hızı sınırı: saniyede <see cref="LaneOptions.PollerScalingDecisionsPerSecond"/> × worker sayısı.
+    /// 3. Backlog'dan verilen iş lane'e girdiğinden beri <see cref="LaneOptions.PollerScalingTaskAge"/>'dan uzun beklediyse +1
+    ///    (Temporal'ın backlog yaşı sinyali; lane'in kendi saatiyle).
+    /// 4. Son 30 sn'de eklenen / (verilen + bayat atılan) > <see cref="LaneOptions.PollerScalingAddToDispatchRatio"/> ise +1;
+    ///    pencerede en az <see cref="MinRatioSamples"/> iş varsa (birkaç işlik patlama oranı şişirmesin).
+    /// </summary>
+    private int DecideScalingLocked(long pollStart, long? backlogSince, long now)
+    {
+        if (!_options.PollerScaling)
+        {
+            return 0;
+        }
+        var time = _options.Time;
+        if (backlogSince is null && time.GetElapsedTime(pollStart, now) >= _options.PollerScalingWaitTime)
+        {
+            return -1;
+        }
+        long capacity = (long)(_options.PollerScalingDecisionsPerSecond * TokenScale);
+        _scalingTokens = _scalingRefill == long.MinValue
+            ? capacity
+            : Math.Min(capacity, _scalingTokens + (long)(time.GetElapsedTime(_scalingRefill, now).TotalSeconds * capacity));
+        _scalingRefill = now;
+        long cost = TokenScale / Math.Max(1, _pollers.Count);
+        if (_scalingTokens < cost)
+        {
+            return 0;
+        }
+        _scalingTokens -= cost;
+        if (backlogSince is { } since && time.GetElapsedTime(since, now) > _options.PollerScalingTaskAge)
+        {
+            return 1;
+        }
+        double consumed = _dispatched.Rate(now) + _drained.Rate(now);
+        return consumed * RateWindow.WindowSeconds >= MinRatioSamples
+            && _added.Rate(now) / consumed > _options.PollerScalingAddToDispatchRatio ? 1 : 0;
+    }
+
+    /// <summary>Jeton kovasının ölçeği (Temporal: karar başına 1e6 / poller sayısı).</summary>
+    private const long TokenScale = 1_000_000;
+
+    /// <summary>Eklenen/verilen oranı için son 30 sn'de en az bu kadar iş verilmiş ya da atılmış olmalı.</summary>
+    internal const int MinRatioSamples = 10;
+
+    /// <summary>
+    /// Poll'un sonucu ve iş backlog'dan geldiyse lane'e girdiği an (yaş için); senkron eşleşmede ve boş sonuçta null.
+    /// </summary>
+    private async ValueTask<(StartedTask? Started, long? BacklogSince)> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(poll);
         lock (_lock)
@@ -648,13 +750,13 @@ public sealed class Lane : IDisposable
             {
                 if (TakeQuery(poll) is { } query)
                 {
-                    return query; // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
+                    return (query, null); // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
                 }
                 await EnsureBacklogLoadedAsync(ct);
                 var (task, queued, waiter, reload) = TakeTaskOrWait(poll, ct);
                 if (queued is not null)
                 {
-                    return queued;
+                    return (queued, null);
                 }
                 if (reload)
                 {
@@ -671,8 +773,9 @@ public sealed class Lane : IDisposable
                     if (poll.Remaining is { } left && left <= TimeSpan.Zero)
                     {
                         ReturnToBacklog(t, front: true); // poller gitmek üzere: başlatılıp kimseye verilmeyen iş olmasın
-                        return null;
+                        return (null, null);
                     }
+                    long since = AcceptedAt(t.TaskNo);
                     StartedTask? delivered;
                     try
                     {
@@ -684,18 +787,22 @@ public sealed class Lane : IDisposable
                     }
                     if (delivered is not null)
                     {
-                        return delivered;
+                        return (delivered, since);
+                    }
+                    lock (_lock)
+                    {
+                        _drained.Add(time.GetTimestamp()); // bayattı: oran için tüketilmiş sayılır
                     }
                     if (time.GetTimestamp() >= deadline)
                     {
-                        return null;
+                        return (null, null);
                     }
                     continue; // bayattı: sıradakine bak
                 }
 
                 if (waiter is null)
                 {
-                    return null; // lane kapandı
+                    return (null, null); // lane kapandı
                 }
                 var remaining = TimeSpan.FromSeconds((double)(deadline - time.GetTimestamp()) / time.TimestampFrequency);
                 var outcome = await waiter.WaitAsync(remaining, time, this, ct);
@@ -703,7 +810,7 @@ public sealed class Lane : IDisposable
                 {
                     continue; // backlog'a iş geldi
                 }
-                return outcome.TimedOut ? null : outcome.Started; // null: senkron eşleşen iş bayattı
+                return (outcome.TimedOut ? null : outcome.Started, null); // null: senkron eşleşen iş bayattı
             }
         }
         catch
@@ -945,6 +1052,7 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             _pendingDeletes.Add(taskNo);
+            _acceptedAt.Remove(taskNo);
         }
         StartDeleterIfPending();
     }
@@ -1127,11 +1235,28 @@ public sealed class Lane : IDisposable
         }
     }
 
+    /// <summary>Backlog işinin lane'e girdiği an; kaydı yoksa (önceki sahipten kalan, store'dan okunan) şimdi.</summary>
+    private long AcceptedAt(long taskNo)
+    {
+        lock (_lock)
+        {
+            long now = _options.Time.GetTimestamp();
+            return _acceptedAt.TryAdd(taskNo, now) ? now : _acceptedAt[taskNo];
+        }
+    }
+
+    /// <summary>Yaş kaydı en çok bu kadar iş için tutulur; fazlası okunduğu anı alır (bellek sınırlı kalsın).</summary>
+    private const int MaxAcceptedStamps = 100_000;
+
     /// <summary>Yeni yazılan işi belleğe alır (yer varsa) ve dürtülecek bir poller döner.</summary>
     private Waiter? AddAppended(LaneTask task)
     {
         lock (_lock)
         {
+            if (_acceptedAt.Count < MaxAcceptedStamps)
+            {
+                _acceptedAt.TryAdd(task.TaskNo, _options.Time.GetTimestamp());
+            }
             if (task.TaskNo <= _loadedUpTo)
             {
                 // store'dan zaten okundu (yazı ile belleğe alma arasında bir yükleme); ikinci kez eklenmez

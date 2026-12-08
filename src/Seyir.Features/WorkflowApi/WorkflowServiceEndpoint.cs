@@ -570,6 +570,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         return TurnTask(ns, turn, request.TaskQueue.Name);
     }
 
+    /// <summary>Lane'in poller ölçekleme önerisi (Temporal: PollerScalingDecision); öneri yoksa null.</summary>
+    private static Temporalio.Api.TaskQueue.V1.PollerScalingDecision? ScalingDecision(StartedTask task) =>
+        task.ScalingDelta == 0 ? null : new() { PollRequestDeltaSuggestion = task.ScalingDelta };
+
     /// <summary>Başlatılmış turn'ün workflow task'ı (poll yanıtı ya da turn tamamlanırken dönen yeni task).</summary>
     private static PollWorkflowTaskQueueResponse TurnTask(string ns, StartedTurn turn, string pollQueue)
     {
@@ -592,6 +596,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             ScheduledTime = Timestamp.FromDateTimeOffset(turn.ScheduledTime),
             StartedTime = Timestamp.FromDateTimeOffset(turn.StartedTime),
             NextPageToken = turn.Continuation is { } continuation ? TurnHistoryToken(continuation) : ByteString.Empty,
+            PollerScalingDecision = ScalingDecision(turn),
         };
         foreach (var (id, buffered) in turn.Queries ?? Empty)
         {
@@ -758,6 +763,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         bool standalone = FlowMachine.IsActivityFlowId(step.Flow.FlowId);
         return new PollActivityTaskQueueResponse
         {
+            PollerScalingDecision = ScalingDecision(step),
             TaskToken = Token(ns, step.Flow, StepToken, step.Step.ScheduledEventId, 0, step.Step.Attempt),
             WorkflowNamespace = ns,
             WorkflowType = standalone ? null : new WorkflowType { Name = step.WorkflowType },

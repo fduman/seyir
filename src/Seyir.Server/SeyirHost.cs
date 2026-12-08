@@ -286,6 +286,9 @@ public static class SeyirHost
                     ? nodeOptions.Engine with { MaxCachedFlows = cached }
                     : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
                 : nodeOptions.Engine,
+            // Poller ölçekleme önerileri (Temporal: PollerScalingDecision) ve worker'ların otomatik katılımı.
+            Lanes = nodeOptions.Lanes with { PollerScaling = BoolOf(config, "Seyir:PollerScaling:Enabled", nodeOptions.Lanes.PollerScaling) },
+            PollerAutoscalingAutoEnroll = BoolOf(config, "Seyir:PollerScaling:AutoEnroll", nodeOptions.PollerAutoscalingAutoEnroll),
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
@@ -438,6 +441,12 @@ public static class SeyirHost
         return host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
             || (System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip));
     }
+
+    /// <summary>Doğru/yanlış ayarı; verilmezse varsayılan. Yanlış yazılmış değer açılışı durdurur (sessizce varsayılana düşmesin).</summary>
+    internal static bool BoolOf(IConfiguration config, string key, bool fallback) =>
+        config[key] is not { } text ? fallback
+        : bool.TryParse(text, out bool value) ? value
+        : throw new InvalidOperationException($"{key} must be true or false, not '{text}'.");
 
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)

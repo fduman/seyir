@@ -102,6 +102,42 @@ public sealed class TaskQueueTests
         });
     }
 
+    [Fact]
+    public async Task Polls_carry_poller_scaling_suggestions_and_autoscaling_workers_run()
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        string queue = $"scaling-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            var ns = await workflows.DescribeNamespaceAsync(new DescribeNamespaceRequest { Namespace = "default" }, cancellationToken: Ct);
+            Assert.True(ns.NamespaceInfo.Capabilities.PollerAutoscaling);
+            Assert.True(ns.NamespaceInfo.Capabilities.PollerAutoscalingAutoEnroll);
+
+            // Worker yokken birikmiş iş: backlog'da 200 ms'den uzun bekleyen task'ın poll yanıtı poller artırmayı önerir.
+            await client.StartWorkflowAsync("NoWorker", [], new WorkflowOptions($"{queue}-wf", queue));
+            await Task.Delay(300, Ct);
+            var polled = await workflows.PollWorkflowTaskQueueAsync(new PollWorkflowTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, Identity = "raw-poller",
+            }, cancellationToken: Ct);
+            Assert.False(polled.TaskToken.IsEmpty);
+            Assert.Equal(1, polled.PollerScalingDecision.PollRequestDeltaSuggestion);
+        });
+
+        // SDK'nın poller ölçeklemesiyle çalışan worker öneriyi işler ve işleri bitirir.
+        string autoQueue = $"autoscale-{Guid.NewGuid():N}";
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(autoQueue)
+        {
+            WorkflowTaskPollerBehavior = new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling(),
+            ActivityTaskPollerBehavior = new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling(),
+        }.AddWorkflow<FanOutWorkflow>().AddActivity(FanOutWorkflow.EchoAsync));
+        await worker.ExecuteAsync(() => Within(async () =>
+            Assert.Equal(10, await client.ExecuteWorkflowAsync((FanOutWorkflow wf) => wf.RunAsync(1, 5), new WorkflowOptions($"{autoQueue}-wf", autoQueue)))), Ct);
+    }
+
     internal static Task<DescribeTaskQueueResponse> DescribeAsync(WorkflowServiceClient workflows, string queue, TaskQueueType type, bool stats) =>
         workflows.DescribeTaskQueueAsync(new DescribeTaskQueueRequest
         {

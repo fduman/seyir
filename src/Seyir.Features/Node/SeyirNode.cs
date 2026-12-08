@@ -67,6 +67,14 @@ public sealed record SeyirNodeOptions
     /// </summary>
     public QueueProcessorOptions Queues { get; init; } = new() { IdleDelay = TimeSpan.FromSeconds(10), CatalogLinger = TimeSpan.FromMilliseconds(150) };
     public LaneOptions Lanes { get; init; } = new();
+
+    /// <summary>
+    /// Namespace yeteneklerinde poller ölçeklemesine otomatik katılım bildirilir (Temporal: PollerAutoscalingAutoEnroll):
+    /// poller ayarı verilmemiş worker'lar (SDK .NET 1.22+, Go 1.47+, Java 1.38+, Python 1.36+) sabit poller yerine
+    /// lane'in önerileriyle ölçeklenir. Yalnızca <see cref="LaneOptions.PollerScaling"/> açıkken bildirilir.
+    /// </summary>
+    public bool PollerAutoscalingAutoEnroll { get; init; } = true;
+
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>Kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; Temporal'da kayıt zorunlu).</summary>

@@ -197,7 +197,11 @@ public sealed partial class WorkflowServiceEndpoint
             OwnerEmail = record.OwnerEmail,
             // Seyir'in desteklediği ad alanı yetenekleri (SDK'lar buna göre özellik açar: eager başlatma, update aşamaları).
             Capabilities = new NamespaceInfo.Types.Capabilities { SyncUpdate = true, AsyncUpdate = true, EagerWorkflowStart = true, WorkerHeartbeats = true,
-                StandaloneActivities = true, StandaloneActivityStartDelay = true, StandaloneActivityOperatorCommands = true },
+                StandaloneActivities = true, StandaloneActivityStartDelay = true, StandaloneActivityOperatorCommands = true,
+                // Poll yanıtları poller ölçekleme önerisi taşır (Lane: PollerScalingDecision); poller ölçeklemesi açık SDK
+                // boş poll'da poller azaltabilir. Otomatik katılımda poller ayarı verilmemiş worker'lar ölçeklemeye geçer.
+                PollerAutoscaling = node.Options.Lanes.PollerScaling,
+                PollerAutoscalingAutoEnroll = node.Options.Lanes.PollerScaling && node.Options.PollerAutoscalingAutoEnroll },
             SupportsSchedules = true,
         };
         foreach (var (key, value) in record.Data)

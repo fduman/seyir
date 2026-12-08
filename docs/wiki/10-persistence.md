@@ -293,7 +293,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `AppendAsync`/`CompleteAsync(lane, epoch, ...)`: epoch tutmazsa hiçbir şey yazmaz, `false`. İkisi de idempotent
   (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız).
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:845](../../src/Seyir.Core/Lanes/Lane.cs#L845)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L952)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp
@@ -693,11 +693,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:469](../../src/Seyir.Server/SeyirHost.cs#L469), iki geçişli `MigrateAsync`
-[SeyirHost.cs:549](../../src/Seyir.Server/SeyirHost.cs#L549), izleyici [SeyirHost.cs:608](../../src/Seyir.Server/SeyirHost.cs#L608),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:681](../../src/Seyir.Server/SeyirHost.cs#L681). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:478](../../src/Seyir.Server/SeyirHost.cs#L478), iki geçişli `MigrateAsync`
+[SeyirHost.cs:558](../../src/Seyir.Server/SeyirHost.cs#L558), izleyici [SeyirHost.cs:617](../../src/Seyir.Server/SeyirHost.cs#L617),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:690](../../src/Seyir.Server/SeyirHost.cs#L690). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:502](../../src/Seyir.Server/SeyirHost.cs#L502)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L511)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1002,7 +1002,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:205](../../src/Seyir.Server/SeyirHost.cs#L205))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:485](../../src/Seyir.Server/SeyirHost.cs#L485)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:494](../../src/Seyir.Server/SeyirHost.cs#L494)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

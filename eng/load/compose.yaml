@@ -42,6 +42,9 @@ services:
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=100${SEYIR_PG_EXTRA:-}"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
+      Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
+      Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
       # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir
@@ -69,6 +72,9 @@ services:
       Seyir__Store: sqlite
       Seyir__Sqlite__ConnectionString: "Data Source=/data/seyir.db"
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
+      Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
+      Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
       # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-sqlite
@@ -100,6 +106,9 @@ services:
     image: seyir-memory-server:load
     environment:
       Seyir__Otlp__Endpoint: "http://aspire:18889"
+      # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
+      Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
+      Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-memory
       OTEL_TRACES_SAMPLER: parentbased_traceidratio

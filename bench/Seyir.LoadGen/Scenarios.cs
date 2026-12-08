@@ -27,15 +27,24 @@ public static class Scenarios
             .AddWorkflow<HeartbeatWorkflow>()
             .AddWorkflow<UpdateWorkflow>()
             .AddAllActivities(typeof(LoadActivities), null);
-        if (o.WorkflowPollers is { } wp)
+        if (o.WorkflowPollers is { } wp && !o.PollerAutoscaling)
         {
             w.MaxConcurrentWorkflowTaskPolls = wp;
+        }
+        if (o.PollerAutoscaling)
+        {
+            w.WorkflowTaskPollerBehavior = o.WorkflowPollers is { } wmax
+                ? new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling(maximum: wmax)
+                : new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling();
+            w.ActivityTaskPollerBehavior = o.ActivityPollers is { } amax
+                ? new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling(maximum: amax)
+                : new Temporalio.Worker.Tuning.PollerBehavior.Autoscaling();
         }
         if (o.StickyPollRatio is { } ratio)
         {
             w.NonStickyToStickyPollRatio = ratio;
         }
-        if (o.ActivityPollers is { } ap)
+        if (o.ActivityPollers is { } ap && !o.PollerAutoscaling)
         {
             w.MaxConcurrentActivityTaskPolls = ap;
         }
