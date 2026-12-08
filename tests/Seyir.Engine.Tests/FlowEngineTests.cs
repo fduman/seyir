@@ -286,6 +286,16 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Journal_trees_get_time_ordered_ids()
+    {
+        // journal_node anahtarı (cell, tree_id, ...): zamana göre sıralı kimlikle yeni ağaçlar indeksin sağ ucuna eklenir.
+        var engine = NewEngine();
+        var started = await engine.StartAsync(Request(), Ct);
+        var tree = new Guid((await engine.ReadAsync(new FlowRef(Realm, "order-1", started.RunId), m => m.Info.JournalTreeId, Ct))!.Span);
+        Assert.Equal(7, tree.Version);
+    }
+
+    [Fact]
     public async Task Closed_realms_refuse_starts_writes_and_reads_and_are_purged_with_their_journals()
     {
         var engine = NewEngine();

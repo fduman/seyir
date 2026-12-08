@@ -260,7 +260,7 @@ flowchart TD
 - Tanınmayan iş türü (`WorkCase == None`): sticky ve bekleme süresi denetimlerinden önce doğrudan `defer`'e verilir; motor
   kaydı flow'a dokunmadan `DispatchRetry` alarmıyla erteler (bkz. aşağıda "Tanınmayan kayıt türleri"). `defer` yoksa hata.
 - Sticky kayıt: sticky task queue bekleme süresinde değilse önce sticky teslim denenir; olmazsa kayıt "unstick" edilip normal kuyruğa verilir.
-- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1748](../../src/Seyir.Core/Flows/FlowEngine.cs#L1760)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
+- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1751](../../src/Seyir.Core/Flows/FlowEngine.cs#L1763)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
 - `TryOfferAsync` ([:239](../../src/Seyir.Core/Queues/QueueProcessors.cs#L239)): `LaneBusyException` → yalnızca bu iş ertelenir, task queue bekleme süresine alınmaz. `LaneUnavailableException` → `(realm, queue, step mi)` anahtarı `UnreachableCooldown` = 5 sn × 2^(hata−1), en az başarısız denemenin süresinin 2 katı, en çok 5 dk bekleme süresine alınır. Sözlük en çok 1024 girdi (dolunca süresi geçenler temizlenir). Durum yalnızca işleyici döngüsünden erişilir (tek iş parçacığı, kilit yok).
 - `defer` verilmezse (testler) sink hatası doğrudan yükselir ve aralık yeniden işlenir.
 
@@ -292,7 +292,7 @@ Bütün işleyiciler **en az bir kez** teslim eder; handler'lar tekrara dayanık
 
 ### 4.1 Bir flow yazısı (FlowEngine ↔ CellContext ↔ store ↔ işleyiciler)
 
-`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:695](../../src/Seyir.Core/Flows/FlowEngine.cs#L698)) ve güncelleme yolu ([FlowEngine.cs:1503](../../src/Seyir.Core/Flows/FlowEngine.cs#L1511)) aynı kalıbı izler:
+`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:698](../../src/Seyir.Core/Flows/FlowEngine.cs#L701)) ve güncelleme yolu ([FlowEngine.cs:1506](../../src/Seyir.Core/Flows/FlowEngine.cs#L1514)) aynı kalıbı izler:
 
 ```mermaid
 sequenceDiagram
@@ -318,10 +318,10 @@ sequenceDiagram
     end
 ```
 
-- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:726](../../src/Seyir.Core/Flows/FlowEngine.cs#L730)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
+- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:729](../../src/Seyir.Core/Flows/FlowEngine.cs#L733)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
 - Realm kapalıysa bilet hemen `outcomeKnown: true` ile kapatılır ve `AfterWrite` çağrılır (bilet okuma sınırını tutuyordu).
 - Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L534)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
-- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1795](../../src/Seyir.Core/Flows/FlowEngine.cs#L1807)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
+- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1798](../../src/Seyir.Core/Flows/FlowEngine.cs#L1810)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
 
 ### 4.2 ID bloğu tükenince yenileme
 

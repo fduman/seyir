@@ -672,7 +672,10 @@ public sealed partial class FlowEngine
     private async ValueTask<CreateResult> TryCreateAsync(FlowStartRequest request, FlowCreateMode mode, Guid? previous,
         Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
     {
-        var machine = FlowMachine.Start(request, Guid.CreateVersion7(), Guid.NewGuid(), _options.Time.GetUtcNow(), _options.MachineLimits);
+        // Journal ağacı da zamana göre sıralı kimlik alır: journal_node anahtarı (cell, tree_id, ...) olduğundan yeni
+        // ağaçların düğümleri indeksin sağ ucuna eklenir; rastgele kimlik eklemeleri indekse dağıtıp checkpoint sonrası tam
+        // sayfa yazımlarını ve sayfa bölünmelerini artırıyordu (plan, teşhis 6).
+        var machine = FlowMachine.Start(request, Guid.CreateVersion7(), Guid.CreateVersion7(), _options.Time.GetUtcNow(), _options.MachineLimits);
         var changes = machine.TakeChanges();
         if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes)
         {
@@ -815,7 +818,7 @@ public sealed partial class FlowEngine
                         // Reset'in yeni run'ı hazır kurulmuş gelir (yeniden kurma, işlemin içinde).
                         var next = machine.TakeResetSuccessor() is { } reset ? reset
                             : successor is not null
-                            ? FlowMachine.Start(await CompleteSuccessorAsync(machine, successor, ct), successor.RunId, Guid.NewGuid(), now, _options.MachineLimits)
+                            ? FlowMachine.Start(await CompleteSuccessorAsync(machine, successor, ct), successor.RunId, Guid.CreateVersion7() /* journal ağacı: bkz. TryCreateAsync */, now, _options.MachineLimits)
                             : null;
                         // Zincir sürüyor mu (TerminateExisting'in yeni run'ı bağımsız bir zincirdir; Temporal'da kapanıştır).
                         bool continuing = successor?.Request.Continuation is not null;

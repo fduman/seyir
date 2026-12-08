@@ -26,7 +26,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
 | `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |
 | `tests/Seyir.Core.Tests` | 7 446 | 336 `[Fact]`/`[Theory]`. |
-| `tests/Seyir.Engine.Tests` | 6 397 | 195 test. |
+| `tests/Seyir.Engine.Tests` | 6 407 | 196 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
 | `tests/Seyir.Architecture.Tests` | 104 + 50 | 7 katman kuralı + 5 kayıt türü testi. |
@@ -77,7 +77,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `FlowEngineTests.cs` | 1 930 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
+| `FlowEngineTests.cs` | 1 940 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
 | `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
@@ -218,13 +218,13 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | Enjeksiyon noktası | Ne sahtelenir | Örnek |
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
-| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:814](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L814): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
+| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:824](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L824): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
 | `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:474–506](../../tests/Seyir.Engine.Tests/LaneTests.cs#L474): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
 
 İki desen var:
-- **Doğrudan çağırma:** zamanı ilerlet, kuyruktan kaydı oku, işleyiciyi elle çağır. Ör. saklama süresi testi ([FlowEngineTests.cs:316–344](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L316)): alarmın `FireAtTicks`'i `now + 1 sa` mı, `_time.Advance(1 sa)`, sonra `new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct)`. Deterministik; arka plan döngüsü yok.
+- **Doğrudan çağırma:** zamanı ilerlet, kuyruktan kaydı oku, işleyiciyi elle çağır. Ör. saklama süresi testi ([FlowEngineTests.cs:326–354](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L326)): alarmın `FireAtTicks`'i `now + 1 sa` mı, `_time.Advance(1 sa)`, sonra `new FlowAlarmHandler(engine).HandleAsync(alarm.Record, Ct)`. Deterministik; arka plan döngüsü yok.
 - **Gerçek döngü + sahte saat:** işleyici döngüsü `Task.Run` ile koşar, test hem gerçek zamanda kısa beklemeler yapar hem sahte saati ilerletir; sonuç bir üst sınırla (`DateTime.UtcNow.AddSeconds(10)`) beklenir.
 
 Sahte saat **kullanılmayan** yerler: migration (`TimeProvider.System`), `ClusterNodeTests` (iki gerçek `SeyirNode`, `HeartbeatInterval = 100 ms`, `MembershipTtl = 6 sn`, gerçek zamanlı `WaitUntilAsync` yoklaması ve teşhis için `INodeEvents` kaydedici `Diag`), `MembershipStoreContract` (PostgreSQL `clock_timestamp` kullandığı için gerçek saat).
