@@ -31,6 +31,10 @@ public static class Scenarios
         {
             w.MaxConcurrentWorkflowTaskPolls = wp;
         }
+        if (o.StickyPollRatio is { } ratio)
+        {
+            w.NonStickyToStickyPollRatio = ratio;
+        }
         if (o.ActivityPollers is { } ap)
         {
             w.MaxConcurrentActivityTaskPolls = ap;

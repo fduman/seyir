@@ -353,6 +353,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | `MaxInFlight`, `PayloadBytes` | 10 000, 256 | |
 | `Timer`, `Signals`, `Children`, `Activities`, `ContinueAsNewEvery`, `Heartbeats`, `HeartbeatInterval`, `Updates` | 1 sn, 5, 5, 50, 20, 10, 100 ms, 3 | senaryo parametreleri |
 | `WorkflowPollers`, `ActivityPollers`, `MaxConcurrentWorkflowTasks`, `MaxConcurrentActivities` | SDK varsayılanı | worker ayarları |
+| `StickyPollRatio` | SDK varsayılanı (0,2) | sticky açıkken workflow poller'larının normal kuyruğa ayrılan oranı (`NonStickyToStickyPollRatio`); her yeni workflow'un ilk task'ı normal kuyruktan alınır |
 | `Output`, `OtlpEndpoint`, `RunId`, `Label` | — | JSON rapor dosyası; istemci + SDK metrikleri OTLP'ye |
 | `RetryFor` | 0 (kapalı) | Geçici istemci hatalarında (`Unavailable`, `Unknown`, `DeadlineExceeded`, `ResourceExhausted`; bağlı düğüm ölünce SDK'nın kapanan bağlantı için bildirdiği `Cancelled`) saniyede bir yeniden deneme süresi. Açıkken başlatma `RejectDuplicate` politikasıyla gider (tekrar "zaten başladı" alır ve var olana bağlanır, ikinci run doğmaz); signal'lar sabit istek kimliğiyle ham `SignalWorkflowExecution` çağrısıyla gider (tekrarını sunucu tekilleştirir). Çökme testi içindir, ölçümde kapalı. |
 | `VerifyCount` | 0 | `Mode=verify`: doğrulanacak iterasyon sayısı (raporun `Attempted` değeri) |

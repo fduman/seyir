@@ -190,6 +190,7 @@ public sealed class LoadRunner
             ["Updates"] = _o.Updates.ToString(CultureInfo.InvariantCulture),
             ["WorkflowPollers"] = Of(_o.WorkflowPollers),
             ["ActivityPollers"] = Of(_o.ActivityPollers),
+            ["StickyPollRatio"] = _o.StickyPollRatio?.ToString(CultureInfo.InvariantCulture) ?? "sdk",
             ["MaxConcurrentWorkflowTasks"] = Of(_o.MaxConcurrentWorkflowTasks),
             ["MaxConcurrentActivities"] = Of(_o.MaxConcurrentActivities),
         };

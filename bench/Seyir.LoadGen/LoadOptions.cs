@@ -76,6 +76,9 @@ public sealed class LoadOptions
 
     public int? ActivityPollers { get; set; }
 
+    /// <summary>Worker: sticky açıkken normal (sticky olmayan) kuyruğa ayrılan poller oranı (null: SDK varsayılanı, 0,2).</summary>
+    public float? StickyPollRatio { get; set; }
+
     /// <summary>Worker: eşzamanlı yürütülen workflow ve activity task'ı (null: SDK varsayılanı).</summary>
     public int? MaxConcurrentWorkflowTasks { get; set; }
 
