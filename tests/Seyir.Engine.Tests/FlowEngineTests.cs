@@ -1710,6 +1710,12 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error) => Interlocked.Increment(ref _parked);
 
+        public int PrepareFailures => Volatile.Read(ref _prepareFailures);
+
+        private int _prepareFailures;
+
+        public void QueuePrepareFailed(CellId cell, CellQueueKind kind, Exception error) => Interlocked.Increment(ref _prepareFailures);
+
         public void MembershipChanged(string nodeId, IReadOnlyList<string> members)
         {
         }
@@ -1761,4 +1767,164 @@ public sealed class FlowEngineTests : IAsyncLifetime
             return ValueTask.CompletedTask;
         }
     }
+
+    [Fact]
+    public async Task Catalog_page_writes_each_run_once_in_a_single_batch()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request("order-1", "r1"), Ct);
+        await engine.StartAsync(Request("order-2", "r2"), Ct);
+        await engine.StartAsync(Request("order-3", "r3"), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct); // aynı run'ın ikinci task'ı
+        Assert.True(await QueueLengthAsync(CellQueueKind.Catalog) >= 4);
+
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        await DrainCatalogAsync(engine, catalog);
+
+        Assert.Equal(1, catalog.Batches); // sayfa tek commit'te
+        Assert.Equal(3, catalog.BatchedRows); // run başına bir satır (başlangıç ve kapanış birleşti)
+        Assert.Equal(0, catalog.Singles); // task başına yol tekrar yazmadı
+        Assert.Equal(3, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Catalog_falls_back_to_single_writes_when_the_batch_fails()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request("order-1", "r1"), Ct);
+        await engine.StartAsync(Request("order-2", "r2"), Ct);
+        await engine.UpdateAsync(new FlowRef(Realm, "order-1", first.RunId), (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db)) { FailBatches = true };
+        var events = new ParkRecorder();
+        await DrainCatalogAsync(engine, catalog, events);
+
+        Assert.Equal(1, catalog.Batches);
+        Assert.Equal(1, events.PrepareFailures); // toplu yazı hatası sessiz kalmaz
+        Assert.Equal(2, catalog.Singles); // her run bir kez; aynı run'ın ikinci task'ı aynı sürümü yeniden yazmaz
+        Assert.Equal(2, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Catalog_linger_delays_only_notified_reads()
+    {
+        var engine = NewEngine();
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero, CatalogLinger = TimeSpan.FromSeconds(1) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => Reads(QueueReadReason.Forced) >= 1); // ilk tur zorunlu: beklemez
+
+        await engine.StartAsync(Request("order-1", "r1"), Ct);
+        processor.Notify();
+        await Task.Delay(100, Ct);
+        Assert.Equal(0, Reads(QueueReadReason.Notified)); // bekleme sürüyor
+        Assert.Equal(0, catalog.Batches + catalog.Singles);
+
+        _time.Advance(TimeSpan.FromSeconds(1));
+        await WaitUntilAsync(async () => await QueueLengthAsync(CellQueueKind.Catalog) == 0);
+        Assert.Equal(1, Reads(QueueReadReason.Notified));
+        Assert.Equal(1, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+
+        await stop.CancelAsync();
+        await loop;
+
+        long Reads(QueueReadReason reason) => _cell.Counters.QueueReads.Read()
+            .Where(r => r.Kind == CellQueueKind.Catalog && r.Reason == reason).Sum(r => r.Reads);
+    }
+
+    [Fact]
+    public async Task A_corrupt_catalog_task_does_not_make_a_later_page_reuse_an_earlier_read()
+    {
+        // Önceki sayfada yazılan bir run'ın yeni sürümü, aynı sayfadaki çözülemeyen bir kayıt yüzünden eski okunmuş satırla
+        // "zaten yazıldı" sayılmamalı (kapanmış run sonsuza dek Running görünürdü).
+        var engine = NewEngine();
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
+
+        var run = await engine.StartAsync(Request("order-1", "r1"), Ct);
+        processor.Notify();
+        await WaitUntilAsync(() => catalog.Batches == 1);
+
+        await engine.UpdateAsync(new FlowRef(Realm, "order-1", run.RunId), (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+        var ticket = (await _cell.BeginWriteAsync(1, Ct))!.Value;
+        var corrupt = new QueuedTask(CellQueueKind.Catalog, new QueueKey(0, ticket.Start), new Blob(new byte[] { 0xff, 0xff, 0xff }, new BlobFormat(BlobFormat.Protobuf, 1)));
+        Assert.Equal(FlowWriteOutcome.Committed, await _flows.EnqueueAsync(Cell, ticket.Epoch, [corrupt], Ct));
+        await _cell.CompleteWriteAsync(ticket, outcomeKnown: true);
+        _cell.NoteQueued([corrupt]);
+        processor.Notify();
+
+        await WaitUntilAsync(() => catalog.Closed(run.RunId)); // kapanış sürümü yazıldı
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    private async Task DrainCatalogAsync(FlowEngine engine, ICatalogStore catalog, INodeEvents? events = null)
+    {
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero, Events = events ?? NullNodeEvents.Instance });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(async () => await QueueLengthAsync(CellQueueKind.Catalog) == 0);
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    /// <summary>Toplu ve tekil görünürlük yazılarını sayan sarmalayıcı; istenirse toplu yazı başarısız olur.</summary>
+    private sealed class CountingCatalogStore(ICatalogStore inner) : ICatalogStore
+    {
+        public int Batches;
+        public int BatchedRows;
+        public int Singles;
+
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<Guid, bool> _closed = new();
+
+        public bool FailBatches { get; init; }
+
+        /// <summary>Run'ın kapanmış sürümü yazıldı mı.</summary>
+        public bool Closed(Guid run) => _closed.TryGetValue(run, out bool closed) && closed;
+
+        public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Singles);
+            _closed[entry.RunId] = entry.CloseTime is not null;
+            return inner.UpsertAsync(entry, ct);
+        }
+
+        public ValueTask UpsertManyAsync(IReadOnlyList<CatalogEntry> entries, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Batches);
+            Interlocked.Add(ref BatchedRows, entries.Count);
+            if (FailBatches)
+            {
+                return ValueTask.FromException(new IOException("toplu yazı başarısız"));
+            }
+            foreach (var entry in entries)
+            {
+                _closed[entry.RunId] = entry.CloseTime is not null;
+            }
+            return inner.UpsertManyAsync(entries, ct);
+        }
+
+        public ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct) => inner.DeleteExecutionAsync(realm, runId, ct);
+        public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) => inner.ListAsync(request, ct);
+        public ValueTask<CatalogCount> CountAsync(CatalogCountRequest request, CancellationToken ct) => inner.CountAsync(request, ct);
+        public ValueTask<IReadOnlyList<SearchAttributeAlias>> ListSearchAttributesAsync(RealmId realm, CancellationToken ct) => inner.ListSearchAttributesAsync(realm, ct);
+        public ValueTask<bool> AddSearchAttributesAsync(RealmId realm, IReadOnlyList<SearchAttributeAlias> aliases, CancellationToken ct) => inner.AddSearchAttributesAsync(realm, aliases, ct);
+        public ValueTask RemoveSearchAttributesAsync(RealmId realm, IReadOnlyCollection<string> names, CancellationToken ct) => inner.RemoveSearchAttributesAsync(realm, names, ct);
+        public ValueTask<IReadOnlyList<SearchAttributeScrub>> ListSearchAttributeScrubsAsync(CancellationToken ct) => inner.ListSearchAttributeScrubsAsync(ct);
+        public ValueTask<int> ScrubSearchAttributeColumnAsync(RealmId realm, string column, int limit, TimeSpan settle, CancellationToken ct) => inner.ScrubSearchAttributeColumnAsync(realm, column, limit, settle, ct);
+        public ValueTask<IReadOnlyList<NamespaceRecord>> ListNamespacesAsync(CancellationToken ct) => inner.ListNamespacesAsync(ct);
+        public ValueTask<bool> InsertNamespaceAsync(NamespaceRecord record, CancellationToken ct) => inner.InsertNamespaceAsync(record, ct);
+        public ValueTask<bool> UpdateNamespaceAsync(NamespaceRecord record, long expectedVersion, CancellationToken ct) => inner.UpdateNamespaceAsync(record, expectedVersion, ct);
+        public ValueTask MarkCellPurgedAsync(RealmId realm, CellId cell, CancellationToken ct) => inner.MarkCellPurgedAsync(realm, cell, ct);
+        public ValueTask<int> CountPurgedCellsAsync(RealmId realm, CancellationToken ct) => inner.CountPurgedCellsAsync(realm, ct);
+        public ValueTask<int> DeleteRealmVisibilityAsync(RealmId realm, int limit, CancellationToken ct) => inner.DeleteRealmVisibilityAsync(realm, limit, ct);
+    }
+
 }

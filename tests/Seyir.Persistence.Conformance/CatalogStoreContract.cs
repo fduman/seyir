@@ -44,6 +44,30 @@ public abstract class CatalogStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Batch_upsert_applies_the_version_rule_per_row()
+    {
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        await Store.UpsertManyAsync([], Ct); // boş liste: hiçbir şey
+        // Aynı run aynı batch'te iki kez (eski sürüm sonra): satır başına sürüm kuralı.
+        await Store.UpsertManyAsync([Entry("a", a, 5, T0, marker: 5), Entry("a", a, 4, T0, marker: 4), Entry("b", b, 1, T0, marker: 1)], Ct);
+        var rows = (await Store.ListAsync(new CatalogListRequest(Realm, 10, null), Ct)).Executions.Select(Marker).Order().ToArray();
+        Assert.Equal(new byte[] { 1, 5 }, rows);
+
+        await Store.UpsertManyAsync([Entry("a", a, 5, T0, marker: 6), Entry("b", b, 0, T0, marker: 9)], Ct); // eşit sürüm yazılır, eski yazılmaz
+        rows = (await Store.ListAsync(new CatalogListRequest(Realm, 10, null), Ct)).Executions.Select(Marker).Order().ToArray();
+        Assert.Equal(new byte[] { 1, 6 }, rows);
+    }
+
+    [Fact]
+    public async Task Batch_upsert_writes_more_rows_than_a_queue_page()
+    {
+        var entries = Enumerable.Range(0, 300).Select(i => Entry($"w{i}", Guid.NewGuid(), 1, T0.AddSeconds(i))).ToArray();
+        await Store.UpsertManyAsync(entries, Ct);
+        Assert.Equal(300, (await Store.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
     public async Task List_puts_running_first_then_newest_closed_and_pages_with_the_cursor()
     {
         // Çalışanlar (başlangıç azalan), sonra kapanmışlar (kapanış azalan). Aynı zamanlı iki kayıt run kimliğiyle ayrılır.

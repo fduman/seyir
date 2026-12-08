@@ -54,6 +54,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         LogProcessorFailed(error, id, queue, consecutiveFailures);
     }
 
+    public void QueuePrepareFailed(CellId cell, CellQueueKind kind, Exception error)
+    {
+        metrics.RecordPrepareFailure(TaskCategory(kind));
+        LogPrepareFailed(error, cell.Value, QueueName(kind));
+    }
+
     public void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error)
     {
         string queue = QueueName(kind);
@@ -129,6 +135,9 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1103, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue batch preparation failed; the page is processed task by task.")]
+    private partial void LogPrepareFailed(Exception error, int cell, string queue);
 
     [LoggerMessage(EventId = 1102, Level = LogLevel.Error, Message = "Cell {Cell} {Queue} task ({FireAtTicks}, {TaskId}) parked after repeated failures; needs inspection.")]
     private partial void LogTaskParked(Exception error, int cell, string queue, long fireAtTicks, long taskId);

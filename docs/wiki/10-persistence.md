@@ -321,7 +321,8 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1278](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1378)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1350](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1401)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
 | `CountAsync(CatalogCountRequest)` | Toplam ya da `GROUP BY` (yalnızca bilinen sütun). |
@@ -801,7 +802,7 @@ ve Seyir birlikte yeniden başlar: bellek durumu sıfırdan kurulur, kuyruklar b
 | `ICellQueueStore.RangeCompleteAsync` | Eşzamansız | İşlenmiş task'lar yeniden görünür. (a) Kuyruk baştan okunur, yeniden işlenir. (b) Konum bellekte ilerlemiştir; sonraki devralmada yeniden işlenir. Handler'lar zaten en az bir kez çalışır (kural 5); "silinmeden çökme" ile aynı sonuç. |
 | `ICellQueueStore.ParkAsync` | Eşzamansız | Task park edilmemiş olur, asıl kuyrukta kalır ve yeniden denenir/park edilir. |
 | `ILaneStore.CompleteAsync` | Eşzamansız | Teslim edilmiş işler backlog'da yeniden görünür; lane yeniden yüklenince okunur, flow'un `RequestId` denetimi `Stale` bulur ve siler. |
-| `ICatalogStore.UpsertAsync`, `DeleteExecutionAsync` | **Dayanıklı** | (b)'de kayıp yazı geri gelmeyebilir: catalog task'ının silinmesi (A'dan sonra, çökmeden sonra yapılan, dayanıklı) kaynağı yok eder; kayıt kalıcı olarak eksik/bayat kalır (kapanmış run "Running" görünür ya da silinmiş run listede kalır). |
+| `ICatalogStore.UpsertAsync`, `UpsertManyAsync`, `DeleteExecutionAsync` | **Dayanıklı** | (b)'de kayıp yazı geri gelmeyebilir: catalog task'ının silinmesi (A'dan sonra, çökmeden sonra yapılan, dayanıklı) kaynağı yok eder; kayıt kalıcı olarak eksik/bayat kalır (kapanmış run "Running" görünür ya da silinmiş run listede kalır). |
 | `ILaneStore.AppendAsync` | **Dayanıklı** | (b)'de aynı nedenle iş kaybolur: dispatch kaydı ekleme döndükten sonra silinir; workflow task'ının ScheduleToStart zaman aşımı yoktur, run takılı kalır. |
 | Flow yazıları, kira, lane devralma, journal, namespace, üyelik | **Dayanıklı** | İstemciye verilen sonuçlar ve fence'ler. |
 

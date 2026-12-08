@@ -30,7 +30,9 @@
 Bu alan, Temporal'ın visibility (frontend'in visibility manager'ı ve SQL visibility store'u) ve namespace registry
 bileşenlerinin karşılığıdır. Her run'ın bir **catalog kaydı** (`CatalogEntry`, tablo `executions_visibility`) vardır;
 flow yazısıyla aynı transaction'da cell'in catalog kuyruğuna veri taşımayan bir görev düşer, `FlowCatalogHandler` bu
-görevi işlerken run'ın o anki durumunu okuyup satırı sürümlü olarak yazar. Liste sorguları Seyir'in kendi (kütüphanesiz)
+görevi işlerken run'ın o anki durumunu okuyup satırı sürümlü olarak yazar. Bir sayfanın farklı run'ları tek commit'te
+yazılır, aynı sürüm yeniden yazılmaz; catalog okuması bildirimden sonra kısa süre (150 ms) bekler, kısa ömürlü bir run'ın
+başlangıç ve kapanışı tek yazıya iner (görünürlük o kadar gecikir). Liste sorguları Seyir'in kendi (kütüphanesiz)
 ayrıştırıcısıyla (`QueryParser`) bir sözdizimi ağacına, oradan tipleri denetlenmiş bir `CatalogFilter` ağacına çevrilir;
 adapter'lar bunu SQL'e çevirir. Özel search attribute'lar Temporal SQL'deki gibi önceden ayrılmış sütunlara (`Keyword01`,
 `Int02`...) takma adla eşlenir (`SearchAttributeRegistry`). Namespace kayıtları küçük bir tabloda durur, her düğüm hepsini
@@ -54,7 +56,7 @@ bellekte tutar (`NamespaceRegistry`); silme, adı değiştirilmiş bir mezar ta�
 | [WorkflowApi/WorkflowServiceEndpoint.Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `ListWorkflowExecutions`, `CountWorkflowExecutions`, `ScanWorkflowExecutions`, `GetSearchAttributes`, sayfa jetonu. |
 | [WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs) | 252 | `RealmAsync` (her isteğin namespace çözümü), `Register/Describe/List/Update/DeprecateNamespace`, `NamespaceErrors`. |
 | [WorkflowApi/OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | `AddSearchAttributes`, `RemoveSearchAttributes`, `ListSearchAttributes`, `DeleteNamespace`. |
-| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L295) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
+| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L308) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
 | Bağlam: [SqliteCatalogFilter.cs](../../src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs), [PostgresCatalogFilter.cs](../../src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs) | 124 / 82 | `CatalogFilter` → SQL. Ayrıntı [10](10-persistence.md). |
 
 ## 3. Temel tipler ve sorumlulukları
@@ -312,14 +314,17 @@ sequenceDiagram
     E->>M: TakeChanges()
     M-->>E: PendingTask(Catalog, {realm, flowId, runId}) (veri yok)
     E->>Q: flow yazısıyla aynı transaction'da
-    P->>Q: oku (ayrı döngü)
-    P->>H: HandleAsync(record)
+    P->>Q: oku (ayrı döngü; bildirimden sonra CatalogLinger kadar bekler)
+    P->>H: PrepareAsync(sayfanın kayıtları)
+    H->>E: run başına ReadAsync (silme kaydı olanlar hariç)
+    H->>C: UpsertManyAsync(henüz yazılmamış sürümler) (tek commit)
+    P->>H: HandleAsync(record) (task başına)
     H->>R: GetAsync(realm) (şema)
     H->>E: ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, schema))
     opt run'da şemanın tanımadığı ad var
         H->>R: RefreshAsync(realm) ve gerekirse yeniden oku
     end
-    H->>C: UpsertAsync(entry) (eski sürüm yazmaz)
+    H->>C: UpsertAsync(entry) yalnızca hazırlıkta yazılmadıysa (eski sürüm yazmaz)
     opt epoch değişti ya da run kapalı
         H->>E: IsStoredAsync(flow)?
         H->>C: run yoksa DeleteExecutionAsync
@@ -342,7 +347,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1338)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1410)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
   yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.

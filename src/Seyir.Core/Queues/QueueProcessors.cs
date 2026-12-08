@@ -27,6 +27,12 @@ public interface ICatalogHandler
 {
     /// <summary>false: cell kaybedildi, işleyici durmalı (ya da <see cref="CellLostException"/>).</summary>
     ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct);
+
+    /// <summary>
+    /// Bir sayfanın kayıtları <see cref="HandleAsync"/>'ten önce toplu hazırlanır (ör. görünürlük satırları tek commit'te
+    /// yazılır). İsteğe bağlıdır: hata verirse yok sayılır ve kayıtlar tek tek işlenir (silme ve park kuralları değişmez).
+    /// </summary>
+    ValueTask PrepareAsync(IReadOnlyList<CatalogRecord> records, CancellationToken ct) => ValueTask.CompletedTask;
 }
 
 /// <summary>Zamanı gelen alarmın işleneceği yer (motor). En az bir kez teslim edilir.</summary>
@@ -42,6 +48,13 @@ public sealed record QueueProcessorOptions
 
     /// <summary>Bildirim gelmezse kuyruğa yeniden bakma aralığı (kayıp bildirime karşı güvence).</summary>
     public TimeSpan IdleDelay { get; init; } = TimeSpan.FromSeconds(1);
+
+    /// <summary>
+    /// Catalog kuyruğunda bildirimle gelen okuma bu kadar geciktirilir: kısa ömürlü bir run'ın başlangıç ve kapanış kaydı
+    /// aynı sayfaya düşer ve tek satır yazısına iner. Bedeli görünürlüğün bu kadar gecikmesi (Temporal'da da eventual).
+    /// Zorunlu okumalar (ilk tur, dolu sayfanın devamı, hata sonrası) beklemez. Sıfır: beklemez (testler).
+    /// </summary>
+    public TimeSpan CatalogLinger { get; init; } = TimeSpan.Zero;
 
     /// <summary>Hata sonrası bekleme (sonsuz sıcak döngü yok).</summary>
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(1);
@@ -306,7 +319,9 @@ public sealed class CatalogProcessor
                 ? SeyirTracing.TraceQueueTaskAsync("VisibilityUpsertExecution", record.FlowId, record.RunId, task.Key, (handler, record, ct),
                     static s => s.handler.HandleAsync(s.record, s.ct))
                 : handler.HandleAsync(record, ct);
-        });
+        },
+        handler is DiscardCatalogHandler ? null : (tasks, ct) => handler.PrepareAsync(DecodeAll(tasks), ct),
+        (options ?? new QueueProcessorOptions()).CatalogLinger);
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
@@ -316,6 +331,24 @@ public sealed class CatalogProcessor
     public void Notify() => _loop.Notify();
 
     public Task RunAsync(CancellationToken ct) => _loop.RunAsync(ct);
+
+    /// <summary>Hazırlık için çözülebilen kayıtlar; çözülemeyen task hazırlıktan çıkarılır (task başına yolda işlenir ya da park edilir).</summary>
+    private static List<CatalogRecord> DecodeAll(IReadOnlyList<QueuedTask> tasks)
+    {
+        var records = new List<CatalogRecord>(tasks.Count);
+        foreach (var task in tasks)
+        {
+            try
+            {
+                records.Add(FlowCodec.Decode(task.Payload, CatalogRecord.Parser));
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Bozuk kayıt: hazırlık geri kalanını yine yapar.
+            }
+        }
+        return records;
+    }
 }
 
 /// <summary>Hemen işlenen (task_id sıralı) bir kuyruğun okuma döngüsü; işleyici false dönerse cell kaybedilmiştir.</summary>
@@ -325,20 +358,27 @@ internal sealed class ImmediateQueueLoop
     private readonly ICellQueueStore _queue;
     private readonly CellQueueKind _kind;
     private readonly Func<QueuedTask, CancellationToken, ValueTask<bool>> _handle;
+    private readonly Func<IReadOnlyList<QueuedTask>, CancellationToken, ValueTask>? _prepare;
+    private readonly TimeSpan _linger;
     private readonly QueueProcessorOptions _options;
     private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
 
     public QueueLag Lag { get; }
 
+    /// <param name="prepare">Okunan sayfa işlenmeden önce bir kez çağrılır (toplu hazırlık); hatası yok sayılır.</param>
+    /// <param name="linger">Bildirimle gelen okumadan önce beklenecek süre (bkz. <see cref="QueueProcessorOptions.CatalogLinger"/>).</param>
     public ImmediateQueueLoop(CellContext cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions? options,
-        Func<QueuedTask, CancellationToken, ValueTask<bool>> handle)
+        Func<QueuedTask, CancellationToken, ValueTask<bool>> handle,
+        Func<IReadOnlyList<QueuedTask>, CancellationToken, ValueTask>? prepare = null, TimeSpan linger = default)
     {
         ArgumentNullException.ThrowIfNull(cell);
         _cell = cell;
         _queue = queue;
         _kind = kind;
         _handle = handle;
+        _prepare = prepare;
+        _linger = linger;
         _options = options ?? new QueueProcessorOptions();
         _pages = new PageProcessor(cell, queue, kind, _options);
         Lag = new QueueLag(_options.Time);
@@ -373,12 +413,22 @@ internal sealed class ImmediateQueueLoop
                 if (limit > from && (force || _cell.QueuedHigh(_kind) >= from.TaskId))
                 {
                     var reason = force ? QueueReadReason.Forced : QueueReadReason.Notified;
+                    if (!force && _linger > TimeSpan.Zero)
+                    {
+                        // Bildirimle gelen okuma kısa süre geciktirilir: ardışık yazıların task'ları aynı sayfaya düşsün.
+                        await Task.Delay(_linger, _options.Time, ct);
+                        limit = _cell.DispatchReadLimit;
+                    }
                     var page = await _queue.ReadAsync(_cell.Cell, _kind, from, limit, _options.BatchSize, ct);
                     _cell.Counters.QueueReads.Record(_kind, reason, page.Tasks.Count);
                     force = page.NextKey is not null; // dolu sayfa: devamı bildirimsiz de okunur
                     if (page.Tasks.Count > 0)
                     {
                         Lag.Busy();
+                        if (_prepare is not null)
+                        {
+                            await PrepareAsync(page.Tasks, ct);
+                        }
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from, task => _handle(task, ct), ct);
                         if (!keepGoing)
                         {
@@ -416,6 +466,24 @@ internal sealed class ImmediateQueueLoop
             }
         }
         await _pages.FlushOnExitAsync();
+    }
+
+    private async ValueTask PrepareAsync(IReadOnlyList<QueuedTask> tasks, CancellationToken ct)
+    {
+        try
+        {
+            await _prepare!(tasks, ct);
+        }
+        catch (CellLostException)
+        {
+            throw; // cell kaybedildi: döngünün hata yolu durdurur
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // Hazırlık yalnızca bir kısa yol: task'lar tek tek işlenir (kalıcı bir hata orada da görünür ve park kuralları
+            // uygulanır). Bildirilir: her sayfada boşa giden toplu yazı sessiz kalmasın.
+            _options.Events.QueuePrepareFailed(_cell.Cell, _kind, ex);
+        }
     }
 }
 
@@ -1341,25 +1409,149 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
 /// </summary>
 public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog, SearchAttributeRegistry searchAttributes) : ICatalogHandler
 {
+    /// <summary>
+    /// Son yazılan sürümü hatırlanan run sayısı; dolunca hepsi unutulur. Yalnızca aynı sürümün tekrar yazılmasını önler
+    /// (bir run'ın başlangıç ve kapanış task'ı, yeniden teslim); doğruluk buna bağlı değil: unutulan satır yeniden yazılır.
+    /// </summary>
+    internal const int WrittenCapacity = 4096;
+
+    // Cell başına tek işleyici döngüsü çağırır: kilit gerekmez.
+    private readonly Dictionary<(RealmId Realm, Guid Run), long> _written = [];
+    private readonly Dictionary<(RealmId Realm, Guid Run), Prepared> _prepared = [];
+
+    /// <summary>Sayfa hazırlığında okunan satır: okunmadan önceki epoch, tam mı, toplu yazıda yazıldı mı.</summary>
+    private sealed class Prepared(CatalogEntry? entry, Epoch? epoch, bool complete)
+    {
+        public CatalogEntry? Entry { get; } = entry;
+        public Epoch? Epoch { get; } = epoch;
+        public bool Complete { get; } = complete;
+        public bool Written { get; set; }
+    }
+
+    /// <summary>
+    /// Sayfadaki farklı run'ların satırlarını okur ve henüz yazılmamış sürümleri tek commit'te yazar
+    /// (<see cref="ICatalogStore.UpsertManyAsync"/>). Okunan satır, run'ın sayfadaki ilk task'ı işlenirken bir kez
+    /// <see cref="HandleAsync"/>'e verilir (tek kullanımlık: hazırlık yarıda kalsa da eski bir satır kullanılmaz); silme
+    /// denetimleri orada, task başına yapılır. Sayfada silme kaydı olan run'lara dokunulmaz.
+    /// </summary>
+    public async ValueTask PrepareAsync(IReadOnlyList<CatalogRecord> records, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(records);
+        _prepared.Clear();
+        var deleted = new HashSet<(RealmId, Guid)>();
+        var flows = new List<FlowRef>(records.Count);
+        var seen = new HashSet<(RealmId, Guid)>();
+        foreach (var record in records)
+        {
+            if (FlowOf(record) is not { } flow)
+            {
+                continue;
+            }
+            if (record.Deleted)
+            {
+                deleted.Add((flow.Realm, flow.RunId));
+            }
+            else if (seen.Add((flow.Realm, flow.RunId)))
+            {
+                flows.Add(flow);
+            }
+        }
+        var batch = new List<(CatalogEntry Entry, Prepared Row)>(flows.Count);
+        foreach (var flow in flows)
+        {
+            var key = (flow.Realm, flow.RunId);
+            if (deleted.Contains(key))
+            {
+                continue;
+            }
+            var epoch = engine.OwnedEpoch;
+            var (entry, complete) = await ReadEntryAsync(flow, ct);
+            var row = new Prepared(entry, epoch, complete);
+            _prepared[key] = row;
+            if (entry is not null && !IsWritten(key, entry.Version))
+            {
+                batch.Add((entry, row));
+            }
+        }
+        if (batch.Count > 0)
+        {
+            await catalog.UpsertManyAsync(batch.ConvertAll(b => b.Entry), ct);
+            foreach (var (entry, row) in batch)
+            {
+                row.Written = true;
+                if (row.Complete)
+                {
+                    Remember((entry.Realm, entry.RunId), entry.Version);
+                }
+            }
+        }
+    }
+
     public async ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
-        if (!Guid.TryParseExact(record.RealmId, "N", out var realm) || !Guid.TryParse(record.RunId, System.Globalization.CultureInfo.InvariantCulture, out var run))
+        if (FlowOf(record) is not { } flow)
         {
             return true; // bozuk kayıt: yeniden denemek düzeltmez
         }
-        var flow = new FlowRef(new RealmId(realm), record.FlowId, run);
+        var key = (flow.Realm, flow.RunId);
         if (record.Deleted)
         {
             // Run silindi (silme ile aynı yazıda kuyruğa girdi): hâlâ okunabiliyorsa kayıt bu run'ın değil, dokunulmaz.
             bool exists = await engine.ReadAsync(flow, static _ => true, ct); // yoksa varsayılan (false)
             if (!exists)
             {
-                await catalog.DeleteExecutionAsync(flow.Realm, run, ct);
+                await catalog.DeleteExecutionAsync(flow.Realm, flow.RunId, ct);
+                _written.Remove(key);
             }
             return true;
         }
-        var epoch = engine.OwnedEpoch;
+        CatalogEntry? entry;
+        Epoch? epoch;
+        bool complete;
+        bool written = false;
+        if (_prepared.Remove(key, out var prepared))
+        {
+            // Sayfa hazırlığında okundu (ve toplu yazı başarılıysa yazıldı).
+            (entry, epoch, complete, written) = (prepared.Entry, prepared.Epoch, prepared.Complete, prepared.Written);
+        }
+        else
+        {
+            epoch = engine.OwnedEpoch;
+            (entry, complete) = await ReadEntryAsync(flow, ct);
+        }
+        if (entry is not null)
+        {
+            if (!written && !IsWritten(key, entry.Version))
+            {
+                await catalog.UpsertAsync(entry, ct);
+                if (complete)
+                {
+                    Remember(key, entry.Version);
+                }
+            }
+            // Kapanmış run'lar silinebilir (saklama süresi, DeleteWorkflowExecution): sahipliğin değiştiğini bu düğüm henüz
+            // fark etmemiş olsa da (kira veritabanında devralınmış) geç yazı satırı geri getirmesin diye her zaman sorulur.
+            if ((epoch is null || engine.OwnedEpoch != epoch || entry.CloseTime is not null) && !await engine.IsStoredAsync(flow, ct))
+            {
+                await catalog.DeleteExecutionAsync(flow.Realm, flow.RunId, ct);
+                _written.Remove(key);
+            }
+        }
+        return true;
+    }
+
+    private static FlowRef? FlowOf(CatalogRecord record) =>
+        Guid.TryParseExact(record.RealmId, "N", out var realm) && Guid.TryParse(record.RunId, System.Globalization.CultureInfo.InvariantCulture, out var run)
+            ? new FlowRef(new RealmId(realm), record.FlowId, run)
+            : null;
+
+    /// <summary>
+    /// Run'ın görünürlük satırı (yoksa null). Complete false: bilinmeyen bir search attribute adı şema tazelendikten sonra da
+    /// tanınmadı; satır yazılır ama aynı sürüm sonra yeniden yazılabilsin diye hatırlanmaz (ad sonradan kaydedilebilir).
+    /// </summary>
+    private async ValueTask<(CatalogEntry? Entry, bool Complete)> ReadEntryAsync(FlowRef flow, CancellationToken ct)
+    {
         var schema = await searchAttributes.GetAsync(flow.Realm, ct);
         bool unknown = false;
         var entry = await engine.ReadAsync(flow, (m, version) =>
@@ -1374,20 +1566,28 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
             var fresh = await searchAttributes.RefreshAsync(flow.Realm, ct);
             if (!ReferenceEquals(fresh, schema))
             {
-                entry = await engine.ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, fresh), ct);
+                bool stillUnknown = false;
+                entry = await engine.ReadAsync(flow, (m, version) =>
+                {
+                    stillUnknown = m.Info.SearchAttributes is { } attributes && !attributes.IndexedFields.Keys.All(fresh.Defines);
+                    return CatalogEntries.Of(m, version, fresh);
+                }, ct);
+                return (entry, !stillUnknown);
             }
+            return (entry, false);
         }
-        if (entry is not null)
+        return (entry, true);
+    }
+
+    private bool IsWritten((RealmId, Guid) key, long version) => _written.TryGetValue(key, out long written) && written == version;
+
+    private void Remember((RealmId, Guid) key, long version)
+    {
+        if (_written.Count >= WrittenCapacity && !_written.ContainsKey(key))
         {
-            await catalog.UpsertAsync(entry, ct);
-            // Kapanmış run'lar silinebilir (saklama süresi, DeleteWorkflowExecution): sahipliğin değiştiğini bu düğüm henüz
-            // fark etmemiş olsa da (kira veritabanında devralınmış) geç yazı satırı geri getirmesin diye her zaman sorulur.
-            if ((epoch is null || engine.OwnedEpoch != epoch || entry.CloseTime is not null) && !await engine.IsStoredAsync(flow, ct))
-            {
-                await catalog.DeleteExecutionAsync(flow.Realm, run, ct);
-            }
+            _written.Clear();
         }
-        return true;
+        _written[key] = version;
     }
 }
 

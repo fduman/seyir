@@ -292,6 +292,7 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 {
     private static readonly StoreOp UpsertWorkflowExecution = new("VisibilityStore", "UpsertWorkflowExecution", visibility: true);
     private static readonly StoreOp DeleteVisibilityExecution = new("VisibilityStore", "DeleteWorkflowExecution", visibility: true);
+    private static readonly StoreOp UpsertWorkflowExecutions = new("VisibilityStore", "SeyirUpsertWorkflowExecutions", visibility: true);
 
     public ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, DeleteVisibilityExecution.Begin(), inner.DeleteExecutionAsync(realm, runId, ct));
@@ -300,6 +301,10 @@ public sealed class MeteredCatalogStore(ICatalogStore inner, SeyirMetrics metric
 
     public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, UpsertWorkflowExecution.Begin(), inner.UpsertAsync(entry, ct));
+
+    /// <summary>Toplu yazı tek çağrı sayılır (Temporal'da karşılığı yok).</summary>
+    public ValueTask UpsertManyAsync(IReadOnlyList<CatalogEntry> entries, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, UpsertWorkflowExecutions.Begin(), inner.UpsertManyAsync(entries, ct));
 
     public ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Frontend, ListWorkflowExecutions.Begin(), inner.ListAsync(request, ct));

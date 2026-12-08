@@ -65,7 +65,7 @@ başlatılır; başlatılan zincir kapanınca kapanış "close watcher" mekanizm
 | [FlowMachine.Schedule.cs](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs) | 779 | Schedule durum makinesi: normalleştirme, uyanma, takvim işleme, tampon (buffer), örtüşme politikaları, backfill, başlatma/kapanış kaydı, Update/Patch. |
 | [WorkflowServiceEndpoint.Schedules.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs) | 380 | `CreateSchedule`, `DescribeSchedule`, `UpdateSchedule`, `PatchSchedule`, `DeleteSchedule`, `ListScheduleMatchingTimes`, `ListSchedules`, `CountSchedules`. |
 | İlgili: [FlowRelay.cs](../../src/Seyir.Core/Flows/FlowRelay.cs) | 362 | `RelayTarget.StartScheduledAsync` (hedef cell'de başlatma), scheduler kimliğiyle iptal/sonlandırma, `WatchedClosed` teslimi. |
-| İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L994) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
+| İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1066) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
 | İlgili: [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs) | 157 | Görünürlük kaydı: `TemporalScheduler` bölümü, `TemporalSchedulePaused`, `__temporal_schedule_info` memo'su. |
 | İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L91) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
 | İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L285) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
@@ -274,7 +274,7 @@ Notlar:
 kayıt cell'in genel alarm kuyruğunda (timer'lar, zaman aşımları, saklama süresi silmeleriyle aynı sırada) işlenir. Alarm
 kaydı flow yazısıyla aynı transaction'da yazılır (`AddAlarmTask`), bu yüzden durum ve alarm tutarlıdır. Cell başka düğüme
 geçerse yeni sahip kuyruğu okuyup aynı alarmı ateşler. Eski sürüm bir düğüm `ScheduleWake` türünü tanımaz
-(`FlowAlarmHandler` tanımadığı alarmı içeriğiyle yaklaşık 1 dk erteler, [QueueProcessors.cs:811](../../src/Seyir.Core/Queues/QueueProcessors.cs#L911); kuyruk tıkanmaz ama alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez) —
+(`FlowAlarmHandler` tanımadığı alarmı içeriğiyle yaklaşık 1 dk erteler, [QueueProcessors.cs:883](../../src/Seyir.Core/Queues/QueueProcessors.cs#L983); kuyruk tıkanmaz ama alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez) —
 README "kümede schedule oluşturmadan önce bütün düğümler bu sürüme yükseltilmiş olmalı" der.
 
 ### Bekleyenlerin başlatılması ve örtüşme politikaları (`ProcessBuffer`)
@@ -294,7 +294,7 @@ README "kümede schedule oluşturmadan önce bütün düğümler bu sürüme yü
 | `BufferOne` | Tamponda zaten bir `BufferOne` varsa atılır (`OverlapSkipped++`), yoksa tutulur. Çalışan kapanınca başlatılır. |
 | `BufferAll` | Hepsi tutulur (tampon sınırı 1000; aşan `Buffer()` çağrısı `BufferDropped++`). Çalışan kapandıkça sırayla birer birer başlar. |
 | `CancelOther` | `StopRunning`: her başlamış, durdurulması istenmemiş, `AllowAll` olmayan çalışana **bir kez** iptal bağlantısı açılır (`StopRequested = true`). Aynı politikadaki daha eski bekleyenler atılır, yalnızca en yenisi tutulur. Çalışan iptali işleyip kapanınca yeni çalışma başlar. |
-| `TerminateOther` | `CancelOther` ile aynı akış, bağlantı `TerminateMarker` işaretlidir; relay teslimi bunu sonlandırmaya çevirir ([QueueProcessors.cs:1197](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1297)). |
+| `TerminateOther` | `CancelOther` ile aynı akış, bağlantı `TerminateMarker` işaretlidir; relay teslimi bunu sonlandırmaya çevirir ([QueueProcessors.cs:1269](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1369)). |
 | `AllowAll` | Her zaman hemen başlar; örtüşmeye katılmaz. Başladıktan sonra `Running`'den çıkarılır (izlenmez; `RecordScheduledStart` [:553](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L553)), son sonuç/hata devrine ve `pause_on_failure`'a katılmaz; Describe'ın `running_workflows`'unda görünmez. Kapanışı yalnızca son çalışmalardaki durumu günceller (Temporal: `DontTrackOverlapping`). |
 
 `StopRunning` ([:390](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L390)) iptal/sonlandırmayı workflow kimliğiyle ve
@@ -357,14 +357,14 @@ sequenceDiagram
 - Kenar durum: kapanış bildirimi başlatma sonucundan **önce** gelebilir (hedef çok hızlı bitti). `RecordWatchedClosed` başlatmayı
   kendisi kaydeder ve çalışan kaydını siler; geç gelen başlatma sonucu bağlantıyı kapatıp `Ok` döner
   ([:546](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L546)). Relay işlenirken çalışan kaydı yoksa `ScheduleLinkEvent` null
-  döner ve `FlowRelayHandler` bağlantıyı `DropScheduleLink` ile kapatır ([QueueProcessors.cs:948](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1048)).
+  döner ve `FlowRelayHandler` bağlantıyı `DropScheduleLink` ile kapatır ([QueueProcessors.cs:1020](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1120)).
 
 ### Kapanışın schedule'a dönmesi (close watcher)
 
 Başlatılan zincir bittiğinde (continue-as-new, retry ve cron ardıllarında değil; reset'in sonlandırdığı run'da da değil)
 `AddCloseLink` `NotifyWatcher = true` olan bir `Close` bağlantısı ekler ([FlowMachine.cs:2268](../../src/Seyir.Core/Flows/FlowMachine.cs#L2268)).
 Relay işleyicisi `CloseAsync` içinde `DeliverWatchedClosed{key, first_run_id, close_event}`'i schedule'ın run'ına teslim eder
-([QueueProcessors.cs:1076](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1176)); hedefte `RecordWatchedClosed`
+([QueueProcessors.cs:1148](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1248)); hedefte `RecordWatchedClosed`
 ([FlowMachine.Schedule.cs:591](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L591)) çalışır:
 
 1. Anahtarla `Running` kaydı bulunamazsa (izlenmeyen `AllowAll`): yalnızca `RecentActions`'taki durum güncellenir (zincirin ilk run kimliğiyle eşleştirilir).

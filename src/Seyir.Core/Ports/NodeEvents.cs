@@ -24,6 +24,13 @@ public interface INodeEvents
     /// <summary>Kuyruk işleyicisi bir sayfayı işleyemedi; aynı aralık geri çekilmeyle yeniden denenecek.</summary>
     void QueueProcessorFailed(CellId cell, CellQueueKind kind, int consecutiveFailures, Exception error);
 
+    /// <summary>
+    /// Bir sayfanın toplu hazırlığı (ör. catalog'un toplu görünürlük yazısı) başarısız oldu; task'lar tek tek işlenir.
+    /// </summary>
+    void QueuePrepareFailed(CellId cell, CellQueueKind kind, Exception error)
+    {
+    }
+
     /// <summary>Tekrar tekrar işlenemeyen bir task park kuyruğuna taşındı (elle inceleme gerekir).</summary>
     void TaskParked(CellId cell, CellQueueKind kind, QueueKey key, Exception error);
 

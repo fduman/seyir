@@ -85,6 +85,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     private readonly Counter<long> _shardRemoved;
     private readonly Counter<long> _cellLeaseErrors;
     private readonly Counter<long> _taskErrors;
+    private readonly Counter<long> _queuePrepareFailures;
     private readonly Counter<long> _taskTerminalFailures;
     private readonly Counter<long> _membershipChanged;
     private readonly Counter<long> _membershipFailures;
@@ -130,6 +131,8 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _shardRemoved = _meter.CreateCounter<long>("sharditem_removed_count", description: "Kaybedilen cell'ler.");
         _cellLeaseErrors = _meter.CreateCounter<long>("seyir_cell_lease_errors", description: "Cell devralma ve kira yenileme hataları (event etiketiyle).");
         _taskErrors = _meter.CreateCounter<long>("task_errors", description: "Kuyruk işleyicisinin yeniden denenecek sayfa hataları (task_category).");
+        _queuePrepareFailures = _meter.CreateCounter<long>("seyir_queue_prepare_failures",
+            description: "Başarısız toplu sayfa hazırlıkları (task_category); sayfa task başına işlendi.");
         _taskTerminalFailures = _meter.CreateCounter<long>("task_terminal_failures", description: "Park kuyruğuna taşınan, elle inceleme bekleyen task'lar.");
         _membershipChanged = _meter.CreateCounter<long>("membership_changed_count", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
         _membershipFailures = _meter.CreateCounter<long>("seyir_membership_heartbeat_failures", description: "Başarısız üyelik heartbeat'leri.");
@@ -449,6 +452,12 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
                 { "service_name", History }, { "task_category", TaskCategoryOf(sample.Kind) }, { "reason", ReasonName(sample.Reason) },
             });
         }
+    }
+
+    public void RecordPrepareFailure(string category)
+    {
+        var tags = new TagList { { "service_name", History }, { "task_category", category } };
+        _queuePrepareFailures.Add(1, tags);
     }
 
     public void RecordProcessorError(string category)

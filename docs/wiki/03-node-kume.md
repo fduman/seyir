@@ -433,7 +433,7 @@ Kim çağırır:
 | `HeartbeatInterval` | 2 sn | Uzlaştırma aralığı da budur |
 | `MembershipTtl` | 10 sn | ≥ 3 × heartbeat (Temporal ~20 sn) |
 | `LongPollTimeout` | 55 sn | SDK istemci süresinden (≈70 sn) kısa |
-| `Queues` | `IdleDelay = 10 sn` | Çekirdek varsayılanı 1 sn'dir; düğüm çok cell'de boş sorgu yükü düşük kalsın diye uzatır |
+| `Queues` | `IdleDelay = 10 sn`, `CatalogLinger = 150 ms` | Çekirdek varsayılanı 1 sn ve 0'dır; düğüm çok cell'de boş sorgu yükü düşük kalsın diye boşta beklemeyi uzatır, catalog okumasını kısa ömürlü run'ların başlangıç ve kapanışı tek görünürlük yazısına insin diye geciktirir |
 | `VerifySchemaAfterJoin` | null | Sunucu migration denetimini bağlar |
 | `NamespacePurgeInterval` | 5 sn | |
 | `JournalScavengeInterval` | 6 sa | ≤ 0: kapalı |

@@ -97,6 +97,20 @@ public interface ICatalogStore
     /// <summary>Satırı ekler ya da (daha yeni ya da eşit sürümlüyse) günceller; eski sürüm sessizce yok sayılır.</summary>
     ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct);
 
+    /// <summary>
+    /// <see cref="UpsertAsync"/>'in toplu hâli: satırlar tek dayanıklı commit'te yazılır (catalog işleyicisi bir sayfanın
+    /// farklı run'larını böyle yazar; senkron gereken commit sayısı düşer). Aynı run birden çok kez verilebilir; sürüm kuralı
+    /// satır başına uygulanır. Atomiktir: hata verirse hiçbiri yazılmamış sayılır. Varsayılan uygulama tek tek yazar.
+    /// </summary>
+    async ValueTask UpsertManyAsync(IReadOnlyList<CatalogEntry> entries, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        foreach (var entry in entries)
+        {
+            await UpsertAsync(entry, ct);
+        }
+    }
+
     /// <summary>Run'ın görünürlük kaydını siler (run silindi; Temporal: DeleteWorkflowExecution). Kayıt yoksa bir şey yapmaz.</summary>
     ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct);
 

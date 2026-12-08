@@ -62,9 +62,10 @@ public sealed record SeyirNodeOptions
     public FlowEngineOptions Engine { get; init; } = new();
     /// <summary>
     /// Kuyruk işleyicileri. Yeni işler commit sonrası bildirimle uyandırır; boşta bekleme yalnızca kaçan bildirimlere
-    /// karşı bir emniyettir. Bu yüzden uzundur: çok cell'li düğümde boştaki sorgu yükü düşük kalsın.
+    /// karşı bir emniyettir. Bu yüzden uzundur: çok cell'li düğümde boştaki sorgu yükü düşük kalsın. Catalog okuması
+    /// bildirimden sonra 150 ms bekler: kısa ömürlü run'ların başlangıç ve kapanış kaydı tek görünürlük yazısına iner.
     /// </summary>
-    public QueueProcessorOptions Queues { get; init; } = new() { IdleDelay = TimeSpan.FromSeconds(10) };
+    public QueueProcessorOptions Queues { get; init; } = new() { IdleDelay = TimeSpan.FromSeconds(10), CatalogLinger = TimeSpan.FromMilliseconds(150) };
     public LaneOptions Lanes { get; init; } = new();
     public TimeProvider Time { get; init; } = TimeProvider.System;
 

@@ -77,7 +77,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `FlowEngineTests.cs` | 1 758 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
+| `FlowEngineTests.cs` | 1 930 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
 | `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
@@ -93,7 +93,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
 | `StoreSetContract.cs` | 827 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme, commit edilmiş başlatma ve continue-as-new'in tekrarı). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
-| `CatalogStoreContract.cs` | 348 | Soyut: görünürlük deposu (sürüm korumalı upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
+| `CatalogStoreContract.cs` | 372 | Soyut: görünürlük deposu (sürüm korumalı upsert ve toplu upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |

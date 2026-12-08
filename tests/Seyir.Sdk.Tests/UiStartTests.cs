@@ -67,7 +67,13 @@ public sealed class UiStartTests
                 (like.Type, like.TaskQueue, like.Input, like.Spread, like.RunTimeout, like.InputNotCopied));
             Assert.StartsWith(draft.WorkflowId + "-", like.WorkflowId, StringComparison.Ordinal);
 
+            // Görünürlük eventual (catalog okuması bildirimden sonra kısa süre bekler): öneriler satır yazılınca gelir.
             var suggestions = await api.StartSuggestionsAsync("default", Ct);
+            for (var deadline = DateTime.UtcNow.AddSeconds(10); !suggestions.Types.Contains("Greeter") && DateTime.UtcNow < deadline;)
+            {
+                await Task.Delay(50, Ct);
+                suggestions = await api.StartSuggestionsAsync("default", Ct);
+            }
             Assert.Contains("Greeter", suggestions.Types);
             Assert.Contains(queue, suggestions.TaskQueues);
 

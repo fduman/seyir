@@ -23,50 +23,65 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
     public ValueTask UpsertAsync(CatalogEntry entry, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        return Write(entry, ct);
+        return Write([entry], ct);
     }
 
-    private async ValueTask Write(CatalogEntry e, CancellationToken ct) =>
+    /// <summary>Satırlar tek yazı transaction'ında (tek commit).</summary>
+    public ValueTask UpsertManyAsync(IReadOnlyList<CatalogEntry> entries, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        return entries.Count == 0 ? ValueTask.CompletedTask : Write(entries, ct);
+    }
+
+    private async ValueTask Write(IReadOnlyList<CatalogEntry> entries, CancellationToken ct) =>
         await db.WriteAsync(async (conn, tx, token) =>
         {
-            await using var upsert = conn.CreateCommand();
-            upsert.Transaction = tx;
-            upsert.CommandText =
-                $"INSERT INTO executions_visibility ({Columns}) VALUES ($realm, $run, $version, $wid, $type, $tq, $status, $start, $exec, " +
-                "$close, $hlen, $hsize, $dur, $pwid, $prun, $rwid, $rrun, $sa, $data, $codec, $ver, $stc) " +
-                "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
-                "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
-                "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
-                "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
-                "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
-                "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
-                "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver, " +
-                "state_transition_count = excluded.state_transition_count " +
-                "WHERE excluded.version >= executions_visibility.version;";
-            var p = upsert.Parameters;
-            p.AddWithValue("$realm", e.Realm.Value.ToByteArray());
-            p.AddWithValue("$run", e.RunId.ToByteArray());
-            p.AddWithValue("$version", e.Version);
-            p.AddWithValue("$wid", e.FlowId);
-            p.AddWithValue("$type", e.WorkflowType);
-            p.AddWithValue("$tq", e.TaskQueue);
-            p.AddWithValue("$status", e.Status);
-            p.AddWithValue("$start", Micros(e.StartTime));
-            p.AddWithValue("$exec", Micros(e.ExecutionTime));
-            p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : (object)DBNull.Value);
-            p.AddWithValue("$hlen", (object?)e.HistoryLength ?? DBNull.Value);
-            p.AddWithValue("$stc", (object?)e.StateTransitionCount ?? DBNull.Value);
-            p.AddWithValue("$hsize", (object?)e.HistorySizeBytes ?? DBNull.Value);
-            p.AddWithValue("$dur", (object?)e.ExecutionDurationNanos ?? DBNull.Value);
-            p.AddWithValue("$pwid", (object?)e.ParentFlowId ?? DBNull.Value);
-            p.AddWithValue("$prun", (object?)e.ParentRunId ?? DBNull.Value);
-            p.AddWithValue("$rwid", e.RootFlowId);
-            p.AddWithValue("$rrun", e.RootRunId);
-            p.AddWithValue("$sa", (object?)e.SearchAttributes ?? DBNull.Value);
-            SqliteBlobs.Add(upsert, e.Info);
-            await upsert.ExecuteNonQueryAsync(token);
+            foreach (var e in entries)
+            {
+                await UpsertOneAsync(conn, tx, e, token);
+            }
             return true;
         }, ct);
+
+    private static async ValueTask UpsertOneAsync(SqliteConnection conn, SqliteTransaction tx, CatalogEntry e, CancellationToken token)
+    {
+        await using var upsert = conn.CreateCommand();
+        upsert.Transaction = tx;
+        upsert.CommandText =
+            $"INSERT INTO executions_visibility ({Columns}) VALUES ($realm, $run, $version, $wid, $type, $tq, $status, $start, $exec, " +
+            "$close, $hlen, $hsize, $dur, $pwid, $prun, $rwid, $rrun, $sa, $data, $codec, $ver, $stc) " +
+            "ON CONFLICT (realm_id, run_id) DO UPDATE SET version = excluded.version, workflow_id = excluded.workflow_id, " +
+            "workflow_type_name = excluded.workflow_type_name, task_queue = excluded.task_queue, status = excluded.status, " +
+            "start_time = excluded.start_time, execution_time = excluded.execution_time, close_time = excluded.close_time, " +
+            "history_length = excluded.history_length, history_size_bytes = excluded.history_size_bytes, " +
+            "execution_duration = excluded.execution_duration, parent_workflow_id = excluded.parent_workflow_id, " +
+            "parent_run_id = excluded.parent_run_id, root_workflow_id = excluded.root_workflow_id, root_run_id = excluded.root_run_id, " +
+            "search_attributes = excluded.search_attributes, info = excluded.info, info_codec = excluded.info_codec, info_ver = excluded.info_ver, " +
+            "state_transition_count = excluded.state_transition_count " +
+            "WHERE excluded.version >= executions_visibility.version;";
+        var p = upsert.Parameters;
+        p.AddWithValue("$realm", e.Realm.Value.ToByteArray());
+        p.AddWithValue("$run", e.RunId.ToByteArray());
+        p.AddWithValue("$version", e.Version);
+        p.AddWithValue("$wid", e.FlowId);
+        p.AddWithValue("$type", e.WorkflowType);
+        p.AddWithValue("$tq", e.TaskQueue);
+        p.AddWithValue("$status", e.Status);
+        p.AddWithValue("$start", Micros(e.StartTime));
+        p.AddWithValue("$exec", Micros(e.ExecutionTime));
+        p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : (object)DBNull.Value);
+        p.AddWithValue("$hlen", (object?)e.HistoryLength ?? DBNull.Value);
+        p.AddWithValue("$stc", (object?)e.StateTransitionCount ?? DBNull.Value);
+        p.AddWithValue("$hsize", (object?)e.HistorySizeBytes ?? DBNull.Value);
+        p.AddWithValue("$dur", (object?)e.ExecutionDurationNanos ?? DBNull.Value);
+        p.AddWithValue("$pwid", (object?)e.ParentFlowId ?? DBNull.Value);
+        p.AddWithValue("$prun", (object?)e.ParentRunId ?? DBNull.Value);
+        p.AddWithValue("$rwid", e.RootFlowId);
+        p.AddWithValue("$rrun", e.RootRunId);
+        p.AddWithValue("$sa", (object?)e.SearchAttributes ?? DBNull.Value);
+        SqliteBlobs.Add(upsert, e.Info);
+        await upsert.ExecuteNonQueryAsync(token);
+    }
 
     public async ValueTask<CatalogPage> ListAsync(CatalogListRequest request, CancellationToken ct)
     {

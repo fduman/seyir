@@ -511,7 +511,7 @@ için [04](04-cell-kuyruklar.md).
 `Timer`, `TurnTimeout`, `StepTimeout`, `RunTimeout`, `TurnRetry`, `StepRetry`, `FirstTurn`, `ScheduleWake`,
 `DispatchRetry`, `RelayRetry` (sonuncusu kapanmış run'da da çalışır). `Retention` ve `JournalCleanup` alarmları
 makineye gelmez; `QueueProcessors` doğrudan `DeleteRunAsync` / `PurgeJournalTreeStepAsync` çağırır
-(`src/Seyir.Core/Queues/QueueProcessors.cs:806-837`).
+(`src/Seyir.Core/Queues/QueueProcessors.cs:878-837`).
 
 ### 4.8 Signal
 
@@ -840,7 +840,7 @@ kullanılabilir; bu ortamda `dotnet` olmadığından komutlar çalıştırılara
 - **Yeni alarm türü:** `AlarmRecord` oneof'u (proto), `FireAlarm` switch'i, bayatlık denetimi (deneme / olay ID /
   `FireTime` karşılaştırması) — alarmlar iptal edilince kuyruktan silinmez, ateşlenince kendini bayat bulmalıdır.
   Kuyruk işleyicisi `Stale/Closed/NotFound/Invalid`'i "işlendi" sayar, `Conflict`/`LimitExceeded`'de aralığı yeniden
-  işler (`QueueProcessors.cs:823-831`). Tanınmayan tür (`WorkCase == None`) makineye gelmez, ertelenir ([04](04-cell-kuyruklar.md)).
+  işler (`QueueProcessors.cs:895-831`). Tanınmayan tür (`WorkCase == None`) makineye gelmez, ertelenir ([04](04-cell-kuyruklar.md)).
 - **Gelen kutusu kuralları:** turn çalışırken journal'a olay yazan yeni bir yol açmayın; `AddExternal` kullanın.
   Kapanışta gelen kutusu atılır — kapanan bir run'a sonradan teslim edilen olaylar kaybolur (Temporal ile aynı).
 - **`Materialize` sırası:** spekülatif turn'ün ayrılmış ID'leri, arada başka olay yazılmamasına dayanır. Turn
