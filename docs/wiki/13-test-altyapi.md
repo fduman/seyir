@@ -26,7 +26,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
 | `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |
 | `tests/Seyir.Core.Tests` | 7 446 | 336 `[Fact]`/`[Theory]`. |
-| `tests/Seyir.Engine.Tests` | 5 228 | 163 test. |
+| `tests/Seyir.Engine.Tests` | 6 397 | 195 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
 | `tests/Seyir.Architecture.Tests` | 104 + 50 | 7 katman kuralı + 5 kayıt türü testi. |
@@ -82,6 +82,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
 | `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 244 / 180 / 91 | Backlog yazı yolu, lane yönlendirmesi, DescribeTaskQueue ve teşhis gözlemi (bekleyen poll, son poll, reddedilen iş). |
+| `LanePollerScalingTests.cs` | 154 | Poller ölçekleme kararları: backlog yaşı, boşta bekleme, karar başına token kovası, ekleme/dağıtım oranı (az örnekte karar yok). |
+| `DispatchConcurrencyTests.cs`, `RelayConcurrencyTests.cs` | 372 / 213 | Pencereli kuyruk işleme: aynı flow'un task'ları sırayla, farklı flow'larınki eşzamanlı; yalnızca önek silinir; zehirli task'ın park edilmesi (kanıtla) ve sistemik hatada park edilmemesi; ulaşılamayan task queue sayacı; cell kaybında uçuştaki işin beklenmesi. |
 | `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
 | `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
