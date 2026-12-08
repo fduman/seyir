@@ -64,8 +64,15 @@ public sealed record SeyirNodeOptions
     /// Kuyruk işleyicileri. Yeni işler commit sonrası bildirimle uyandırır; boşta bekleme yalnızca kaçan bildirimlere
     /// karşı bir emniyettir. Bu yüzden uzundur: çok cell'li düğümde boştaki sorgu yükü düşük kalsın. Catalog okuması
     /// bildirimden sonra 150 ms bekler: kısa ömürlü run'ların başlangıç ve kapanış kaydı tek görünürlük yazısına iner.
+    /// Dispatch ve relay task'ları cell başına 4'e kadar aynı anda işlenir (aynı flow'unkiler sırayla; plan P9).
     /// </summary>
-    public QueueProcessorOptions Queues { get; init; } = new() { IdleDelay = TimeSpan.FromSeconds(10), CatalogLinger = TimeSpan.FromMilliseconds(150) };
+    public QueueProcessorOptions Queues { get; init; } = new()
+    {
+        IdleDelay = TimeSpan.FromSeconds(10),
+        CatalogLinger = TimeSpan.FromMilliseconds(150),
+        DispatchConcurrency = 4,
+        RelayConcurrency = 4,
+    };
     public LaneOptions Lanes { get; init; } = new();
 
     /// <summary>

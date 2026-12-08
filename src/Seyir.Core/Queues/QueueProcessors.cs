@@ -56,6 +56,19 @@ public sealed record QueueProcessorOptions
     /// </summary>
     public TimeSpan CatalogLinger { get; init; } = TimeSpan.Zero;
 
+    /// <summary>
+    /// Dispatch kuyruğunda bir cell'in aynı anda işlediği en çok task (sınırlı eşzamanlılık). Aynı flow'un task'ları yine
+    /// sırayla işlenir; farklı flow'larınkiler aynı anda. Her task bir commit beklediği için seri işleme cell'i commit
+    /// gecikmesiyle sınırlar (plan P9). 1: sırayla (testler).
+    /// </summary>
+    public int DispatchConcurrency { get; init; } = 1;
+
+    /// <summary>
+    /// Relay kuyruğunda bir cell'in aynı anda işlediği en çok task. Aynı kaynak flow'un task'ları (ör. aynı hedefe iki
+    /// signal) yine sırayla teslim edilir. 1: sırayla (testler).
+    /// </summary>
+    public int RelayConcurrency { get; init; } = 1;
+
     /// <summary>Hata sonrası bekleme (sonsuz sıcak döngü yok).</summary>
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(1);
 
@@ -149,7 +162,8 @@ public sealed class DispatchProcessor
     private readonly TimeProvider _time;
     // Ulaşılamayan (realm, task queue, iş türü): yeniden denenecekleri an ve art arda başarısızlık (yalnızca işleyici
     // döngüsünden, tek iş parçacığı). Lane sahibi türe de bağlıdır (turn ve step lane'leri ayrı düğümlerde olabilir).
-    private readonly Dictionary<(string Realm, string Queue, bool Step), (long Until, int Failures)> _unreachable = [];
+    private readonly Dictionary<(string Realm, string Queue, bool Step), (long Until, int Failures, long Marked)> _unreachable = [];
+    private readonly Lock _unreachableLock = new(); // task'lar aynı anda işlenebilir (DispatchConcurrency)
 
     /// <param name="defer">
     /// Task queue'nun sahibine ulaşılamayan işi erteler (Temporal: transfer task'ın kendi geri çekilmesi; motor alarmla
@@ -174,7 +188,14 @@ public sealed class DispatchProcessor
                 ? SeyirTracing.TraceQueueTaskAsync(record.WorkCase == DispatchRecord.WorkOneofCase.Step ? "TransferActivityTask" : "TransferWorkflowTask",
                     record.FlowId, record.RunId, task.Key, (this, record, ct), static s => s.Item1.DispatchAsync(s.record, s.ct))
                 : DispatchAsync(record, ct);
-        });
+        }, concurrency: options?.DispatchConcurrency ?? 1, orderKey: OrderKeyOf);
+    }
+
+    /// <summary>Aynı flow'un dispatch'leri sırayla işlenir (continue-as-new'in yeni run'ı da aynı sırada).</summary>
+    private static string OrderKeyOf(QueuedTask task)
+    {
+        var record = FlowCodec.Decode(task.Payload, DispatchRecord.Parser);
+        return string.Concat(record.RealmId, "/", record.FlowId);
     }
 
     private async ValueTask<bool> DispatchAsync(DispatchRecord record, CancellationToken ct)
@@ -221,7 +242,10 @@ public sealed class DispatchProcessor
         try
         {
             await _sink.DispatchAsync(record, ct);
-            _unreachable.Remove(key);
+            lock (_unreachableLock)
+            {
+                _unreachable.Remove(key);
+            }
             return true;
         }
         catch (Lanes.LaneBusyException)
@@ -230,32 +254,50 @@ public sealed class DispatchProcessor
         }
         catch (Lanes.LaneUnavailableException)
         {
-            int failures = _unreachable.TryGetValue(key, out var previous) ? previous.Failures + 1 : 1;
-            var cooldown = UnreachableCooldown * (1 << Math.Min(failures - 1, 10));
-            var spent = _time.GetElapsedTime(started) * 2;
-            if (cooldown < spent)
+            lock (_unreachableLock)
             {
-                cooldown = spent;
+                MarkUnreachable(key, started);
             }
-            if (cooldown > MaxUnreachableCooldown)
-            {
-                cooldown = MaxUnreachableCooldown;
-            }
-            if (_unreachable.Count >= MaxUnreachableEntries)
-            {
-                long now = _time.GetTimestamp();
-                foreach (var expired in _unreachable.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
-                {
-                    _unreachable.Remove(expired);
-                }
-            }
-            _unreachable[key] = (_time.GetTimestamp() + (long)(cooldown.TotalSeconds * _time.TimestampFrequency), failures);
             return false;
         }
     }
 
-    private bool IsCoolingDown((string, string, bool) key) =>
-        _unreachable.TryGetValue(key, out var entry) && _time.GetTimestamp() < entry.Until;
+    private void MarkUnreachable((string, string, bool) key, long started)
+    {
+        if (_unreachable.TryGetValue(key, out var marked) && started <= marked.Marked)
+        {
+            return; // aynı kesintiyi eşzamanlı bir task zaten işaretledi: başarısızlık bir kez sayılır
+        }
+        int failures = _unreachable.TryGetValue(key, out var previous) ? previous.Failures + 1 : 1;
+        var cooldown = UnreachableCooldown * (1 << Math.Min(failures - 1, 10));
+        var spent = _time.GetElapsedTime(started) * 2;
+        if (cooldown < spent)
+        {
+            cooldown = spent;
+        }
+        if (cooldown > MaxUnreachableCooldown)
+        {
+            cooldown = MaxUnreachableCooldown;
+        }
+        if (_unreachable.Count >= MaxUnreachableEntries)
+        {
+            long now = _time.GetTimestamp();
+            foreach (var expired in _unreachable.Where(e => e.Value.Until <= now).Select(e => e.Key).ToList())
+            {
+                _unreachable.Remove(expired);
+            }
+        }
+        long markedAt = _time.GetTimestamp();
+        _unreachable[key] = (markedAt + (long)(cooldown.TotalSeconds * _time.TimestampFrequency), failures, markedAt);
+    }
+
+    private bool IsCoolingDown((string, string, bool) key)
+    {
+        lock (_unreachableLock)
+        {
+            return _unreachable.TryGetValue(key, out var entry) && _time.GetTimestamp() < entry.Until;
+        }
+    }
 
     private static (string Realm, string Queue, bool Step) KeyOf(DispatchRecord record, string queue) =>
         (record.RealmId, queue, record.WorkCase == DispatchRecord.WorkOneofCase.Step);
@@ -289,7 +331,14 @@ public sealed class RelayProcessor
                 ? SeyirTracing.TraceQueueTaskAsync("OutboundTask", record.FlowId, record.RunId, task.Key, (handler, record, ct),
                     static s => s.handler.HandleAsync(s.record, s.ct))
                 : handler.HandleAsync(record, ct);
-        });
+        }, concurrency: options?.RelayConcurrency ?? 1, orderKey: OrderKeyOf);
+    }
+
+    /// <summary>Aynı kaynak flow'un dış komutları sırayla teslim edilir.</summary>
+    private static string OrderKeyOf(QueuedTask task)
+    {
+        var record = FlowCodec.Decode(task.Payload, RelayRecord.Parser);
+        return string.Concat(record.RealmId, "/", record.FlowId);
     }
 
     /// <summary>Yeni bir yazı commit edildi.</summary>
@@ -368,9 +417,12 @@ internal sealed class ImmediateQueueLoop
 
     /// <param name="prepare">Okunan sayfa işlenmeden önce bir kez çağrılır (toplu hazırlık); hatası yok sayılır.</param>
     /// <param name="linger">Bildirimle gelen okumadan önce beklenecek süre (bkz. <see cref="QueueProcessorOptions.CatalogLinger"/>).</param>
+    /// <param name="concurrency">Sayfadan aynı anda işlenen en çok task (1: sırayla).</param>
+    /// <param name="orderKey">Aynı anahtarlı task'lar sırayla işlenir; <paramref name="concurrency"/> > 1 iken gerekir.</param>
     public ImmediateQueueLoop(CellContext cell, ICellQueueStore queue, CellQueueKind kind, QueueProcessorOptions? options,
         Func<QueuedTask, CancellationToken, ValueTask<bool>> handle,
-        Func<IReadOnlyList<QueuedTask>, CancellationToken, ValueTask>? prepare = null, TimeSpan linger = default)
+        Func<IReadOnlyList<QueuedTask>, CancellationToken, ValueTask>? prepare = null, TimeSpan linger = default,
+        int concurrency = 1, Func<QueuedTask, string>? orderKey = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
         _cell = cell;
@@ -380,7 +432,11 @@ internal sealed class ImmediateQueueLoop
         _prepare = prepare;
         _linger = linger;
         _options = options ?? new QueueProcessorOptions();
-        _pages = new PageProcessor(cell, queue, kind, _options);
+        _pages = new PageProcessor(cell, queue, kind, _options)
+        {
+            Concurrency = orderKey is null ? 1 : Math.Max(1, concurrency),
+            OrderKey = orderKey,
+        };
         Lag = new QueueLag(_options.Time);
     }
 
@@ -665,6 +721,21 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     private int _failures;
     private long _firstFailure;
 
+    /// <summary>Sayfadan aynı anda işlenen en çok task; 1: sırayla (<see cref="ProcessAsync"/>'in eski yolu).</summary>
+    public int Concurrency { get; init; } = 1;
+
+    /// <summary>Aynı anahtarlı task'lar sırayla işlenir (<see cref="Concurrency"/> > 1 iken).</summary>
+    public Func<QueuedTask, string>? OrderKey { get; init; }
+
+    // Tamamlanmış önekten ileride işlenip bitmiş task'lar (pencere): hata sonrası yeniden okununca atlanır. Önek onlara
+    // yetişince silinecek aralığa katılırlar ve buradan çıkarlar. Aynı sahiplikte geçerli (işleyici cell başına kurulur).
+    private readonly HashSet<QueueKey> _doneAhead = [];
+
+    // Pencerede park kanıtı: başarısız adayın sıra anahtarı ve o hata verirken başka anahtarlı bir task'ın başarılı olup
+    // olmadığı (aday değişince sıfırlanır).
+    private string? _failingOrderKey;
+    private bool _othersWorkedWhileFailing;
+
     // İşlenmiş, silinmesi ertelenmiş aralık.
     private QueueKey? _pendingFrom;
     private QueueKey _pendingTo;
@@ -726,7 +797,13 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     }
 
     /// <returns>Yeni başlangıç ve devam edilip edilmeyeceği (false: işleyici cell'i kaybettiğini bildirdi).</returns>
-    public async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
+    public ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
+        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct) =>
+        Concurrency > 1 && OrderKey is not null
+            ? ProcessWindowedAsync(tasks, from, handle, OrderKey, ct)
+            : ProcessSequentialAsync(tasks, from, handle, ct);
+
+    private async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessSequentialAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
         Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct)
     {
         // Biriken aralık yoksa from'dan başlar; varsa değişmez gereği from'a kadar bitişiktir ve uzatılır.
@@ -820,6 +897,287 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
         return (done, true);
     }
 
+    /// <summary>
+    /// Pencereli işleme: sayfanın task'ları sırayla başlatılır, en çok <see cref="Concurrency"/> tanesi aynı anda; aynı
+    /// anahtarlı bir task, kendinden önceki aynı anahtarlılar bitmeden başlamaz. Silinecek aralık ve döngünün konumu yalnızca
+    /// baştan kesintisiz bitenlerle ilerler (değişmez korunur); ileride bitenler <see cref="_doneAhead"/>'de bekler ve
+    /// yeniden okununca atlanır.
+    /// Hata: yeni task başlatılmaz, uçuştakiler bitirilir. Aday, en küçük sıradaki geçici olmayan hatalı task'tır (sıralı
+    /// yoldaki "baştaki task" ile aynı; hangisinin önce bittiğine bağlı değil). Eşik dolmadıysa önek silinir ve hata atılır
+    /// (döngü önekten yeniden okur). Park kanıtı: aday hata verirken başka anahtarlı bir task başarılı oldu (bu çağrıda ya da
+    /// önceki turlarda); başka anahtarlıların yalnızca düştüğü bir çağrı kanıtı siler. Eşik dolduğunda kanıt yoksa
+    /// başlatılmamış başka anahtarlı task'lar denenir; yine yoksa sorun sistemiktir. Cell kaybında uçuştakiler beklenir.
+    /// </summary>
+    private async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessWindowedAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
+        Func<QueuedTask, ValueTask<bool>> handle, Func<QueuedTask, string> orderKey, CancellationToken ct)
+    {
+        if (_pendingFrom is null)
+        {
+            _pendingFrom = from;
+            _pendingTo = from;
+            _pendingCount = 0;
+            _pendingSince = options.Time.GetTimestamp();
+        }
+        int n = tasks.Count;
+        var state = new TaskState[n];
+        var errors = new Exception?[n];
+        var keys = new string[n];
+        for (int i = 0; i < n; i++)
+        {
+            try
+            {
+                keys[i] = orderKey(tasks[i]);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                // Çözülemeyen kayıt: kendine özgü anahtar; işleyici aynı hatayı verir ve park kuralına girer.
+                keys[i] = "#" + tasks[i].Key.TaskId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+            if (_doneAhead.Contains(tasks[i].Key))
+            {
+                state[i] = TaskState.Skipped; // hata öncesi turda bitti
+            }
+        }
+        var done = from;
+        int prefix = 0;
+        AdvancePrefix(tasks, state, ref prefix, ref done); // baştaki atlananlar
+        var running = new List<Task<(int Index, bool KeepGoing, Exception? Error)>>(Concurrency);
+        var blocked = new HashSet<string>(StringComparer.Ordinal);
+        bool stop = false, lost = false, canceled = false;
+
+        await RunWindowAsync(_ => true);
+
+        if (lost)
+        {
+            await FlushAsync(ct);
+            ForgetDoneBefore(done);
+            return (done, false);
+        }
+        if (canceled)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        int failed = -1, transient = -1;
+        for (int i = 0; i < n; i++)
+        {
+            if (errors[i] is { } error)
+            {
+                if (!IsTransient(error))
+                {
+                    failed = i;
+                    break;
+                }
+                transient = transient < 0 ? i : transient;
+            }
+        }
+        if (failed < 0 && transient >= 0)
+        {
+            await FlushAsync(ct); // geçici: park sayılmaz
+            ForgetDoneBefore(done);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(errors[transient]!);
+        }
+        if (failed >= 0)
+        {
+            var failure = errors[failed]!;
+            string failedKey = keys[failed];
+            bool threshold = RecordFailure(tasks[failed].Key);
+            _failingOrderKey = failedKey;
+            NoteEvidence();
+            if (threshold)
+            {
+                // Kanıt yoksa başka anahtarlı, başlatılmamış task'lar denenir (sıralı yoldaki "arkadakileri dene").
+                while (!_othersWorkedWhileFailing && !lost && !canceled
+                    && Enumerable.Range(prefix, n - prefix).Any(i => state[i] == TaskState.Waiting && keys[i] != failedKey))
+                {
+                    stop = false;
+                    await RunWindowAsync(i => keys[i] != failedKey);
+                    NoteEvidence();
+                }
+                if (lost)
+                {
+                    await FlushAsync(ct);
+                    ForgetDoneBefore(done);
+                    return (done, false);
+                }
+                if (canceled)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+                if (_othersWorkedWhileFailing)
+                {
+                    // Sorun bu task'ta: park edilir; önek onu geçebilir (park kuyruğuna taşındı, aralık silmesi ona dokunmaz).
+                    await FencedAsync(epoch => queue.ParkAsync(cell.Cell, epoch, kind, tasks[failed].Key, ct));
+                    options.Events.TaskParked(cell.Cell, kind, tasks[failed].Key, failure);
+                    ResetFailure();
+                    state[failed] = TaskState.Done;
+                    AdvancePrefix(tasks, state, ref prefix, ref done);
+                    await FlushAsync(ct);
+                    ForgetDoneBefore(done);
+                    return (done, true); // arkadaki başarısızlar kuyrukta kaldı, yeniden okunur (bitenler atlanır)
+                }
+            }
+            await FlushAsync(ct); // önek (yazılamazsa bellekte kalır)
+            ForgetDoneBefore(done);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+        }
+        ForgetDoneBefore(done);
+        if (_pendingCount == 0)
+        {
+            _pendingFrom = null;
+            return (done, true);
+        }
+        try
+        {
+            if (options.CompleteDelay <= TimeSpan.Zero)
+            {
+                await FlushAsync(ct);
+            }
+            else
+            {
+                await FlushIfDueAsync(ct);
+            }
+        }
+        catch (Exception ex) when (ex is not (OutOfMemoryException or CellLostException or OperationCanceledException))
+        {
+            // Silme yazılamadı: aralık bellekte kalır, döngü başında yeniden denenir.
+        }
+        return (done, true);
+
+        // Kanıt: aday hata verirken başka anahtarlı bir task başarılı oldu (bu çağrıda ya da önceki turlarda; sıralı yoldaki
+        // "arkadakilerden biri başarılı" ile aynı). Bir çağrıda başka anahtarlı task'lar geçici olmayan hatayla düştüyse ve
+        // hiçbiri başarılı olmadıysa ya da daha önce bitmiş değilse sorun sistemik görünür: kanıt silinir.
+        void NoteEvidence()
+        {
+            bool othersFailed = false, othersWork = false, othersDoneBefore = false;
+            for (int i = 0; i < n; i++)
+            {
+                if (keys[i] == _failingOrderKey)
+                {
+                    continue;
+                }
+                othersFailed |= errors[i] is { } e && !IsTransient(e);
+                othersWork |= state[i] == TaskState.Done;
+                othersDoneBefore |= state[i] == TaskState.Skipped;
+            }
+            _othersWorkedWhileFailing = othersFailed && !othersWork && !othersDoneBefore
+                ? false
+                : _othersWorkedWhileFailing || othersWork;
+        }
+
+        async Task RunWindowAsync(Func<int, bool> eligible)
+        {
+            while (true)
+            {
+                // Başlatılabilecekleri başlat: bitmemiş her task kendi anahtarını sonrakilere kapatır.
+                if (!stop && !lost && !ct.IsCancellationRequested && running.Count < Concurrency)
+                {
+                    blocked.Clear();
+                    for (int i = prefix; i < n && running.Count < Concurrency; i++)
+                    {
+                        if (state[i] is TaskState.Done or TaskState.Skipped)
+                        {
+                            continue;
+                        }
+                        if (!blocked.Add(keys[i]))
+                        {
+                            continue; // önünde aynı anahtarlı bitmemiş task var
+                        }
+                        if (state[i] == TaskState.Waiting && eligible(i))
+                        {
+                            state[i] = TaskState.Running;
+                            running.Add(RunAsync(i));
+                        }
+                    }
+                }
+                if (running.Count == 0)
+                {
+                    return;
+                }
+                var finished = await Task.WhenAny(running);
+                running.Remove(finished);
+                var (index, keepGoing, error) = await finished;
+                if (error is not null)
+                {
+                    state[index] = TaskState.Failed;
+                    if (error is OperationCanceledException && ct.IsCancellationRequested)
+                    {
+                        canceled = true;
+                    }
+                    else
+                    {
+                        errors[index] = error;
+                    }
+                    stop = true; // hata: yeni task başlatılmaz, uçuştakiler bitirilir
+                    continue;
+                }
+                if (!keepGoing)
+                {
+                    state[index] = TaskState.Failed;
+                    lost = true;
+                    continue;
+                }
+                state[index] = TaskState.Done;
+                if (_failingKey == tasks[index].Key)
+                {
+                    ResetFailure();
+                }
+                else if (_failingKey is not null && keys[index] != _failingOrderKey)
+                {
+                    _othersWorkedWhileFailing = true; // aday hata verirken başkası çalıştı
+                }
+                if (_doneAhead.Count < MaxDoneAhead)
+                {
+                    _doneAhead.Add(tasks[index].Key);
+                }
+                AdvancePrefix(tasks, state, ref prefix, ref done);
+            }
+        }
+
+        async Task<(int Index, bool KeepGoing, Exception? Error)> RunAsync(int i)
+        {
+            try
+            {
+                return (i, await handle(tasks[i]), null);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                return (i, false, ex);
+            }
+        }
+    }
+
+    /// <summary>Baştan kesintisiz bitenlerle önek, silinecek aralık ve konum ilerler.</summary>
+    private void AdvancePrefix(IReadOnlyList<QueuedTask> tasks, TaskState[] state, ref int prefix, ref QueueKey done)
+    {
+        while (prefix < tasks.Count && state[prefix] is TaskState.Done or TaskState.Skipped)
+        {
+            done = After(tasks[prefix].Key);
+            if (done > _pendingTo)
+            {
+                _pendingTo = done;
+            }
+            if (state[prefix] == TaskState.Done)
+            {
+                _pendingCount++;
+            }
+            prefix++;
+        }
+    }
+
+    private void ForgetDoneBefore(QueueKey done) => _doneAhead.RemoveWhere(k => k < done);
+
+    /// <summary>İleride bitmiş task kaydının üst sınırı; dolunca kaydedilmez (yeniden okununca yeniden işlenir).</summary>
+    private int MaxDoneAhead => Math.Max(1024, options.BatchSize * 4);
+
+    private enum TaskState : byte
+    {
+        Waiting,
+        Running,
+        Done,
+        Failed,
+        Skipped,
+    }
+
     /// <summary>Ardışık başarısızlık sayısı (geri çekilme için).</summary>
     public int ConsecutiveFailures => _failures;
 
@@ -836,6 +1194,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
             _failingKey = key;
             _failures = 0;
             _firstFailure = now;
+            _othersWorkedWhileFailing = false;
         }
         _failures++;
         return _failures >= options.MaxTaskAttempts && options.Time.GetElapsedTime(_firstFailure, now) >= options.MinParkAge;
@@ -845,6 +1204,8 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     {
         _failingKey = null;
         _failures = 0;
+        _failingOrderKey = null;
+        _othersWorkedWhileFailing = false;
     }
 
     private async ValueTask CompleteAsync(QueueKey from, QueueKey to, CancellationToken ct)
@@ -1065,9 +1426,14 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
 /// </summary>
 public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transport) : IRelayHandler
 {
-    // Son okunan yazı (journal düğümü) ve olayları: bir turn'ün N dış komutu aynı yazıyı N kez okumasın. İşleyici
-    // cell başına tek döngüden çağrılır; bir sonraki yazıya geçilince bırakılır.
-    private (FlowRef Source, long Batch, long End, IReadOnlyList<HistoryEvent> Events)? _batch;
+    // Kaynak başına son okunan yazı (journal düğümü) ve olayları: bir turn'ün N dış komutu aynı yazıyı N kez okumasın.
+    // Relay task'ları farklı kaynaklar için aynı anda işlenebilir (RelayConcurrency); aynı kaynağınkiler sırayla.
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<FlowRef, BatchCache> _batches = new();
+
+    private sealed record BatchCache(long Batch, long End, IReadOnlyList<HistoryEvent> Events);
+
+    /// <summary>Önbellekte tutulan en çok kaynak; aşılınca temizlenir (önbellek, doğruluk değil).</summary>
+    private const int MaxCachedBatches = 32;
 
     /// <summary>Bu sürümün bildiği bağlantı türleri (<see cref="RecordFormats.Links"/>).</summary>
     internal static bool IsKnownKind(LinkKind kind) => RecordFormats.IsKnown(kind);
@@ -1324,16 +1690,24 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     private async ValueTask<HistoryEvent?> InitiatedEventAsync(FlowRef source, LinkInfo link, long id, long end, CancellationToken ct)
     {
         long batch = link.InitiatedEventBatchId is > 0 and var b && b <= id ? b : id;
-        if (_batch is not { } cached || cached.Source != source || cached.Batch != batch || cached.End < id)
+        if (!_batches.TryGetValue(source, out var cached) || cached.Batch != batch || cached.End < id)
         {
-            _batch = null;
+            _batches.TryRemove(source, out _);
             var events = await engine.ReadHistoryAsync(source, batch, end + 1, ct);
             if (events is null)
             {
                 return null;
             }
-            cached = (source, batch, end, events);
-            _batch = cached;
+            cached = new BatchCache(batch, end, events);
+            if (_batches.Count >= MaxCachedBatches)
+            {
+                _batches.Clear();
+            }
+            _batches[source] = cached;
+        }
+        if (id >= cached.End)
+        {
+            _batches.TryRemove(new KeyValuePair<FlowRef, BatchCache>(source, cached)); // yazının son işi: bellekte tutma
         }
         long index = id - cached.Batch;
         return index >= 0 && index < cached.Events.Count && cached.Events[(int)index].EventId == id ? cached.Events[(int)index] : null;

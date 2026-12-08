@@ -56,7 +56,7 @@ bellekte tutar (`NamespaceRegistry`); silme, adı değiştirilmiş bir mezar ta�
 | [WorkflowApi/WorkflowServiceEndpoint.Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `ListWorkflowExecutions`, `CountWorkflowExecutions`, `ScanWorkflowExecutions`, `GetSearchAttributes`, sayfa jetonu. |
 | [WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs) | 252 | `RealmAsync` (her isteğin namespace çözümü), `Register/Describe/List/Update/DeprecateNamespace`, `NamespaceErrors`. |
 | [WorkflowApi/OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | `AddSearchAttributes`, `RemoveSearchAttributes`, `ListSearchAttributes`, `DeleteNamespace`. |
-| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L308) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
+| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L357) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
 | Bağlam: [SqliteCatalogFilter.cs](../../src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs), [PostgresCatalogFilter.cs](../../src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs) | 124 / 82 | `CatalogFilter` → SQL. Ayrıntı [10](10-persistence.md). |
 
 ## 3. Temel tipler ve sorumlulukları
@@ -347,7 +347,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1410)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1784)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
   yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.
@@ -468,7 +468,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:376](../../src/Seyir.Server/SeyirHost.c
   gitmez, çünkü run kapanırken yazı yolunda çağrılır). Liste henüz yüklenmediyse ya da realm bilinmiyorsa `null` döner:
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
-  ([SeyirNode.cs:152](../../src/Seyir.Features/Node/SeyirNode.cs#L152)).
+  ([SeyirNode.cs:159](../../src/Seyir.Features/Node/SeyirNode.cs#L159)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3850) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1629) (istenmiş silme değilse)
