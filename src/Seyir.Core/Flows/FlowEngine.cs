@@ -12,6 +12,15 @@ public sealed record FlowEngineOptions
     /// <summary>Bellekte tutulan en fazla flow (LRU değil, boşta olanlar atılır).</summary>
     public int MaxCachedFlows { get; init; } = 10_000;
 
+    /// <summary>
+    /// Çalışan bir run'ın önbellekte tutulan commit edilmiş journal'ının en büyük boyutu (bayt). Poll yolu workflow task'ın
+    /// history'sini bundan verir; aşan run'ın history'si journal'dan okunur. 0: önbellek kapalı.
+    /// </summary>
+    public int MaxCachedJournalBytesPerRun { get; init; } = 64 * 1024;
+
+    /// <summary>Motorun (cell'in) bütün run'larının önbellekteki journal'ı için bayt bütçesi; dolunca yeni run'lar önbelleğe girmez.</summary>
+    public long MaxCachedJournalBytes { get; init; } = 4 * 1024 * 1024;
+
     /// <summary>Önbellek isabetleri, ıskaları ve atmalar buraya sayılır (küme analizi; düğümün bütün motorları paylaşır).</summary>
     public NodeCounters Counters { get; init; } = new();
 
@@ -168,6 +177,7 @@ public sealed partial class FlowEngine
     private readonly Dictionary<FlowRef, Entry> _entries = [];
     private readonly Lock _entriesLock = new();
     private long _useClock; // yalnızca _entriesLock altında
+    private long _journalCacheBytes; // önbellekteki journal'ların toplamı (Interlocked)
     private readonly FlowQueryBuffer _queries = new();
     private readonly FlowUpdates _updates = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ITimer, byte> _speculativeTimers = new();
@@ -214,12 +224,16 @@ public sealed partial class FlowEngine
     /// </summary>
     public async ValueTask<IReadOnlyList<HistoryEvent>?> ReadHistoryAsync(FlowRef flow, long fromEventId, long exclusiveMaxEventId, CancellationToken ct)
     {
-        var position = await ReadAsync(flow, m => (Location: JournalLocation.Of(m.Info), Next: m.NextEventId), ct);
+        var position = await ReadPositionAsync(flow, ct);
         if (position.Next == 0)
         {
             return null;
         }
         long end = Math.Min(position.Next, exclusiveMaxEventId);
+        if (position.Cache?.Read(fromEventId, end) is { } cached)
+        {
+            return cached;
+        }
         return await JournalReader.ReadAsync(_journal, _cell.Cell, position.Location!, fromEventId, end, ct);
     }
 
@@ -236,7 +250,7 @@ public sealed partial class FlowEngine
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(fromEventId, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEvents, 1);
-        var position = await ReadAsync(flow, m => (Location: JournalLocation.Of(m.Info), Next: m.NextEventId), ct);
+        var position = await ReadPositionAsync(flow, ct);
         if (position.Next == 0)
         {
             return null;
@@ -250,6 +264,10 @@ public sealed partial class FlowEngine
         if (fromEventId == end)
         {
             return new HistoryPage([], null) { Resume = end, ResumeTxn = anchor!.Value };
+        }
+        if (position.Cache?.ReadPage(fromEventId, anchor!.Value, maxEvents, end) is { } cached)
+        {
+            return ToPage(cached, end);
         }
         for (long window = maxEvents; ; window *= 2)
         {
@@ -265,17 +283,12 @@ public sealed partial class FlowEngine
                 {
                     throw new HistoryPageStartException(fromEventId);
                 }
-                var events = Flatten(nodes);
-                if (events[^1].EventId >= end)
+                if (fromEventId == 1 && to == position.Next && position.Cache is null && position.Location!.Ancestors.Count == 0)
                 {
-                    events = [.. events.Where(e => e.EventId < end)]; // üst sınırı aşan düğümün kalanı
+                    // Run'ın bütün journal'ı okundu: önbelleği düşmüş (kayıttan yüklenmiş, çakışma, atılma) run'ınki yeniden kurulur.
+                    SeedJournal(flow, position.Location, nodes, position.Next);
                 }
-                long next = events[^1].EventId + 1;
-                return new HistoryPage(events, next < end ? next : null, next < end ? nodes[^1].TxnId : null)
-                {
-                    Resume = next,
-                    ResumeTxn = nodes[^1].TxnId,
-                };
+                return ToPage(nodes, end);
             }
             if (to == end)
             {
@@ -325,6 +338,71 @@ public sealed partial class FlowEngine
             {
                 throw new HistoryPageStartException(to); // 1'den okuma zincire bağlıdır: üst sınır ya da txn geçersiz
             }
+        }
+    }
+
+    /// <summary>Bir ileri sayfanın bütün düğümlerinden sayfa: üst sınırı aşan düğümün kalanı atılır.</summary>
+    private static HistoryPage ToPage(List<WholeJournalNode> nodes, long end)
+    {
+        var events = Flatten(nodes);
+        if (events[^1].EventId >= end)
+        {
+            events = [.. events.Where(e => e.EventId < end)]; // üst sınırı aşan düğümün kalanı
+        }
+        long next = events[^1].EventId + 1;
+        return new HistoryPage(events, next < end ? next : null, next < end ? nodes[^1].TxnId : null)
+        {
+            Resume = next,
+            ResumeTxn = nodes[^1].TxnId,
+        };
+    }
+
+    /// <summary>
+    /// History okumasının başlangıcı: run'ın journal yeri, sonraki olayı ve (run'ın şu anki zincir ucunu tam karşılıyorsa)
+    /// önbellekteki journal'ı. Run yoksa <c>Next</c> 0.
+    /// </summary>
+    private async ValueTask<(JournalLocation? Location, long Next, JournalCache? Cache)> ReadPositionAsync(FlowRef flow, CancellationToken ct) =>
+        await ReadEntryAsync(flow, entry =>
+        {
+            var machine = entry.Machine!;
+            var location = JournalLocation.Of(machine.Info);
+            var cache = entry.Journal is { } j && j.Matches(location, machine.Info.LastJournalTxnId, machine.NextEventId) ? j : null;
+            return (location, machine.NextEventId, cache);
+        }, ct);
+
+    /// <summary>
+    /// Journal'dan baştan sona okunmuş düğümlerle run'ın önbelleğini kurar; yalnızca run hâlâ çalışıyor, önbelleği yok ve
+    /// zincir ucu okunan ucla aynıysa (araya yazı girmediyse). Okuma bittikten sonradır: hata okuyucuyu etkilemez.
+    /// </summary>
+    private void SeedJournal(FlowRef flow, JournalLocation location, List<WholeJournalNode> nodes, long next)
+    {
+        if (JournalCache.FromNodes(location.Tree, location.Branch, nodes, next, JournalLimit) is not { } cache)
+        {
+            return;
+        }
+        var entry = Acquire(flow);
+        try
+        {
+            if (!entry.Lock.Wait(0)) // meşgulse (yazı sürüyor) bu sefer kurulmaz: okuyucu beklemesin
+            {
+                return;
+            }
+            try
+            {
+                if (entry.Machine is { IsRunning: true } machine && entry.Journal is null && _cell.IsOwned
+                    && cache.Matches(JournalLocation.Of(machine.Info), machine.Info.LastJournalTxnId, machine.NextEventId))
+                {
+                    SetJournal(entry, cache);
+                }
+            }
+            finally
+            {
+                entry.Lock.Release();
+            }
+        }
+        finally
+        {
+            Release(flow, entry);
         }
     }
 
@@ -714,10 +792,10 @@ public sealed partial class FlowEngine
         CreateFlowResult created;
         bool outcomeKnown = true;
         IReadOnlyList<QueuedTask> queued = [];
+        var journal = new List<JournalAppend>(nodes.Count);
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
-            var journal = new List<JournalAppend>(nodes.Count);
             AddJournalAppends(journal, machine, nodes, t); // snapshot'tan önce: zincir ucu (FlowInfo) ilerler
             queued = FlowCodec.AssignKeys(changes.Tasks, t, t.Start + nodes.Count);
             var snapshot = FlowCodec.ToSnapshot(machine, queued);
@@ -747,7 +825,7 @@ public sealed partial class FlowEngine
             case FlowWriteOutcome.Committed:
                 var flow = FlowCodec.RefOf(machine.Info);
                 Observe(machine, machine.TakeObservations());
-                await RememberAsync(flow, machine, stateVersion: 1);
+                await RememberAsync(flow, machine, stateVersion: 1, journal);
                 return new CreateResult(CreateStatus.Committed, flow.RunId);
             case FlowWriteOutcome.LeaseLost when _cell.IsFencedByOwnRenewal(t):
                 return new CreateResult(CreateStatus.Retry);
@@ -867,9 +945,10 @@ public sealed partial class FlowEngine
                             mode = FlowUpdateMode.BypassCurrent;
                         }
                         WriteResult written;
+                        IReadOnlyList<JournalAppend> nextJournal;
                         try
                         {
-                            written = await WriteAsync(entry, machine, changes, next, mode, ct);
+                            (written, nextJournal) = await WriteAsync(entry, machine, changes, next, mode, ct);
                         }
                         catch
                         {
@@ -899,7 +978,7 @@ public sealed partial class FlowEngine
                                 {
                                     // Ardıl run'ın doğuşundaki gözlemler (ör. geçmiş sınırıyla hemen sonlandırma) da bu yazıda.
                                     Observe(next, next.TakeObservations());
-                                    await RememberAsync(FlowCodec.RefOf(next.Info), next, stateVersion: 1);
+                                    await RememberAsync(FlowCodec.RefOf(next.Info), next, stateVersion: 1, nextJournal);
                                 }
                                 return new FlowCallResult(Map(result), flow.RunId, rejection);
                             case WriteResult.CellLost:
@@ -1444,9 +1523,15 @@ public sealed partial class FlowEngine
     /// <see cref="ReadAsync{T}(FlowRef, Func{FlowMachine, T}, CancellationToken)"/> gibi; okuyucu run'ın kalıcı durum
     /// sürümünü de alır (her commit edilen yazıda artar; görünürlük kaydının sırası için).
     /// </summary>
-    public async ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, long, T> read, CancellationToken ct)
+    public ValueTask<T?> ReadAsync<T>(FlowRef flow, Func<FlowMachine, long, T> read, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(read);
+        return ReadEntryAsync(flow, entry => read(entry.Machine!, entry.StateVersion), ct);
+    }
+
+    /// <summary>Okuyucu flow'un kilidi altında, yüklenmiş kaydı (makine, durum sürümü, önbellekteki journal) görür.</summary>
+    private async ValueTask<T?> ReadEntryAsync<T>(FlowRef flow, Func<Entry, T> read, CancellationToken ct)
+    {
         var entry = Acquire(flow);
         try
         {
@@ -1465,7 +1550,7 @@ public sealed partial class FlowEngine
                     ThrowIfLost();
                     return default;
                 }
-                var value = read(entry.Machine!, entry.StateVersion);
+                var value = read(entry);
                 ThrowIfLost();
                 return value;
             }
@@ -1495,7 +1580,7 @@ public sealed partial class FlowEngine
     /// Çağıran, herhangi bir istisnada önbelleği atar. <paramref name="next"/>: aynı yazıda doğan ardıl run; journal'ı
     /// kendi ağacına yazılır, kaydı ve task'ları flow yazısıyla aynı transaction'dadır, current ona taşınır.
     /// </summary>
-    private async ValueTask<WriteResult> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, FlowMachine? next, FlowUpdateMode mode,
+    private async ValueTask<(WriteResult Result, IReadOnlyList<JournalAppend> NextJournal)> WriteAsync(Entry entry, FlowMachine machine, FlowChanges changes, FlowMachine? next, FlowUpdateMode mode,
         CancellationToken ct)
     {
         var nextChanges = next?.TakeChanges();
@@ -1503,7 +1588,7 @@ public sealed partial class FlowEngine
         if (FlowCodec.SplitEvents(changes.Events, _options.MaxEventBatchBytes) is not { } nodes || nextNodes is null)
         {
             entry.Forget();
-            return WriteResult.LimitExceeded;
+            return (WriteResult.LimitExceeded, []);
         }
         IReadOnlyList<PendingTask> nextTasks = nextChanges?.Tasks ?? [];
         int ids = nodes.Count + nextNodes.Count + changes.Tasks.Count + nextTasks.Count;
@@ -1512,24 +1597,24 @@ public sealed partial class FlowEngine
         if (ticket is not { } t)
         {
             entry.Forget();
-            return WriteResult.CellLost;
+            return (WriteResult.CellLost, []);
         }
         if (_cell.IsRealmClosed(entry.Flow.Realm)) // biletten sonra: kapanıştan önce başlamış yazılar bitti
         {
             await _cell.CompleteWriteAsync(t, outcomeKnown: true);
             AfterWrite?.Invoke(); // bilet okuma sınırını tutuyordu
             entry.Forget();
-            return WriteResult.RealmClosed;
+            return (WriteResult.RealmClosed, []);
         }
 
         FlowWriteOutcome outcome;
         bool outcomeKnown = true;
         IReadOnlyList<QueuedTask> queued = [], nextQueued = [];
+        var journal = new List<JournalAppend>(nodes.Count + nextNodes.Count);
         try
         {
             using var write = new CancellationTokenSource(_options.WriteTimeout, _options.Time);
             // Mutation ve ardıl snapshot'tan önce: zincir ucu (FlowInfo) ilerler.
-            var journal = new List<JournalAppend>(nodes.Count + nextNodes.Count);
             AddJournalAppends(journal, machine, nodes, t);
             if (next is not null)
             {
@@ -1561,7 +1646,7 @@ public sealed partial class FlowEngine
         catch (StateTooLargeException)
         {
             entry.Forget();
-            return WriteResult.LimitExceeded;
+            return (WriteResult.LimitExceeded, []);
         }
         finally
         {
@@ -1575,12 +1660,14 @@ public sealed partial class FlowEngine
         {
             case FlowWriteOutcome.Committed:
                 entry.StateVersion++;
-                return WriteResult.Committed;
+                // Run'ın kendi düğümleri önbellekteki zincire eklenir; kapanan run'ın journal'ı tutulmaz.
+                SetJournal(entry, machine.IsRunning ? entry.Journal?.Extend(journal.GetRange(0, nodes.Count), machine.NextEventId, JournalLimit) : null);
+                return (WriteResult.Committed, nextNodes.Count == 0 ? [] : journal.GetRange(nodes.Count, nextNodes.Count));
             case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                 entry.Forget();
-                return await _cell.MarkLostAsync(t) ? WriteResult.CellLost : WriteResult.Retry;
+                return (await _cell.MarkLostAsync(t) ? WriteResult.CellLost : WriteResult.Retry, []);
             default:
-                return WriteResult.Retry;
+                return (WriteResult.Retry, []);
         }
     }
 
@@ -1968,11 +2055,12 @@ public sealed partial class FlowEngine
         }
         entry.Machine = FlowCodec.Load(record, _options.MachineLimits);
         entry.StateVersion = record.Snapshot.StateVersion;
+        SetJournal(entry, null); // kayıttan kurulan run'ın journal'ı önbellekte değil
         return true;
     }
 
     /// <summary>Commit edilmiş yeni çalıştırmayı önbelleğe koyar; iptal edilemez (commit zaten oldu).</summary>
-    private async ValueTask RememberAsync(FlowRef flow, FlowMachine machine, long stateVersion)
+    private async ValueTask RememberAsync(FlowRef flow, FlowMachine machine, long stateVersion, IReadOnlyList<JournalAppend> journal)
     {
         var entry = Acquire(flow);
         try
@@ -1984,6 +2072,14 @@ public sealed partial class FlowEngine
                 {
                     entry.Machine = machine;
                     entry.StateVersion = stateVersion;
+                    SetJournal(entry, machine.IsRunning ? JournalCache.Start(journal, machine.NextEventId, JournalLimit) : null);
+                }
+                else if (entry.Journal is null && entry.Machine is { IsRunning: true } loaded
+                    && JournalCache.Start(journal, machine.NextEventId, JournalLimit) is { } fresh
+                    && fresh.Matches(JournalLocation.Of(loaded.Info), loaded.Info.LastJournalTxnId, loaded.NextEventId))
+                {
+                    // Commit'ten hemen sonra gelen bir istek run'ı kayıttan yüklemiş ve henüz yazmamış: journal aynı.
+                    SetJournal(entry, fresh);
                 }
             }
             finally
@@ -1997,13 +2093,45 @@ public sealed partial class FlowEngine
         }
     }
 
+    private long JournalLimit => _options.MaxCachedJournalBytesPerRun;
+
+    /// <summary>
+    /// Kaydın önbellekteki journal'ını değiştirir (kilit altında). Motorun bütçesi aşılacaksa önbellek atılır: o run'ın
+    /// history'si journal'dan okunur.
+    /// </summary>
+    private void SetJournal(Entry entry, JournalCache? journal)
+    {
+        if (ReferenceEquals(entry.Journal, journal))
+        {
+            return;
+        }
+        if (journal is null)
+        {
+            entry.DropJournal();
+            return;
+        }
+        long delta = journal.Bytes - (entry.Journal?.Bytes ?? 0);
+        if (Interlocked.Add(ref _journalCacheBytes, delta) > _options.MaxCachedJournalBytes && delta > 0)
+        {
+            Interlocked.Add(ref _journalCacheBytes, -delta);
+            entry.DropJournal();
+            return;
+        }
+        entry.Journal = journal;
+    }
+
+    private void ReleaseJournalBytes(long bytes) => Interlocked.Add(ref _journalCacheBytes, -bytes);
+
+    /// <summary>Önbellekteki journal'ların toplam boyutu (test ve tanı).</summary>
+    internal long CachedJournalBytes => Interlocked.Read(ref _journalCacheBytes);
+
     private Entry Acquire(FlowRef flow)
     {
         lock (_entriesLock)
         {
             if (!_entries.TryGetValue(flow, out var entry))
             {
-                entry = new Entry(flow, SpeculativeLost);
+                entry = new Entry(flow, SpeculativeLost, ReleaseJournalBytes);
                 _entries[flow] = entry;
             }
             entry.Users++;
@@ -2064,12 +2192,18 @@ public sealed partial class FlowEngine
     }
 
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>
-    private sealed class Entry(FlowRef flow, Action<FlowRef, string> speculativeLost) : IDisposable
+    private sealed class Entry(FlowRef flow, Action<FlowRef, string> speculativeLost, Action<long> journalReleased) : IDisposable
     {
         public FlowRef Flow => flow;
         public SemaphoreSlim Lock { get; } = new(1, 1);
         public FlowMachine? Machine { get; set; }
         public long StateVersion { get; set; }
+
+        /// <summary>
+        /// Run'ın commit edilmiş journal'ı (kilit altında, yalnızca <see cref="SetJournal"/> ile değişir: bütçe sayılsın diye).
+        /// Okuyucu yalnızca makinenin zincir ucunu tam karşılıyorsa kullanır.
+        /// </summary>
+        public JournalCache? Journal { get; set; }
 
         /// <summary>Yalnızca sözlük kilidi altında değişir.</summary>
         public int Users { get; set; }
@@ -2089,9 +2223,23 @@ public sealed partial class FlowEngine
             SpeculativeAtRisk = false;
             Machine = null;
             StateVersion = 0;
+            DropJournal();
         }
 
-        public void Dispose() => Lock.Dispose();
+        public void DropJournal()
+        {
+            if (Journal is { } journal)
+            {
+                Journal = null;
+                journalReleased(journal.Bytes);
+            }
+        }
+
+        public void Dispose()
+        {
+            DropJournal();
+            Lock.Dispose();
+        }
     }
 }
 

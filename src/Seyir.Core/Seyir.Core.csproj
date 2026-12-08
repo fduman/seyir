@@ -3,5 +3,5 @@
        Altyapı paketi yok (veritabanı, gRPC sunucusu, host); mimari testle zorlanır. -->
   <ItemGroup><ProjectReference Include="../Seyir.Protocol/Seyir.Protocol.csproj" /></ItemGroup>
   <ItemGroup><PackageReference Include="Cronos" /></ItemGroup>
-  <ItemGroup><InternalsVisibleTo Include="Seyir.Core.Tests" /></ItemGroup>
+  <ItemGroup><InternalsVisibleTo Include="Seyir.Core.Tests" /><InternalsVisibleTo Include="Seyir.Engine.Tests" /></ItemGroup>
 </Project>
