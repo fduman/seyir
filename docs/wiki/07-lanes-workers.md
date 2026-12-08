@@ -381,8 +381,6 @@ sequenceDiagram
   tamamlanan turn'den sonraki olaylar okunur (kısmi). Diğerlerinde baştan replay: en çok `MaxTurnHistoryPage = 1000`
   olaylık ilk sayfa ve devam jetonu (`HistoryContinuation`); SDK gerisini `GetWorkflowExecutionHistory` ile çeker.
   Spekülatif turn'ün yazılmamış olayları (bkz. [06](06-flow-ozellikler.md)) sona eklenir.
-  History motorun journal önbelleğinden verilir (run sıcaksa ve önbellek zincir ucunu karşılıyorsa journal okunmaz;
-  bkz. [05 §5.2](05-flow-cekirdek.md)): poll başına sunucu süresi `RecordTurnStarted` commit'inden ibarettir.
 - Okuma 30 sn'lik kendi süresiyle yapılır: turn motorda başladıktan sonra yanıt çağıranın iptaline bağlı değildir
   (yarıda kalırsa turn zaman aşımına düşerdi).
 - Okuma bitince turn'ün `StartedEventId`'si yeniden okunur; turn bu arada zaman aşımıyla yeniden başlatıldıysa bekletilmiş
