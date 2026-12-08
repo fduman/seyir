@@ -83,15 +83,7 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void JournalTreesScavenged(string nodeId, CellId cell, int trees) => LogJournalTreesScavenged(nodeId, cell.Value, trees);
 
-    /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
-    private static string TaskCategory(CellQueueKind kind) => kind switch
-    {
-        CellQueueKind.Dispatch => "transfer",
-        CellQueueKind.Alarm => "timer",
-        CellQueueKind.Relay => "outbound",
-        CellQueueKind.Catalog => "visibility",
-        _ => "other",
-    };
+    private static string TaskCategory(CellQueueKind kind) => SeyirMetrics.TaskCategoryOf(kind);
 
     private static string QueueName(CellQueueKind kind) => kind switch
     {

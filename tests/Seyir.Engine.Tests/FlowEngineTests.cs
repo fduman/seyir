@@ -936,6 +936,12 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         await stop.CancelAsync();
         await loop;
+        // Her okuma nedeniyle sayılır: vadesi gelenler ve sonraki alarm yoklaması.
+        var counted = _cell.Counters.QueueReads.Read();
+        Assert.All(counted, s => Assert.Equal(CellQueueKind.Alarm, s.Kind));
+        Assert.Contains(counted, s => s.Reason == QueueReadReason.NextAlarm);
+        // İptal anında yarıda kalan bir okuma depoda sayılmış ama sonucu kaydedilmemiş olabilir.
+        Assert.InRange(counted.Sum(s => s.Reads), queue.Reads - 1, queue.Reads);
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)

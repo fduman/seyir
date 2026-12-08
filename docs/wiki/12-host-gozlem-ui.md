@@ -460,6 +460,7 @@ Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler: 1
 | `task_errors`, `task_terminal_failures` | Counter | `task_category` (`transfer`, `timer`, `outbound`, `visibility`, `other`) (history) | LoggingNodeEvents |
 | `membership_changed_count`, `seyir_membership_heartbeat_failures` | Counter | — (history) | LoggingNodeEvents |
 | `seyir_cluster_live_members` | ObservableGauge | — | son `MembershipChanged`'deki üye sayısı |
+| `seyir_queue_reads`, `seyir_queue_reads_empty`, `seyir_queue_read_tasks` | ObservableCounter | `task_category`, `reason` (`notified`, `forced`, `due`, `next_alarm`) (history) | kuyruk işleyicilerinin okuma sayaçları (`NodeCounters.QueueReads`; `SeyirMetrics.QueueReads` composition root'ta bağlanır): okuma sayısı, hiç task döndürmeyen okumalar, dönen task'lar |
 | `workflow_success`, `workflow_failed`, `workflow_cancel`, `workflow_timeout`, `workflow_terminate`, `workflow_continued_as_new` | Counter | `operation=CompletionStats`, `namespace`, `taskqueue`, `workflowType` (history) | `Observed`, `WorkflowClosed` |
 | `workflow_schedule_to_close_latency` | Histogram ms | aynı | süre > 0 ise |
 | `activity_success`, `activity_fail`, `activity_task_fail`, `activity_cancel` | Counter | `operation` (`RespondActivityTask{Completed,Canceled,Failed}` ya da `TimerActiveTaskActivityTimeout`), `namespace`, `taskqueue` (activity'nin kendi kuyruğu), `workflowType`, `activityType` (history) | `Observed`; `*_task_*` her denemeyi, diğerleri son sonucu sayar |

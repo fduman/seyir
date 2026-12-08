@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Diagnostics.Metrics;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Queues;
 using Temporalio.Api.Enums.V1;
 
 namespace Seyir.Observability;
@@ -49,6 +50,12 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// <see cref="Omitted"/>. Ayar: <c>Seyir:Metrics:BreakdownByTaskQueue</c>.
     /// </summary>
     public bool BreakdownByTaskQueue { get; init; } = true;
+
+    /// <summary>
+    /// Cell kuyruğu okuma sayaçları (<c>seyir_queue_reads</c>, <c>seyir_queue_reads_empty</c>, <c>seyir_queue_read_tasks</c>;
+    /// <c>task_category</c> ve <c>reason</c> etiketleriyle). Verilmezse bu metrikler ölçüm vermez.
+    /// </summary>
+    public QueueReadCounters? QueueReads { get; init; }
 
     /// <summary>Temporal'ın milisaniye histogram sınırları (common/metrics/config.go, defaultPerUnitHistogramBoundaries).</summary>
     private static readonly InstrumentAdvice<long> MillisecondBuckets = new()
@@ -127,6 +134,12 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _membershipChanged = _meter.CreateCounter<long>("membership_changed_count", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
         _membershipFailures = _meter.CreateCounter<long>("seyir_membership_heartbeat_failures", description: "Başarısız üyelik heartbeat'leri.");
         _meter.CreateObservableGauge("seyir_cluster_live_members", () => _liveMembers, description: "Bu düğümün gördüğü canlı üye sayısı.");
+        _meter.CreateObservableCounter("seyir_queue_reads", () => ObserveQueueReads(s => s.Reads),
+            description: "Cell kuyruğu okumaları (task_category, reason: notified, forced, due, next_alarm).");
+        _meter.CreateObservableCounter("seyir_queue_reads_empty", () => ObserveQueueReads(s => s.EmptyReads),
+            description: "Hiç task döndürmeyen cell kuyruğu okumaları (task_category, reason).");
+        _meter.CreateObservableCounter("seyir_queue_read_tasks", () => ObserveQueueReads(s => s.Tasks),
+            description: "Cell kuyruğu okumalarının döndürdüğü task'lar (task_category, reason).");
 
         _workflowClosed = new Counter<long>[(int)WorkflowExecutionStatus.Paused + 1];
         foreach (var (status, name) in new[]
@@ -401,6 +414,40 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
                 tags.Add("event", change);
                 _cellLeaseErrors.Add(1, tags);
                 break;
+        }
+    }
+
+    /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
+    public static string TaskCategoryOf(CellQueueKind kind) => kind switch
+    {
+        CellQueueKind.Dispatch => "transfer",
+        CellQueueKind.Alarm => "timer",
+        CellQueueKind.Relay => "outbound",
+        CellQueueKind.Catalog => "visibility",
+        _ => "other",
+    };
+
+    private static string ReasonName(QueueReadReason reason) => reason switch
+    {
+        QueueReadReason.Notified => "notified",
+        QueueReadReason.Forced => "forced",
+        QueueReadReason.Due => "due",
+        QueueReadReason.NextAlarm => "next_alarm",
+        _ => "other",
+    };
+
+    private IEnumerable<Measurement<long>> ObserveQueueReads(Func<QueueReadSample, long> value)
+    {
+        if (QueueReads is not { } counters)
+        {
+            yield break;
+        }
+        foreach (var sample in counters.Read())
+        {
+            yield return new Measurement<long>(value(sample), new TagList
+            {
+                { "service_name", History }, { "task_category", TaskCategoryOf(sample.Kind) }, { "reason", ReasonName(sample.Reason) },
+            });
         }
     }
 

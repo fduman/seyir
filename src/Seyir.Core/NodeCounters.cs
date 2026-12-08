@@ -35,6 +35,9 @@ public sealed class NodeCounters
 
     private ref Stripe Mine => ref _stripes[Thread.GetCurrentProcessorId() & (_stripes.Length - 1)];
 
+    /// <summary>Cell kuyruğu okumaları, tür ve nedene göre (kalıcı metrik; kuyruk işleyicileri yazar).</summary>
+    public Queues.QueueReadCounters QueueReads { get; } = new();
+
     /// <summary>Bir cell yazısı bilet için (kapı, kira yenilemesi) bu kadar bekledi; beklemeden alınan biletler sayılmaz.</summary>
     public void WriteTicketWaited(TimeSpan wait)
     {

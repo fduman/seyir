@@ -90,6 +90,9 @@ public sealed class CellContext : IAsyncDisposable
     /// <summary>Cell bırakılınca (kira kaybı, yenilenemedi ya da dispose) tamamlanır; işleyiciler beklemeden durabilsin.</summary>
     public Task Released => _released.Task;
 
+    /// <summary>Düğümün iç sayaçları (yazı bileti, kuyruk okumaları).</summary>
+    public NodeCounters Counters => _options.Counters;
+
     /// <summary>İşleyiciler bunu kilitsiz okuyup durur; bu yüzden volatile.</summary>
     public bool IsOwned
     {

@@ -50,11 +50,14 @@ public sealed class MetricsTests
         public bool Has(string instrument, params (string Key, string Value)[] tags) => Measurements.Any(m => m.Instrument == instrument
             && tags.All(t => m.Tags.TryGetValue(t.Key, out var v) && Equals(v, t.Value)));
 
+        /// <summary>Gözlemlenebilir enstrümanları okutur.</summary>
+        public void Collect() => _listener.RecordObservableInstruments();
+
         public void Dispose() => _listener.Dispose();
     }
 
-    private static SeyirMetrics NewMetrics() =>
-        new(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>());
+    private static SeyirMetrics NewMetrics(Seyir.Core.Queues.QueueReadCounters? queueReads = null) =>
+        new(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()) { QueueReads = queueReads };
 
     [Fact]
     public async Task Rpc_and_persistence_metrics_use_temporal_names_tags_and_error_types()
@@ -182,6 +185,27 @@ public sealed class MetricsTests
         Assert.True(recorder.Has("persistence_error_with_type", ("error_type", "OperationCanceledException")));
         // Çakışma ve iptal beklenen hata: persistence_errors yalnızca disk hatasını sayar.
         Assert.Single(recorder.Measurements, m => m.Instrument == "persistence_errors");
+    }
+
+    [Fact]
+    public void Queue_reads_are_observed_by_task_category_and_reason()
+    {
+        var reads = new Seyir.Core.Queues.QueueReadCounters();
+        using var metrics = NewMetrics(reads);
+        using var recorder = new Recorder(metrics.Meter);
+        reads.Record(Seyir.Core.Queues.CellQueueKind.Alarm, Seyir.Core.Queues.QueueReadReason.NextAlarm, 1);
+        reads.Record(Seyir.Core.Queues.CellQueueKind.Alarm, Seyir.Core.Queues.QueueReadReason.NextAlarm, 0);
+        reads.Record(Seyir.Core.Queues.CellQueueKind.Dispatch, Seyir.Core.Queues.QueueReadReason.Notified, 3);
+        recorder.Collect();
+
+        long Value(string instrument, string category, string reason) => recorder.Measurements.Single(m => m.Instrument == instrument
+            && Equals(m.Tags["task_category"], category) && Equals(m.Tags["reason"], reason)).Value;
+        Assert.Equal(2, Value("seyir_queue_reads", "timer", "next_alarm"));
+        Assert.Equal(1, Value("seyir_queue_reads_empty", "timer", "next_alarm"));
+        Assert.Equal(1, Value("seyir_queue_read_tasks", "timer", "next_alarm"));
+        Assert.Equal(3, Value("seyir_queue_read_tasks", "transfer", "notified"));
+        Assert.True(recorder.Has("seyir_queue_reads", ("service_name", "history"), ("task_category", "transfer"), ("reason", "notified")));
+        Assert.DoesNotContain(recorder.Measurements, m => m.Instrument == "seyir_queue_reads" && Equals(m.Tags["reason"], "forced"));
     }
 
     [Fact]

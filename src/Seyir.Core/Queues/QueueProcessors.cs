@@ -372,7 +372,9 @@ internal sealed class ImmediateQueueLoop
                 var limit = _cell.DispatchReadLimit;
                 if (limit > from && (force || _cell.QueuedHigh(_kind) >= from.TaskId))
                 {
+                    var reason = force ? QueueReadReason.Forced : QueueReadReason.Notified;
                     var page = await _queue.ReadAsync(_cell.Cell, _kind, from, limit, _options.BatchSize, ct);
+                    _cell.Counters.QueueReads.Record(_kind, reason, page.Tasks.Count);
                     force = page.NextKey is not null; // dolu sayfa: devamı bildirimsiz de okunur
                     if (page.Tasks.Count > 0)
                     {
@@ -488,6 +490,7 @@ public sealed class AlarmProcessor
                 if (limit > from)
                 {
                     var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, limit, _options.BatchSize, ct);
+                    _cell.Counters.QueueReads.Record(CellQueueKind.Alarm, QueueReadReason.Due, page.Tasks.Count);
                     if (page.Tasks.Count > 0)
                     {
                         Lag.Busy(page.Tasks[0].Key.FireAtTicks);
@@ -558,6 +561,7 @@ public sealed class AlarmProcessor
     private async ValueTask<TimeSpan> UntilNextAlarmAsync(QueueKey from, DateTimeOffset now, CancellationToken ct)
     {
         var peek = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, QueueKey.Max, 1, ct);
+        _cell.Counters.QueueReads.Record(CellQueueKind.Alarm, QueueReadReason.NextAlarm, peek.Tasks.Count);
         if (peek.Tasks.Count == 0)
         {
             return _options.IdleDelay;

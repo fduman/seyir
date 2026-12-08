@@ -43,4 +43,24 @@ public sealed class NodeCountersTests
         var interval = counters.Read() - before;
         Assert.Equal(new NodeCountersSnapshot(1, TimeSpan.FromMilliseconds(150).Ticks, 1, 1, 1, 3, 1, TimeSpan.FromMilliseconds(2).Ticks), interval);
     }
+
+    [Fact]
+    public async Task Queue_reads_add_up_by_kind_and_reason_across_threads()
+    {
+        var reads = new QueueReadCounters();
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+        {
+            for (int i = 0; i < 1000; i++)
+            {
+                reads.Record(CellQueueKind.Alarm, QueueReadReason.Due, i % 2); // yarısı boş
+            }
+        })));
+        reads.Record(CellQueueKind.Relay, QueueReadReason.Forced, 5);
+        reads.Record((CellQueueKind)0x42, QueueReadReason.Due, 1); // park kuyruğu türü sayılmaz
+
+        Assert.Equal(
+            new[] { new QueueReadSample(CellQueueKind.Alarm, QueueReadReason.Due, 8000, 4000, 4000),
+             new QueueReadSample(CellQueueKind.Relay, QueueReadReason.Forced, 1, 0, 5) },
+            reads.Read());
+    }
 }

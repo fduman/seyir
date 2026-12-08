@@ -138,7 +138,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
 | `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
 | `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 61/25/30/8 | Python SDK test paketi koşucusu. |
-| `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,temporal-dynamicconfig*.yaml}` | 174/13/37/36/16/3+3 | Yük testi ortamı. |
+| `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,pgwait.sh,temporal-dynamicconfig*.yaml}` | 208/20/44/36/16/30/3+3 | Yük testi ortamı. `pgwait.sh`: koşu sırasında PostgreSQL'in etkin oturumlarının bekleme olayı dağılımı. |
 | `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
 | `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
 | `eng/load/chaos-lib.sh` | — | Çökme ve kaos testlerinin ortak parçaları: ortamı kaldırma, yük, kapılar (§4.5). |
@@ -582,6 +582,7 @@ FRESH=1 eng/load/run.sh postgres --Scenario=history
 SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres --Scenario=activity        # Temporal'a (profil temporal)
 eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iterations-per-second 100 --max-concurrent 1000
 eng/load/pgstat.sh reset && eng/load/pgstat.sh 20                              # pg_stat_statements
+eng/load/pgwait.sh 60 > eng/load/results/pgwait.txt &                         # bekleme olayları (yük sürerken)
 docker compose -f eng/load/compose.yaml --profile sqlite down -v
 eng/load/chaos2.sh chaos1                                                         # çökme testi (§4.5); çıkış 0 = kapılar geçti
 
