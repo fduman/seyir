@@ -35,7 +35,7 @@ public sealed partial class WorkflowServiceEndpoint
         var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         if (meta.UpdateId.Length == 0)
         {
-            meta.UpdateId = Guid.NewGuid().ToString(); // yönlendirmeden sonra: aynı istek tek kimlik taşır
+            meta.UpdateId = Guid.CreateVersion7().ToString(); // yönlendirmeden sonra: aynı istek tek kimlik taşır
         }
         try
         {

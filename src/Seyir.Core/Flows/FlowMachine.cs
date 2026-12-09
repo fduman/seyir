@@ -1760,7 +1760,7 @@ public sealed partial class FlowMachine
         bool copyLastCompletion, DateTimeOffset now)
     {
         var realm = new RealmId(Guid.ParseExact(Info.RealmId, "N"));
-        var request = new FlowStartRequest(realm, Info.FlowId, Guid.NewGuid().ToString(), Info.WorkflowType, Info.TaskQueue,
+        var request = new FlowStartRequest(realm, Info.FlowId, Guid.CreateVersion7().ToString(), Info.WorkflowType, Info.TaskQueue,
             Input: null, Info.RunTimeout?.ToTimeSpan(), Info.TurnTimeout.ToTimeSpan(), Identity: "")
         {
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),
@@ -3363,7 +3363,7 @@ public sealed partial class FlowMachine
         Close(WorkflowExecutionStatus.ContinuedAsNew, now);
 
         var realm = new RealmId(Guid.ParseExact(Info.RealmId, "N"));
-        _successor = new FlowSuccessor(new FlowStartRequest(realm, Info.FlowId, Guid.NewGuid().ToString(), workflowType, taskQueue,
+        _successor = new FlowSuccessor(new FlowStartRequest(realm, Info.FlowId, Guid.CreateVersion7().ToString(), workflowType, taskQueue,
             a.Input, runTimeout?.ToTimeSpan(), turnTimeout.ToTimeSpan(), Identity: "", a.Header)
         {
             ExecutionTimeout = Info.ExecutionTimeout?.ToTimeSpan(),

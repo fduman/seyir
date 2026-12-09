@@ -35,11 +35,11 @@ public sealed partial class WorkflowServiceEndpoint
         // İletimden önce: belirsiz bir iletimden sonra istemcinin yeniden denemesi aynı başlatma ve aynı update olsun.
         if (string.IsNullOrEmpty(start.RequestId))
         {
-            start.RequestId = Guid.NewGuid().ToString();
+            start.RequestId = Guid.CreateVersion7().ToString();
         }
         if (update.Request?.Meta is { UpdateId.Length: 0 } meta)
         {
-            meta.UpdateId = Guid.NewGuid().ToString();
+            meta.UpdateId = Guid.CreateVersion7().ToString();
         }
         return RoutedAsync(context, () => ExecuteMultiOperationLocalAsync(request, start, update, context),
             (client, options) => client.ExecuteMultiOperationAsync(request, options));

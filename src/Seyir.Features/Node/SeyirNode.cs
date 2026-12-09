@@ -322,7 +322,7 @@ public sealed class SeyirNode(
     /// Kümenin kalıcı kimliği (Temporal: cluster_id). Küme ayarlarına ilk soran düğüm yazar; sonra bütün düğümlerde aynıdır.
     /// </summary>
     public async ValueTask<string> ClusterIdAsync(CancellationToken ct) =>
-        _clusterId ??= await settings.GetOrInitAsync("cluster_id", Guid.NewGuid().ToString(), ct);
+        _clusterId ??= await settings.GetOrInitAsync("cluster_id", Guid.CreateVersion7().ToString(), ct);
 
     /// <summary>Bir kümede izin verilen en çok cell (Temporal'da tipik shard sayıları 4-16384).</summary>
     public const int MaxCellCount = 16_384;

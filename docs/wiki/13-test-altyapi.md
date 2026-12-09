@@ -29,7 +29,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | `tests/Seyir.Engine.Tests` | 6 407 | 196 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
-| `tests/Seyir.Architecture.Tests` | 104 + 50 | 7 katman kuralı + 5 kayıt türü testi. |
+| `tests/Seyir.Architecture.Tests` | 104 + 50 + 34 | 7 katman kuralı + 5 kayıt türü testi + kaynak kuralı (`src`'de `Guid.NewGuid` yok, kimlikler UUIDv7). |
 | `bench/Seyir.Benchmarks` | 881 | BenchmarkDotNet, `Core` ve `Store` kategorileri. |
 | `bench/Seyir.LoadGen` | 865 | Açık döngü yük üreticisi (Temporal .NET SDK). |
 | `eng/` | 616 | Bütçe/karşılaştırma betikleri, features ve python-sdk koşucuları, yük ortamı, proto senkronizasyonu. |
@@ -195,6 +195,8 @@ flowchart LR
 | `Server_does_not_ship_test_stores` | `Seyir.Server` → `Seyir.MemoryStore`, `Seyir.MemoryServer`, `Seyir.Testing` yok: test depoları üretim ikilisine girmez, `StoreRegistration` ile dışarıdan verilir. |
 
 [RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
+
+[SourceRulesTests.cs](../../tests/Seyir.Architecture.Tests/SourceRulesTests.cs): `src` altındaki kaynak dosyalarda `Guid.NewGuid(` geçmez; sistem kimlikleri zamana göre sıralı UUIDv7'dir (`Guid.CreateVersion7()`, [05](05-flow-cekirdek.md)). Testler ve bench bu kurala tabi değildir.
 
 Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için kural yok; `Node_types` kuralı yalnızca imzalara bakar, metot gövdesindeki kullanım yakalanmaz.
 

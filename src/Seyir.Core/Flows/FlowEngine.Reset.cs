@@ -34,7 +34,7 @@ public sealed partial class FlowEngine
     {
         ArgumentNullException.ThrowIfNull(request);
         // Uç nokta boş kimliği reddeder (Temporal); iç çağıranlar için tekrar engellemesiz yeni kimlik.
-        string requestId = string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId;
+        string requestId = string.IsNullOrEmpty(request.RequestId) ? Guid.CreateVersion7().ToString() : request.RequestId;
         long finish = request.FinishEventId;
         if (System.Text.Encoding.UTF8.GetByteCount(request.Reason) > _options.MachineLimits.MaxReasonBytes)
         {
@@ -141,7 +141,7 @@ public sealed partial class FlowEngine
 
             // Her deneme yeni run ve dal alır: yazılamamış bir denemenin düğümleri sahipsiz kalır.
             FlowMachine Rebuild(DateTimeOffset at) => FlowMachine.Rebuild(snapshot.Info, nodes, finish, anchor,
-                Guid.CreateVersion7() /* Temporal gibi zamana göre sıralı run kimliği */, Guid.NewGuid(), requestId, at, _options.MachineLimits);
+                Guid.CreateVersion7() /* Temporal gibi zamana göre sıralı run kimliği */, Guid.CreateVersion7(), requestId, at, _options.MachineLimits);
 
             FlowOpResult Op(FlowMachine m, DateTimeOffset now)
             {

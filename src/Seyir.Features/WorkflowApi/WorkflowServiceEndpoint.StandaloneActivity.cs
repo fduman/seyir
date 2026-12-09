@@ -77,7 +77,7 @@ public sealed partial class WorkflowServiceEndpoint
 
         string flowId = FlowMachine.ActivityFlowId(request.ActivityId);
         var engine = await EngineAsync(realm, flowId, context);
-        var start = new FlowStartRequest(realm, flowId, string.IsNullOrEmpty(request.RequestId) ? Guid.NewGuid().ToString() : request.RequestId,
+        var start = new FlowStartRequest(realm, flowId, string.IsNullOrEmpty(request.RequestId) ? Guid.CreateVersion7().ToString() : request.RequestId,
             request.ActivityType!.Name, request.TaskQueue!.Name, Input: null, RunTimeout: null, TurnTimeout: TimeSpan.Zero, request.Identity)
         {
             SearchAttributes = request.SearchAttributes is { IndexedFields.Count: > 0 } ? request.SearchAttributes : null,

@@ -245,7 +245,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             var id = RealmNames.IdOf(name);
             if (snapshot.ById.ContainsKey(id))
             {
-                id = new RealmId(Guid.NewGuid()); // eski kimlik silinmiş namespace'in verisine bağlı kalır
+                id = new RealmId(Guid.CreateVersion7()); // eski kimlik silinmiş namespace'in verisine bağlı kalır
             }
             var now = _time.GetUtcNow();
             var record = new NamespaceRecord(id, name, NamespaceState.Registered, description, ownerEmail, period,
@@ -333,7 +333,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             var now = _time.GetUtcNow();
             var deleted = current with
             {
-                Name = newName ?? $"{current.Name}-deleted-{Guid.NewGuid():N}",
+                Name = newName ?? $"{current.Name}-deleted-{Guid.CreateVersion7():N}",
                 State = NamespaceState.Deleted,
                 FormerName = current.Name,
                 DeletedAt = now,

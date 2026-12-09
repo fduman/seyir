@@ -97,7 +97,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         if (string.IsNullOrEmpty(request.RequestId))
         {
             // İletimden önce: belirsiz bir iletimden sonra istemcinin yeniden denemesi idempotent kalsın.
-            request.RequestId = Guid.NewGuid().ToString();
+            request.RequestId = Guid.CreateVersion7().ToString();
         }
         return RoutedAsync(context, () => StartWorkflowExecutionLocalAsync(request, context), (client, options) => client.StartWorkflowExecutionAsync(request, options));
     }
@@ -187,7 +187,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         if (string.IsNullOrEmpty(request.RequestId))
         {
-            request.RequestId = Guid.NewGuid().ToString(); // iletimden önce: yeniden deneme idempotent kalsın
+            request.RequestId = Guid.CreateVersion7().ToString(); // iletimden önce: yeniden deneme idempotent kalsın
         }
         return RoutedAsync(context, () => SignalWithStartLocalAsync(request, context), (client, options) => client.SignalWithStartWorkflowExecutionAsync(request, options));
     }
@@ -302,7 +302,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var start = new FlowStartRequest(
             realm,
             f.WorkflowId,
-            string.IsNullOrEmpty(f.RequestId) ? Guid.NewGuid().ToString() : f.RequestId,
+            string.IsNullOrEmpty(f.RequestId) ? Guid.CreateVersion7().ToString() : f.RequestId,
             f.WorkflowType!.Name,
             f.TaskQueue!.Name,
             f.Input,
@@ -1298,7 +1298,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             timeout = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
         }
-        var poll = new PollRequest(identity, Guid.NewGuid().ToString(), DateTime.UtcNow + timeout) { RatePerSecond = ratePerSecond };
+        var poll = new PollRequest(identity, Guid.CreateVersion7().ToString(), DateTime.UtcNow + timeout) { RatePerSecond = ratePerSecond };
         try
         {
             return await lane.PollAsync(poll, timeout, context.CancellationToken);

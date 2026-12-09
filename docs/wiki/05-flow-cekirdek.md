@@ -388,7 +388,7 @@ sequenceDiagram
 ile kırpar, run zaman aşımını zincir süresiyle sınırlar, `WorkflowExecutionStarted` (+ signal-with-start'ta
 `WorkflowExecutionSignaled`) yazar, run bitişi için `RunTimeout` alarmı kurar ve ilk turn'ü ya hemen zamanlar ya da
 `FirstTurn` alarmıyla erteler (başlatma gecikmesi, cron'un ilk tetiklenişi, zincir geri çekilmesi). Eager başlatmada
-turn aynı yazıda başlatılmış yazılır. Run ID'leri ve journal ağacı kimlikleri UUIDv7 (`Guid.CreateVersion7()`): `journal_node` anahtarı `(cell, tree_id, …)` olduğundan zamana göre sıralı ağaç kimliğiyle yeni düğümler indeksin sağ ucuna eklenir; rastgele kimlik eklemeleri indekse dağıtıp checkpoint sonrası tam sayfa yazımlarını ve bölünmeleri artırıyordu (plan, teşhis 6). Reset'in yeni dalı rastgele kimlik alır (seyrek).
+turn aynı yazıda başlatılmış yazılır. Sistemin ürettiği bütün kimlikler (run, journal ağacı ve dalı, realm, istek, update, kira sahibi jetonu) UUIDv7 (`Guid.CreateVersion7()`); `src` altında `Guid.NewGuid` yasak (`SourceRulesTests`). `journal_node` anahtarı `(cell, tree_id, …)` olduğundan zamana göre sıralı ağaç kimliğiyle yeni düğümler indeksin sağ ucuna eklenir; rastgele kimlik eklemeleri indekse dağıtıp checkpoint sonrası tam sayfa yazımlarını ve bölünmeleri artırıyordu (plan, teşhis 6, P10). Kimliğin bir parçası kısa ek olarak kullanılacaksa sondaki (rastgele) haneler alınır; baştaki haneler zaman damgasıdır.
 
 Update-with-start (`StartWithUpdateAsync`) ve `PreRegister`/`Forget` mantığı için [06](06-flow-ozellikler.md).
 

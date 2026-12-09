@@ -75,7 +75,7 @@ public sealed class BufferedQuery
         Query = query;
     }
 
-    public string Id { get; } = Guid.NewGuid().ToString();
+    public string Id { get; } = Guid.CreateVersion7().ToString();
     public FlowRef Flow { get; }
     public WorkflowQuery Query { get; }
     public Task<BufferedQueryOutcome> Outcome => _done.Task;

@@ -163,7 +163,7 @@ public sealed partial class WorkflowServiceEndpoint
         var normal = LanePartitions.KeyOf(target.Flow.Realm, target.TaskQueue, LaneKind.Turn, partition);
         var task = new QueryTask
         {
-            QueryId = Guid.NewGuid().ToString(),
+            QueryId = Guid.CreateVersion7().ToString(),
             FlowId = target.Flow.FlowId,
             RunId = target.Flow.RunId.ToString(),
             Query = query,
@@ -189,7 +189,7 @@ public sealed partial class WorkflowServiceEndpoint
     /// <summary>Sticky query görevi: history taşımaz, poll yanıtının alanları görevin içinde.</summary>
     private static QueryTask StickyTask(QueryTarget target, WorkflowQuery query) => new()
     {
-        QueryId = Guid.NewGuid().ToString(),
+        QueryId = Guid.CreateVersion7().ToString(),
         FlowId = target.Flow.FlowId,
         RunId = target.Flow.RunId.ToString(),
         Query = query,

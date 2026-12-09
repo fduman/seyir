@@ -53,7 +53,8 @@ public static partial class StartForm
     public static string SuggestId(string? baseName)
     {
         string root = string.IsNullOrWhiteSpace(baseName) ? "workflow" : baseName.Trim();
-        return $"{root}-{Guid.NewGuid().ToString("N")[..8]}";
+        // UUIDv7'nin ilk haneleri zaman damgası (dakikalar boyunca aynı); rastgele kısım sondadır.
+        return $"{root}-{Guid.CreateVersion7().ToString("N")[^8..]}";
     }
 
     /// <summary>

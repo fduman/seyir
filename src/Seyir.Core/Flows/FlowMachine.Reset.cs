@@ -59,7 +59,7 @@ public sealed partial class FlowMachine
             {
                 ScheduledEventId = turn.ScheduledEventId,
                 Identity = ServerIdentity,
-                RequestId = Guid.NewGuid().ToString(),
+                RequestId = Guid.CreateVersion7().ToString(),
                 HistorySizeBytes = Info.HistorySizeBytes,
             };
             Append(started);

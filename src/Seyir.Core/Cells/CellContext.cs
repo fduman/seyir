@@ -205,7 +205,7 @@ public sealed class CellContext : IAsyncDisposable
         options ??= new CellContextOptions();
         var current = await leases.GetOrCreateAsync(cell, initialState, ct);
         var next = current.Epoch.Next();
-        var owner = Guid.NewGuid();
+        var owner = Guid.CreateVersion7();
         var result = await UpdateResolvingUnknownAsync(leases, options, cell, current.Epoch, next, owner, current.State);
         return result.IsHeld ? new CellContext(cell, leases, options, next, owner, current.State) : null;
     }
@@ -400,7 +400,7 @@ public sealed class CellContext : IAsyncDisposable
             }
 
             var next = Epoch.Next();
-            var owner = Guid.NewGuid();
+            var owner = Guid.CreateVersion7();
             LeaseResult result;
             try
             {

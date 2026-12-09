@@ -50,7 +50,7 @@ public sealed class MembershipAgent
 {
     private readonly IMembershipStore _store;
     private readonly MembershipOptions _options;
-    private readonly Guid _sessionId = Guid.NewGuid();
+    private readonly Guid _sessionId = Guid.CreateVersion7();
     private readonly long _sessionStart;
     private readonly int _pruneOffset = Random.Shared.Next(PruneEvery);
     private volatile State _state = new(MembershipView.Empty);
