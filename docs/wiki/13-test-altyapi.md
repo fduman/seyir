@@ -516,8 +516,8 @@ doğrulama timer zamanını denetlemiyor (yukarıdaki kör noktalar).
 #### MongoDB ile kaos testleri
 
 `CHAOS_STORE=mongodb` her iki betiği MongoDB'yle koşar: `compose.chaos.mongodb.yaml` / `compose.chaos3.mongodb.yaml` üstte,
-ayrı docker projesi `seyir-chaos-mongo` (`down -v` yük ortamının verisine dokunmaz; portlar ortak olduğundan ikisi aynı anda
-koşamaz), imaj `seyir-server:chaos-mongo`. Kapılar aynıdır, sorgular `db_gate` ile MongoDB'den okunur. Farklar:
+ayrı docker projesi `seyir-chaos-mongo` (PostgreSQL'inki `seyir-chaos-pg`; `down -v` yük ortamının verisine dokunmaz,
+portlar ortak olduğundan ikisi aynı anda koşamaz), imaj `seyir-server:chaos-mongo`. Kapılar aynıdır, sorgular `db_gate` ile MongoDB'den okunur. Farklar:
 
 - 65. sn (`chaos_break_commits`): 10 sn boyunca saniyede bir `killAllSessions`; `failCommand` hata noktasıyla commit'lerin
   %30'unda ilk 5 sn bağlantı commit'ten önce kapanır, sonraki 5 sn commit uygulanır ama yanıt write concern hatasıdır.
@@ -530,6 +530,10 @@ koşamaz), imaj `seyir-server:chaos-mongo`. Kapılar aynıdır, sorgular `db_gat
 ikisinde de bütün kapılar geçti, geçmiş doğrulaması sorun 0. `chaos2` kuyruk işleyicileri 9 kez
 `CommitOutcomeUnknownException` gördü. Kesintilerde sürücünün bekleme sırası dolar (`MongoWaitQueueFullException`); yeniden
 denemeyle toparlandı. Sınanmayan: sayfa önbelleği kaldığı için fsync dayanıklılığı. Birincil devri `chaos4.sh`'tedir:
+
+Aynı kodla PostgreSQL (`chaos2-pg`, `chaos3-pg`, 2026-12-09): aynı workflow ve run sayıları, bütün kapılar geçti, sorun 0.
+Aynı hata takvimli `chaos3`'te workflow p50 (sn), PostgreSQL / MongoDB: activity 0,20 / 0,58, child 0,49 / 3,35, diğerleri
+yakın; p99 31–85 / 49–87.
 
 **Birincil geçişi** (`eng/load/chaos4.sh`, `compose.chaos4.mongodb.yaml`; yalnızca MongoDB): iki Seyir düğümü, üç üyeli
 replica set, 4 dk yük. İkincillerde `stopReplProducer` hata noktası 3 sn açılır; birincil bu sürede `w:1` commit'leri kabul

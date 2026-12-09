@@ -1,11 +1,11 @@
 # Çökme ve kaos testlerinin ortak parçaları (eng/load/chaos2.sh, eng/load/chaos3.sh tarafından source edilir).
 # Kullanmadan önce: root (depo kökü), tag, dir, c (docker compose komutu, dizi; chaos_compose kurar) ve nodes (Seyir
 # servis adları, dizi).
-# CHAOS_STORE: postgres (varsayılan) ya da mongodb. MongoDB ayrı bir docker projesinde (seyir-chaos-mongo) koşar:
+# CHAOS_STORE: postgres (varsayılan) ya da mongodb. Her biri kendi docker projesinde (seyir-chaos-pg, seyir-chaos-mongo) koşar:
 # chaos_up'ın "down -v"si yük ortamının (seyir-load) verisine dokunmaz. Portlar ortaktır: ikisi aynı anda koşamaz.
 store=${CHAOS_STORE:-postgres}
 case "$store" in
-  postgres) project=seyir-load ;;
+  postgres) project=seyir-chaos-pg ;;
   mongodb) project=seyir-chaos-mongo ;;
   *) echo "CHAOS_STORE postgres ya da mongodb olmalı: $store" >&2; exit 2 ;;
 esac
@@ -17,7 +17,7 @@ chaos_compose() {
   return 0
 }
 
-q() { docker exec seyir-load-postgres-1 psql -U postgres -d seyir -X -A -t -c "$1"; }
+q() { docker exec $project-postgres-1 psql -U postgres -d seyir -X -A -t -c "$1"; }
 # MongoDB'ye mongosh; mongo_uri verilirse (replica set) birincile bağlanır.
 m() { docker exec $project-mongo-1 mongosh --quiet "${mongo_uri:-seyir}" --eval "$1"; }
 
