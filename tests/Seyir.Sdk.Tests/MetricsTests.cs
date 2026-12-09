@@ -56,6 +56,16 @@ public sealed class MetricsTests
         public void Dispose() => _listener.Dispose();
     }
 
+    /// <summary>
+    /// İstemcinin verdiği bir değeri (gerçek namespace, task queue, workflow ya da activity tipi) taşıyan her ölçüm, yüksek seri
+    /// sınırı verilen bir metrikte olmalı (<see cref="SeyirMetrics.IsHighCardinality"/>); öbürlerinin sınırı 2000.
+    /// </summary>
+    private static void AssertClientTaggedMetricsAreHighCardinality(Recorder recorder) =>
+        Assert.All(recorder.Measurements.Where(m =>
+                (m.Tags.TryGetValue("namespace", out var ns) && !Equals(ns, SeyirMetrics.Unknown))
+                || m.Tags.ContainsKey("taskqueue") || m.Tags.ContainsKey("workflowType") || m.Tags.ContainsKey("activityType")),
+            m => Assert.True(SeyirMetrics.IsHighCardinality(m.Instrument), $"{m.Instrument} istemci değeriyle etiketleniyor ama seri sınırı düşük"));
+
     private static SeyirMetrics NewMetrics(Seyir.Core.Queues.QueueReadCounters? queueReads = null) =>
         new(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()) { QueueReads = queueReads };
 
@@ -92,7 +102,7 @@ public sealed class MetricsTests
         Assert.True(recorder.Has("persistence_requests", ("service_name", "history"), ("operation", "CreateWorkflowExecution"),
             ("namespace", "_unknown_")));
         // Süreler Temporal'ın OTel çıktısı gibi milisaniye, tam sayı histogram.
-        Assert.All(recorder.Measurements.Where(m => m.Instrument.EndsWith("_latency", StringComparison.Ordinal)), m => Assert.Equal("ms", m.Unit));
+        Assert.All(recorder.Measurements.Where(m => m.Instrument.EndsWith("_latency", StringComparison.Ordinal)), m => Assert.Equal("ms", m.Unit));        AssertClientTaggedMetricsAreHighCardinality(recorder);
     }
 
     [Fact]
@@ -130,7 +140,7 @@ public sealed class MetricsTests
             ("operation", "RecordActivityTaskStarted")));
         Assert.True(recorder.Has("activity_end_to_end_latency", Flow("ResumingWorkflow")));
         // Yeniden denenen activity bir kez başarı sayılır.
-        Assert.Single(recorder.Measurements, m => m.Instrument == "activity_success" && Equals(m.Tags["workflowType"], "ResumingWorkflow"));
+        Assert.Single(recorder.Measurements, m => m.Instrument == "activity_success" && Equals(m.Tags["workflowType"], "ResumingWorkflow"));        AssertClientTaggedMetricsAreHighCardinality(recorder);
     }
 
     [Theory]

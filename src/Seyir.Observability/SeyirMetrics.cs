@@ -40,6 +40,21 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// <summary>Etiketlenen en fazla ayrı task queue, workflow tipi ve activity tipi (her biri ayrı; adları istemci verir).</summary>
     public const int MaxTagValues = 1000;
 
+    /// <summary>
+    /// Metrik <c>namespace</c>, <c>taskqueue</c>, workflow ya da activity tipi gibi istemcinin verdiği değerlerle mi
+    /// etiketleniyor (RPC, workflow, activity, schedule-to-start ve spekülatif turn metrikleri). Bunların seri sayısı
+    /// çarpımla büyür ve yüksek bir seri sınırı (OTel cardinality limit) ister. Öbürlerinin (kalıcılık, cell, üyelik,
+    /// kuyruk okuma) etiketleri sunucunun sabit kümesinden gelir. OTel her metriğin noktalarını sınır kadar baştan ayırır
+    /// (20 000'lik sınır metrik başına ≈ 1,8 MB), bu yüzden sınırı yalnızca gerekenlere vermek boşta ~35 MB kazandırır.
+    /// </summary>
+    public static bool IsHighCardinality(string instrument) =>
+        instrument.StartsWith("service_", StringComparison.Ordinal)
+        || instrument.StartsWith("workflow_", StringComparison.Ordinal)
+        || instrument.StartsWith("activity_", StringComparison.Ordinal)
+        || instrument.StartsWith("task_schedule_to_start", StringComparison.Ordinal)
+        || instrument.StartsWith("speculative_", StringComparison.Ordinal)
+        || instrument.StartsWith("seyir_speculative_", StringComparison.Ordinal);
+
     private readonly ConcurrentDictionary<string, byte> _namespaces = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _taskQueues = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _workflowTypes = new(StringComparer.Ordinal);

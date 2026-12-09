@@ -44,8 +44,17 @@ public static class SeyirHost
         services.AddSingleton<ICatalogStore>(sp => new MeteredCatalogStore(sp.GetRequiredService<TCatalog>(), sp.GetRequiredService<SeyirMetrics>()));
     }
 
-    /// <summary>Metrik başına en çok seri (OTel cardinality limit): namespace × operation gibi çarpımlar için 2000'lik varsayılan dar kalır.</summary>
+    /// <summary>
+    /// İstemci değerleriyle etiketlenen metriklerin (<see cref="SeyirMetrics.IsHighCardinality"/>) seri sınırı (OTel
+    /// cardinality limit): namespace × operation gibi çarpımlar için 2000'lik varsayılan dar kalır.
+    /// </summary>
     public const int MetricCardinalityLimit = 20_000;
+
+    /// <summary>
+    /// Öbür metriklerin seri sınırı (OTel varsayılanı). OTel noktaları sınır kadar baştan ayırdığı için yüksek sınır
+    /// herkese verilmez (bkz. <see cref="SeyirMetrics.IsHighCardinality"/>).
+    /// </summary>
+    public const int LowMetricCardinalityLimit = 2_000;
 
     /// <summary>
     /// Metrik ve trace'ler yalnızca OTLP adresi verilmiş sinyal için dışa aktarılır: ortak adres (<c>Seyir:Otlp:Endpoint</c>
@@ -54,7 +63,7 @@ public static class SeyirHost
     /// <c>Seyir:Otlp:Endpoint</c> standart anahtar verilmemişse ona yazılır (verilmişse o geçer). Protokol, başlıklar ve
     /// trace örneklemesi standart anahtarlarla (OTEL_EXPORTER_OTLP_PROTOCOL, ..._HEADERS, OTEL_TRACES_SAMPLER,
     /// OTEL_TRACES_SAMPLER_ARG). Kaynak: service.name=seyir (OTEL_SERVICE_NAME değiştirir), service.version, service.instance.id
-    /// düğüm kimliği. Her metriğin seri sınırı <see cref="MetricCardinalityLimit"/>. Loglar yalnızca
+    /// düğüm kimliği. Seri sınırı istemci değerleriyle etiketlenen metriklerde <see cref="MetricCardinalityLimit"/>, öbürlerinde <see cref="LowMetricCardinalityLimit"/>. Loglar yalnızca
     /// <c>OTEL_EXPORTER_OTLP_LOGS_ENDPOINT</c> verilince ve yalnızca <see cref="LogLevel.Warning"/> ve üstü gider
     /// (<see cref="OtlpLogLevel"/>); ortak adres logları açmaz. Konsol logu her durumda kalır.
     /// </summary>
@@ -86,7 +95,10 @@ public static class SeyirHost
         if (metrics)
         {
             otel.WithMetrics(m => m.AddMeter(SeyirMetrics.Name)
-                .AddView(_ => new MetricStreamConfiguration { CardinalityLimit = MetricCardinalityLimit })
+                .AddView(i => new MetricStreamConfiguration
+                {
+                    CardinalityLimit = SeyirMetrics.IsHighCardinality(i.Name) ? MetricCardinalityLimit : LowMetricCardinalityLimit,
+                })
                 .AddOtlpExporter());
         }
         if (traces)

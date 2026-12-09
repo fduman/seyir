@@ -59,15 +59,15 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L163) |
-| Store seçimi | [SeyirHost.cs:194](../../src/Seyir.Server/SeyirHost.cs#L194) (`Seyir:Store`: `sqlite` / `postgres`; ya da dışarıdan `StoreRegistration`) |
-| Migration | [SeyirHost.cs:365](../../src/Seyir.Server/SeyirHost.cs#L377) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L497), iki geçiş: [SeyirHost.cs:558–606](../../src/Seyir.Server/SeyirHost.cs#L576) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L335) (şema doğrulama temsilcisi [SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L529)) |
-| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:368](../../src/Seyir.Server/SeyirHost.cs#L380)) |
-| Default namespace | [SeyirHost.cs:376](../../src/Seyir.Server/SeyirHost.cs#L388) |
-| Servis eşlemeleri | [SeyirHost.cs:385–387](../../src/Seyir.Server/SeyirHost.cs#L397) |
+| Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L175) |
+| Store seçimi | [SeyirHost.cs:206](../../src/Seyir.Server/SeyirHost.cs#L206) (`Seyir:Store`: `sqlite` / `postgres`; ya da dışarıdan `StoreRegistration`) |
+| Migration | [SeyirHost.cs:377](../../src/Seyir.Server/SeyirHost.cs#L389) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L509), iki geçiş: [SeyirHost.cs:570–606](../../src/Seyir.Server/SeyirHost.cs#L588) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L335) (şema doğrulama temsilcisi [SeyirHost.cs:523](../../src/Seyir.Server/SeyirHost.cs#L541)) |
+| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:380](../../src/Seyir.Server/SeyirHost.cs#L392)) |
+| Default namespace | [SeyirHost.cs:388](../../src/Seyir.Server/SeyirHost.cs#L400) |
+| Servis eşlemeleri | [SeyirHost.cs:397–387](../../src/Seyir.Server/SeyirHost.cs#L409) |
 
-Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:178](../../src/Seyir.Server/SeyirHost.cs#L178), [L356](../../src/Seyir.Server/SeyirHost.cs#L371)).
+Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:190](../../src/Seyir.Server/SeyirHost.cs#L190), [L356](../../src/Seyir.Server/SeyirHost.cs#L383)).
 
 ## 2. Her RPC'nin ortak girişi ve yönlendirme
 
