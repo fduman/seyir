@@ -402,16 +402,16 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | --- | --- | --- | --- |
 | `StartActivityExecution` | [StandaloneActivity.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L28) | `FlowMachine.ValidateStandaloneActivity`, `FlowEngine.StartAsync(Activity=...)` | C |
 | `DescribeActivityExecution` | [:110](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L110) | `ReadAsync`, `WatchChange` (long poll token: olay sayısı, durum, deneme, başlama/pause, son heartbeat. Kapanmış activity'de boştur ve jetonlu çağrı beklemez) | C |
-| `PollActivityExecution` | [:230](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L230) | `WatchClose` + `ReadAsync` | C |
-| `ListActivityExecutions` | [:264](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L264) | `VisibilityQueries.ParseActivityQuery`, `ICatalogStore.ListAsync` | — |
-| `CountActivityExecutions` | [:298](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L298) | `ICatalogStore.CountAsync` | — |
-| `RequestCancelActivityExecution` | [:328](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L328) | `FlowMachine.RequestCancelStandalone` | C |
-| `TerminateActivityExecution` | [:342](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L342) | `FlowMachine.Terminate` | C |
-| `DeleteActivityExecution` | [:354](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L354) | `FlowMachine.RequestDeletion` | C |
-| `PauseActivityExecution` | [:371](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L371) | `PauseSteps(All)`; workflow id verilirse `PauseActivity` yolu | C |
-| `UnpauseActivityExecution` | [:391](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L391) | `UnpauseSteps` | C |
-| `ResetActivityExecution` | [:412](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L412) | `ResetSteps` | C |
-| `UpdateActivityExecutionOptions` | [:435](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L435) | `UpdateStepOptions` | C |
+| `PollActivityExecution` | [:231](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L231) | `WatchClose` + `ReadAsync` | C |
+| `ListActivityExecutions` | [:265](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L265) | `VisibilityQueries.ParseActivityQuery`, `ICatalogStore.ListAsync` | — |
+| `CountActivityExecutions` | [:300](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L300) | `ICatalogStore.CountAsync` | — |
+| `RequestCancelActivityExecution` | [:330](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L330) | `FlowMachine.RequestCancelStandalone` | C |
+| `TerminateActivityExecution` | [:344](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L344) | `FlowMachine.Terminate` | C |
+| `DeleteActivityExecution` | [:356](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L356) | `FlowMachine.RequestDeletion` | C |
+| `PauseActivityExecution` | [:373](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L373) | `PauseSteps(All)`; workflow id verilirse `PauseActivity` yolu | C |
+| `UnpauseActivityExecution` | [:393](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L393) | `UnpauseSteps` | C |
+| `ResetActivityExecution` | [:414](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L414) | `ResetSteps` | C |
+| `UpdateActivityExecutionOptions` | [:437](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L437) | `UpdateStepOptions` | C |
 
 ### Schedule ([09-schedule.md](09-schedule.md))
 

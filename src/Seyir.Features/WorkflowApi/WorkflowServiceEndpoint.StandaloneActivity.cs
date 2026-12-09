@@ -184,6 +184,7 @@ public sealed partial class WorkflowServiceEndpoint
             CanceledReason = info.ActivityCanceledReason,
             StartDelay = step?.StartDelay,
             ExecutionTime = info.StartTime,
+            StateTransitionCount = info.StateTransitionCount,
         };
         if (scheduled?.ScheduleToCloseTimeout is { } toClose && toClose.ToTimeSpan() > TimeSpan.Zero && step is not null)
         {
@@ -290,6 +291,7 @@ public sealed partial class WorkflowServiceEndpoint
                 TaskQueue = e.TaskQueue,
                 ExecutionDuration = e.ExecutionDuration,
                 ExecutionTime = e.ExecutionTime,
+                StateTransitionCount = e.StateTransitionCount,
             });
         }
         return response;

@@ -138,4 +138,38 @@ public sealed class StandaloneActivityTests
             Assert.True(again.LongPollToken.IsEmpty);
         });
     }
+
+    [Fact]
+    public async Task Describe_and_list_report_the_state_transition_count()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string id = $"act-{Guid.NewGuid():N}";
+        string queue = $"q-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            var started = await service.StartActivityExecutionAsync(Start(id, queue), cancellationToken: Ct);
+            var task = await service.PollActivityTaskQueueAsync(new PollActivityTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, Identity = "worker",
+            }, cancellationToken: Ct);
+            var describe = new DescribeActivityExecutionRequest { Namespace = "default", ActivityId = id, RunId = started.RunId };
+            long running = (await service.DescribeActivityExecutionAsync(describe, cancellationToken: Ct)).Info.StateTransitionCount;
+            Assert.True(running > 0);
+            await service.RespondActivityTaskCompletedAsync(new RespondActivityTaskCompletedRequest
+            {
+                Namespace = "default", TaskToken = task.TaskToken, Identity = "worker",
+            }, cancellationToken: Ct);
+            long closed = (await service.DescribeActivityExecutionAsync(describe, cancellationToken: Ct)).Info.StateTransitionCount;
+            Assert.True(closed > running);
+
+            // Listede yalnızca kapanınca dolar (Temporal: "Updated on terminal status").
+            var listed = await TaskQueueTests.WaitAsync(() => service.ListActivityExecutionsAsync(new ListActivityExecutionsRequest
+            {
+                Namespace = "default", Query = $"ActivityId = '{id}'",
+            }, cancellationToken: Ct).ResponseAsync, r => r.Executions.Count == 1 && r.Executions[0].Status == ActivityExecutionStatus.Completed);
+            Assert.Equal(closed, listed.Executions[0].StateTransitionCount);
+        });
+    }
 }
