@@ -18,7 +18,8 @@ chaos_compose() {
 }
 
 q() { docker exec seyir-load-postgres-1 psql -U postgres -d seyir -X -A -t -c "$1"; }
-m() { docker exec $project-mongo-1 mongosh --quiet seyir --eval "$1"; }
+# MongoDB'ye mongosh; mongo_uri verilirse (replica set) birincile bağlanır.
+m() { docker exec $project-mongo-1 mongosh --quiet "${mongo_uri:-seyir}" --eval "$1"; }
 
 # Depoya göre kapı sorguları: db_gate <running|statuses|queue|due|behind|lane|runs>
 db_gate() {

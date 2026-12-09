@@ -1,0 +1,32 @@
+# chaos4.sh için (birincil geçişi): compose.yaml + compose.chaos.yaml + compose.chaos.mongodb.yaml'ın üstüne. MongoDB üç
+# üyeli replica set olur (mongo, mongo2, mongo3; öncelikleri eşit). Replica set'i mongo'nun sağlık denetimi kurar.
+services:
+  mongo:
+    depends_on: &members
+      mongo2:
+        condition: service_healthy
+      mongo3:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval",
+             "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: ['mongo', 'mongo2', 'mongo3'].map((h, i) => ({ _id: i, host: h + ':27017' })) }) }; const h = db.hello(); quit(h.isWritablePrimary || h.secondary ? 0 : 1)"]
+
+  mongo2: &member
+    image: mongo:8.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--oplogSize", "2048",
+              "--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1.5}", "--setParameter", "enableTestCommands=1"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "quit(db.adminCommand('ping').ok ? 0 : 1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    cpus: ${PG_CPUS:-4}
+    mem_limit: ${PG_MEMORY:-4g}
+
+  mongo3: *member
+
+  seyir: &node
+    environment:
+      Seyir__Mongo__ConnectionString: "mongodb://mongo:27017,mongo2:27017,mongo3:27017/?replicaSet=rs0&maxPoolSize=80"
+
+  seyir2: *node

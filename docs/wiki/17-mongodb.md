@@ -328,5 +328,5 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 - Text eşleşmesi PostgreSQL'in `to_tsvector('simple')` bölmesine yakındır ama aynı değildir (ör. noktalı sayılar,
   e-posta adresleri farklı bölünebilir); doğrulanmadı.
 - Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.
-- Kaos testleri tek düğümlü replica set'te geçti ([13](13-test-altyapi.md) §4.6). Çok düğümlü sette birincil devri ve bu sırada
-  `w:1` commit'lerin geri alınması henüz sınanmadı.
+- Kaos testleri geçti; üç üyeli replica set'te birincil devri ve `w:1` commit'lerin geri alınması dahil
+  ([13](13-test-altyapi.md) §4.6). Fsync dayanıklılığı (elektrik kesintisi) sınanmadı.

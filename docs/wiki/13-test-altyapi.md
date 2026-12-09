@@ -148,6 +148,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,pgwait.sh,temporal-dynamicconfig*.yaml}` | 267/20/52/36/16/30/3+3 | Yük testi ortamı. `pgwait.sh`: koşu sırasında PostgreSQL'in etkin oturumlarının bekleme olayı dağılımı. |
 | `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
 | `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
+| `eng/load/{chaos4.sh,compose.chaos4.mongodb.yaml}` | — | MongoDB birincil geçişi testi, üç üyeli replica set (§4.6). |
 | `eng/load/chaos-lib.sh` | — | Çökme ve kaos testlerinin ortak parçaları: ortamı kaldırma, yük, kapılar (§4.5). |
 | `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
 
@@ -528,8 +529,18 @@ koşamaz), imaj `seyir-server:chaos-mongo`. Kapılar aynıdır, sorgular `db_gat
 Ölçülen (2026-12-09, `e80423a`): `chaos2-mongo` 10.200 workflow / 15.000 run, `chaos3-mongo` 25.500 workflow / 37.500 run;
 ikisinde de bütün kapılar geçti, geçmiş doğrulaması sorun 0. `chaos2` kuyruk işleyicileri 9 kez
 `CommitOutcomeUnknownException` gördü. Kesintilerde sürücünün bekleme sırası dolar (`MongoWaitQueueFullException`); yeniden
-denemeyle toparlandı. Sınanmayan: tek düğümlü replica set olduğu için gerçek birincil devri ve `w:1` (eşzamansız)
-commit'lerin geri alınması; sayfa önbelleği kaldığı için fsync dayanıklılığı.
+denemeyle toparlandı. Sınanmayan: sayfa önbelleği kaldığı için fsync dayanıklılığı. Birincil devri `chaos4.sh`'tedir:
+
+**Birincil geçişi** (`eng/load/chaos4.sh`, `compose.chaos4.mongodb.yaml`; yalnızca MongoDB): iki Seyir düğümü, üç üyeli
+replica set, 4 dk yük. İkincillerde `stopReplProducer` hata noktası 3 sn açılır; birincil bu sürede `w:1` commit'leri kabul
+eder ama ikinciller almaz. Hemen ardından birincil düşürülür (sırayla `docker pause`, SIGKILL, ağdan koparma): yeni
+birincilde o yazılar yoktur, eskisi dönünce geri alır (rollback). Ayrıca `stepDown`, birincil ile `seyir2`'nin aynı anda
+SIGKILL'i ve `chaos_break_commits`. Kapılar aynıdır; ek olarak en az bir geri alma görülmelidir.
+
+Ölçülen (2026-12-09, `d2292bf`): 20.400 workflow / 30.000 run, bütün veri kapıları geçti, geçmiş doğrulaması sorun 0.
+Üç geçişte de geri alma oldu (geri alınan silme 215, 871, 308; koleksiyonlar arasında `cell_queue` ve `lane_task`, yani
+eşzamansız silmeler dahil): geri gelen görevler zararsız işlendi, kuyrukta ve lane'de artık kalmadı. Geri alınan
+ekleme/güncellemeler çoğunluğa ulaşmadığı için onaylanmamış yazılardır.
 
 ### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
 
