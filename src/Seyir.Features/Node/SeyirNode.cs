@@ -112,6 +112,12 @@ public sealed record SeyirNodeOptions
     /// <summary>Silinen namespace'lerin temizlik turları arasındaki süre.</summary>
     public TimeSpan NamespacePurgeInterval { get; init; } = TimeSpan.FromSeconds(5);
 
+    /// <summary>
+    /// Düzgün kapanışta cell'ler bırakılıp üyelikten çıkıldıktan sonra sunucu kapanmadan önce beklenen süre ("topal
+    /// ördek"): diğer düğümler cell'leri devralırken bu düğüme gelen istekler yeni sahiplere iletilir.
+    /// </summary>
+    public TimeSpan ShutdownLameDuck { get; init; } = TimeSpan.FromSeconds(2);
+
     /// <summary>Yetim journal ağaçlarının taranma aralığı (Temporal: history scavenger); sıfır ya da negatif: kapalı.</summary>
     public TimeSpan JournalScavengeInterval { get; init; } = TimeSpan.FromHours(6);
 }
@@ -145,7 +151,7 @@ public sealed class SeyirNode(
     SeyirNodeOptions options,
     INodeEvents? events = null,
     IPeerNodes? peers = null,
-    ICatalogStore? catalog = null) : BackgroundService
+    ICatalogStore? catalog = null) : BackgroundService, IHostedLifecycleService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -228,6 +234,58 @@ public sealed class SeyirNode(
     }
 
     private Task _closingLanes = Task.CompletedTask;
+
+    /// <summary>
+    /// Cell'leri bırakıp üyelikten çıkan adım (bir kez çalışır). <see cref="ExecuteAsync"/> kurar; düzgün kapanışta
+    /// <see cref="HandOffAsync"/>, değilse kapanışın kendisi çağırır.
+    /// </summary>
+    private Lazy<Task>? _release;
+
+    /// <summary>Kümeden ayrılma başladı: heartbeat ve denetim durduruldu, cell'ler bırakılıyor ya da bırakıldı.</summary>
+    private volatile bool _released;
+
+    /// <summary>Kapanan bir düğüm ayrıldı (iç RPC): üyelik bir sonraki heartbeat beklenmeden okunur.</summary>
+    public void RefreshMembership() => _runtime?.Membership.Nudge();
+
+    /// <summary>
+    /// Düzgün kapanış (uygulama sunucusu kapanmadan önce, <see cref="StoppingAsync"/>): poll'lar boş döner, cell'ler
+    /// bırakılır, üyelikten çıkılır ve diğer düğümlere üyeliği yeniden okumaları söylenir; sonra
+    /// <see cref="SeyirNodeOptions.ShutdownLameDuck"/> kadar beklenir. Bu sürede iki port da açıktır ve bu düğüme
+    /// gelen istekler cell'lerin yeni sahiplerine iletilir. Sunucu ancak bundan sonra bağlantı kabul etmeyi bırakır;
+    /// böylece cell'ler, sahibi ulaşılamazken sahipli kalmaz.
+    /// </summary>
+    public async Task HandOffAsync(CancellationToken ct)
+    {
+        BeginDrain();
+        if (_release is not { } release)
+        {
+            return; // bileşenler kurulmadı: bırakılacak bir şey yok
+        }
+        try
+        {
+            await release.Value.WaitAsync(ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            return; // kapanış süresi doldu: kalanı kapanışın kendisi bitirir
+        }
+        try
+        {
+            await Task.Delay(options.ShutdownLameDuck, options.Time, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    Task IHostedLifecycleService.StartingAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    Task IHostedLifecycleService.StartedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Host'un bütün <c>StopAsync</c>'lerinden (uygulama sunucusunun durması dahil) önce çalışır.</summary>
+    public Task StoppingAsync(CancellationToken cancellationToken) => HandOffAsync(cancellationToken);
+
+    Task IHostedLifecycleService.StoppedAsync(CancellationToken cancellationToken) => Task.CompletedTask;
 
     /// <summary>Düğüm genelindeki lane'ler.</summary>
     public async ValueTask<LaneRegistry> LanesAsync(CancellationToken ct) => (await ReadyAsync(ct)).Lanes;
@@ -421,7 +479,33 @@ public sealed class SeyirNode(
             // Heartbeat, denetim ve şema denetimi: biri hatayla biterse temizlikten önce diğerleri durdurulur (heartbeat
             // üyelikten çıktıktan sonra kaydı yeniden yazmasın, denetim kapatılan denetleyicileri çağırmasın).
             using var runStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            Task heartbeat = Task.CompletedTask, control = Task.CompletedTask, verify = Task.CompletedTask;
+            Task heartbeat = Task.CompletedTask, control = Task.CompletedTask, verify = Task.CompletedTask, announce = Task.CompletedTask;
+            // Ayrılma: önce heartbeat ve denetim (üyelikten çıktıktan sonra kaydı yeniden yazmasın, bırakılan cell'leri
+            // yeniden kurmasın), temizlik, sticky teslim, cell'ler, sonra üyelik; en son diğerlerine haber. İstek yolları
+            // (_runtime) açık kalır: bırakılmış cell'e gelen istek halkadaki yeni sahibe iletilir.
+            async Task ReleaseAsync()
+            {
+                _released = true;
+                await runStop.CancelAsync();
+                try
+                {
+                    await Task.WhenAll(heartbeat, control, verify, announce);
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException)
+                {
+                    // hata yukarıda yüzeye çıkar ya da durduruluyor; burada yalnızca bitmeleri beklenir
+                }
+                await purgeStop.CancelAsync(); // temizlik lane'ler ve cell'ler kapanmadan durur
+                await purge;
+                await scavenge;
+                await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin
+                await lanes.DrainStickyAsync(); // BeginDrain çağrılmadan durduysa: sticky işler normal kuyruğa
+                await cells.DisposeAsync(); // önce cell'ler bırakılır...
+                await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
+                await NotifyPeersAsync(agent.View);
+            }
+            var release = new Lazy<Task>(ReleaseAsync, LazyThreadSafetyMode.ExecutionAndPublication);
+            _release = release;
             try
             {
                 heartbeat = agent.RunAsync(runStop.Token);
@@ -433,36 +517,40 @@ public sealed class SeyirNode(
                 verify = options.VerifySchemaAfterJoin is { } check
                     ? VerifySchemaAfterJoinAsync(agent, check, schemaVerified, runStop.Token)
                     : Task.CompletedTask;
+                announce = AnnounceJoinAsync(agent, runStop.Token);
                 var first = await Task.WhenAny(heartbeat, control, FailureOf(verify, runStop.Token));
                 await first; // istisnayı yüzeye çıkar
-                if (!stoppingToken.IsCancellationRequested)
+                if (_released && !stoppingToken.IsCancellationRequested)
+                {
+                    // Düzgün kapanış ayrılmayı önceden yaptı (HandOffAsync): istek yolları host durana kadar açık kalır.
+                    try
+                    {
+                        await Task.Delay(Timeout.InfiniteTimeSpan, options.Time, stoppingToken);
+                    }
+                    catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                    {
+                    }
+                }
+                else if (!stoppingToken.IsCancellationRequested)
                 {
                     // Heartbeat döngüsü kendiliğinden bitti: aynı adla daha yeni bir süreç başladı. Bu süreç hiçbir
                     // şey sunmadan cell sahiplenmesin diye host durdurulur (BackgroundService hatası uygulamayı durdurur).
                     throw new MembershipSupersededException(options.NodeId);
                 }
-                await Task.WhenAll(heartbeat, control, verify);
+                await Task.WhenAll(heartbeat, control, verify, announce);
             }
             finally
             {
-                await runStop.CancelAsync();
-                try
+                bool handedOff = release.IsValueCreated;
+                if (!handedOff)
                 {
-                    await Task.WhenAll(heartbeat, control, verify);
+                    // Düzgün kapanış yolu çalışmadı (testler, hata, süre doldu): istekler hemen reddedilir, sonra ayrılınır.
+                    _stopped = true;
+                    _runtime = null;
                 }
-                catch (Exception ex) when (ex is not OutOfMemoryException)
-                {
-                    // hata yukarıda yüzeye çıktı ya da durduruluyor; burada yalnızca bitmeleri beklenir
-                }
-                await purgeStop.CancelAsync(); // temizlik lane'ler ve cell'ler kapanmadan durur
-                await purge;
-                await scavenge;
+                await release.Value;
                 _stopped = true;
                 _runtime = null;
-                await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin
-                await lanes.DrainStickyAsync(); // BeginDrain çağrılmadan durduysa: sticky işler normal kuyruğa
-                await cells.DisposeAsync(); // önce cell'ler bırakılır...
-                await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -476,6 +564,38 @@ public sealed class SeyirNode(
                 _ = _ready.Task.Exception;
             }
         }
+    }
+
+    /// <summary>
+    /// Kümeye katılınca (ilk kez canlı görülünce) diğer düğümlere üyeliği yeniden okumalarını söyler: halkada bu düğüme
+    /// düşen cell'leri bir sonraki heartbeat'i beklemeden bırakırlar (aynı adla yeniden başlayan düğümün cell'leri geri
+    /// alması sahipsiz kalma süresini uzatmasın).
+    /// </summary>
+    private async Task AnnounceJoinAsync(MembershipAgent agent, CancellationToken ct)
+    {
+        try
+        {
+            var view = agent.View;
+            while (!view.SelfLive)
+            {
+                view = await agent.WaitForChangeAsync(view.Version, ct);
+            }
+            await NotifyPeersAsync(view);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    /// <summary>Ayrıldıktan sonra diğer düğümlere üyeliği yeniden okumalarını söyler (en iyi çaba, paralel).</summary>
+    private async Task NotifyPeersAsync(MembershipView view)
+    {
+        if (peers is null)
+        {
+            return;
+        }
+        await Task.WhenAll(view.Ring.Members.Where(m => m.NodeId != options.NodeId)
+            .Select(m => peers.RefreshMembershipAsync(m.Address, options.NodeId, CancellationToken.None).AsTask()));
     }
 
     /// <summary>Sahip olunan cell'lerde yetim journal ağaçlarını düzenli siler; hatalar olay olarak bildirilir.</summary>

@@ -1,5 +1,6 @@
 using Seyir.Core;
 using Seyir.Core.Flows;
+using Seyir.Core.Ports;
 using Seyir.Features.Node;
 using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
@@ -42,7 +43,7 @@ public sealed class ClusterNodeTests : IAsyncLifetime
 
     public async ValueTask DisposeAsync() => await _db.DisposeAsync();
 
-    private SeyirNode Node(string id, int cells = Cells) => new(
+    private SeyirNode Node(string id, int cells = Cells, IPeerNodes? peers = null, TimeSpan? lameDuck = null) => new(
         new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db),
         new SqliteLaneStore(_db), new SqliteMembershipStore(_db), new SqliteClusterSettingsStore(_db),
         new SeyirNodeOptions
@@ -52,7 +53,64 @@ public sealed class ClusterNodeTests : IAsyncLifetime
             CellCount = cells,
             HeartbeatInterval = TimeSpan.FromMilliseconds(100),
             MembershipTtl = TimeSpan.FromSeconds(6),
-        }, new Diag(id, _diagLog));
+            ShutdownLameDuck = lameDuck ?? TimeSpan.FromSeconds(2),
+        }, new Diag(id, _diagLog), peers);
+
+    /// <summary>Yalnızca üyelik dürtülerini kaydeden eş düğüm portu.</summary>
+    private sealed class RecordingPeers : IPeerNodes
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<(string Address, string From)> Refreshes { get; } = new();
+
+        public ValueTask OfferAsync(string address, LaneKey lane, Protocol.Persistence.DispatchRecord record, CancellationToken ct) =>
+            throw new Core.Lanes.LaneUnavailableException("test");
+
+        public ValueTask<Core.Lanes.StartedTask?> StartAsync(string address, Protocol.Persistence.DispatchRecord record, Core.Lanes.PollRequest poll, CancellationToken ct) =>
+            throw new InvalidOperationException("test");
+
+        public ValueTask<Protocol.Node.DeliverResponse> DeliverAsync(string address, Protocol.Node.Delivery delivery, CancellationToken ct) =>
+            throw new RelayUnavailableException("test");
+
+        public ValueTask RefreshMembershipAsync(string address, string fromNodeId, CancellationToken ct)
+        {
+            Refreshes.Enqueue((address, fromNodeId));
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Hand_off_releases_cells_leaves_and_forwards_during_the_lame_duck()
+    {
+        var peers = new RecordingPeers();
+        using var a = Node("node-a");
+        using var b = Node("node-b", peers: peers, lameDuck: TimeSpan.FromSeconds(30));
+        await a.StartAsync(Ct);
+        await b.StartAsync(Ct);
+        await WaitUntilAsync(() => SplitsAllCells(a, b), "cell split");
+        string flowId = Enumerable.Range(0, 100).Select(i => $"order-{i}")
+            .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
+        // Katılınca da haber verir: a, b'ye düşen cell'leri bir sonraki heartbeat'i beklemeden bırakır.
+        await WaitUntilAsync(() => !peers.Refreshes.IsEmpty, "join announcement");
+        Assert.Equal([("node-a:7233", "node-b")], peers.Refreshes);
+        peers.Refreshes.Clear();
+
+        using var handOff = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var task = b.HandOffAsync(handOff.Token);
+        await WaitUntilAsync(() => b.HostedCells.Count == 0 && !peers.Refreshes.IsEmpty, "release");
+
+        // Üyelikten çıktı ve diğer düğüme haber verdi; topal ördek süresince bırakılan cell'in isteği yeni sahibe yönlenir.
+        Assert.Equal([("node-a:7233", "node-b")], peers.Refreshes);
+        Assert.DoesNotContain(await new SqliteMembershipStore(_db).ListLiveAsync(Ct), m => m.NodeId == "node-b");
+        Assert.False(task.IsCompleted);
+        var notOwned = await Assert.ThrowsAsync<CellNotOwnedException>(() => b.EngineForAsync(Realm, flowId, Ct).AsTask());
+        Assert.Equal("node-a:7233", notOwned.OwnerAddress);
+        await WaitUntilAsync(() => a.HostedCells.Count == Cells, "takeover");
+
+        await handOff.CancelAsync(); // kapanış süresi doldu: topal ördek kesilir
+        await task;
+        await b.StopAsync(Ct);
+        Assert.Equal(Cells, a.HostedCells.Count);
+        await a.StopAsync(Ct);
+    }
 
     private static FlowStartRequest Request(string flowId) =>
         new(Realm, flowId, $"req-{flowId}", "OrderFlow", "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");

@@ -1,0 +1,57 @@
+# Kubernetes benzeri gecikme: düşen düğüm ~5 sn sonra dağıtımdan çıkar (unhealthy_threshold 5). Aksi rolling.yaml ile aynı.
+# Rolling deploy ölçümü (eng/load/chaos5.sh): istemci ve worker'ların önündeki gRPC yük dengeleyici. Kubernetes'teki
+# Service + readiness probe'un karşılığı: grpc.health.v1 ile her saniye denetlenir, NOT_SERVING (drain) olan düğüme yeni
+# istek gitmez. Envoy yeniden deneme yapmaz (hatalar istemciye olduğu gibi ulaşır).
+static_resources:
+  listeners:
+    - name: grpc
+      address: { socket_address: { address: 0.0.0.0, port_value: 7300 } }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: grpc
+                codec_type: HTTP2
+                stream_idle_timeout: 300s
+                route_config:
+                  virtual_hosts:
+                    - name: seyir
+                      domains: ["*"]
+                      routes:
+                        - match: { prefix: "/" }
+                          route: { cluster: seyir, timeout: 0s }
+                http_filters:
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+  clusters:
+    - name: seyir
+      type: STRICT_DNS
+      lb_policy: ROUND_ROBIN
+      connect_timeout: 1s
+      # Varsayılan devre kesici (1024 eşzamanlı istek) binlerce GetResult long poll'una yetmez ("overflow"); kaldırılır.
+      circuit_breakers:
+        thresholds:
+          - { max_connections: 100000, max_pending_requests: 100000, max_requests: 100000, max_retries: 100000 }
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config: { http2_protocol_options: {} }
+      health_checks:
+        - timeout: 1s
+          interval: 1s
+          no_traffic_interval: 1s
+          unhealthy_threshold: 5
+          healthy_threshold: 1
+          grpc_health_check: { service_name: "temporal.api.workflowservice.v1.WorkflowService" }
+      load_assignment:
+        cluster_name: seyir
+        endpoints:
+          - lb_endpoints:
+              - endpoint: { address: { socket_address: { address: seyir, port_value: 7233 } } }
+              - endpoint: { address: { socket_address: { address: seyir2, port_value: 7233 } } }
+              - endpoint: { address: { socket_address: { address: seyir3, port_value: 7233 } } }
+              - endpoint: { address: { socket_address: { address: seyir4, port_value: 7233 } } }
+admin:
+  address: { socket_address: { address: 0.0.0.0, port_value: 9901 } }

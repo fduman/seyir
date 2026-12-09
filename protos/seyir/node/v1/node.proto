@@ -44,7 +44,17 @@ service NodeService {
   rpc DescribeLane(DescribeLaneRequest) returns (DescribeLaneResponse);
   // Bu düğümün son yük örnekleri (yönetim servisinin küme analizi).
   rpc DescribeLoad(DescribeLoadRequest) returns (DescribeLoadResponse);
+  // Kapanan düğüm cell'lerini bırakıp üyelikten çıkınca diğerlerine gönderir: üyeliği heartbeat beklemeden yeniden oku.
+  // Yalnızca okumayı tetikler, sahiplik iddia etmez. Eski sürüm Unimplemented döner; gönderen yok sayar (heartbeat yine çalışır).
+  rpc RefreshMembership(RefreshMembershipRequest) returns (RefreshMembershipResponse);
 }
+
+message RefreshMembershipRequest {
+  // Gönderen düğümün adı (yalnızca log/teşhis).
+  string from_node_id = 1;
+}
+
+message RefreshMembershipResponse {}
 
 message DescribeLaneRequest {
   string realm_id = 1;

@@ -120,6 +120,38 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Forwarded_history_long_poll_ends_when_the_entry_node_drains()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+        var router = new CellRouter(Cells);
+        string id = Enumerable.Range(0, 200).Select(i => $"drain-poll-{i}")
+            .First(x => nodeB.HostedCells.Contains(router.Route(RealmNames.IdOf(RealmNames.Default), x)));
+
+        // Worker yok: workflow açık kalır, kapanışı bekleyen istek sahibinde (node-b) süre dolana kadar bekler.
+        var client = await a.ConnectAsync();
+        await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, $"drain-{Guid.NewGuid():N}"));
+        using var channel = a.OpenChannel();
+        var viaA = new Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
+        var poll = viaA.GetWorkflowExecutionHistoryAsync(new Api.WorkflowService.V1.GetWorkflowExecutionHistoryRequest
+        {
+            Namespace = "default",
+            Execution = new Api.Common.V1.WorkflowExecution { WorkflowId = id },
+            WaitNewEvent = true,
+            HistoryEventFilterType = Api.Enums.V1.HistoryEventFilterType.CloseEvent,
+        }, deadline: DateTime.UtcNow.AddSeconds(60), cancellationToken: Ct).ResponseAsync;
+        await Task.Delay(500, Ct);
+        Assert.False(poll.IsCompleted);
+
+        // Giriş düğümü kapanmaya başlayınca iletilmiş bekleme boş sayfayla hemen biter (sunucu kapanışı onu beklemez).
+        nodeA.BeginDrain();
+        var page = await poll.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Empty(page.History.Events);
+        Assert.Equal("wait", page.NextPageToken.ToStringUtf8());
+    }
+
+    [Fact]
     public async Task Workflows_run_when_the_task_queue_and_the_flows_live_on_different_nodes()
     {
         await using var a = await StartNodeAsync("node-a");

@@ -40,6 +40,11 @@ public interface INodeEvents
     /// <summary>Üyelik heartbeat'i ya da okuması başarısız oldu; son bilinen halka korunur.</summary>
     void MembershipFailed(string nodeId, Exception error);
 
+    /// <summary>Cell düzgün kapanışta (durdurulunca) bırakıldı; devir süresini ölçmek için.</summary>
+    void CellReleased(CellId cell, Epoch epoch)
+    {
+    }
+
     /// <summary>Silinen namespace'in kayıtları temizlenemedi; sonraki turda yeniden denenir.</summary>
     void NamespacePurgeFailed(string nodeId, Exception error)
     {

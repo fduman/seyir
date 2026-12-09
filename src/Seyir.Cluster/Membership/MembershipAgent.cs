@@ -106,15 +106,41 @@ public sealed class MembershipAgent
     {
         try
         {
-            while (!ct.IsCancellationRequested && await BeatAsync(ct))
+            while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(_options.HeartbeatInterval, _options.Time, ct);
+                // Dürtü turdan önce yenilenir: tur sürerken gelen dürtü (okuma çoktan yapılmış olabilir) hemen yeni bir tur açar.
+                var wake = Interlocked.Exchange(ref _wake, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                wake.TrySetResult(); // önceki turun bekleyeni kalmasın
+                if (!await BeatAsync(ct))
+                {
+                    break;
+                }
+                using var delay = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var woken = await Task.WhenAny(Task.Delay(_options.HeartbeatInterval, _options.Time, delay.Token), _wake.Task);
+                await delay.CancelAsync(); // dürtüyle uyanıldıysa zamanlayıcı bırakılır
+                ct.ThrowIfCancellationRequested();
+                if (woken == _wake.Task)
+                {
+                    // Dürtü fırtınasında veritabanını sıcak döngüye sokma: iki tur arası en az MinNudgeGap.
+                    await Task.Delay(MinNudgeGap, _options.Time, ct);
+                }
             }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
     }
+
+    /// <summary>
+    /// Bir sonraki heartbeat turunu beklemeden hemen yapar (kapanan bir düğüm ayrıldığını bildirince). Yalnızca okumayı
+    /// öne alır; sahiplik kararları yine okunan üyelikten çıkar.
+    /// </summary>
+    public void Nudge() => Volatile.Read(ref _wake).TrySetResult();
+
+    private TaskCompletionSource _wake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    /// <summary>Dürtüyle açılan turlar arasındaki en kısa süre.</summary>
+    private static readonly TimeSpan MinNudgeGap = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
     /// Tek heartbeat turu (yalnızca <see cref="RunAsync"/> ve testler çağırır; eşzamanlı çağrılmamalı): kaydı

@@ -128,7 +128,7 @@ public sealed partial class WorkflowServiceEndpoint
                     break;
                 }
                 var left = deadline - node.Options.Time.GetUtcNow();
-                if (left <= TimeSpan.Zero)
+                if (left <= TimeSpan.Zero || node.IsDraining) // kapanışta beklemeden döner (istemci başka düğümde sorar)
                 {
                     break;
                 }
@@ -229,7 +229,8 @@ public sealed partial class WorkflowServiceEndpoint
     };
 
     public override Task<PollActivityExecutionResponse> PollActivityExecution(PollActivityExecutionRequest request, ServerCallContext context) =>
-        RoutedAsync(context, () => PollActivityExecutionLocalAsync(request, context), (client, options) => client.PollActivityExecutionAsync(request, options));
+        RoutedLongPollAsync(context, () => PollActivityExecutionLocalAsync(request, context), (client, options) => client.PollActivityExecutionAsync(request, options),
+            () => new PollActivityExecutionResponse { RunId = request.RunId ?? "" });
 
     /// <summary>Sonucu bekler (Temporal: kapanana ya da süre dolana kadar; dolarsa sonuçsuz yanıt, SDK yeniden sorar).</summary>
     private async Task<PollActivityExecutionResponse> PollActivityExecutionLocalAsync(PollActivityExecutionRequest request, ServerCallContext context)
@@ -248,7 +249,7 @@ public sealed partial class WorkflowServiceEndpoint
                 return new PollActivityExecutionResponse { RunId = flow.RunId.ToString(), Outcome = state.Item2 };
             }
             var left = deadline - node.Options.Time.GetUtcNow();
-            if (left <= TimeSpan.Zero)
+            if (left <= TimeSpan.Zero || node.IsDraining) // kapanışta beklemeden döner (istemci başka düğümde sorar)
             {
                 return new PollActivityExecutionResponse { RunId = flow.RunId.ToString() };
             }

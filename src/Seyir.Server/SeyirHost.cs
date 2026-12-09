@@ -368,7 +368,17 @@ public static class SeyirHost
             NamespacePurgeInterval = config["Seyir:Namespaces:PurgeInterval"] is { } purge
                 ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
                 : TimeSpan.FromSeconds(5),
+            // Düzgün kapanışta cell'ler bırakıldıktan sonra sunucunun açık kaldığı süre (istekler yeni sahiplere iletilir).
+            ShutdownLameDuck = config["Seyir:ShutdownLameDuck"] is { } lameDuck
+                ? IntervalOf("Seyir:ShutdownLameDuck", lameDuck, TimeSpan.Zero, TimeSpan.FromSeconds(30))
+                : nodeOptions.ShutdownLameDuck,
         };
+        // Kapanış süresi (cell devri + topal ördek + bağlantıların boşalması). Kubernetes'in terminationGracePeriodSeconds'ından
+        // (varsayılan 30 sn) kısa olmalı: süreç öldürülmeden üyelikten ayrılsın.
+        var shutdownTimeout = config["Seyir:ShutdownTimeout"] is { } shutdownText
+            ? IntervalOf("Seyir:ShutdownTimeout", shutdownText, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(10))
+            : TimeSpan.FromSeconds(25);
+        builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = shutdownTimeout);
         // Üyelik kaydından sonra, cell sahiplenmeden önce şema yeniden denetlenir (migration altyapısı aşağıda kurulur).
         Func<CancellationToken, ValueTask>? verifySchema = null;
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.

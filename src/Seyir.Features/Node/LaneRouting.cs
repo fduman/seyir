@@ -33,6 +33,12 @@ public interface IPeerNodes
     /// ulaşılamıyorsa ya da cell'i tutmuyorsa <see cref="RelayUnavailableException"/>.
     /// </summary>
     ValueTask<DeliverResponse> DeliverAsync(string address, Delivery delivery, CancellationToken ct);
+
+    /// <summary>
+    /// <paramref name="address"/>'teki düğüme üyeliği heartbeat beklemeden yeniden okumasını söyler (kapanan düğüm
+    /// ayrıldıktan sonra). En iyi çaba: hatalar yutulur, heartbeat yine yakınsar.
+    /// </summary>
+    ValueTask RefreshMembershipAsync(string address, string fromNodeId, CancellationToken ct) => ValueTask.CompletedTask;
 }
 
 /// <summary>Bir lane'in nerede çalıştığı: bu düğümde, başka bir düğümde (adresi) ya da henüz bilinmiyor.</summary>

@@ -5,9 +5,9 @@
 services:
   envoy:
     image: envoyproxy/envoy:v1.32-latest
-    command: ["envoy", "-c", "/etc/envoy/rolling.yaml", "--log-level", "warn"]
+    command: ["envoy", "-c", "/etc/envoy/${SEYIR_ENVOY_CONFIG:-rolling}.yaml", "--log-level", "warn"]
     volumes:
-      - ./envoy/rolling.yaml:/etc/envoy/rolling.yaml:ro
+      - ./envoy:/etc/envoy:ro
     ports:
       - "7300:7300"
       - "9901:9901"

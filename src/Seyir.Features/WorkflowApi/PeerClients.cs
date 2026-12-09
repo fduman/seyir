@@ -342,6 +342,22 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         return response.Found ? new QueryHistory(response.WorkflowType, response.PreviousStartedEventId, response.History) : null;
     }
 
+    /// <inheritdoc/>
+    public async ValueTask RefreshMembershipAsync(string address, string fromNodeId, CancellationToken ct)
+    {
+        try
+        {
+            await PeerOf(address).Node.RefreshMembershipAsync(new RefreshMembershipRequest { FromNodeId = fromNodeId }, InternalCall(RefreshTimeout, ct));
+        }
+        catch (Exception ex) when (ex is RpcException or HttpRequestException or ObjectDisposedException or OperationCanceledException)
+        {
+            // en iyi çaba: eski sürüm (Unimplemented), ulaşılamayan düğüm ya da süre dolması; heartbeat yine yakınsar
+        }
+    }
+
+    /// <summary>Üyelik dürtüsünün süre sınırı (kapanışı bekletmesin).</summary>
+    private static readonly TimeSpan RefreshTimeout = TimeSpan.FromSeconds(1);
+
     /// <summary>
     /// <paramref name="address"/>'teki düğümün yönetim görüntüsü (yönetim servisi için). Hatalar olduğu gibi yükselir;
     /// çağıran üyeyi ulaşılamadı sayar.

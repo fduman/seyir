@@ -237,6 +237,15 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagn
         return Task.FromResult(response);
     }
 
+    /// <summary>Kapanan bir düğüm ayrıldı: üyelik heartbeat beklemeden yeniden okunur (sahiplik kararı yine üyelikten).</summary>
+    public override Task<RefreshMembershipResponse> RefreshMembership(RefreshMembershipRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        node.RefreshMembership();
+        return Task.FromResult(new RefreshMembershipResponse());
+    }
+
     public override Task<DescribeNodeResponse> DescribeNode(DescribeNodeRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(context);

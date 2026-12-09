@@ -181,6 +181,30 @@ public sealed class MembershipAgentTests : IAsyncLifetime
         Assert.Single(await _store.ListLiveAsync(Ct)); // kayıt kalır: düğüm önce cell'leri bırakıp sonra ayrılır
     }
 
+    [Fact]
+    public async Task Nudge_reads_the_membership_without_waiting_for_the_next_heartbeat()
+    {
+        var a = Agent("node-a");
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var run = a.RunAsync(stop.Token);
+        await a.WaitForChangeAsync(0, Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(30), Ct); // ilk heartbeat
+        long version = a.View.Version;
+        await Agent("node-b").BeatAsync(Ct); // b katıldı; a bunu ancak sonraki turunda görür
+
+        a.Nudge();
+        // Heartbeat aralığı (2 sn) dolmadan: yalnızca dürtü turları arasındaki kısa bekleme ilerletilir.
+        var changed = a.WaitForChangeAsync(version, Ct).AsTask();
+        for (int i = 0; i < 10 && !changed.IsCompleted; i++)
+        {
+            await Task.Delay(20, Ct);
+            _dbTime.Advance(TimeSpan.FromMilliseconds(100));
+        }
+        var view = await changed.WaitAsync(TimeSpan.FromSeconds(30), Ct);
+        Assert.Equal(["node-a", "node-b"], Nodes(view));
+        await stop.CancelAsync();
+        await run;
+    }
+
     private sealed class FailingStore(IMembershipStore inner) : IMembershipStore
     {
         public bool FailList { get; set; }

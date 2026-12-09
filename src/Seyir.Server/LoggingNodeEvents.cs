@@ -89,6 +89,8 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
 
+    public void CellReleased(CellId cell, Epoch epoch) => LogCellReleased(cell.Value, epoch.Value);
+
     public void JournalTreesScavenged(string nodeId, CellId cell, int trees) => LogJournalTreesScavenged(nodeId, cell.Value, trees);
 
     private static string TaskCategory(CellQueueKind kind) => SeyirMetrics.TaskCategoryOf(kind);
@@ -134,6 +136,9 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1304, Level = LogLevel.Information, Message = "Node {NodeId} deleted {Trees} orphan journal trees in cell {Cell}.")]
     private partial void LogJournalTreesScavenged(string nodeId, int cell, int trees);
+
+    [LoggerMessage(EventId = 1006, Level = LogLevel.Information, Message = "Cell {Cell} released (epoch {Epoch}).")]
+    private partial void LogCellReleased(int cell, long epoch);
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);

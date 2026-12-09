@@ -85,6 +85,7 @@ for s in sorted({x[1] for x in samples}):
 ts_re = re.compile(r'^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(\.\d+)?Z\s+(.*)$')
 acq_re = re.compile(r'Cell (\d+) acquired with epoch (\d+)')
 lost_re = re.compile(r'Cell (\d+) (?:ownership lost|lease \(epoch \d+\) was taken over)')
+rel_re = re.compile(r'Cell (\d+) released')
 mem_re = re.compile(r'Node (\S+) sees (\d+) live members')
 logs = []  # (ms, node, kind, cell)
 for f in sorted(glob.glob(os.path.join(d, 'node-*.log'))):
@@ -98,6 +99,8 @@ for f in sorted(glob.glob(os.path.join(d, 'node-*.log'))):
         msg = m.group(3)
         if (a := acq_re.search(msg)):
             logs.append((t, node, 'acq', int(a.group(1))))
+        elif (r := rel_re.search(msg)):
+            logs.append((t, node, 'rel', int(r.group(1))))
         elif (l := lost_re.search(msg)):
             logs.append((t, node, 'lost', int(l.group(1))))
         elif (mm := mem_re.search(msg)):
@@ -129,3 +132,48 @@ for i, (t, e) in enumerate(events):
         end = next((tt for tt, ee in events[i:] if ee == f'stop-end {target}'), None)
         if end:
             print(f'    düzgün kapanış süresi {(end - t)/1000:.2f} sn')
+
+# Cell başına zaman çizelgesi: bir arızada (durdurma ya da kill) durdurulan düğümün cell'leri ne kadar sahipsiz kaldı,
+# bir cell kaç kez el değiştirdi.
+print('\n=== cell başına sahipsiz kalma (arıza başına)')
+logs.sort()
+target_of = lambda e: e.split()[1]
+fault_idx = [i for i, (t, e) in enumerate(events) if e.split()[0] in ('stop-begin', 'kill')]
+for i in fault_idx:
+    t, e = events[i]
+    node = target_of(e)
+    nxt = next((tt for tt, ee in events[i + 1:] if ee.split()[0] in ('stop-begin', 'kill')), None) or events[-1][0]
+    # Arızadan önce bu düğümün en son devraldığı cell'ler (bırakılmamış olanlar)
+    owned = {}
+    for x in logs:
+        if x[0] >= t:
+            break
+        if x[2] == 'acq':
+            owned[x[3]] = x[1]
+        elif x[2] in ('rel', 'lost') and owned.get(x[3]) == x[1]:
+            owned.pop(x[3])
+    cells = sorted(c for c, n in owned.items() if n == node)
+    gaps, moves = [], {}
+    for c in cells:
+        rel_t = next((x[0] for x in logs if x[3] == c and x[2] == 'rel' and x[1] == node and t <= x[0] < nxt), None)
+        start = rel_t if (rel_t is not None and e.startswith('stop')) else t
+        acq = next((x for x in logs if x[3] == c and x[2] == 'acq' and x[0] >= start and x[1] != node), None)
+        if acq is None:  # başka düğüm devralmadı (geri dönen düğüm aldı)
+            acq = next((x for x in logs if x[3] == c and x[2] == 'acq' and x[0] >= start), None)
+        if acq is not None and acq[0] < nxt:
+            gaps.append((acq[0] - start) / 1000)
+        moves[c] = sum(1 for x in logs if x[3] == c and x[2] == 'acq' and t <= x[0] < nxt)
+    kind = 'bırakma→devralma' if e.startswith('stop') else 'kill→devralma'
+    if gaps:
+        print(f'{rel(t):7.1f} {e}: {len(cells)} cell, {kind} p50 {pct(gaps,50):.2f} sn, en kötü {max(gaps):.2f} sn; '
+              f'cell başına el değiştirme en çok {max(moves.values())} (toplam {sum(moves.values())})')
+    else:
+        print(f'{rel(t):7.1f} {e}: {len(cells)} cell, devralma görülmedi')
+
+# İstemcilerin gördüğü "connection refused" (iletilen istek ulaşamadı) sayısı
+refused = 0
+for f in glob.glob(os.path.join(d, '*.log')):
+    if os.path.basename(f).startswith(('node-', 'verify-')):
+        continue
+    refused += sum(1 for line in open(f, errors='replace') if 'Connection refused' in line)
+print(f'\nistemci loglarında "Connection refused" satırı: {refused}')

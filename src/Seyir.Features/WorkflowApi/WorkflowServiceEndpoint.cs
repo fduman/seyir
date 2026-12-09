@@ -874,7 +874,18 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// jetonu döner.
     /// </summary>
     public override Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistory(GetWorkflowExecutionHistoryRequest request, ServerCallContext context) =>
-        RoutedAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request, context), (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options));
+        request?.WaitNewEvent == true
+            ? RoutedLongPollAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request, context),
+                (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options),
+                () => DrainedHistoryPage(request))
+            : RoutedAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request!, context), (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options));
+
+    /// <summary>Bekleyen history isteğinin kapanışta döndüğü boş sayfa (yereldeki boşaltma dalıyla aynı jeton).</summary>
+    private static GetWorkflowExecutionHistoryResponse DrainedHistoryPage(GetWorkflowExecutionHistoryRequest request) => new()
+    {
+        History = new History(),
+        NextPageToken = request.HistoryEventFilterType == HistoryEventFilterType.CloseEvent ? ByteString.CopyFromUtf8("wait") : request.NextPageToken,
+    };
 
     private async Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistoryLocalAsync(GetWorkflowExecutionHistoryRequest request, ServerCallContext context)
     {
@@ -916,7 +927,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                     break;
                 }
                 var left = deadline - node.Options.Time.GetUtcNow();
-                if (left <= TimeSpan.Zero)
+                if (left <= TimeSpan.Zero || node.IsDraining) // kapanışta beklemeden döner (istemci başka düğümde sorar)
                 {
                     return new GetWorkflowExecutionHistoryResponse { History = new History(), NextPageToken = request.NextPageToken };
                 }
@@ -942,7 +953,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                     break;
                 }
                 var left = deadline - node.Options.Time.GetUtcNow();
-                if (left <= TimeSpan.Zero)
+                if (left <= TimeSpan.Zero || node.IsDraining) // kapanışta beklemeden döner (istemci başka düğümde sorar)
                 {
                     return new GetWorkflowExecutionHistoryResponse { History = new History(), NextPageToken = ByteString.CopyFromUtf8("wait") };
                 }
@@ -1484,6 +1495,41 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         catch (CellLostException)
         {
             // Okuma sırasında cell başka düğüme geçti: istemci yeniden dener, yeni sahibe yönlenir.
+            throw new RpcException(new Status(StatusCode.Unavailable, "Workflow execution moved to another node; retry."));
+        }
+    }
+
+    /// <summary>
+    /// Uzun bekleyen (long poll) flow RPC'si için <see cref="RoutedAsync{TResponse}"/>: sahibine iletilen istek bu düğümün
+    /// boşaltılmasına bağlanır. Düğüm kapanırken iletilmiş bekleme <paramref name="drained"/> yanıtıyla (yerel beklemenin
+    /// kapanışta döndüğü boş yanıt) hemen biter; istemci yeniden sorar ve yük dengeleyici onu başka düğüme gönderir. Yoksa
+    /// sunucu kapanışı, sahibi başka düğümde olan beklemelerin bitmesini beklerdi.
+    /// </summary>
+    private async Task<TResponse> RoutedLongPollAsync<TResponse>(ServerCallContext context, Func<Task<TResponse>> local,
+        Func<WorkflowService.WorkflowServiceClient, CallOptions, AsyncUnaryCall<TResponse>> remote, Func<TResponse> drained)
+    {
+        try
+        {
+            return await local();
+        }
+        catch (ForwardToOwnerException forward)
+        {
+            if (node.IsDraining)
+            {
+                return drained();
+            }
+            using var cancel = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, node.Draining);
+            try
+            {
+                return await peers.ForwardAsync(forward.Address, context, remote, cancellation: cancel.Token);
+            }
+            catch (Exception) when (node.Draining.IsCancellationRequested && !context.CancellationToken.IsCancellationRequested)
+            {
+                return drained();
+            }
+        }
+        catch (CellLostException)
+        {
             throw new RpcException(new Status(StatusCode.Unavailable, "Workflow execution moved to another node; retry."));
         }
     }

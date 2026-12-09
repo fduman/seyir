@@ -45,6 +45,9 @@ public sealed class CellHost : IAsyncDisposable
 {
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(30);
 
+    /// <summary>Sahiplenme koşulu (<see cref="CellHostServices.ShouldOwn"/>) sağlanmıyorken yeniden bakma aralığı.</summary>
+    private static readonly TimeSpan EligibilityPoll = TimeSpan.FromMilliseconds(100);
+
     private readonly CellHostServices _services;
     private readonly CancellationTokenSource _stop = new();
     private readonly Task _run;
@@ -98,8 +101,10 @@ public sealed class CellHost : IAsyncDisposable
             {
                 if (!_services.ShouldOwn(Cell))
                 {
-                    // Üyelik bayat ya da cell başka düğüme düşüyor: denetleyici birazdan bu host'u durduracak.
-                    await Task.Delay(_services.RetryDelay, _services.Time, stop);
+                    // Üyelik bayat, şema henüz doğrulanmadı ya da cell başka düğüme düşüyor (denetleyici birazdan bu host'u
+                    // durduracak). Koşul bellekte okunur: kısa aralıkla yeniden bakılır ki koşul sağlanınca (ör. katılınca şema
+                    // doğrulandığında) cell, eski sahibi bıraktıktan sonra RetryDelay kadar sahipsiz kalmasın.
+                    await Task.Delay(EligibilityPoll < _services.RetryDelay ? EligibilityPoll : _services.RetryDelay, _services.Time, stop);
                     continue;
                 }
                 var cell = await AcquireAsync(stop);
@@ -223,6 +228,10 @@ public sealed class CellHost : IAsyncDisposable
                 }
             }
         } // DisposeAsync kirayı bırakır
+        if (stop.IsCancellationRequested)
+        {
+            _services.Events.CellReleased(Cell, cell.Epoch); // işleyiciler durdu, yeni sahip devralabilir
+        }
     }
 
     /// <summary>Motoru geri çeker: yeni istekler yeniden devralınmayı bekler. Birden çok kez çağrılabilir.</summary>

@@ -149,6 +149,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
 | `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
 | `eng/load/{chaos4.sh,compose.chaos4.mongodb.yaml}` | — | MongoDB birincil geçişi testi, üç üyeli replica set (§4.6). |
+| `eng/load/{chaos5.sh,compose.rolling.yaml,envoy/rolling*.yaml,analyze-rolling.py}` | — | Yük altında kesintisiz deploy ölçümü: üç düğüm Envoy arkasında, sırayla yeniden başlatma / öldürme / yerine koyma (§4.6a). |
 | `eng/load/chaos-lib.sh` | — | Çökme ve kaos testlerinin ortak parçaları: ortamı kaldırma, yük, kapılar (§4.5). |
 | `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
 
@@ -545,6 +546,23 @@ SIGKILL'i ve `chaos_break_commits`. Kapılar aynıdır; ek olarak en az bir geri
 Üç geçişte de geri alma oldu (geri alınan silme 215, 871, 308; koleksiyonlar arasında `cell_queue` ve `lane_task`, yani
 eşzamansız silmeler dahil): geri gelen görevler zararsız işlendi, kuyrukta ve lane'de artık kalmadı. Geri alınan
 ekleme/güncellemeler çoğunluğa ulaşmadığı için onaylanmamış yazılardır.
+
+### 4.6a Kesintisiz deploy ölçümü (`eng/load/chaos5.sh`)
+
+`chaos5.sh <rolling|kill|replace> [etiket]`, `compose.yaml` + `compose.rolling.yaml` ile üç düğümü (`seyir`, `seyir2`,
+`seyir3`; yedek `seyir4` "spare" profilinde, `NodeId` n4) Envoy'un (`localhost:7300`) arkasında kaldırır. Yük gerçek bir
+istemci gibi yalnızca Envoy'a gider ve `--RetryFor` verilmez (SDK'nın varsayılan ~10 sn yeniden denemesi); ham örnekler
+`SEYIR_LOADGEN_RAW` ile dökülür, LoadGen hataları da `error.<tür>` satırı olarak bu dökümde yer alır
+(`LatencyRecorder.RecordEvent`). Signal senaryosunun sabit istek kimlikli ham `SignalWorkflowExecution` çağrısı SDK yeniden denemesi açık (`RpcOptions.Retry`) gider; ham servis çağrıları SDK'da varsayılan olarak yeniden denenmez ve bu, gerçek istemcide olmayan hatalar gösterirdi. Yük sırasında: `rolling` her düğümü sırayla `docker compose stop` (SIGTERM) + `start`,
+`kill` birini SIGKILL'ler, `replace` bir düğümü durdurup yerine yeni `NodeId`'li `seyir4`'ü başlatır. Sonda veri kapıları
+ve geçmiş doğrulaması çalışır, `analyze-rolling.py` olay zamanlarını, 5 sn'lik hata ve gecikme kovalarını, cell devirlerini
+ve **cell başına sahipsiz kalma** sürelerini (`Cell N released` → yeni sahipte `acquired`, log 1006/1001) çıkarır; istemci
+loglarındaki `Connection refused` iletimlerini sayar.
+
+Envoy: gRPC health denetimi 1 sn'de bir, tek başarısızlıkta düğüm çıkar (`envoy/rolling.yaml`); `SEYIR_ENVOY_CONFIG=rolling-lag`
+eşiği 5'e çıkarır (Kubernetes endpoint güncellemesi gibi ~5 sn gecikmeli yük dengeleyici). Envoy'un varsayılan devre kesicisi
+(1024 eşzamanlı istek) yük altında taştığı için eşikler yükseltilmiştir. Sonuçlar ve kabul ölçütleri:
+[plan-kesintisiz-deploy.md](../plan-kesintisiz-deploy.md).
 
 ### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
 

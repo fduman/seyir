@@ -124,7 +124,8 @@ public static class Scenarios
                 {
                     // SDK'nın signal çağrısı her denemede yeni istek kimliği üretir: yeniden denenen signal sunucu ilkini
                     // yazmışsa ikinci kez yazılırdı. Ham çağrı sabit kimlikle gider; tekrarı sunucu tekilleştirir
-                    // (doğrulayıcı signal sayısını tam denetler).
+                    // (doğrulayıcı signal sayısını tam denetler). Ham servis çağrıları SDK'da varsayılan olarak yeniden
+                    // denenmez (üst düzey SignalAsync dener); gerçek istemci gibi davransın diye yeniden deneme açılır.
                     var request = new Temporalio.Api.WorkflowService.V1.SignalWorkflowExecutionRequest
                     {
                         Namespace = client.Options.Namespace,
@@ -134,7 +135,7 @@ public static class Scenarios
                         Identity = "loadgen",
                         RequestId = $"{id}-s{i}",
                     };
-                    await Timed(rec, "signal", m, () => retry.RunAsync(() => client.Connection.WorkflowService.SignalWorkflowExecutionAsync(request)));
+                    await Timed(rec, "signal", m, () => retry.RunAsync(() => client.Connection.WorkflowService.SignalWorkflowExecutionAsync(request, SdkRetry)));
                 }
                 await retry.RunAsync(() => h.GetResultAsync());
             },
@@ -203,6 +204,8 @@ public static class Scenarios
             _ => throw new ArgumentException($"Unknown scenario '{o.Scenario}'."),
         };
     }
+
+    private static readonly Temporalio.Client.RpcOptions SdkRetry = new() { Retry = true };
 
     /// <summary>Geçici istemci hatalarında süre sınırlı yeniden deneme (<see cref="LoadOptions.RetryFor"/>).</summary>
     private sealed class Retrier(TimeSpan retryFor)
