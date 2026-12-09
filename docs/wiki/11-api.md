@@ -401,7 +401,7 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | RPC | İşleyici | Core API | Yön. |
 | --- | --- | --- | --- |
 | `StartActivityExecution` | [StandaloneActivity.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L28) | `FlowMachine.ValidateStandaloneActivity`, `FlowEngine.StartAsync(Activity=...)` | C |
-| `DescribeActivityExecution` | [:110](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L110) | `ReadAsync`, `WatchChange` (long poll token: olay sayısı, durum, deneme, başlama/pause, son heartbeat) | C |
+| `DescribeActivityExecution` | [:110](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L110) | `ReadAsync`, `WatchChange` (long poll token: olay sayısı, durum, deneme, başlama/pause, son heartbeat. Kapanmış activity'de boştur ve jetonlu çağrı beklemez) | C |
 | `PollActivityExecution` | [:230](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L230) | `WatchClose` + `ReadAsync` | C |
 | `ListActivityExecutions` | [:264](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L264) | `VisibilityQueries.ParseActivityQuery`, `ICatalogStore.ListAsync` | — |
 | `CountActivityExecutions` | [:298](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L298) | `ICatalogStore.CountAsync` | — |

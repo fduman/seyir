@@ -117,12 +117,12 @@ public sealed partial class WorkflowServiceEndpoint
         var (engine, flow) = await ActivityFlowAsync(request.Namespace, request.ActivityId, request.RunId, context);
         if (!request.LongPollToken.IsEmpty)
         {
-            // Uzun bekleme: durum jetondakinden değişene (ya da süre dolana) kadar beklenir.
+            // Uzun bekleme: durum jetondakinden değişene, activity kapanana ya da süre dolana kadar beklenir.
             var deadline = HistoryPollDeadline(context);
             while (true)
             {
                 using var watch = engine.WatchChange(flow);
-                var token = await engine.ReadAsync(flow, ActivityStateToken, context.CancellationToken);
+                var token = await engine.ReadAsync(flow, m => m.IsRunning ? ActivityStateToken(m) : null, context.CancellationToken);
                 if (token is null || !token.SequenceEqual(request.LongPollToken.ToByteArray()))
                 {
                     break;
@@ -199,7 +199,7 @@ public sealed partial class WorkflowServiceEndpoint
             Info = activity,
             Input = request.IncludeInput ? scheduled?.Input : null,
             Outcome = request.IncludeOutcome ? info.ActivityOutcome : null,
-            LongPollToken = ByteString.CopyFrom(ActivityStateToken(m)),
+            LongPollToken = running ? ByteString.CopyFrom(ActivityStateToken(m)) : ByteString.Empty, // kapandıysa beklenecek değişiklik yok
         };
     }
 

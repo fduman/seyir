@@ -101,4 +101,41 @@ public sealed class StandaloneActivityTests
             Assert.Equal(StatusCode.NotFound, missing.StatusCode);
         });
     }
+
+    [Fact]
+    public async Task Describe_gives_a_long_poll_token_only_while_the_activity_runs()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string id = $"act-{Guid.NewGuid():N}";
+        string queue = $"q-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            var started = await service.StartActivityExecutionAsync(Start(id, queue), cancellationToken: Ct);
+            var task = await service.PollActivityTaskQueueAsync(new PollActivityTaskQueueRequest
+            {
+                Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, Identity = "worker",
+            }, cancellationToken: Ct);
+            var describe = new DescribeActivityExecutionRequest { Namespace = "default", ActivityId = id, RunId = started.RunId };
+            var running = await service.DescribeActivityExecutionAsync(describe, cancellationToken: Ct);
+            Assert.False(running.LongPollToken.IsEmpty);
+
+            // Çalışırken alınan jetonla bekleyen istemci kapanışı görür ve yeni jeton almaz (bekleyecek bir şey kalmadı).
+            describe.LongPollToken = running.LongPollToken;
+            var waiting = service.DescribeActivityExecutionAsync(describe, cancellationToken: Ct).ResponseAsync;
+            await service.RespondActivityTaskCompletedAsync(new RespondActivityTaskCompletedRequest
+            {
+                Namespace = "default", TaskToken = task.TaskToken, Identity = "worker",
+            }, cancellationToken: Ct);
+            var closed = await waiting;
+            Assert.Equal(ActivityExecutionStatus.Completed, closed.Info.Status);
+            Assert.True(closed.LongPollToken.IsEmpty);
+
+            // Kapanmış activity'de jetonlu çağrı beklemeden yanıtlanır.
+            var again = await service.DescribeActivityExecutionAsync(describe, cancellationToken: Ct);
+            Assert.Equal(ActivityExecutionStatus.Completed, again.Info.Status);
+            Assert.True(again.LongPollToken.IsEmpty);
+        });
+    }
 }
