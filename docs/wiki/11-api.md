@@ -179,7 +179,7 @@ private async Task<XResponse> XLocalAsync(...)
 ```
 
 `EngineAsync` handler'da **ilk yan etkili adım**dır: yönlendirme hiçbir yerel yan etkiden önce yapılır (README kuralı). Bu yüzden
-istemcinin vermediği kimlikler (`RequestId` start/signal-with-start/multi-op'ta, `UpdateId`) yönlendirmeden **önce** üretilir
+istemcinin vermediği kimlikler (`RequestId` start/signal-with-start/multi-op'ta, `UpdateId`; UUIDv7) yönlendirmeden **önce** üretilir
 ([:97](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L97), [MultiOperation.cs:36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.MultiOperation.cs#L36)):
 belirsiz bir iletimden sonra istemcinin yeniden denemesi aynı kimliği taşır ve idempotent kalır. (`UpdateWorkflowExecution`'da ise
 kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L36); iletim

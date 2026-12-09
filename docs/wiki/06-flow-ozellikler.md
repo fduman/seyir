@@ -390,7 +390,7 @@ uygulanır; çalışan güncel run sonlandırılır. CLI: `temporal workflow res
 **Seyir'de modelleme.** Üç parça:
 1. **`FlowEngine.ResetAsync`** ([FlowEngine.Reset.cs:33](../../src/Seyir.Core/Flows/FlowEngine.Reset.cs#L33)) —
    orkestrasyon. Base run verilmemişse güncel run'a **ilk turda sabitlenir** (yeniden denemede kaymasın). Aynı
-   `RequestId` güncel run'ın `CreateRequestId`'siyle eşleşirse o run döner (idempotency). Base'in `[1, R)` journal
+   `RequestId` güncel run'ın `CreateRequestId`'siyle eşleşirse o run döner (idempotency); istemci vermezse sunucu UUIDv7 üretir. Base'in `[1, R)` journal
    düğümleri **kilit dışında** okunur (commit edilmiş ve değişmez); R düğüm sınırında değilse `JournalReader.ReadNodesAsync`
    reddeder. Yeniden uygulanacak olaylar base'in R'den sonrası **ve** continue-as-new zinciri boyunca güncel run'a kadar
    (en çok `MaxReapplyChain` = 100 run) toplanır; child olayları yalnızca base'den alınır (sonraki run'ların olay

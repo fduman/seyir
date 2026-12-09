@@ -154,7 +154,7 @@ parametredir). Düğümler: `CatalogAnd/Or/Not`, `CatalogCompare`, `CatalogIn`, 
 
 ### `NamespaceRecord` ([Ports/CatalogStore.cs:73](../../src/Seyir.Core/Ports/CatalogStore.cs#L73))
 
-`Id` (RealmId), `Name`, `State`, `Description`, `OwnerEmail`, `Retention`, `Data`, `Version` (iyimser eşzamanlılık),
+`Id` (RealmId; yeni namespace'te UUIDv7), `Name`, `State`, `Description`, `OwnerEmail`, `Retention`, `Data`, `Version` (iyimser eşzamanlılık),
 `CreatedAt`, `UpdatedAt`, silmede `FormerName` ve `DeletedAt`, temizlik bitince `PurgedAt`.
 
 ## 4. Akışlar
