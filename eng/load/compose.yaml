@@ -47,6 +47,7 @@ services:
       # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
       Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
       Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      Seyir__EagerActivityExecution: "${SEYIR_EAGER_ACTIVITY:-true}"
       # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir
@@ -77,6 +78,7 @@ services:
       # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
       Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
       Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      Seyir__EagerActivityExecution: "${SEYIR_EAGER_ACTIVITY:-true}"
       # Loglar (yalnızca Warning ve üstü) Aspire'ın Structured logs ekranına.
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-sqlite
@@ -125,6 +127,7 @@ services:
       Seyir__Otlp__Endpoint: "http://aspire:18889"
       Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
       Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      Seyir__EagerActivityExecution: "${SEYIR_EAGER_ACTIVITY:-true}"
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-mongo
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
@@ -159,6 +162,7 @@ services:
       # Poller ölçekleme önerileri ve worker'ların otomatik katılımı (karşılaştırma için kapatılabilir).
       Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
       Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      Seyir__EagerActivityExecution: "${SEYIR_EAGER_ACTIVITY:-true}"
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
       OTEL_SERVICE_NAME: seyir-memory
       OTEL_TRACES_SAMPLER: parentbased_traceidratio
