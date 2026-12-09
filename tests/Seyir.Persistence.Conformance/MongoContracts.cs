@@ -162,6 +162,24 @@ public sealed class MongoStoreSetTests(MongoFixture fixture) : StoreSetContract
     }
 }
 
+[Collection(MongoCollection.Name)]
+public sealed class MongoLaneStoreTests(MongoFixture fixture) : LaneStoreContract
+{
+    protected override async Task<ILaneStore> CreateStoreAsync() => new MongoLaneStore(await fixture.CreateMigratedAsync());
+}
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoMembershipStoreTests(MongoFixture fixture) : MembershipStoreContract
+{
+    protected override async Task<IMembershipStore> CreateStoreAsync() => new MongoMembershipStore(await fixture.CreateMigratedAsync());
+}
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoClusterSettingsStoreTests(MongoFixture fixture) : ClusterSettingsStoreContract
+{
+    protected override async Task<IClusterSettingsStore> CreateStoreAsync() => new MongoClusterSettingsStore(await fixture.CreateMigratedAsync());
+}
+
 /// <summary>Mongo'ya özgü flow yazısı davranışları: belge sınırı ve aynı şeride düşen eşzamanlı yazılar.</summary>
 [Collection(MongoCollection.Name)]
 public sealed class MongoFlowStoreTests(MongoFixture fixture)

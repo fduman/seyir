@@ -17,8 +17,8 @@
 `MongoDB.Driver`). Tasarım kararları ve gerekçeleri plan belgesinde (2026-12-09, kullanıcı onaylı): run başına tek belge,
 fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün altyapı (bağlam,
 transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration, `ICellLeaseStore` (fence şeritleriyle),
-`IFlowStore`, `IJournalStore` ve `ICellQueueStore` var ve ortak `StoreSetContract`'ı geçiyor; diğer portlar henüz yok
-(bkz. §5 Bilinen eksikler).
+`IFlowStore`, `IJournalStore`, `ICellQueueStore`, `ILaneStore`, `IMembershipStore` ve `IClusterSettingsStore` var ve
+ortak sözleşmeleri geçiyor; katalog henüz yok (bkz. §5 Bilinen eksikler).
 
 ## 2. Dosya haritası
 
@@ -30,6 +30,8 @@ transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration
 | [MongoCellLeaseStore.cs](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs) | `MongoCellLeaseStore` (Temporal: ShardStore), `MongoFence` (fence şeritleri: koşul, taşıma, oluşturma modelleri) |
 | [MongoFlowStore.cs](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs) | `MongoFlowStore`: run belgesi, current, step input'ları; koşullu bulk yazısı ve kararı (`ExecuteAsync`, `Decide`), silmeler, yetim ağaç taraması |
 | [MongoJournalAndQueueStores.cs](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs) | `MongoJournalStore`, `MongoJournalWrites` (düğüm upsert'i ve içerik karşılaştırması), `MongoCellQueueStore`, `MongoLeaseProbe` (yazısız kira denetimi) |
+| [MongoLaneStore.cs](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs) | `MongoLaneStore` (Temporal: matching'in task store'u): epoch belgesi, lane fence şeritleri, işler |
+| [MongoMembershipStores.cs](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs) | `MongoMembershipStore` (sunucu saatiyle heartbeat), `MongoClusterSettingsStore` |
 | [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | `MongoKeys`: sıralı ikili kodlama (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması. `MongoIds`: belge kimlikleri ve `_id` aralıkları |
 
 ## 3. Temel kurallar
@@ -91,6 +93,10 @@ yazmadan önce belge boyutunu ölçmez, sunucunun boyut hataları kesin `StateTo
 | `flow_current` | `{c, r, f}` | `run`, `req`, `st`, `es`, `start` (UTC tick), `lwv` |
 | `flow_run` | `{c, r, f, u}` | `tree`, `req`, `st`, `es`, `start`, `ver`, `ne`, `lwv`, `info`, `steps`/`alarms`/`links` (anahtar → blob), `inbox` (blob dizisi), `pin` (reset tabanı sayacı) |
 | `flow_input` | `{c, r, f, u, k}` | `d` (blob) |
+| `lane_state` | epoch belgesi `{r, n, k}`, şerit `{r, n, k, s}` | `epoch`; şeritte ayrıca `w` |
+| `lane_task` | `{r, n, k, t}` | `p` (blob) |
+| `cluster_member` | düğüm adı | `addr`, `sid`, `ss` (oturum başlangıcı), `sv` (şema sürümü), `hb`, `exp` (sunucu saati) |
+| `cluster_setting` | ayar adı | `v` |
 
 Journal anahtarında txn **ters çevrilmiş** (`~txn`) yazılır: artan `_id` taraması düğüm artan, aynı düğümde txn azalan
 sırayı verir; `JournalChain`'in beklediği sıra budur, sıralama ya da ters çevirme gerekmez.
@@ -216,12 +222,41 @@ aralığı tek `_id` aralığıdır.
 - Park: görev transaction'da okunur; park kopyası `$setOnInsert` upsert'iyle eklenir, asıl görev silinir. Görev yoksa
   (zaten park edildi) yalnızca fence denetlenir.
 
+### 3.10 Lane
+
+[MongoLaneStore](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L20) cell kuyruğuyla aynı iki fence türünü kullanır:
+
+- **Devralma** ([AcquireAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L28)): tek transaction'da epoch
+  belgesinde `$inc epoch` (yoksa 1 ile eklenir) ve lane'in `Stripes` (8) şeridine yeni epoch.
+- **Ekleme** ([AppendAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L44)) yeni belge yazdığı için rastgele bir
+  şeride `{epoch}` koşuluyla `$inc w` yazar (dayanıklı). Devralmadan önce başlayıp sonra commit edilen bir ekleme yeni
+  sahibin okuma konumunun gerisine iş bırakabilirdi; şerit yazısı bunu devralmayla sıralar. Şerit, aynı lane'e farklı
+  cell'lerden gelen eşzamanlı eklemelerin birbirine çarpmasını azaltır. İş `$setOnInsert` upsert'iyle yazılır (tekrar
+  zararsız).
+- **Silme** ([CompleteAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L85)) yalnızca snapshot'taki işlere dokunur:
+  epoch belgesinde yazısız denetim ve `RelaxedTxn` (eşzamansız commit), §3.9 ile aynı gerekçe.
+- Okumalar `local` okuma düzeyinde. `DeleteRealmAsync` lane kayıtlarını (epoch ve şeritler) ilk çağrıda siler, işleri
+  kimlik okuyup `$in` ile en çok `limit` tane.
+
+### 3.11 Üyelik ve küme ayarları
+
+[MongoMembershipStore.HeartbeatAsync](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs#L16) sunucu saatini
+(`$$NOW`) kullanır. Upsert filtresinde `$expr` olamadığı için (hata 224) filtre yalnızca `_id`'dir; koşul ("kayıt yok, oturum
+daha yeni ya da aynı, ya da eski kaydın süresi dolmuş") güncelleme boru hattında `$cond` ile uygulanır: tutmazsa alanlar
+kendi değerlerinde kalır. Yazılıp yazılmadığı dönen belgedeki oturumdan anlaşılır (tek gidiş-dönüş). Adres `$literal` ile
+yazılır (`$` ile başlayan metin alan yolu sanılmasın). Canlılık ve temizlik `$expr` ile `$$NOW`'a göre sorgulanır. Zamanlar
+milisaniye hassasiyetindedir.
+
+[MongoClusterSettingsStore](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs#L72): `$setOnInsert` upsert'i, dönen
+belgenin değeri; eşzamanlı ilk yazımda yinelenen anahtar hatası gelirse kayıtlı değer okunur.
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
 `MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoStoreSetTests`: flow, journal ve
-kuyruk sözleşmesi (`StoreSetContract`). `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
+kuyruk sözleşmesi (`StoreSetContract`). `MongoLaneStoreTests`, `MongoMembershipStoreTests`,
+`MongoClusterSettingsStoreTests`: ortak lane, üyelik ve küme ayarları sözleşmeleri. `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
 büyüyen belge) `StateTooLargeException` olur ve hiçbir şey yazılmaz; tek şeride düşen eşzamanlı yazıların hepsi commit
 edilir. `MongoFenceTests`: kira değişimi
 commit edilmemiş fence'li yazıyı bekler ve devraldıktan sonra eski epoch'lu yazı şeridi eşleştiremez; şerit sayısı
@@ -236,6 +271,6 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Lane, üyelik, küme ayarları ve katalog portları henüz yok; `SeyirHost` MongoDB'yi seçemez. Plan sırası:
-  lane/üyelik/küme ayarları, katalog, sunucu bağlaması, yük ortamı ve ölçüm.
+- Katalog (görünürlük) portu henüz yok; `SeyirHost` MongoDB'yi seçemez. Plan sırası: katalog, sunucu bağlaması, yük
+  ortamı ve ölçüm.
 - Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.
