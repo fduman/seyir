@@ -4,7 +4,9 @@
 # Aspire ve omes imajları "latest": raporlarda sürümleri değil, Seyir commit'ini karşılaştırın.
 #   docker compose -f eng/load/compose.yaml up -d --build --wait            # PostgreSQL'li Seyir, 7233
 #   docker compose -f eng/load/compose.yaml --profile sqlite up -d --wait   # SQLite'lı Seyir de, 7243
+#   docker compose -f eng/load/compose.yaml --profile mongodb up -d --wait mongo seyir-mongo aspire   # MongoDB'li Seyir, 7273
 # Kaynak sınırları ortam değişkenleriyle: SEYIR_CPUS (varsayılan 4), SEYIR_MEMORY (4g), PG_CPUS (4), PG_MEMORY (4g).
+# MongoDB aynı sınırları kullanır (PG_CPUS, PG_MEMORY); fence şeridi SEYIR_MONGO_STRIPES (64), havuz SEYIR_MONGO_POOL (100).
 # PostgreSQL bağlantı dizesine ek: SEYIR_PG_EXTRA (ör. ";No Reset On Close=true;Max Auto Prepare=64").
 # Trace örnekleme oranı: SEYIR_TRACE_RATIO (varsayılan 0.01).
 # Temporal'ın yük aracı omes: eng/load/omes.sh (omes ve omes-worker servisleri).
@@ -91,6 +93,54 @@ services:
     mem_limit: ${SEYIR_MEMORY:-4g}
     ports:
       - "7243:7233"
+
+  # MongoDB 8.0, tek düğümlü replica set (transaction için gerekli; profil "mongodb"). Kaynaklar PostgreSQL'inkiyle aynı.
+  # Journal varsayılan (commitIntervalMs 100); dayanıklı yazılar w:majority, j:true ile journal fsync'ini bekler.
+  # WiredTiger önbelleği bellek sınırının yaklaşık yarısı, oplog 2 GB (yük boyunca kesilmesin). Replica set ilk sağlık
+  # denetiminde kurulur: denetim birincil olana kadar başarısızdır.
+  mongo:
+    profiles: ["mongodb"]
+    image: mongo:8.0
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--oplogSize", "2048",
+              "--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1.5}"]
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval",
+             "try { rs.status() } catch (e) { rs.initiate({ _id: 'rs0', members: [{ _id: 0, host: 'mongo:27017' }] }) }; quit(db.hello().isWritablePrimary ? 0 : 1)"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    cpus: ${PG_CPUS:-4}
+    mem_limit: ${PG_MEMORY:-4g}
+    ports:
+      - "57017:27017" # inceleme için (mongosh "mongodb://localhost:57017/?directConnection=true")
+
+  seyir-mongo:
+    profiles: ["mongodb"]
+    build: *seyir-build
+    image: seyir-server:load
+    environment:
+      Seyir__Store: mongodb
+      Seyir__Mongo__ConnectionString: "mongodb://mongo:27017/?replicaSet=rs0&maxPoolSize=${SEYIR_MONGO_POOL:-100}"
+      Seyir__Mongo__FenceStripes: "${SEYIR_MONGO_STRIPES:-64}"
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
+      Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir-mongo
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
+    depends_on:
+      mongo:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7273:7233"
 
   # Yalnızca test: bellek içi depolu tek düğümlü sunucu (profil "memory", 7263). PostgreSQL'i denklemden çıkarır; depo tek
   # kilitli ve kopyalayan olduğu için ölçülen kapasite motorun alt sınırıdır. Veriler konteyner yeniden yaratılınca gider.
