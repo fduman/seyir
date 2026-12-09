@@ -348,7 +348,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1789)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1817)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
   yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.
@@ -461,7 +461,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:388](../../src/Seyir.Server/SeyirHost.cs#L400)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:389](../../src/Seyir.Server/SeyirHost.cs#L401)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 
@@ -472,7 +472,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:388](../../src/Seyir.Server/SeyirHost.c
   ([SeyirNode.cs:159](../../src/Seyir.Features/Node/SeyirNode.cs#L165)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3860) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
-- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1637) (istenmiş silme değilse)
+- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1649) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**
   kapanmış run'ları etkiler, **kısaltılması** etkilemez (alarm zaten daha geç kurulmuştu). Kapanış işleri (ebeveyne
   bildirim, child'lara kapanış politikası) bitmediyse `Busy`.

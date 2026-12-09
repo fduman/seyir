@@ -353,6 +353,34 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.True(await handler.HandleAsync(alarm.Record, Ct)); // tekrar teslim: run yok
     }
 
+    [Fact]
+    public async Task Alarm_outcomes_are_counted_by_kind_outcome_and_whether_the_flow_was_cached()
+    {
+        var counters = new NodeCounters();
+        var engine = NewEngine(new FlowEngineOptions { Counters = counters });
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        var timeout = new AlarmRecord
+        {
+            RealmId = Realm.Value.ToString("N"), FlowId = "order-1", RunId = started.RunId.ToString(),
+            TurnTimeout = new TurnTimeout { ScheduledEventId = 999, StartedEventId = 1000, Attempt = 1 },
+        };
+        Assert.True(await new FlowAlarmHandler(engine).HandleAsync(timeout, Ct)); // çalışan run, olmayan turn: bayat
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        Assert.True(await new FlowAlarmHandler(engine).HandleAsync(timeout, Ct)); // kapanmış, önbellekte
+
+        // Yeni motor (boş önbellek, aynı sayaçlar): flow veritabanından yüklenir.
+        Assert.True(await new FlowAlarmHandler(NewEngine(new FlowEngineOptions { Counters = counters })).HandleAsync(timeout, Ct));
+
+        var samples = counters.AlarmOutcomes.Read();
+        Assert.All(samples, s => Assert.Equal(AlarmRecord.WorkOneofCase.TurnTimeout, s.Kind));
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Stale, Cached: true }).Count);
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Cached: true }).Count);
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Cached: false }).Count);
+        Assert.Equal(3, samples.Sum(s => s.Count));
+        Assert.Equal("WorkflowTaskTimeout", AlarmProcessor.TaskTypeOf(samples[0].Kind));
+    }
+
     /// <summary>Büyük ağacı taklit eder: ilk <c>fullBatches</c> silme adımı "dolu" döner.</summary>
     private sealed class SlowPurgeStore(IFlowStore inner, int fullBatches) : IFlowStore
     {

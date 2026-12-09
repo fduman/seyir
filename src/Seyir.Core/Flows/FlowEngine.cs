@@ -448,6 +448,18 @@ public sealed partial class FlowEngine
     }
 
 
+    /// <summary>Düğüm sayaçları (yapılandırmadan).</summary>
+    internal NodeCounters Counters => _options.Counters;
+
+    /// <summary>Flow'un durumu şu an önbellekte mi (yalnızca gözlem için: cevap hemen eskiyebilir).</summary>
+    internal bool IsCached(FlowRef flow)
+    {
+        lock (_entriesLock)
+        {
+            return _entries.TryGetValue(flow, out var entry) && entry.Machine is not null;
+        }
+    }
+
     public int CachedFlows
     {
         get

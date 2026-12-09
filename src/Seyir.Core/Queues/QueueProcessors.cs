@@ -665,7 +665,7 @@ public sealed class AlarmProcessor
     }
 
     /// <summary>Temporal'ın timer task türü adı; karşılığı olmayanlar Seyir önekiyle.</summary>
-    internal static string TaskTypeOf(AlarmRecord.WorkOneofCase work) => work switch
+    public static string TaskTypeOf(AlarmRecord.WorkOneofCase work) => work switch
     {
         AlarmRecord.WorkOneofCase.Timer => "UserTimer",
         AlarmRecord.WorkOneofCase.TurnTimeout => "WorkflowTaskTimeout",
@@ -1342,27 +1342,55 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
+        long started = System.Diagnostics.Stopwatch.GetTimestamp();
+        bool cached = record.WorkCase != AlarmRecord.WorkOneofCase.None && engine.IsCached(FlowOf(record));
+        var outcome = AlarmOutcome.Other;
+        try
+        {
+            (bool done, outcome) = await HandleCoreAsync(record, ct);
+            return done;
+        }
+        finally
+        {
+            engine.Counters.AlarmOutcomes.Record(record.WorkCase, outcome, cached, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+        }
+    }
+
+    private static FlowRef FlowOf(AlarmRecord record) =>
+        new(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+
+    private static AlarmOutcome OutcomeOf(FlowCallStatus status) => status switch
+    {
+        FlowCallStatus.Ok => AlarmOutcome.Handled,
+        FlowCallStatus.Stale => AlarmOutcome.Stale,
+        FlowCallStatus.Closed => AlarmOutcome.Closed,
+        FlowCallStatus.NotFound => AlarmOutcome.NotFound,
+        _ => AlarmOutcome.Other,
+    };
+
+    private async ValueTask<(bool Done, AlarmOutcome Outcome)> HandleCoreAsync(AlarmRecord record, CancellationToken ct)
+    {
         if (record.WorkCase == AlarmRecord.WorkOneofCase.None)
         {
             // Bu sürümün tanımadığı alarm türü (karışık sürümlü kümede daha yeni bir düğüm yazdı). Hata atılsaydı sıralı
             // kuyrukta cell'in arkasındaki bütün alarmlar beklerdi, sonunda alarm park edilir ve yeni sürüm onu hiç
             // işlemezdi. Bunun yerine aynı kayıt (bilinmeyen alanlarıyla) ertelenip yeniden yazılır, bu kopya silinir:
             // kuyruk akar, cell yeni sürümlü bir düğüme geçince alarm en çok bir erteleme süresi gecikmeyle işlenir.
-            return await PostponeUnknownAsync(record, ct);
+            return (await PostponeUnknownAsync(record, ct), AlarmOutcome.Other);
         }
-        var flow = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId, Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+        var flow = FlowOf(record);
         switch (record.WorkCase)
         {
             case AlarmRecord.WorkOneofCase.DispatchRetry when record.DispatchRetry.Record is null or { WorkCase: DispatchRecord.WorkOneofCase.None }:
                 // Ertelenen dağıtımın türü tanınmıyor: makineye verilirse "bayat" sayılıp düşerdi. Yeni sürüm işlesin.
-                return await PostponeUnknownAsync(record, ct);
+                return (await PostponeUnknownAsync(record, ct), AlarmOutcome.Other);
             case AlarmRecord.WorkOneofCase.RelayRetry:
                 // Kapanmış run'da makine Close dışındaki bağlantıyı düşürür: türü tanınmayan bağlantı (daha yeni bir düğüm
                 // yazdı) düşmemeli. Bağlantı okunamıyorsa (run yok) makine yine karar verir.
                 if (await engine.ReadAsync(flow, m => m.Links.TryGetValue(record.RelayRetry.InitiatedEventId, out var link)
                         && !FlowRelayHandler.IsKnownKind(link.Kind), ct))
                 {
-                    return await PostponeUnknownAsync(record, ct);
+                    return (await PostponeUnknownAsync(record, ct), AlarmOutcome.Other);
                 }
                 break;
             case AlarmRecord.WorkOneofCase.Retention:
@@ -1375,12 +1403,12 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
                     {
                         if (await engine.PurgeJournalTreeStepAsync(tree, ct) == 0)
                         {
-                            return true;
+                            return (true, AlarmOutcome.Handled);
                         }
                     }
-                    return await engine.EnqueueAlarmAsync(record, ct); // kalan: sıra öbür alarmlara geçer
+                    return (await engine.EnqueueAlarmAsync(record, ct), AlarmOutcome.Other); // kalan: sıra öbür alarmlara geçer
                 }
-                return true;
+                return (true, AlarmOutcome.Stale);
         }
         var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
         if (result.Status == FlowCallStatus.Ok && record.WorkCase == AlarmRecord.WorkOneofCase.BatchWake)
@@ -1390,8 +1418,8 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
         return result.Status switch
         {
             // İşlendi ya da artık geçersiz: alarm silinebilir.
-            FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => true,
-            FlowCallStatus.CellLost => false,
+            FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Invalid => (true, OutcomeOf(result.Status)),
+            FlowCallStatus.CellLost => (false, AlarmOutcome.Other),
             // Conflict, LimitExceeded vb.: silinirse timer ya da timeout kaybolur; aralık yeniden işlensin.
             _ => throw new AlarmNotHandledException($"Alarm for {record.FlowId}/{record.RunId} was not handled: {result.Status}."),
         };
@@ -1402,24 +1430,24 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
     /// bitmediyse ya da saklama süresi (yeniden hesaplanınca) dolmadıysa silme yeni bir alarmla ertelenir (alarm aralığı
     /// bekletilmez).
     /// </summary>
-    private async ValueTask<bool> DeleteAsync(FlowRef flow, bool requested, CancellationToken ct)
+    private async ValueTask<(bool, AlarmOutcome)> DeleteAsync(FlowRef flow, bool requested, CancellationToken ct)
     {
         var result = await engine.DeleteRunAsync(flow, requested, ct);
         switch (result.Status)
         {
             case FlowDeleteStatus.CellLost:
-                return false;
+                return (false, AlarmOutcome.Other);
             case FlowDeleteStatus.Busy or FlowDeleteStatus.NotDue:
                 var postponed = await engine.UpdateAsync(flow,
                     (machine, now) => machine.PostponeDeletion(result.Due ?? now + DeletionRetryDelay, requested), ct);
                 return postponed.Status switch
                 {
-                    FlowCallStatus.Ok or FlowCallStatus.NotFound => true,
-                    FlowCallStatus.CellLost => false,
+                    FlowCallStatus.Ok or FlowCallStatus.NotFound => (true, AlarmOutcome.Other),
+                    FlowCallStatus.CellLost => (false, AlarmOutcome.Other),
                     _ => throw new AlarmNotHandledException($"Deletion of {flow.FlowId}/{flow.RunId} could not be postponed: {postponed.Status}."),
                 };
             default:
-                return true;
+                return (true, AlarmOutcome.Handled);
         }
     }
 }

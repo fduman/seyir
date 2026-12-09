@@ -72,6 +72,12 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// </summary>
     public QueueReadCounters? QueueReads { get; init; }
 
+    /// <summary>
+    /// Alarm sonuç sayaçları (<c>seyir_alarm_tasks</c>, <c>seyir_alarm_task_time</c>; <c>task_type</c>, <c>outcome</c> ve
+    /// <c>source</c> etiketleriyle). Verilmezse bu metrikler ölçüm vermez.
+    /// </summary>
+    public AlarmOutcomeCounters? AlarmOutcomes { get; init; }
+
     /// <summary>Temporal'ın milisaniye histogram sınırları (common/metrics/config.go, defaultPerUnitHistogramBoundaries).</summary>
     private static readonly InstrumentAdvice<long> MillisecondBuckets = new()
     {
@@ -158,6 +164,10 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
             description: "Hiç task döndürmeyen cell kuyruğu okumaları (task_category, reason).");
         _meter.CreateObservableCounter("seyir_queue_read_tasks", () => ObserveQueueReads(s => s.Tasks),
             description: "Cell kuyruğu okumalarının döndürdüğü task'lar (task_category, reason).");
+        _meter.CreateObservableCounter("seyir_alarm_tasks", () => ObserveAlarmOutcomes(s => s.Count),
+            description: "İşlenen alarmlar (task_type, outcome: handled, stale, closed, not_found, other; source: cache, store).");
+        _meter.CreateObservableCounter("seyir_alarm_task_time", () => ObserveAlarmOutcomes(s => s.Ticks / TimeSpan.TicksPerMillisecond),
+            unit: "ms", description: "Alarm işlemede geçen toplam süre (task_type, outcome, source).");
 
         _workflowClosed = new Counter<long>[(int)WorkflowExecutionStatus.Paused + 1];
         foreach (var (status, name) in new[]
@@ -465,6 +475,31 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
             yield return new Measurement<long>(value(sample), new TagList
             {
                 { "service_name", History }, { "task_category", TaskCategoryOf(sample.Kind) }, { "reason", ReasonName(sample.Reason) },
+            });
+        }
+    }
+
+    private static string OutcomeName(AlarmOutcome outcome) => outcome switch
+    {
+        AlarmOutcome.Handled => "handled",
+        AlarmOutcome.Stale => "stale",
+        AlarmOutcome.Closed => "closed",
+        AlarmOutcome.NotFound => "not_found",
+        _ => "other",
+    };
+
+    private IEnumerable<Measurement<long>> ObserveAlarmOutcomes(Func<AlarmOutcomeSample, long> value)
+    {
+        if (AlarmOutcomes is not { } counters)
+        {
+            yield break;
+        }
+        foreach (var sample in counters.Read())
+        {
+            yield return new Measurement<long>(value(sample), new TagList
+            {
+                { "service_name", History }, { "task_type", AlarmProcessor.TaskTypeOf(sample.Kind) },
+                { "outcome", OutcomeName(sample.Outcome) }, { "source", sample.Cached ? "cache" : "store" },
             });
         }
     }

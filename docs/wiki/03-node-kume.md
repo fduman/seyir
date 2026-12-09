@@ -197,7 +197,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:522](../../src/Seyir.Server/SeyirHost.cs#L540)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:523](../../src/Seyir.Server/SeyirHost.cs#L541)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -347,7 +347,7 @@ sequenceDiagram
 
 - B'nin heartbeat'leri başarısız olur; `IsFresh` son başarılı turun başlangıcından `Ttl` sonra `false` olur. `MembershipWatch` her 2 sn'de `Reconcile(view, fresh: false)` çağırır → `CellController` **bütün** cell'leri bırakır, `LaneController` bütün lane'leri kapatır, `RouteLane` `Unknown` döner.
 - `_lastSuccess` yazıdan önceki zamanı tuttuğu için B'nin kendi tazeliği genellikle veritabanındaki kaydından önce biter. Yine de saatler/duraklamalar yüzünden çakışma olursa yazıları epoch fence ayırır.
-- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:830](../../src/Seyir.Core/Flows/FlowEngine.cs#L838)); genel okumalar için böyle bir yoklama görülmedi.
+- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:842](../../src/Seyir.Core/Flows/FlowEngine.cs#L850)); genel okumalar için böyle bir yoklama görülmedi.
 - B yeniden ulaşınca heartbeat yazar; aynı oturum olduğu için kabul edilir, tazelik döner, `VerifySchemaAfterJoin` yeniden çalışır, cell'ler halkaya göre yeniden alınır.
 - Aynı `NodeId` ile yeni bir süreç başlatıldıysa eski sürecin heartbeat'i `false` döner → eski süreç `MembershipSupersededException` ile kapanır.
 
@@ -375,7 +375,7 @@ sequenceDiagram
     Note over M: Diğerleri sonraki heartbeat'te halkayı günceller ve devralır
 ```
 
-Sıra bilinçlidir ([SeyirNode.cs:415](../../src/Seyir.Features/Node/SeyirNode.cs#L438)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:380](../../src/Seyir.Server/SeyirHost.cs#L392)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+Sıra bilinçlidir ([SeyirNode.cs:415](../../src/Seyir.Features/Node/SeyirNode.cs#L438)): önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı. `BeginDrain` sunucu bağlantıları boşaltmadan önce çağrılır ([SeyirHost.cs:381](../../src/Seyir.Server/SeyirHost.cs#L393)); yoksa açık long poll'lar kapanış süresini doldurur ve süreç cell'leri bırakıp üyelikten ayrılmadan çıkabilirdi. `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 

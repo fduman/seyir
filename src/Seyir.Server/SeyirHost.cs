@@ -351,6 +351,7 @@ public static class SeyirHost
         {
             BreakdownByTaskQueue = breakdownByTaskQueue,
             QueueReads = sp.GetRequiredService<Seyir.Core.NodeCounters>().QueueReads,
+            AlarmOutcomes = sp.GetRequiredService<Seyir.Core.NodeCounters>().AlarmOutcomes,
         });
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
         builder.Services.AddSingleton<Seyir.Core.NodeCounters>(); // iç sayaçlar: cell yazı bileti, flow cache, SQLite yazarı (küme analizi)

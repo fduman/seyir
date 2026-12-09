@@ -137,7 +137,7 @@ classDiagram
 | Kalıcılık | Bilmez; değişiklikleri `TakeChanges()` ile verir. | `FlowCodec` ile çevirip yazar. |
 
 Motorun her yazan işlemi tek bir kalıba girer: `UpdateAsync(flow, (machine, now) => machine.X(...))`
-([FlowEngine.cs:771](../../src/Seyir.Core/Flows/FlowEngine.cs#L775)). Lambda **saf olmalıdır**: koşul hatasında
+([FlowEngine.cs:783](../../src/Seyir.Core/Flows/FlowEngine.cs#L787)). Lambda **saf olmalıdır**: koşul hatasında
 durum yeniden yüklenip lambda tekrar çağrılır.
 
 ### 3.2 `FlowMachine`'in ana durum alanları
@@ -295,7 +295,7 @@ Bu işlemde gelen kutusuna eklenenler `_inbox`'a katılır: yazı düşerse maki
 
 ### 4.1 Genel yazma yolu: `FlowEngine.UpdateAsync`
 
-[FlowEngine.cs:778-935](../../src/Seyir.Core/Flows/FlowEngine.cs#L782)
+[FlowEngine.cs:790-935](../../src/Seyir.Core/Flows/FlowEngine.cs#L794)
 
 ```mermaid
 sequenceDiagram
@@ -340,24 +340,24 @@ sequenceDiagram
 Önemli ayrıntılar:
 
 - **Yazısız işlemler.** İşlem `Ok/Rejected` değilse ya da değişiklik yoksa hiçbir şey yazılmaz. Yazılmayan bir sonuç
-  makineyi değiştirdiyse makine atılır ([FlowEngine.cs:823-849](../../src/Seyir.Core/Flows/FlowEngine.cs#L831)).
+  makineyi değiştirdiyse makine atılır ([FlowEngine.cs:835-849](../../src/Seyir.Core/Flows/FlowEngine.cs#L843)).
   Önbellekteki durumla `Stale`/`Closed` cevabı verilecekse önce `AssertOwnedAsync` ile sahiplik doğrulanır: cell
   fark edilmeden devredilmişse `CellLostException` (Temporal: AssertOwnership) — test:
   `A_stale_answer_from_a_silently_replaced_owner_becomes_cell_lost`.
 - **Kapanmış run'a yazı** (kapanış işleri, relay sonucu): run artık current değilse `BypassCurrent` modu kullanılır;
-  kapanmış run'dan reset'le current taşınamaz → `Stale` ([FlowEngine.cs:854-868](../../src/Seyir.Core/Flows/FlowEngine.cs#L862)).
+  kapanmış run'dan reset'le current taşınamaz → `Stale` ([FlowEngine.cs:866-868](../../src/Seyir.Core/Flows/FlowEngine.cs#L874)).
 - **Ardıl run** (continue-as-new, retry, cron, `TerminateExisting`) eski run'ın kapanışıyla **aynı flow
   transaction'ında** doğar (`UpdateFlowRequest.NewRun`); journal'ı kendi ağacına aynı transaction'da yazılır. Retry/cron
   ardılının input/header/search attribute'ları eski run'ın `WorkflowExecutionStarted` olayından okunur
-  (`CompleteSuccessorAsync`, [FlowEngine.cs:1058-1108](../../src/Seyir.Core/Flows/FlowEngine.cs#L1066)); Started
+  (`CompleteSuccessorAsync`, [FlowEngine.cs:1070-1108](../../src/Seyir.Core/Flows/FlowEngine.cs#L1078)); Started
   olayı tek düğüme sığmazsa önce devreden hata, sonra son tamamlanma sonucu kırpılır.
 - **Kilit dışı işler.** Spekülatif turn teslimi ve zaman aşımı zamanlayıcıları kilit bırakıldıktan sonra kurulur
-  (`ScheduleSpeculative`, [FlowEngine.cs:958-993](../../src/Seyir.Core/Flows/FlowEngine.cs#L966)); teslim `Task.Run`
+  (`ScheduleSpeculative`, [FlowEngine.cs:970-993](../../src/Seyir.Core/Flows/FlowEngine.cs#L978)); teslim `Task.Run`
   ile ayrı görevde, çünkü eşleşen poller turn'ü başlatmak için aynı flow kilidini ister.
 
 ### 4.2 Başlatma: `StartAsync`
 
-[FlowEngine.cs:468-763](../../src/Seyir.Core/Flows/FlowEngine.cs#L471). Karar **yazmadan önce** verilir: tekrar ya da
+[FlowEngine.cs:480-763](../../src/Seyir.Core/Flows/FlowEngine.cs#L483). Karar **yazmadan önce** verilir: tekrar ya da
 çakışma journal'da sahipsiz ağaç bırakmaz.
 
 ```mermaid
@@ -621,7 +621,7 @@ sequenceDiagram
 
 ### 4.13 Query (motor tarafı)
 
-`PlanQueryAsync` ([FlowEngine.cs:1315-1360](../../src/Seyir.Core/Flows/FlowEngine.cs#L1323)) query'nin nasıl
+`PlanQueryAsync` ([FlowEngine.cs:1327-1360](../../src/Seyir.Core/Flows/FlowEngine.cs#L1335)) query'nin nasıl
 cevaplanacağına karar verir: kapalı run + `QueryRejectCondition` → `Rejected`; hiç turn tamamlanmamış kapalı run →
 `NotReady`; ilk turn gecikmesi çağıranın süresinden uzunsa → `NotReady`; turn 3. denemede ya da sonrasında →
 `NotReady`; en az bir turn tamamlanmışsa ve turn yoksa (ya da run kapalıysa ya da çağıran `direct` istediyse) →
@@ -642,7 +642,7 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
 - **Flow başına seri işlem.** `Entry.Lock` (`SemaphoreSlim(1,1)`) — yazan (`UpdateAsync`, `DeleteRunAsync`) ve okuyan
   (`ReadAsync`) bütün işlemler aynı kilidi alır; aynı flow'a iki işlem asla aynı anda dokunmaz. Farklı flow'lar tam
   paralel çalışır. Sözlük (`_entries`) ayrı bir `Lock` ile korunur; `Users` sayacı girişin yaşam süresini belirler
-  ([FlowEngine.cs:1996-2028](../../src/Seyir.Core/Flows/FlowEngine.cs#L2010)).
+  ([FlowEngine.cs:2008-2028](../../src/Seyir.Core/Flows/FlowEngine.cs#L2022)).
 - **Optimistic concurrency, iki katman:**
   1. **Epoch** (cell sahipliği): her flow/journal/kuyruk yazısı biletin epoch'unu koşul taşır; tutmazsa
      `LeaseLost`. Kendi kira yenilememiz fence'lediyse (`IsFencedByOwnRenewal`) yeniden denenir; değilse
@@ -660,7 +660,7 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
 
 - Sınır `MaxCachedFlows` (cell başına 2000; 16 cell'li tek düğümde 32 000 flow). Aşılınca sınırın onda biri kadar yer açılır: önce **kapanmış**, sonra en uzun süredir
   kullanılmayan (`LastUsed`, monoton `_useClock`) girişler; kullanımda olan ya da spekülatif turn'ü olan girişler
-  atılmaz ([FlowEngine.cs:2042](../../src/Seyir.Core/Flows/FlowEngine.cs#L2047)). (Sözlük sırasıyla atmak sıcak
+  atılmaz ([FlowEngine.cs:2054](../../src/Seyir.Core/Flows/FlowEngine.cs#L2059)). (Sözlük sırasıyla atmak sıcak
   flow'ları atıyordu; yorumda açıklanmış.)
 - Sınır `Seyir:Engine:MaxCachedFlows` ile ayarlanır (cell başına; 10 – 100 000; düğümdeki toplam = değer × tuttuğu cell sayısı).
   **Bellek:** önbellekteki bir flow (`Entry` + `FlowMachine` + `FlowInfo` ve koleksiyonları) yaklaşık 4 KB tutar (activity
@@ -671,12 +671,12 @@ yazı sonucu belirsizse ya da motor bırakılırsa `Cleared` (istemci yeniden de
   512 (`history.cacheMaxSize`). Her işlemin ilk denemesinde isabet ya da ıska, atmada atılan sayısı `FlowEngineOptions.Counters`'a (`NodeCounters`, düğümün bütün motorları paylaşır) yazılır; küme analizi ıska oranı yüksekken atma da varsa `node.flow_cache_churn` bulgusu verir ([API](11-api.md)).
 - **Ana invariant:** *bellekteki durum asla kayıttan ileride kalmaz.* Bir işlem çağrıldıktan sonraki her hata,
   iptal ya da belirsiz sonuçta `entry.Forget()` çağrılır; sonraki istek kayıttan yükler
-  ([FlowEngine.cs:155-163](../../src/Seyir.Core/Flows/FlowEngine.cs#L158), [911-916](../../src/Seyir.Core/Flows/FlowEngine.cs#L924)).
+  ([FlowEngine.cs:155-163](../../src/Seyir.Core/Flows/FlowEngine.cs#L158), [911-916](../../src/Seyir.Core/Flows/FlowEngine.cs#L936)).
   Test: `Canceled_operation_does_not_leave_a_phantom_state_in_the_cache`.
 - `Forget` makinede spekülatif turn varsa (ya da işlem başında vardıysa — `SpeculativeAtRisk`) `SpeculativeLost`'u
   çağırır: bekleyen query ve update'ler temizlenir, gözlemciye bildirilir.
 - Bırakılmış cell'in önbelleği bayattır: `ReadAsync` önce ve sonra `ThrowIfLost` yapar
-  ([1442-1476](../../src/Seyir.Core/Flows/FlowEngine.cs#L1455)).
+  ([1442-1476](../../src/Seyir.Core/Flows/FlowEngine.cs#L1467)).
 
 ### 5.3 Store'a ne zaman yazılır
 
@@ -685,7 +685,7 @@ Her başarılı, değişiklik üreten işlem **tam olarak bir** yazıdır:
 1. `CellContext.BeginWriteAsync(n, earliestAlarm)` — journal txn'leri ve task ID'leri için ardışık ID bloğu (bilet);
    yazının en erken alarmı okuyucunun sınırını tutar.
 2. Journal düğümleri hazırlanır (`AddJournalAppends`, G/Ç yok), sırayla, her biri öncekine bağlı;
-   `Info.LastJournalNodeId/TxnId` snapshot/mutation'dan önce ilerletilir ([FlowEngine.cs:1596-1615](../../src/Seyir.Core/Flows/FlowEngine.cs#L1600)).
+   `Info.LastJournalNodeId/TxnId` snapshot/mutation'dan önce ilerletilir ([FlowEngine.cs:1608-1615](../../src/Seyir.Core/Flows/FlowEngine.cs#L1612)).
 3. Flow transaction'ı (`IFlowStore.CreateAsync` / `UpdateAsync`): journal düğümleri (`Journal`) + run satırı + parçalar +
    gelen kutusu + kuyruk task'ları (+ ardıl run) tek transaction'da, yani yazı başına tek commit.
 4. `CompleteWriteAsync(ticket, outcomeKnown)` her durumda (`finally`), ardından `NoteQueued` ve `AfterWrite`
@@ -745,7 +745,7 @@ Sonucu belirsiz yazının gözlemleri **bildirilmez** (eksik sayılır, iki kez 
 | `NamespacePurger` | `CloseRealmAsync`, `PurgeRealmStepAsync` ([Node/küme](03-node-kume.md)). |
 
 **Bakım işleri motor içinde:**
-- `DeleteRunAsync` ([1620-1743](../../src/Seyir.Core/Flows/FlowEngine.cs#L1637)): çalışan run silinmez (`Running`),
+- `DeleteRunAsync` ([1620-1743](../../src/Seyir.Core/Flows/FlowEngine.cs#L1649)): çalışan run silinmez (`Running`),
   kapanış link'i ya da türü tanınmayan (daha yeni bir düğümün) bekleyen link varsa `Busy`, saklama süresi yeniden hesaplanır (`NotDue`); silme ile aynı transaction'da
   görünürlük silme task'ı (`Catalog{Deleted}`) ve hemen ateşlenen `JournalCleanup` alarmı yazılır. Journal ağacı
   ayrıca, alarm başına sınırlı transaction'larla silinir; reset run'ları ağacı paylaşırsa silinmez.
@@ -754,9 +754,9 @@ Sonucu belirsiz yazının gözlemleri **bildirilmez** (eksik sayılır, iki kez 
   sürümün tanımadığı kayıtların ertelenmesi (kayıt bilinmeyen alanlarıyla yeniden kodlanır; bkz. [04](04-cell-kuyruklar.md)).
 - `DeferDispatchAsync(record)`: tanınmayan iş türünü makineye vermeden `DispatchRetry` alarmıyla erteler (makine onu
   "beklenmiyor" sayıp düşürürdü); tanınan türde `FlowMachine.DeferDispatch`.
-- `ScavengeJournalAsync` ([1843](../../src/Seyir.Core/Flows/FlowEngine.cs#L1860)): hiçbir run'ın kullanmadığı ve
+- `ScavengeJournalAsync` ([1843](../../src/Seyir.Core/Flows/FlowEngine.cs#L1872)): hiçbir run'ın kullanmadığı ve
   önceki epoch'larda yazılmış (artık commit edilemeyecek) ağaçları siler (Temporal: history scavenger).
-- `CloseRealmAsync` / `PurgeRealmStepAsync` ([1879-1949](../../src/Seyir.Core/Flows/FlowEngine.cs#L1896)).
+- `CloseRealmAsync` / `PurgeRealmStepAsync` ([1879-1949](../../src/Seyir.Core/Flows/FlowEngine.cs#L1908)).
 
 **Partial dosyalar ve kardeş sınıflar (bu sayfanın dışında):** `FlowMachine.Updates/Speculative/Sticky/Reset/Rebuild/
 Standalone/StepOperations/DispatchRetry/Schedule.cs`, `FlowUpdates`, `FlowRelay`, `WorkflowCron`,
@@ -839,7 +839,7 @@ kullanılabilir; bu ortamda `dotnet` olmadığından komutlar çalıştırılara
   Temporal'ın aynı durumda ne yazdığını kontrol edin (koddaki "Temporal: …" yorumları kaynak gösterir).
 - **`UpdateAsync` lambdaları saf olmalı.** Koşul hatasında yeniden çağrılırlar; dış durumu değiştiren bir lambda
   (sayaç, liste) iki kez etki eder. Commit sonrası iş gerekiyorsa `committed` geri çağrısını kullanın
-  (`CompleteTurnAsync` örneği, [FlowEngine.cs:1117-1157](../../src/Seyir.Core/Flows/FlowEngine.cs#L1125)).
+  (`CompleteTurnAsync` örneği, [FlowEngine.cs:1129-1157](../../src/Seyir.Core/Flows/FlowEngine.cs#L1137)).
 - **Makine I/O yapamaz.** Journal'dan bir şey gerekiyorsa motor okur ve makineye verir (`CompleteSuccessorAsync`
   kalıbı). Not: `ValidateStartChild` ve `ValidateContinueAsNew` cron doğrulamasında `DateTimeOffset.UtcNow`,
   `AddCloseLink` bir yedek yolda `DateTimeOffset.UtcNow` kullanıyor — "saat dışarıdan verilir" ilkesinden küçük

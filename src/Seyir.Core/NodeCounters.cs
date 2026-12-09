@@ -38,6 +38,9 @@ public sealed class NodeCounters
     /// <summary>Cell kuyruğu okumaları, tür ve nedene göre (kalıcı metrik; kuyruk işleyicileri yazar).</summary>
     public Queues.QueueReadCounters QueueReads { get; } = new();
 
+    /// <summary>İşlenen alarmlar, tür, sonuç ve flow'un kaynağına göre (kalıcı metrik; alarm işleyicisi yazar).</summary>
+    public Queues.AlarmOutcomeCounters AlarmOutcomes { get; } = new();
+
     /// <summary>Bir cell yazısı bilet için (kapı, kira yenilemesi) bu kadar bekledi; beklemeden alınan biletler sayılmaz.</summary>
     public void WriteTicketWaited(TimeSpan wait)
     {
