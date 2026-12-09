@@ -123,7 +123,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `ClusterDiagnosticsTests.cs` | 276 | Yük örnekleyicisi, küme darboğaz kuralları, teşhis RPC'lerinin sınırı ve paylaşılan cevap önbelleği (`DiagnosticsLimits`, `ResultCache`), yönetim servisinin `AnalyzeCluster`'ı ([API](11-api.md)). |
 | `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
-| `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
+| `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `BatchOperationsTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 
 ### 2.7 `bench/` ve `eng/`
@@ -640,4 +640,4 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (`OperatorService.CreateNexusEndpoint` yok), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
 - Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus endpoint'i, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
-- README'ye göre Temporal UI'ın batch sayfası listeler; batch'te signal ve reset henüz yok.
+- README'ye göre Temporal UI'ın batch sayfası ve toplu işlemleri çalışır (B4'te Temporal UI ile doğrulanacak).

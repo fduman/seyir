@@ -176,6 +176,8 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
 
     private sealed record Page(IReadOnlyList<Execution> Targets, ByteString Next, string? Error = null);
 
+    private sealed record HistoryPage(IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events, ByteString Next);
+
     private async Task<Page> ListAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, ByteString token,
         int pageSize, CancellationToken ct)
     {
@@ -214,10 +216,115 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
     {
         string ns = request.Namespace;
         var execution = new WorkflowExecution { WorkflowId = target.BusinessId, RunId = target.RunId };
+        long resetEventId = 0;
+        if (request.OperationCase == StartBatchOperationRequest.OperationOneofCase.ResetOperation)
+        {
+            var (eventId, resetError) = await ResetEventIdAsync(api, ns, execution, BatchOperationKinds.ResetOptionsOf(request.ResetOperation), ct);
+            if (resetError is not null)
+            {
+                return resetError;
+            }
+            resetEventId = eventId;
+        }
         var (_, error) = await CallAsync<object>(async options =>
         {
             switch (request.OperationCase)
             {
+                case StartBatchOperationRequest.OperationOneofCase.SignalOperation:
+                    var signal = request.SignalOperation;
+                    await api.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
+                    {
+                        Namespace = ns, WorkflowExecution = execution, SignalName = signal.Signal, Input = signal.Input, Header = signal.Header,
+                        Identity = signal.Identity, RequestId = RequestIdOf(jobId, target, signal.Signal),
+                    }, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.ResetOperation:
+                    var reset = request.ResetOperation;
+                    var resetOptions = BatchOperationKinds.ResetOptionsOf(reset);
+                    var resetRequest = new ResetWorkflowExecutionRequest
+                    {
+                        Namespace = ns, WorkflowExecution = execution, Reason = request.Reason, Identity = reset.Identity,
+                        WorkflowTaskFinishEventId = resetEventId, RequestId = RequestIdOf(jobId, target),
+#pragma warning disable CS0612 // eski alan: Seyir'in reset'i hâlâ okur
+                        ResetReapplyType = resetOptions.ResetReapplyType,
+#pragma warning restore CS0612
+                    };
+                    resetRequest.ResetReapplyExcludeTypes.Add(resetOptions.ResetReapplyExcludeTypes);
+                    await api.ResetWorkflowExecutionAsync(resetRequest, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation:
+                    var unpause = request.UnpauseActivitiesOperation;
+                    var unpauseRequest = new UnpauseActivityRequest
+                    {
+                        Namespace = ns, Execution = execution, Identity = unpause.Identity, ResetAttempts = unpause.ResetAttempts,
+                        ResetHeartbeat = unpause.ResetHeartbeat, Jitter = unpause.Jitter,
+                    };
+                    if (unpause.ActivityCase == Temporalio.Api.Batch.V1.BatchOperationUnpauseActivities.ActivityOneofCase.Type)
+                    {
+                        unpauseRequest.Type = unpause.Type;
+                    }
+                    else
+                    {
+                        unpauseRequest.UnpauseAll = true;
+                    }
+                    await api.UnpauseActivityAsync(unpauseRequest, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.ResetActivitiesOperation:
+                    var resetActivities = request.ResetActivitiesOperation;
+                    var resetActivityRequest = new ResetActivityRequest
+                    {
+                        Namespace = ns, Execution = execution, Identity = resetActivities.Identity, ResetHeartbeat = resetActivities.ResetHeartbeat,
+                        KeepPaused = resetActivities.KeepPaused, Jitter = resetActivities.Jitter, RestoreOriginalOptions = resetActivities.RestoreOriginalOptions,
+                    };
+                    if (resetActivities.ActivityCase == Temporalio.Api.Batch.V1.BatchOperationResetActivities.ActivityOneofCase.Type)
+                    {
+                        resetActivityRequest.Type = resetActivities.Type;
+                    }
+                    else
+                    {
+                        resetActivityRequest.MatchAll = true;
+                    }
+                    await api.ResetActivityAsync(resetActivityRequest, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.UpdateActivityOptionsOperation:
+                    var update = request.UpdateActivityOptionsOperation;
+                    var updateRequest = new UpdateActivityOptionsRequest
+                    {
+                        Namespace = ns, Execution = execution, Identity = update.Identity, ActivityOptions = update.ActivityOptions,
+                        UpdateMask = update.UpdateMask, RestoreOriginal = update.RestoreOriginal,
+                    };
+                    if (update.ActivityCase == Temporalio.Api.Batch.V1.BatchOperationUpdateActivityOptions.ActivityOneofCase.Type)
+                    {
+                        updateRequest.Type = update.Type;
+                    }
+                    else
+                    {
+                        updateRequest.MatchAll = true;
+                    }
+                    await api.UpdateActivityOptionsAsync(updateRequest, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.CancelActivitiesOperation:
+                    var cancelActivity = request.CancelActivitiesOperation;
+                    await api.RequestCancelActivityExecutionAsync(new RequestCancelActivityExecutionRequest
+                    {
+                        Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId, Identity = cancelActivity.Identity,
+                        Reason = string.IsNullOrEmpty(cancelActivity.Reason) ? request.Reason : cancelActivity.Reason, RequestId = RequestIdOf(jobId, target),
+                    }, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.TerminateActivitiesOperation:
+                    var terminateActivity = request.TerminateActivitiesOperation;
+                    await api.TerminateActivityExecutionAsync(new TerminateActivityExecutionRequest
+                    {
+                        Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId, Identity = terminateActivity.Identity,
+                        Reason = string.IsNullOrEmpty(terminateActivity.Reason) ? request.Reason : terminateActivity.Reason, RequestId = RequestIdOf(jobId, target),
+                    }, options);
+                    break;
+                case StartBatchOperationRequest.OperationOneofCase.DeleteActivitiesOperation:
+                    await api.DeleteActivityExecutionAsync(new DeleteActivityExecutionRequest
+                    {
+                        Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId,
+                    }, options);
+                    break;
                 case StartBatchOperationRequest.OperationOneofCase.TerminationOperation:
                     var terminate = request.TerminationOperation;
                     await api.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
@@ -236,11 +343,65 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     await api.DeleteWorkflowExecutionAsync(new DeleteWorkflowExecutionRequest { Namespace = ns, WorkflowExecution = execution }, options);
                     break;
                 default:
-                    throw new RpcException(new Status(StatusCode.Unimplemented, $"Batch operation {request.OperationCase} is not supported by this runner."));
+                    throw new RpcException(new Status(StatusCode.Unimplemented, $"Batch operation {request.OperationCase} is not supported."));
             }
             return true;
         }, ct);
         return error;
+    }
+
+    /// <summary>
+    /// Reset noktası (Temporal: batcher'ın getResetEventIDByType): verilen olay kimliği; ilk workflow task'ta ilk
+    /// <c>WorkflowTaskCompleted</c>, son workflow task'ta sonuncusu; hiç tamamlanan workflow task yoksa (Temporal gibi)
+    /// ilk/son <c>WorkflowTaskStarted</c> (Seyir'in reset'i yalnızca turn sonu olaylarını kabul eder: o hedef hatalı sayılır).
+    /// </summary>
+    private async Task<(long EventId, string? Error)> ResetEventIdAsync(WorkflowService.WorkflowServiceClient api, string ns,
+        WorkflowExecution execution, ResetOptions options, CancellationToken ct)
+    {
+        if (options.TargetCase == ResetOptions.TargetOneofCase.WorkflowTaskId)
+        {
+            return (options.WorkflowTaskId, null);
+        }
+        bool first = options.TargetCase == ResetOptions.TargetOneofCase.FirstWorkflowTask;
+        long started = 0;
+        ByteString token = ByteString.Empty;
+        do
+        {
+            var (events, error) = await CallAsync(async call =>
+            {
+                if (first)
+                {
+                    var page = await api.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+                    {
+                        Namespace = ns, Execution = execution, NextPageToken = token,
+                    }, call);
+                    return new HistoryPage(page.History?.Events ?? [], page.NextPageToken);
+                }
+                var reverse = await api.GetWorkflowExecutionHistoryReverseAsync(new GetWorkflowExecutionHistoryReverseRequest
+                {
+                    Namespace = ns, Execution = execution, NextPageToken = token,
+                }, call);
+                return new HistoryPage(reverse.History?.Events ?? [], reverse.NextPageToken);
+            }, ct);
+            if (events is null)
+            {
+                return (0, error);
+            }
+            foreach (var e in events.Events)
+            {
+                if (e.EventType == Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted)
+                {
+                    return (e.EventId, null);
+                }
+                if (e.EventType == Temporalio.Api.Enums.V1.EventType.WorkflowTaskStarted && started == 0)
+                {
+                    started = e.EventId;
+                }
+            }
+            token = events.Next;
+        }
+        while (!token.IsEmpty);
+        return started > 0 ? (started, null) : (0, "no workflow task to reset to");
     }
 
     /// <summary>

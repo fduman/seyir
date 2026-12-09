@@ -431,9 +431,9 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | RPC | İşleyici | Core API | Yön. |
 | --- | --- | --- | --- |
 | `StartBatchOperation` | [Batch.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L28) | `RequireFormat(BatchFlow)`, `ICatalogStore.CountAsync` (toplam, eşzamanlılık), `FlowEngine.StartAsync(Batch=BatchStart)` | C |
-| `DescribeBatchOperation` | [Batch.cs:135](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L137) | `ReadAsync` → `Info.Batch` | C |
-| `StopBatchOperation` | [Batch.cs:178](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L180) | `FlowMachine.Terminate` (yalnızca `IsBatch`) | C |
-| `ListBatchOperations` | [Batch.cs:199](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L201) | `VisibilityQueries.BatchFilter`, `ICatalogStore.ListAsync` | — |
+| `DescribeBatchOperation` | [Batch.cs:173](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L173) | `ReadAsync` → `Info.Batch` | C |
+| `StopBatchOperation` | [Batch.cs:216](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L216) | `FlowMachine.Terminate` (yalnızca `IsBatch`) | C |
+| `ListBatchOperations` | [Batch.cs:237](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L237) | `VisibilityQueries.BatchFilter`, `ICatalogStore.ListAsync` | — |
 
 ### Görünürlük, task queue, worker kaydı
 

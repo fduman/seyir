@@ -187,6 +187,32 @@ public static class BatchOperationKinds
         _ => BatchOperationType.Unspecified,
     };
 
+    /// <summary>
+    /// Reset işleminin seçenekleri: yeni <c>options</c> alanı, yoksa kullanımdan kalkan <c>reset_type</c> ve
+    /// <c>reset_reapply_type</c>'tan kurulur (Temporal ile aynı öncelik).
+    /// </summary>
+    public static Temporalio.Api.Common.V1.ResetOptions ResetOptionsOf(Temporalio.Api.Batch.V1.BatchOperationReset reset)
+    {
+        ArgumentNullException.ThrowIfNull(reset);
+        if (reset.Options is { } options)
+        {
+            return options;
+        }
+#pragma warning disable CS0612 // eski alanlar hâlâ kabul edilir
+        var legacy = new Temporalio.Api.Common.V1.ResetOptions { ResetReapplyType = reset.ResetReapplyType };
+        switch (reset.ResetType)
+        {
+            case ResetType.FirstWorkflowTask:
+                legacy.FirstWorkflowTask = new Google.Protobuf.WellKnownTypes.Empty();
+                break;
+            case ResetType.LastWorkflowTask:
+                legacy.LastWorkflowTask = new Google.Protobuf.WellKnownTypes.Empty();
+                break;
+        }
+#pragma warning restore CS0612
+        return legacy;
+    }
+
     /// <summary>İşlem standalone activity'leri mi hedefliyor (sorgu activity bölümünde çalışır).</summary>
     public static bool TargetsStandaloneActivities(StartBatchOperationRequest request) =>
         request?.OperationCase is StartBatchOperationRequest.OperationOneofCase.CancelActivitiesOperation

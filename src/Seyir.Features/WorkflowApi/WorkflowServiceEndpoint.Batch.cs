@@ -40,13 +40,7 @@ public sealed partial class WorkflowServiceEndpoint
         Require(!string.IsNullOrEmpty(request.Reason), "Reason is not set on request.");
         Require(System.Text.Encoding.UTF8.GetByteCount(request.Reason) <= limits.MaxReasonBytes, "Reason exceeds size limit.");
         Require(request.OperationCase != StartBatchOperationRequest.OperationOneofCase.None, "Batch operation is not set on request.");
-        if (request.OperationCase is not (StartBatchOperationRequest.OperationOneofCase.TerminationOperation
-            or StartBatchOperationRequest.OperationOneofCase.CancellationOperation or StartBatchOperationRequest.OperationOneofCase.DeletionOperation))
-        {
-            // Yürütücü henüz yalnızca workflow sonlandırma, iptal ve silmeyi uygular (öbürleri plan B3; UpdateWorkflowOptions:
-            // UpdateWorkflowExecutionOptions bu sunucuda yok).
-            throw new RpcException(new Status(StatusCode.Unimplemented, $"Batch operation {request.OperationCase} is not supported by this Seyir server."));
-        }
+        ValidateBatchOperation(request);
         Require(request.MaxOperationsPerSecond >= 0 && float.IsFinite(request.MaxOperationsPerSecond), "MaxOperationsPerSecond must not be negative.");
 #pragma warning disable CS0612 // eski executions alanı hâlâ kabul edilir (Temporal gibi)
         bool hasQuery = request.VisibilityQuery.Length > 0;
@@ -116,6 +110,48 @@ public sealed partial class WorkflowServiceEndpoint
                 new WorkflowExecutionAlreadyStartedFailure { RunId = result.RunId.ToString(), StartRequestId = result.StartRequestId ?? "" }),
             _ => throw Failure(result.Status),
         };
+    }
+
+    /// <summary>İşleme özgü doğrulama; Seyir'de olmayan seçenekler <c>Unimplemented</c>.</summary>
+    private static void ValidateBatchOperation(StartBatchOperationRequest request)
+    {
+        static RpcException Unsupported(string what) => new(new Status(StatusCode.Unimplemented, $"{what} is not supported by this Seyir server."));
+        switch (request.OperationCase)
+        {
+            case StartBatchOperationRequest.OperationOneofCase.UpdateWorkflowOptionsOperation:
+                throw Unsupported("Batch operation UpdateWorkflowOptions"); // UpdateWorkflowExecutionOptions yok
+            case StartBatchOperationRequest.OperationOneofCase.SignalOperation:
+                Require(!string.IsNullOrEmpty(request.SignalOperation.Signal), "SignalName is required.");
+                break;
+            case StartBatchOperationRequest.OperationOneofCase.ResetOperation:
+                var reset = request.ResetOperation;
+                if (reset.PostResetOperations.Count > 0)
+                {
+                    throw Unsupported("PostResetOperations");
+                }
+                var options = BatchOperationKinds.ResetOptionsOf(reset);
+                if (options.TargetCase == Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.BuildId)
+                {
+                    throw Unsupported("Reset to a build id"); // worker versioning yok
+                }
+                Require(options.TargetCase != Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.None,
+                    "Reset target (first workflow task, last workflow task or workflow task id) is required.");
+                Require(options.TargetCase != Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.WorkflowTaskId || options.WorkflowTaskId > 0,
+                    "WorkflowTaskId must be positive.");
+                break;
+            case StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation:
+                Require(request.UnpauseActivitiesOperation.ActivityCase != BatchOperationUnpauseActivities.ActivityOneofCase.None,
+                    "Activity type or match_all is required.");
+                break;
+            case StartBatchOperationRequest.OperationOneofCase.ResetActivitiesOperation:
+                Require(request.ResetActivitiesOperation.ActivityCase != BatchOperationResetActivities.ActivityOneofCase.None,
+                    "Activity type or match_all is required.");
+                break;
+            case StartBatchOperationRequest.OperationOneofCase.UpdateActivityOptionsOperation:
+                Require(request.UpdateActivityOptionsOperation.ActivityCase != BatchOperationUpdateActivityOptions.ActivityOneofCase.None,
+                    "Activity type or match_all is required.");
+                break;
+        }
     }
 
     /// <summary>İşlemin kimliği (her işlem mesajında ayrı alan; yoksa boş).</summary>

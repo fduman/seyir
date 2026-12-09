@@ -495,10 +495,11 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   sayfa okur, düğümün kendi SDK portundaki API'yi saniyede en çok `Seyir:Batch:MaxOperationsPerSecond` (50) çağrıyla
   çağırır, geçici hatayı (en çok 50 deneme) yeniden dener, her sayfadan sonra ilerlemeyi yazar. Düğüm çökerse ya da cell
   taşınırsa iş en geç 30 sn içinde kaldığı sayfadan sürer (yarım sayfa yeniden işlenir; iptal istekleri tekilleşir,
-  zaten kapanmış hedefe sonlandırma hatalı sayılır). Bu sürümde workflow sonlandırma, iptal ve silme desteklenir; signal,
-  reset ve activity işlemleri `Unimplemented` (plan: `docs/plan-batch.md`).
+  zaten kapanmış hedefe sonlandırma hatalı sayılır). İşlemler: workflow sonlandırma, iptal, signal, silme, reset (ilk/son
+  workflow task ya da olay kimliği; `build_id` ve `post_reset_operations` yok), workflow activity'lerinde unpause, sıfırlama ve
+  seçenek güncelleme, standalone activity iptali, sonlandırması ve silmesi (plan: `docs/plan-batch.md`).
   Kümede batch'i tanımayan eski sürüm düğüm varken başlatma `FailedPrecondition` döner (küme biçim düzeyi 2).
-- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te signal, reset ve activity işlemleri; workflow rule'ları;
+- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; workflow rule'ları;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
@@ -580,7 +581,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `docker run -p 8233:8080 -e TEMPORAL_ADDRESS=host.docker.internal:7233 temporalio/ui` (sunucu `--Seyir:Bind=any`
   ile): workflow listesi, sorgu ve ayrıntı (timeline, geçmiş, query, signal, update, iptal, sonlandırma, reset),
   schedule'lar (oluşturma, düzenleme, duraklatma, tetikleme, backfill, silme), worker'lar ve task queue'lar,
-  namespace sayfası çalışır. Batch sayfası listeler; toplu sonlandırma ve iptal çalışır (signal ve reset henüz yok).
+  namespace sayfası çalışır. Batch sayfası ve toplu sonlandırma, iptal, signal ve reset çalışır.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
