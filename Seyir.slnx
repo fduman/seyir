@@ -4,6 +4,7 @@
     <Project Path="src/Seyir.Core/Seyir.Core.csproj" />
     <Project Path="src/Seyir.Features/Seyir.Features.csproj" />
     <Project Path="src/Seyir.Observability/Seyir.Observability.csproj" />
+    <Project Path="src/Seyir.Persistence.Mongo/Seyir.Persistence.Mongo.csproj" />
     <Project Path="src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj" />
     <Project Path="src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj" />
     <Project Path="src/Seyir.Persistence/Seyir.Persistence.csproj" />

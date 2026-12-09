@@ -5,6 +5,7 @@
     <PackageReference Include="xunit.v3" />
     <PackageReference Include="xunit.runner.visualstudio" />
     <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />
+    <ProjectReference Include="../../src/Seyir.Persistence.Mongo/Seyir.Persistence.Mongo.csproj" />
 
   </ItemGroup>
 </Project>

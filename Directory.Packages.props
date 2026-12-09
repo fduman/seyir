@@ -3,6 +3,8 @@
   <ItemGroup>
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
+    <!-- MongoDB adaptörü (kullanıcı kararı, 9 Aralık 2026): MongoDB Inc.'in resmî .NET sürücüsü. -->
+    <PackageVersion Include="MongoDB.Driver" Version="3.14.1" />
     <PackageVersion Include="System.IO.Hashing" Version="11.0.0" />
     <PackageVersion Include="Google.Protobuf" Version="3.36.2" />
     <!-- Cron ifadeleri (Temporal CronSchedule); kullanıcı kararı, 28 Kasım 2026. -->
@@ -15,6 +17,7 @@
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
+    <PackageVersion Include="Testcontainers.MongoDb" Version="4.17.0" />
     <!-- Resmî Temporal .NET SDK'sı (yalnızca SDK uyum testleri). Sürüm sabahki derlemede en güncel kararlıya çekilecek. -->
     <PackageVersion Include="Temporalio" Version="1.22.0" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />

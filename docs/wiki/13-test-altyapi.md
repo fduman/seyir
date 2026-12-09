@@ -103,6 +103,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
 | `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
+| `MongoContracts.cs` | — | `MongoFixture` (tek `mongo:8.0` konteyneri, tek düğümlü replica set, her test kendi veritabanı), `[Collection("mongo")]`; bugün yalnızca sürücü varsayım testleri (`MongoDriverAssumptionTests`). Ayrıntı [17](17-mongodb.md). |
 | `InMemoryContracts.cs`, `InMemoryIsolationTests.cs` | 54 / 35 | `InMemoryCellLeaseStore` kira sözleşmesinden; `bench/Seyir.MemoryStore` adapter'ları (store kümesi, lane, catalog, üyelik, küme ayarları) kendi sözleşmelerinden geçer. Ayrıca veri kopyalama ve eşzamanlı ilk yazı testleri. |
 | `MigrationRunnerTests.cs` | 178 | Veritabanından bağımsız migration korumaları. |
 
@@ -168,6 +169,7 @@ flowchart LR
     ET --> T
     PC[Seyir.Persistence.Conformance] --> SQ
     PC --> PG[Seyir.Persistence.Postgres]
+    PC --> MG[Seyir.Persistence.Mongo]
     PC --> MS[Seyir.MemoryStore]
     PC --> T
     PC -. Testcontainers .-> D[(Docker)]
@@ -190,10 +192,10 @@ flowchart LR
 | `Core_has_no_infrastructure_dependencies` | `Seyir.Core` hiçbir altyapı önekine bağlı değil ve Seyir assembly'lerinden **en fazla** `Seyir.Protocol`'e bağlı. |
 | `Persistence_abstractions_do_not_know_a_database` | `Seyir.Persistence` (migration çatısı) altyapı bilmez. |
 | `Cluster_does_not_know_a_database_or_host` | `Seyir.Cluster` altyapı bilmez. |
-| `Features_reach_storage_only_through_core_ports` | `Seyir.Features` → `Npgsql`, `Microsoft.Data.Sqlite`, `Seyir.Persistence*`, `OpenTelemetry`, `Seyir.Observability`, `Seyir.Server` yasak (adapter seçimi composition root'un işi). |
+| `Features_reach_storage_only_through_core_ports` | `Seyir.Features` → `Npgsql`, `Microsoft.Data.Sqlite`, `MongoDB`, `Seyir.Persistence*`, `OpenTelemetry`, `Seyir.Observability`, `Seyir.Server` yasak (adapter seçimi composition root'un işi). |
 | `Node_types_do_not_depend_on_the_transport` | `Seyir.Features.Node` isim alanındaki tiplerin alan tipleri, metot parametre ve dönüş tipleri `Grpc*` isim alanından olamaz (taşıma hataları uç noktada çevrilir: `NodeUnavailableException` → `Unavailable`). |
 | `Observability_does_not_know_storage_or_transport` | `Seyir.Observability` → veritabanı, `Seyir.Persistence*`, `Grpc`, `Seyir.Features` yasak. |
-| `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
+| `Persistence_adapters_do_not_know_features_or_transport` | SQLite, Postgres ve Mongo adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
 | `Server_does_not_ship_test_stores` | `Seyir.Server` → `Seyir.MemoryStore`, `Seyir.MemoryServer`, `Seyir.Testing` yok: test depoları üretim ikilisine girmez, `StoreRegistration` ile dışarıdan verilir. |
 
 [RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil; flow türleri de (`RecordFormats.FlowKinds`) düzey taşır ve kapılı her düzey iki depoda da bir contract adımıdır. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).

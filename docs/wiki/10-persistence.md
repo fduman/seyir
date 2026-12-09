@@ -24,7 +24,7 @@
 
 Persistence katmanı Seyir çekirdeğinin (`Seyir.Core`) veritabanını hiç bilmeden çalışabilmesi için tanımlanmış **port
 arayüzlerinden** (`src/Seyir.Core/Ports/*`) ve bunların iki uygulamasından (`Seyir.Persistence.Sqlite`,
-`Seyir.Persistence.Postgres`) oluşur. Port'lar kaba tanelidir: *bir use case = bir transaction = bir port çağrısı*
+`Seyir.Persistence.Postgres`) oluşur. Üçüncü adapter `Seyir.Persistence.Mongo` yapım aşamasındadır: [17](17-mongodb.md). Port'lar kaba tanelidir: *bir use case = bir transaction = bir port çağrısı*
 ([StoreContracts.cs](../../src/Seyir.Core/Ports/StoreContracts.cs#L3)). Doğruluk iki mekanizmaya dayanır: (1) her yazı
 sahibin **epoch**'unu koşul olarak taşır (fencing), (2) flow kaydı **sürüm numarasıyla** (optimistic concurrency) yazılır.
 Kayıtlar Seyir'e ait protobuf mesajları (`protos/seyir/persistence/v1/flow.proto`) olarak blob sütunlarına yazılır; journal

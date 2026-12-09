@@ -12,12 +12,13 @@ public sealed class LayerRulesTests
     private static readonly Assembly Observability = typeof(Seyir.Observability.SeyirMetrics).Assembly;
     private static readonly Assembly Sqlite = typeof(Seyir.Persistence.Sqlite.SqliteDatabase).Assembly;
     private static readonly Assembly Postgres = typeof(Seyir.Persistence.Postgres.PostgresFlowStore).Assembly;
+    private static readonly Assembly Mongo = typeof(Seyir.Persistence.Mongo.MongoContext).Assembly;
     private static readonly Assembly Server = typeof(Seyir.Server.SeyirHost).Assembly;
 
     private static readonly string[] Infrastructure =
-        ["Npgsql", "Microsoft.Data.Sqlite", "Microsoft.AspNetCore", "Grpc", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging", "OpenTelemetry"];
+        ["Npgsql", "Microsoft.Data.Sqlite", "MongoDB", "Microsoft.AspNetCore", "Grpc", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging", "OpenTelemetry"];
 
-    private static readonly string[] Databases = ["Npgsql", "Microsoft.Data.Sqlite", "Seyir.Persistence"];
+    private static readonly string[] Databases = ["Npgsql", "Microsoft.Data.Sqlite", "MongoDB", "Seyir.Persistence"];
 
     [Fact]
     public void Core_has_no_infrastructure_dependencies()
@@ -79,6 +80,7 @@ public sealed class LayerRulesTests
         string[] forbidden = ["Grpc", "Microsoft.AspNetCore", "Seyir.Features", "Seyir.Server"];
         AssertNoReference(Sqlite, forbidden);
         AssertNoReference(Postgres, forbidden);
+        AssertNoReference(Mongo, forbidden);
     }
 
     private static string[] SeyirReferences(Assembly assembly) =>

@@ -32,6 +32,7 @@ anlatır: hangi sınıf ne yapar, istek nereden geçer, neyi değiştirince ne k
 10. [09 — Schedule'lar](09-schedule.md): takvim motoru, örtüşme politikaları, backfill.
     [16 — Batch işleri](16-batch.md): toplu işlemler (StartBatchOperation), batch flow türü, ilk kapılı kayıt türü.
 11. [10 — Persistence](10-persistence.md): port sözleşmeleri, tam şema, SQLite ve Postgres farkları, migration'lar.
+    [17 — MongoDB adaptörü](17-mongodb.md): transaction, fence şeritleri, belge modeli (yapım aşamasında).
 12. [11 — gRPC API katmanı](11-api.md): her Temporal RPC'si → işleyici → çekirdek eşlemesi; Admin/Operator/Node servisleri.
 13. [12 — Host, gözlemlenebilirlik ve arayüz](12-host-gozlem-ui.md): `SeyirHost`, yapılandırma, metrikler, trace'ler, Blazor UI.
 14. [13 — Test, benchmark ve yük altyapısı](13-test-altyapi.md): test projeleri, nasıl çalıştırılır, yeni test nereye yazılır.

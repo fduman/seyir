@@ -21,6 +21,7 @@ test zamanında da `Seyir.Architecture.Tests` ile (derlenmiş assembly referansl
 | `src/Seyir.Persistence` | 300 | Adapter'ların ortak migration çatısı (`MigrationRunner`, `EmbeddedSqlSteps`) | Core | — |
 | `src/Seyir.Persistence.Sqlite` | 1 900 | SQLite store adapter'ı ve şeması | Persistence | Microsoft.Data.Sqlite |
 | `src/Seyir.Persistence.Postgres` | 1 800 | PostgreSQL store adapter'ı ve şeması | Persistence | Npgsql |
+| `src/Seyir.Persistence.Mongo` | (yapım aşamasında) | MongoDB store adapter'ı ([17](17-mongodb.md)); henüz sunucuya bağlı değil | Persistence | MongoDB.Driver |
 | `src/Seyir.Features` | 6 900 | Düğüm (`Node/`) ve Temporal gRPC uç noktaları (`WorkflowApi/`) | Core, Cluster | Grpc.AspNetCore |
 | `src/Seyir.Observability` | 800 | Metrikler (`SeyirMetrics`), store'ları ölçen dekoratörler (`MeteredStores`) | Core | — (System.Diagnostics) |
 | `src/Seyir.Server` | 1 200 | Composition root: yapılandırma, adapter seçimi, migration, Kestrel/gRPC, interceptor'lar, OTLP | Features, Observability, Sqlite, Postgres | Grpc.AspNetCore.HealthChecks, OpenTelemetry.* |
@@ -39,6 +40,7 @@ graph TD
     Persistence[Seyir.Persistence<br/>migration çatısı]
     Sqlite[Seyir.Persistence.Sqlite]
     Postgres[Seyir.Persistence.Postgres]
+    Mongo[Seyir.Persistence.Mongo]
     Features[Seyir.Features<br/>Node + WorkflowApi]
     Obs[Seyir.Observability]
     Server[Seyir.Server<br/>composition root]
@@ -49,6 +51,7 @@ graph TD
     Persistence --> Core
     Sqlite --> Persistence
     Postgres --> Persistence
+    Mongo --> Persistence
     Features --> Core
     Features --> Cluster
     Obs --> Core
@@ -69,13 +72,13 @@ Bu test, derlenmiş assembly'lerin referanslarına bakar. Kurallardan biri çiğ
 
 | Kural | Ne demek | Test |
 | --- | --- | --- |
-| Çekirdek altyapı bilmez | `Seyir.Core`, Npgsql, Sqlite, ASP.NET Core, Grpc, Hosting, Logging ve OpenTelemetry'ye referans veremez. Seyir projelerinden yalnızca `Seyir.Protocol`'e verebilir. | `Core_has_no_infrastructure_dependencies` |
+| Çekirdek altyapı bilmez | `Seyir.Core`, Npgsql, Sqlite, MongoDB, ASP.NET Core, Grpc, Hosting, Logging ve OpenTelemetry'ye referans veremez. Seyir projelerinden yalnızca `Seyir.Protocol`'e verebilir. | `Core_has_no_infrastructure_dependencies` |
 | Migration çatısı veritabanı bilmez | `Seyir.Persistence` hiçbir altyapı paketine bağlı değildir | `Persistence_abstractions_do_not_know_a_database` |
 | Küme veritabanı/host bilmez | `Seyir.Cluster` | `Cluster_does_not_know_a_database_or_host` |
 | Features depoya yalnızca port'lardan ulaşır | `Seyir.Features`, Npgsql/Sqlite/`Seyir.Persistence`, OpenTelemetry, Observability ya da Server'a referans veremez | `Features_reach_storage_only_through_core_ports` |
 | Düğüm taşıma bilmez | `Seyir.Features.Node` isim alanındaki tiplerin alan, parametre ve dönüş tiplerinde `Grpc.*` geçemez. Taşıma hataları uç noktada çevrilir (`NodeUnavailableException` → `Unavailable`) | `Node_types_do_not_depend_on_the_transport` |
 | Gözlem depo/taşıma bilmez | `Seyir.Observability` | `Observability_does_not_know_storage_or_transport` |
-| Adapter'lar Features/taşıma bilmez | Sqlite ve Postgres | `Persistence_adapters_do_not_know_features_or_transport` |
+| Adapter'lar Features/taşıma bilmez | Sqlite, Postgres ve Mongo | `Persistence_adapters_do_not_know_features_or_transport` |
 | Sunucu test depolarını içermez | `Seyir.Server`, `Seyir.MemoryStore`, `Seyir.MemoryServer` ve `Seyir.Testing`'e referans veremez; bellek deposu yalnızca `StoreRegistration` ile dışarıdan verilir | `Server_does_not_ship_test_stores` |
 
 > **Sonuç:** Çekirdeğe log, metrik ya da trace eklemek istersen doğrudan `ILogger`/`Meter` kullanamazsın. Çekirdek
