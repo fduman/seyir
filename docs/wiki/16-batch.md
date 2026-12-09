@@ -68,7 +68,8 @@ alarmı** (`BatchWake`) başlatır.
 
 - **Describe** ([DescribeBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L176)):
   güncel run okunur ([BatchDescriptionOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L186)): işlem
-  türü (API'nin yeni, kullanımdan kalkmamış değerleri, ör. `TERMINATE_WORKFLOW`), durum, başlangıç/kapanış, sayaçlar,
+  türü (workflow işlemlerinde enum'un kullanımdan kalkmış eski değerleri, ör. `TERMINATE`: Temporal 1.29 da bunları döndürür,
+  Temporal CLI yeni `..._WORKFLOW` değerlerini tanımaz; B4'te doğrulandı), durum, başlangıç/kapanış, sayaçlar,
   kimlik (işlem mesajındaki `identity`), neden, sorgu ve hedefler. İş yoksa `NotFound`.
 - **Durum eşlemesi** ([BatchStateOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L209)): çalışan →
   `Running`, tamamlanan → `Completed`, öbür kapanışlar (sonlandırılan dahil) → `Failed`. Stop sonrası `Failed` Temporal'dan
@@ -216,5 +217,7 @@ olduğunu zorlar.
 - `BatchWake` alarmı span eşlemesinde (`QueueProcessors.TaskTypeOf`) yok (schedule'ın uyanması gibi): span adı `SeyirUnknownTimer`.
 - `update_workflow_options` işlemi desteklenmez (`UpdateWorkflowExecutionOptions` yok).
 - Stop sonrası durum (`Failed`), hedef listesi üst sınırı ve `executions`/`target_executions` birlikteliğindeki davranış
-  Temporal'a karşı doğrulanmadı (plan B4).
+  Temporal'a karşı doğrulanmadı (plan B4: Temporal'da küçük iş hız sınırına takılmadan bitti, çalışan iş durdurulamadı).
+- Hiç çalışmamış workflow'lara reset: Temporal yeni run yaratıp başarılı sayar, Seyir hatalı sayar (plan B4).
+- Hız sınırı: Seyir işlemleri eşit aralıkla yapar; Temporal küçük işlerde sınırı fiilen uygulamıyor (plan B4).
 - Seyir arayüzünde batch ekranı yok (plan B5, ertelendi).

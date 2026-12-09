@@ -581,7 +581,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `docker run -p 8233:8080 -e TEMPORAL_ADDRESS=host.docker.internal:7233 temporalio/ui` (sunucu `--Seyir:Bind=any`
   ile): workflow listesi, sorgu ve ayrıntı (timeline, geçmiş, query, signal, update, iptal, sonlandırma, reset),
   schedule'lar (oluşturma, düzenleme, duraklatma, tetikleme, backfill, silme), worker'lar ve task queue'lar,
-  namespace sayfası çalışır. Batch sayfası ve toplu sonlandırma, iptal, signal ve reset çalışır.
+  namespace sayfası çalışır. Batch sayfası ve toplu sonlandırma, iptal, signal ve reset çalışır. Temporal CLI'ın
+  `workflow terminate|signal|cancel|reset|delete --query` ve `batch list|describe|terminate` komutları da çalışır.
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç

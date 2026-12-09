@@ -14,6 +14,8 @@ using TaskQueue = protocol::Temporalio.Api.TaskQueue.V1.TaskQueue;
 using WorkflowExecution = protocol::Temporalio.Api.Common.V1.WorkflowExecution;
 using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 
+#pragma warning disable CS0612 // Temporal'ın döndürdüğü eski batch işlem türü değerleri
+
 namespace Seyir.Sdk.Tests;
 
 /// <summary>Batch B3 işlemleri: signal, reset, workflow activity işlemleri ve standalone activity işlemleri.</summary>
@@ -90,7 +92,7 @@ public sealed class BatchOperationsTests
                 },
             }, cancellationToken: Ct);
             var done = await CompletedAsync(service, job);
-            Assert.Equal((BatchOperationType.SignalWorkflow, 3L, 0L), (done.OperationType, done.CompleteOperationCount, done.FailureOperationCount));
+            Assert.Equal((BatchOperationType.Signal, 3L, 0L), (done.OperationType, done.CompleteOperationCount, done.FailureOperationCount));
             for (int i = 0; i < 3; i++)
             {
                 var history = await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
@@ -164,7 +166,7 @@ public sealed class BatchOperationsTests
             resetWorkflows.ResetOperation = new BatchOperationReset { Identity = "tester", Options = new ResetOptions { LastWorkflowTask = new Empty() } };
             await StartWhenFreeAsync(service, resetWorkflows);
             var resetWorkflowsDone = await CompletedAsync(service, resetWorkflows.JobId);
-            Assert.Equal((BatchOperationType.ResetWorkflow, 2L, 0L),
+            Assert.Equal((BatchOperationType.Reset, 2L, 0L),
                 (resetWorkflowsDone.OperationType, resetWorkflowsDone.CompleteOperationCount, resetWorkflowsDone.FailureOperationCount));
             for (int i = 0; i < ids.Length; i++)
             {

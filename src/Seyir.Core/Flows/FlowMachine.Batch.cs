@@ -147,18 +147,24 @@ public static class BatchOperationKinds
 
     public const string QueryMemoKey = "batch_operation_visibility_query";
 
-    /// <summary>İşlemin API türü ve memo adı; bilinmeyen dalda (<see cref="BatchOperationType.Unspecified"/>, "").</summary>
+    /// <summary>
+    /// İşlemin API türü ve memo adı; bilinmeyen dalda (<see cref="BatchOperationType.Unspecified"/>, ""). Workflow işlemlerinde
+    /// enum'un kullanımdan kalkmış eski değerleri (<c>TERMINATE</c>, <c>CANCEL</c> ...) döner: Temporal (1.29) da onları
+    /// döndürür ve Temporal CLI/UI yeni değerleri (<c>TERMINATE_WORKFLOW</c> ...) tanımaz (B4'te CLI ile doğrulandı).
+    /// </summary>
     public static (BatchOperationType Type, string Name) Of(StartBatchOperationRequest request)
     {
         ArgumentNullException.ThrowIfNull(request);
+#pragma warning disable CS0612 // eski enum değerleri bilerek kullanılıyor (yukarıda)
         return request.OperationCase switch
         {
-            StartBatchOperationRequest.OperationOneofCase.TerminationOperation => (BatchOperationType.TerminateWorkflow, "terminate"),
-            StartBatchOperationRequest.OperationOneofCase.CancellationOperation => (BatchOperationType.CancelWorkflow, "cancel"),
-            StartBatchOperationRequest.OperationOneofCase.SignalOperation => (BatchOperationType.SignalWorkflow, "signal"),
-            StartBatchOperationRequest.OperationOneofCase.DeletionOperation => (BatchOperationType.DeleteWorkflow, "delete"),
-            StartBatchOperationRequest.OperationOneofCase.ResetOperation => (BatchOperationType.ResetWorkflow, "reset"),
-            StartBatchOperationRequest.OperationOneofCase.UpdateWorkflowOptionsOperation => (BatchOperationType.UpdateWorkflowExecutionOptions, "update_options"),
+            StartBatchOperationRequest.OperationOneofCase.TerminationOperation => (BatchOperationType.Terminate, "terminate"),
+            StartBatchOperationRequest.OperationOneofCase.CancellationOperation => (BatchOperationType.Cancel, "cancel"),
+            StartBatchOperationRequest.OperationOneofCase.SignalOperation => (BatchOperationType.Signal, "signal"),
+            StartBatchOperationRequest.OperationOneofCase.DeletionOperation => (BatchOperationType.Delete, "delete"),
+            StartBatchOperationRequest.OperationOneofCase.ResetOperation => (BatchOperationType.Reset, "reset"),
+            StartBatchOperationRequest.OperationOneofCase.UpdateWorkflowOptionsOperation => (BatchOperationType.UpdateExecutionOptions, "update_options"),
+#pragma warning restore CS0612
             StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation => (BatchOperationType.UnpauseActivity, "unpause_activities"),
             StartBatchOperationRequest.OperationOneofCase.ResetActivitiesOperation => (BatchOperationType.ResetActivity, "reset_activities"),
             StartBatchOperationRequest.OperationOneofCase.UpdateActivityOptionsOperation => (BatchOperationType.UpdateActivityOptions, "update_activity_options"),
@@ -169,23 +175,28 @@ public static class BatchOperationKinds
         };
     }
 
-    /// <summary>Memo adından API türü (liste için); bilinmeyen ad <see cref="BatchOperationType.Unspecified"/>.</summary>
-    public static BatchOperationType FromName(string name) => name switch
+    /// <summary>Memo adından API türü (liste için; <see cref="Of"/> ile aynı değerler); bilinmeyen ad <see cref="BatchOperationType.Unspecified"/>.</summary>
+    public static BatchOperationType FromName(string name)
     {
-        "terminate" => BatchOperationType.TerminateWorkflow,
-        "cancel" => BatchOperationType.CancelWorkflow,
-        "signal" => BatchOperationType.SignalWorkflow,
-        "delete" => BatchOperationType.DeleteWorkflow,
-        "reset" => BatchOperationType.ResetWorkflow,
-        "update_options" => BatchOperationType.UpdateWorkflowExecutionOptions,
-        "unpause_activities" => BatchOperationType.UnpauseActivity,
-        "reset_activities" => BatchOperationType.ResetActivity,
-        "update_activity_options" => BatchOperationType.UpdateActivityOptions,
-        "cancel_activities" => BatchOperationType.CancelActivity,
-        "terminate_activities" => BatchOperationType.TerminateActivity,
-        "delete_activities" => BatchOperationType.DeleteActivity,
-        _ => BatchOperationType.Unspecified,
-    };
+#pragma warning disable CS0612 // eski enum değerleri bilerek (bkz. Of)
+        return name switch
+        {
+            "terminate" => BatchOperationType.Terminate,
+            "cancel" => BatchOperationType.Cancel,
+            "signal" => BatchOperationType.Signal,
+            "delete" => BatchOperationType.Delete,
+            "reset" => BatchOperationType.Reset,
+            "update_options" => BatchOperationType.UpdateExecutionOptions,
+#pragma warning restore CS0612
+            "unpause_activities" => BatchOperationType.UnpauseActivity,
+            "reset_activities" => BatchOperationType.ResetActivity,
+            "update_activity_options" => BatchOperationType.UpdateActivityOptions,
+            "cancel_activities" => BatchOperationType.CancelActivity,
+            "terminate_activities" => BatchOperationType.TerminateActivity,
+            "delete_activities" => BatchOperationType.DeleteActivity,
+            _ => BatchOperationType.Unspecified,
+        };
+    }
 
     /// <summary>
     /// Reset işleminin seçenekleri: yeni <c>options</c> alanı, yoksa kullanımdan kalkan <c>reset_type</c> ve

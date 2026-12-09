@@ -7,6 +7,8 @@ using protocol::Temporalio.Api.WorkflowService.V1;
 using TaskQueue = protocol::Temporalio.Api.TaskQueue.V1.TaskQueue;
 using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 
+#pragma warning disable CS0612 // Temporal'ın döndürdüğü eski batch işlem türü değerleri
+
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
@@ -63,18 +65,16 @@ public sealed class BatchTests
         await Within(async () =>
         {
             var start = Terminate(job, "wf-a", "wf-b");
-#pragma warning disable CS0612 // eski alanla gelen hedefler target_executions'a çevrilir
             start.TargetExecutions.Clear();
             start.Executions.Add(new WorkflowExecution { WorkflowId = "wf-a" });
             start.Executions.Add(new WorkflowExecution { WorkflowId = "wf-b", RunId = Guid.NewGuid().ToString() });
-#pragma warning restore CS0612
             start.MaxOperationsPerSecond = 0.01f; // ilk hedeften sonra 100 sn bekler: iş test boyunca çalışır
             await service.StartBatchOperationAsync(start, cancellationToken: Ct);
 
             var described = await service.DescribeBatchOperationAsync(new DescribeBatchOperationRequest { Namespace = Ns, JobId = job }, cancellationToken: Ct);
             Assert.Equal(job, described.JobId);
             Assert.Equal(BatchOperationState.Running, described.State);
-            Assert.Equal(BatchOperationType.TerminateWorkflow, described.OperationType);
+            Assert.Equal(BatchOperationType.Terminate, described.OperationType);
             Assert.Equal(2, described.TotalOperationCount);
             Assert.Equal("test reason", described.Reason);
             Assert.Equal("tester", described.Identity);
@@ -95,7 +95,7 @@ public sealed class BatchTests
                 return page.OperationInfo.FirstOrDefault(i => i.JobId == job);
             }, i => i is not null);
             Assert.Equal(BatchOperationState.Running, listed!.State);
-            Assert.Equal(BatchOperationType.TerminateWorkflow, listed.OperationType);
+            Assert.Equal(BatchOperationType.Terminate, listed.OperationType);
 
             // Namespace başına bir iş (Temporal varsayılanı): ikinci iş reddedilir.
             var limited = await Assert.ThrowsAsync<RpcException>(async () =>
