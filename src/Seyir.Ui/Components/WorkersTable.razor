@@ -19,6 +19,7 @@ else
                     <th>Durum</th><th>Worker</th>
                     @if (ShowTaskQueue) { <th>Task queue</th> }
                     <th>Host</th><th>SDK</th><th title="Workflow task slotları: kullanılan / toplam">WF slot</th><th title="Activity slotları: kullanılan / toplam">Act. slot</th>
+                    <th title="Anlık poller sayısı: workflow / sticky workflow / activity. &quot;oto&quot;: sayıyı sunucunun önerileri ayarlıyor (otomatik ölçekleme)">Poller</th>
                     <th title="Sticky önbellek isabet / ıskası">Sticky</th><th>Başladı</th><th>Son heartbeat</th>
                 </tr>
             </thead>
@@ -33,6 +34,7 @@ else
                         <td class="sy-dim">@w.SdkName @w.SdkVersion</td>
                         <td class="sy-num">@if (WorkerText.Full(w.WorkflowTaskSlotsInfo)) { <span class="sy-badge sy-badge--fail" title="Boş slot yok">@WorkerText.Slots(w.WorkflowTaskSlotsInfo)</span> } else { @WorkerText.Slots(w.WorkflowTaskSlotsInfo) }</td>
                         <td class="sy-num">@if (WorkerText.Full(w.ActivityTaskSlotsInfo)) { <span class="sy-badge sy-badge--fail" title="Boş slot yok">@WorkerText.Slots(w.ActivityTaskSlotsInfo)</span> } else { @WorkerText.Slots(w.ActivityTaskSlotsInfo) }</td>
+                        <td class="sy-num">@WorkerText.Pollers(w) @if (WorkerText.AutoscalingPollers(w)) { <span class="sy-badge" title="Otomatik ölçekleme">oto</span> }</td>
                         <td class="sy-num sy-dim">@(w.TotalStickyCacheHit + w.TotalStickyCacheMiss == 0 ? "—" : $"{w.TotalStickyCacheHit} / {w.TotalStickyCacheMiss}")</td>
                         <td><Time Value="w.StartTime?.ToDateTimeOffset()" /></td>
                         <td><Time Value="w.HeartbeatTime?.ToDateTimeOffset()" /></td>

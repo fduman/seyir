@@ -155,6 +155,23 @@ public static class WorkerText
         ? "—"
         : string.Create(CultureInfo.InvariantCulture, $"{slots.CurrentUsedSlots} / {slots.CurrentAvailableSlots + slots.CurrentUsedSlots}");
 
+    /// <summary>
+    /// Anlık poller sayıları: "6 / 6 / 5" (workflow / sticky workflow / activity); heartbeat'te bilgi yoksa "—". Otomatik
+    /// ölçeklemede (SDK PollerBehavior.Autoscaling) sayı sunucunun önerileriyle değişir.
+    /// </summary>
+    public static string Pollers(WorkerHeartbeat worker)
+    {
+        static string One(WorkerPollerInfo? p) => p is null ? "—" : p.CurrentPollers.ToString(CultureInfo.InvariantCulture);
+        return worker.WorkflowPollerInfo is null && worker.WorkflowStickyPollerInfo is null && worker.ActivityPollerInfo is null
+            ? "—"
+            : $"{One(worker.WorkflowPollerInfo)} / {One(worker.WorkflowStickyPollerInfo)} / {One(worker.ActivityPollerInfo)}";
+    }
+
+    /// <summary>Poller'lardan biri otomatik ölçekleniyor mu (SDK PollerBehavior.Autoscaling).</summary>
+    public static bool AutoscalingPollers(WorkerHeartbeat worker) =>
+        worker.WorkflowPollerInfo?.IsAutoscaling == true || worker.WorkflowStickyPollerInfo?.IsAutoscaling == true
+        || worker.ActivityPollerInfo?.IsAutoscaling == true;
+
     /// <summary>Slotlar dolu mu (boş slot kalmadı, en az bir slot kullanılıyor).</summary>
     public static bool Full(WorkerSlotsInfo? slots) => slots is { CurrentAvailableSlots: 0, CurrentUsedSlots: > 0 };
 }
