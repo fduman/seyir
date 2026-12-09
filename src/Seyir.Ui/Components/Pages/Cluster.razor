@@ -36,7 +36,7 @@
     <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 40%"></span></div></div>
 }
 
-<Findings Items="_findings" Healthy="Teşhis: küme sağlıklı, belirgin bir darboğaz yok." NodeLink="@(id => $"cluster#node-{id}")" />
+<Findings Items="_findings" Healthy="Teşhis: küme sağlıklı, belirgin bir darboğaz yok." NodeLink="NodeHref" />
 
 @if (_cluster is { } cluster)
 {
@@ -86,10 +86,9 @@
                                 string tone = ToneOf(m.NodeId, metric.Codes);
                                 <div class="sy-tile sy-tile--@tone" title="@metric.Hint">
                                     <div class="sy-tile__label">@metric.Label</div>
-                                    <div class="sy-tile__value sy-num">@(current is { } c ? metric.Format(c) : "—")</div>
+                                    <div class="sy-tile__value sy-num">@(current is { } now ? metric.Format(now) : "—")</div>
                                     <div class="sy-tile__sub sy-num">@metric.Sub(load.Samples[^1])</div>
-                                    <Sparkline Values="values" Tone="@tone" MinScale="@metric.Scale(load.Samples[^1])"
-                                               Label="@($"{metric.Label}: en çok {(values.Max() is { } mx ? metric.Format(mx) : "—")}")" />
+                                    <Sparkline Values="values" Tone="@tone" MinScale="@metric.Scale(load.Samples[^1])" Label="@PeakLabel(metric, values)" />
                                 </div>
                             }
                         </div>
@@ -192,10 +191,10 @@
         new("Bellek", "Sürecin çalışma kümesi.", s => s.WorkingSetMb, v => $"{Num(v)} MB",
             s => s.Gen2Collections > 0 ? $"{s.Gen2Collections} gen2 GC" : "", _ => 0, [], _ => true),
         new("DB havuzu", "Npgsql bağlantı havuzunda kullanımdaki bağlantılar.", s => s.HasDbConnectionsUsed ? s.DbConnectionsUsed : null,
-            v => Num(v), s => $"en çok {Num(s.DbConnectionsMax)} · {Num(s.DbPendingRequests)} bekleyen", s => s.DbConnectionsMax,
+            Num, s => $"en çok {Num(s.DbConnectionsMax)} · {Num(s.DbPendingRequests)} bekleyen", s => s.DbConnectionsMax,
             ["node.db_pool_exhausted"], samples => samples.Any(s => s.HasDbConnectionsMax)),
         new("HTTP kuyruğu", "Kestrel'de işlenmeyi bekleyen istek ve bağlantılar.",
-            s => s.HasHttpQueuedRequests ? s.HttpQueuedRequests + s.HttpQueuedConnections : null, v => Num(v),
+            s => s.HasHttpQueuedRequests ? s.HttpQueuedRequests + s.HttpQueuedConnections : null, Num,
             s => $"{Num(s.HttpConnections)} bağlantı", _ => 1, ["node.http_queued"], samples => samples.Any(s => s.HasHttpQueuedRequests)),
     ];
 
@@ -318,6 +317,14 @@
     {
         double seconds = _loads.Values.Select(l => l.Samples.Sum(s => s.Interval?.ToTimeSpan().TotalSeconds ?? 0)).DefaultIfEmpty().Max();
         return seconds >= 90 ? $"{Math.Round(seconds / 60)} dk" : $"{Math.Round(seconds)} sn";
+    }
+
+    private static string NodeHref(string id) => $"cluster#node-{id}";
+
+    private static string PeakLabel(Metric metric, List<double?> values)
+    {
+        string peak = values.Max() is { } max ? metric.Format(max) : "—";
+        return $"{metric.Label}: en çok {peak}";
     }
 
     private IEnumerable<CellInfo> CellsShown(DescribeClusterResponse cluster) =>
