@@ -18,7 +18,7 @@
 fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün altyapı (bağlam,
 transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration, `ICellLeaseStore` (fence şeritleriyle),
 `IFlowStore`, `IJournalStore`, `ICellQueueStore`, `ILaneStore`, `IMembershipStore`, `IClusterSettingsStore` ve
-`ICatalogStore` (görünürlük) var ve ortak sözleşmeleri geçiyor; sunucu henüz MongoDB'yi seçemiyor (bkz. §5 Bilinen eksikler).
+`ICatalogStore` (görünürlük) var ve ortak sözleşmeleri geçiyor. Sunucu `Seyir:Store=mongodb` ile seçer (§3.13).
 
 ## 2. Dosya haritası
 
@@ -287,6 +287,14 @@ Görünürlük, Temporal'daki "visibility store"un karşılığıdır: run'ları
   namespace belgesinde bir sayaç artırır (PostgreSQL'deki `FOR SHARE` yerine): temizlendi işaretiyle eşzamanlı yazı
   çarpışır, temizlenmiş namespace'e kayıt eklenmez.
 
+### 3.13 Sunucu bağlaması
+
+`Seyir:Store=mongodb` seçilince `SeyirHost` tek bir `MongoContext`'i singleton kaydeder (`MongoContext.Create`: bağlantı
+kurmaz) ve bütün store'ları ondan kurar. Ayarlar `Seyir:Mongo:ConnectionString` (zorunlu), `Seyir:Mongo:Database`,
+`Seyir:Mongo:FenceStripes` (`SeyirHost.MongoOptionsOf`). Migration'dan önce `VerifyTopologyAsync` sunucunun replica set ya
+da shard'lı küme olduğunu denetler; değilse açılış açık bir hatayla durur. Migration oturumu `MongoSchemaSession`'dır;
+şema izleyicisinin havuz boşaltması yoktur (Mongo'da sunucuda hazırlanmış ifade yok).
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
@@ -310,7 +318,7 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- `SeyirHost` MongoDB'yi seçemez. Plan sırası: sunucu bağlaması, yük ortamı ve ölçüm.
+- Yük ortamında ölçülmedi (plan: `eng/load` mongodb profili, PostgreSQL ile karşılaştırma).
 - Text eşleşmesi PostgreSQL'in `to_tsvector('simple')` bölmesine yakındır ama aynı değildir (ör. noktalı sayılar,
   e-posta adresleri farklı bölünebilir); doğrulanmadı.
 - Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.

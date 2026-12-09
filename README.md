@@ -74,7 +74,10 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | Ayar | Anlamı |
 | --- | --- |
 | `Seyir:NodeId` | Düğümün kalıcı adı (yeniden başlatmada aynı kalmalı). Varsayılan: makine adı. |
-| `Seyir:Store` | `sqlite` (varsayılan) ya da `postgres`. |
+| `Seyir:Store` | `sqlite` (varsayılan), `postgres` ya da `mongodb`. |
+| `Seyir:Mongo:ConnectionString` | `mongodb` için zorunlu. MongoDB 8.0+ replica set (geliştirmede tek düğümlü replica set yeter: `mongod --replSet rs0`, sonra `rs.initiate()`); tek başına sunucuda açılış durur. Havuz boyutu bağlantı dizesinde (`maxPoolSize`). |
+| `Seyir:Mongo:Database` | MongoDB veritabanı adı (varsayılan `seyir`). |
+| `Seyir:Mongo:FenceStripes` | MongoDB'de cell başına fence şeridi (varsayılan 64). Bütün düğümlerde aynı olmalı; artırılabilir, azaltılmamalı. |
 | `Seyir:Port` | SDK'ların bağlandığı port (varsayılan 7233). Geçersiz değer açılışı durdurur (`Seyir:InternalPort` için de). |
 | `Seyir:Bind` | `loopback` ya da `any`: portların dinlendiği arayüzler. Verilmezse `Seyir:Address` yoksa (tek düğüm) yalnızca bu makine, varsa bütün arayüzler. Kimlik doğrulama yok: başka makineden ya da konteynerden (ör. konteynerdeki worker'lar, `eng/features` koşusu, `host.docker.internal`) bağlanılacaksa `any` verin ve portları güvenlik duvarıyla sınırlayın. |
 | `Seyir:InternalPort` | Düğümler arası trafiğin portu (iç servis, iletilen istekler; varsayılan `Port + 1`). Yalnızca küme ağına açın. |
@@ -658,6 +661,7 @@ dotnet test --solution Seyir.slnx              # SQLite ile, kurulum gerekmez
 dotnet run --project src/Seyir.Server          # 7233 yalnızca bu makinede, Seyir:Store=sqlite varsayılan
 dotnet run --project src/Seyir.Server -- --Seyir:Bind=any   # konteynerden ya da başka makineden de bağlanılacaksa
 dotnet run --project src/Seyir.Server -- --Seyir:Store=postgres --Seyir:Postgres:ConnectionString="Host=..."
+dotnet run --project src/Seyir.Server -- --Seyir:Store=mongodb --Seyir:Mongo:ConnectionString="mongodb://localhost:27017/?replicaSet=rs0"
 dotnet run -c Release --project bench/Seyir.Benchmarks -- --anyCategories Core   # Store: Docker gerekir
 eng/features/run.sh py                          # Docker + temporalio/features checkout'u (FEATURES_DIR) gerekir
 eng/python-sdk/run.sh                           # uv + git; SDK'yı ve testlerini kendisi indirir

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Diagnostics.CodeAnalysis;
 using Microsoft.AspNetCore.Server.Kestrel.Core;
 using Npgsql;
@@ -10,6 +11,7 @@ using Seyir.Features.Node;
 using Seyir.Features.WorkflowApi;
 using Seyir.Observability;
 using Seyir.Persistence;
+using Seyir.Persistence.Mongo;
 using Seyir.Persistence.Postgres;
 using Seyir.Persistence.Sqlite;
 
@@ -119,6 +121,38 @@ public static class SeyirHost
     public static Task<WebApplication> BuildAsync(string[] args) => BuildAsync(args, schemaSteps: null);
 
     /// <summary>
+    /// MongoDB ayarları: <c>Seyir:Mongo:Database</c> (varsayılan <c>seyir</c>) ve <c>Seyir:Mongo:FenceStripes</c> (cell başına
+    /// fence şeridi, varsayılan 64; bütün düğümler aynı değeri kullanmalı). Havuz boyutu gibi istemci ayarları bağlantı
+    /// dizesindedir (<c>maxPoolSize</c>).
+    /// </summary>
+    internal static MongoStoreOptions MongoOptionsOf(IConfiguration config)
+    {
+        var options = new MongoStoreOptions();
+        if (config["Seyir:Mongo:Database"] is { Length: > 0 } database)
+        {
+            options = options with { Database = database };
+        }
+        if (config["Seyir:Mongo:FenceStripes"] is { } stripesText)
+        {
+            options = options with
+            {
+                FenceStripes = int.TryParse(stripesText, NumberStyles.None, CultureInfo.InvariantCulture, out int stripes) && stripes >= 1
+                    ? stripes
+                    : throw new InvalidOperationException($"Seyir:Mongo:FenceStripes must be a positive integer, not '{stripesText}'."),
+            };
+        }
+        return options;
+    }
+
+    /// <summary>MongoDB migration'ı için bağlantı yerine geçen boş nesne (istemci havuzu bağlamda).</summary>
+    private sealed class NoConnection : IAsyncDisposable
+    {
+        public static readonly NoConnection Instance = new();
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    /// <summary>
     /// Seyir'in PostgreSQL bağlantı varsayılanları (bağlantı dizesinde verilenler geçerli):
     /// <c>No Reset On Close=true</c> (SET, LISTEN, geçici tablo yok; tek oturum durumu migration'ın advisory lock'u, onu
     /// <see cref="PostgresSchemaSession"/> koşulsuz bırakır; her havuz dönüşündeki
@@ -206,7 +240,7 @@ public static class SeyirHost
         string store = stores?.Name ?? config["Seyir:Store"] ?? "sqlite";
         // Dışarıdan verilen depoda şema adımı yok (migration çalışmaz); şema sürümünü kayıt bildirir.
         IReadOnlyList<ISchemaStep>? steps = stores is not null ? null
-            : schemaSteps ?? (store == "sqlite" ? SqliteSchema.Steps : PostgresSchema.Steps);
+            : schemaSteps ?? store switch { "sqlite" => SqliteSchema.Steps, "mongodb" => MongoSchema.Steps, _ => PostgresSchema.Steps };
 
         if (stores is not null)
         {
@@ -228,8 +262,15 @@ public static class SeyirHost
                     AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
                         PostgresClusterSettingsStore, PostgresCatalogStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
                     break;
+                case "mongodb":
+                    builder.Services.AddSingleton(_ => MongoContext.Create(
+                        config["Seyir:Mongo:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Mongo:ConnectionString is required."),
+                        MongoOptionsOf(config)));
+                    AddStores<MongoCellLeaseStore, MongoFlowStore, MongoJournalStore, MongoCellQueueStore, MongoLaneStore,
+                        MongoClusterSettingsStore, MongoCatalogStore>(builder.Services, sp => new MongoMembershipStore(sp.GetRequiredService<MongoContext>()));
+                    break;
                 default:
-                    throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres.");
+                    throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres, mongodb.");
             }
         }
 
@@ -528,6 +569,14 @@ public static class SeyirHost
                 var conn = await db.OpenAsync(ct);
                 return (conn, new SqliteSchemaSession(conn));
             };
+        }
+        else if (store == "mongodb")
+        {
+            var db = app.Services.GetRequiredService<MongoContext>();
+            // Standalone sunucuda transaction yok: açılış burada açık bir hatayla durur.
+            await db.VerifyTopologyAsync(app.Lifetime.ApplicationStopping);
+            runner = new MigrationRunner(steps, TimeProvider.System);
+            open = ct => Task.FromResult<(IAsyncDisposable, ISchemaSession)>((NoConnection.Instance, new MongoSchemaSession(db)));
         }
         else
         {

@@ -694,11 +694,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:491](../../src/Seyir.Server/SeyirHost.cs#L510), iki geçişli `MigrateAsync`
-[SeyirHost.cs:571](../../src/Seyir.Server/SeyirHost.cs#L589), izleyici [SeyirHost.cs:630](../../src/Seyir.Server/SeyirHost.cs#L648),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:703](../../src/Seyir.Server/SeyirHost.cs#L721). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:551](../../src/Seyir.Server/SeyirHost.cs#L551), iki geçişli `MigrateAsync`
+[SeyirHost.cs:638](../../src/Seyir.Server/SeyirHost.cs#L638), izleyici [SeyirHost.cs:697](../../src/Seyir.Server/SeyirHost.cs#L697),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:770](../../src/Seyir.Server/SeyirHost.cs#L770). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:524](../../src/Seyir.Server/SeyirHost.cs#L542)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:591](../../src/Seyir.Server/SeyirHost.cs#L591)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -841,7 +841,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Konu | SQLite | PostgreSQL |
 | --- | --- | --- |
 | Sürücü | `Microsoft.Data.Sqlite` | `Npgsql` (`NpgsqlDataSource`) |
-| Bağlantı ayarı | `ForeignKeys=true` bağlantı dizesinde; `journal_mode=WAL` kurucuda bir kez (kurulamazsa açılış durur); yazı bağlantısında `synchronous=NORMAL`; `Mode=Memory` ise paylaşımlı bellek veritabanını açık tutan `_keepAlive` bağlantısı | `SeyirHost.PostgresConnectionString` verilmemişse `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` ekler ([SeyirHost.cs:120](../../src/Seyir.Server/SeyirHost.cs#L120)) |
+| Bağlantı ayarı | `ForeignKeys=true` bağlantı dizesinde; `journal_mode=WAL` kurucuda bir kez (kurulamazsa açılış durur); yazı bağlantısında `synchronous=NORMAL`; `Mode=Memory` ise paylaşımlı bellek veritabanını açık tutan `_keepAlive` bağlantısı | `SeyirHost.PostgresConnectionString` verilmemişse `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` ekler ([SeyirHost.cs:122](../../src/Seyir.Server/SeyirHost.cs#L122)) |
 | Varsayılan bağlantı | `Seyir:Sqlite:ConnectionString` yoksa `Data Source=seyir.db` | `Seyir:Postgres:ConnectionString` zorunlu |
 | Bağlantı havuzu | Okumalar sürücü havuzundan; yazılar tek kalıcı bağlantı | Npgsql havuzu; Seyir boyut ayarlamaz (bağlantı dizesinden) |
 | Prepared statement | Açık hazırlama yok; komutlar her çağrıda kurulur (`CompleteAsync`'te tek komut, parametre değeri döngüde değişir) | `Max Auto Prepare=64`: sık ifadeler sunucuda otomatik hazırlanır. Şema değişince izleyici `NpgsqlDataSource.Clear()` ile havuzu boşaltır. PgBouncer transaction modunda `Max Auto Prepare=0` önerilir (README) |
@@ -871,8 +871,8 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | `ICatalogStore` | `QueueProcessors` (catalog kuyruğu), `NamespaceRegistry`, `SearchAttributeRegistry`, `NamespacePurger`, `WorkflowServiceEndpoint` |
 
 **Bağlama:** `SeyirHost.AddStores<...>` her somut store'u kendi tipiyle kaydeder, arayüzleri `Metered*Store`
-dekoratörüyle verir ([SeyirHost.cs:27](../../src/Seyir.Server/SeyirHost.cs#L27)); adapter seçimi `Seyir:Store`
-(`sqlite` varsayılan / `postgres`, [SeyirHost.cs:206](../../src/Seyir.Server/SeyirHost.cs#L206)). Test ve yük sunucuları depoyu
+dekoratörüyle verir ([SeyirHost.cs:29](../../src/Seyir.Server/SeyirHost.cs#L29)); adapter seçimi `Seyir:Store`
+(`sqlite` varsayılan / `postgres`, [SeyirHost.cs:240](../../src/Seyir.Server/SeyirHost.cs#L240)). Test ve yük sunucuları depoyu
 `StoreRegistration` ile dışarıdan da verebilir; o zaman `Seyir:Store` ve migration kullanılmaz, store'lar yine `AddStores`
 ile ölçülerek kaydedilir. Tek kullanıcısı `bench/Seyir.MemoryServer` (bellek içi depo, yalnızca yük testi;
 [Host](12-host-gozlem-ui.md)).
@@ -889,9 +889,10 @@ Ayrıntı: [12-host-gozlem-ui.md](12-host-gozlem-ui.md).
 
 | Ayar / sabit | Değer | Yer |
 | --- | --- | --- |
-| `Seyir:Store` | `sqlite` (varsayılan) / `postgres`; `StoreRegistration` verilmişse ayarlanmamalı (açılış durur) | `SeyirHost.cs:194` |
+| `Seyir:Store` | `sqlite` (varsayılan) / `postgres` / `mongodb`; `StoreRegistration` verilmişse ayarlanmamalı (açılış durur) | `SeyirHost.cs:194` |
 | `Seyir:Sqlite:ConnectionString` | `Data Source=seyir.db` | `SeyirHost.cs:154` |
 | `Seyir:Postgres:ConnectionString` | zorunlu; `No Reset On Close`, `Max Auto Prepare=64`, `idle_in_transaction_session_timeout=10s` (`Options` verilmemişse) eklenir | `SeyirHost.cs:104` |
+| `Seyir:Mongo:ConnectionString`, `Seyir:Mongo:Database`, `Seyir:Mongo:FenceStripes` | mongodb için bağlantı zorunlu; veritabanı `seyir`, şerit 64 ([17](17-mongodb.md)) | `SeyirHost.MongoOptionsOf` |
 | `Seyir:Migration:WatchInterval` | 30 sn (100 ms–1 sa) | `SeyirHost.WatchIntervalOf` |
 | `Seyir:Migration:ContractGateOpen` | `false`; `true` kapıyı elle açar | `SeyirHost.cs:317` |
 | Contract için temiz tur sayısı | 3 | `ClearTicksBeforeContract` |
@@ -1003,8 +1004,8 @@ Gerekenler:
    `ISqlSchemaSession` + gömülü `.sql` dosyaları ve `EmbeddedSqlSteps.Load`. SQL dışı (MongoDB) bir depo için
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
-3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:217](../../src/Seyir.Server/SeyirHost.cs#L217))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:507](../../src/Seyir.Server/SeyirHost.cs#L525)). Hazırlanmış
+3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L566)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

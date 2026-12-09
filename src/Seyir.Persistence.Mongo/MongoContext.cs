@@ -73,19 +73,38 @@ public sealed class MongoContext
     /// </summary>
     public static async Task<MongoContext> OpenAsync(string connectionString, MongoStoreOptions options, CancellationToken ct)
     {
+        var context = Create(connectionString, options);
+        try
+        {
+            await context.VerifyTopologyAsync(ct);
+        }
+        catch
+        {
+            context.Client.Dispose();
+            throw;
+        }
+        return context;
+    }
+
+    /// <summary>Bağlantı kurmadan bağlam oluşturur; topoloji denetimi <see cref="VerifyTopologyAsync"/> ile ayrıca yapılır.</summary>
+    public static MongoContext Create(string connectionString, MongoStoreOptions options)
+    {
         var settings = MongoClientSettings.FromConnectionString(connectionString);
         settings.ReadPreference = ReadPreference.Primary;
-        var client = new MongoClient(settings);
-        var hello = await client.GetDatabase("admin").RunCommandAsync<BsonDocument>(new BsonDocument("hello", 1), cancellationToken: ct);
+        return new MongoContext(new MongoClient(settings), options);
+    }
+
+    /// <summary>Sunucu replica set ya da shard'lı küme değilse <see cref="InvalidOperationException"/>.</summary>
+    public async Task VerifyTopologyAsync(CancellationToken ct)
+    {
+        var hello = await Client.GetDatabase("admin").RunCommandAsync<BsonDocument>(new BsonDocument("hello", 1), cancellationToken: ct);
         bool replicaSet = hello.Contains("setName");
         bool router = hello.TryGetValue("msg", out var msg) && msg.IsString && msg.AsString == "isdbgrid";
         if (!replicaSet && !router)
         {
-            client.Dispose();
             throw new InvalidOperationException(
                 "MongoDB must be a replica set or a sharded cluster: Seyir needs multi-document transactions. " +
                 "A single-node replica set is enough for development (mongod --replSet rs0, then rs.initiate()).");
         }
-        return new MongoContext(client, options);
     }
 }

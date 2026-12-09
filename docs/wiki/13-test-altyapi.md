@@ -112,7 +112,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
-| `MultiNodeTests.cs` | 779 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests` ve `PostgresMultiNodeTests` (+ `SdkPostgresFixture`). |
+| `MultiNodeTests.cs` | 895 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
 | `UiInteractTests.cs` | 135 | Sorgu sekmesi gerçek sunucu ve .NET worker'ına karşı: tanımlar (metadata), query (argümanlı), yığın izi açık/kapalı ve açıklaması, Update (aynı kimlik tekrar uygulanmaz, validator reddi), salt okunurda Update reddi, JSON argümanlar. |
 | `UiRelationsTests.cs` | 122 | İlişki ağacı: kök → child → torun gerçek sunucuya karşı (görünürlük sorgusu, ağaç, durum sayıları, torunun `RootExecution`'ı), sıralama, yinelenen ve ebeveyni olmayan satırlar, sorgu tırnaklama (saf). |
@@ -321,7 +321,7 @@ sequenceDiagram
 
 Diğer önemli yardımcılar:
 - **Tip çakışması ve `extern alias protocol`:** `Temporalio` paketi ve `Seyir.Protocol` aynı `Temporalio.Api.*` tiplerini içerir (CS0433). Csproj `Seyir.Protocol`'ü `Aliases="global,protocol"` ile ekler; ham RPC gereken dosyalar `extern alias protocol;` ve `using protocol::Temporalio.Api…` kullanır (ör. `UiApiTests`, `MultiNodeTests`). Alternatif: `Operator` yardımcısı ([VisibilityTests.cs:156](../../tests/Seyir.Sdk.Tests/VisibilityTests.cs#L156)) isteği JSON'dan kurar ve SDK istemcisinin `Connection.WorkflowService`/`OperatorService`'ine reflection ile gönderir; yanıtı JSON döner. `RegisterNamespaceAsync(client, ns)` bunu kullanır.
-- **`MultiNodeTests`** soyut: `StartNodeAsync(nodeId, extra)`'yı alt sınıf verir; `SqliteMultiNodeTests` iki düğümü **aynı SQLite dosyasına**, `PostgresMultiNodeTests` aynı Postgres veritabanına bağlar (`SdkPostgresFixture`, migration'ı sunucu yapar). `NodeArgs` `--Seyir:NodeId` ve `--Seyir:CellCount=8` verir; `SplitAsync` iki düğüm 8 cell'i ayrık bölüşene kadar bekler. Bir senaryoya eklenen `[Fact]` iki veritabanında da koşar.
+- **`MultiNodeTests`** soyut: `StartNodeAsync(nodeId, extra)`'yı alt sınıf verir; `SqliteMultiNodeTests` iki düğümü **aynı SQLite dosyasına**, `PostgresMultiNodeTests` aynı Postgres veritabanına (`SdkPostgresFixture`, migration'ı sunucu yapar), `MongoMultiNodeTests` aynı MongoDB veritabanına (`SdkMongoFixture`, tek düğümlü replica set) bağlar. `NodeArgs` `--Seyir:NodeId` ve `--Seyir:CellCount=8` verir; `SplitAsync` iki düğüm 8 cell'i ayrık bölüşene kadar bekler. Bir senaryoya eklenen `[Fact]` üç veritabanında da koşar.
 - **Süreç geneli dinleyiciler:** `MetricsTests.Recorder` (`MeterListener`, yalnızca kendi sunucusunun `SeyirMetrics.Meter`'ı) ve `SpanRecorder` (`ActivityListener`, testler kendi workflow kimliğiyle süzer). Testler paralel koştuğu için süzme zorunludur.
 - Benzersizlik: workflow ID'leri `$"{prefix}-{Guid.NewGuid():N}"`, namespace'ler `metrics-<guid>` gibi.
 
@@ -552,7 +552,7 @@ Bu ortamda `dotnet` yüklü değildi; aşağıdaki komutlar README, CI ve betikl
 # Derleme (uyarılar hata; NuGet güvenlik uyarıları da derlemeyi kırar)
 dotnet build Seyir.slnx
 
-# Bütün testler (README). PostgreSQL'li sınıflar (Conformance Postgres*, PostgresMultiNodeTests) Docker ister;
+# Bütün testler (README). PostgreSQL ve MongoDB'li sınıflar (Conformance Postgres*/Mongo*, PostgresMultiNodeTests, MongoMultiNodeTests) Docker ister;
 # Docker yoksa atlanmaz, başarısız olur.
 dotnet test --solution Seyir.slnx
 

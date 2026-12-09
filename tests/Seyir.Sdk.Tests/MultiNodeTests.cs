@@ -860,3 +860,36 @@ public sealed class SdkPostgresCollection : ICollectionFixture<SdkPostgresFixtur
 {
     public const string Name = "sdk-postgres";
 }
+
+/// <summary>
+/// İki düğüm aynı MongoDB veritabanını paylaşır (tek düğümlü replica set): PostgreSQL'deki küme testlerinin aynısı MongoDB
+/// adaptörüyle. Testcontainers, Docker gerekir.
+/// </summary>
+[Collection(SdkMongoCollection.Name)]
+public sealed class MongoMultiNodeTests(SdkMongoFixture mongo) : MultiNodeTests
+{
+    private readonly string _database = $"seyir_{Guid.NewGuid():N}";
+
+    protected override Task<TestServer> StartNodeAsync(string nodeId, params string[] extra) =>
+        TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: false,
+            NodeArgs(nodeId, ["--Seyir:Store=mongodb", $"--Seyir:Mongo:ConnectionString={mongo.ConnectionString}", $"--Seyir:Mongo:Database={_database}", .. extra]));
+}
+
+/// <summary>SDK testleri için tek MongoDB konteyneri (replica set); her test kendi veritabanını kullanır.</summary>
+public sealed class SdkMongoFixture : IAsyncLifetime
+{
+    private readonly Testcontainers.MongoDb.MongoDbContainer _container =
+        new Testcontainers.MongoDb.MongoDbBuilder("mongo:8.0").WithReplicaSet("rs0").Build();
+
+    public async ValueTask InitializeAsync() => await _container.StartAsync();
+
+    public async ValueTask DisposeAsync() => await _container.DisposeAsync();
+
+    public string ConnectionString => _container.GetConnectionString();
+}
+
+[CollectionDefinition(Name)]
+public sealed class SdkMongoCollection : ICollectionFixture<SdkMongoFixture>
+{
+    public const string Name = "sdk-mongo";
+}

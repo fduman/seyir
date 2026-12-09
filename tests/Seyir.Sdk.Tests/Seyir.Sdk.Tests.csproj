@@ -8,6 +8,7 @@
     <PackageReference Include="xunit.runner.visualstudio" />
     <PackageReference Include="Temporalio" />
     <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.MongoDb" />
     <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />
     <ProjectReference Include="../../src/Seyir.Ui/Seyir.Ui.csproj" />
     <!-- Seyir'in derlediği Temporal API tipleri SDK'nınkilerle aynı adları taşır: çakışan adlar "protocol::" ile seçilir. -->
