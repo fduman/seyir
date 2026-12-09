@@ -75,6 +75,9 @@ public sealed record SeyirNodeOptions
     };
     public LaneOptions Lanes { get; init; } = new();
 
+    /// <summary>Batch işlerinin sınırları.</summary>
+    public BatchOptions Batch { get; init; } = new();
+
     /// <summary>
     /// Namespace yeteneklerinde poller ölçeklemesine otomatik katılım bildirilir (Temporal: PollerAutoscalingAutoEnroll):
     /// poller ayarı verilmemiş worker'lar (SDK .NET 1.22+, Go 1.47+, Java 1.38+, Python 1.36+) sabit poller yerine

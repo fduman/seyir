@@ -87,6 +87,18 @@ public static partial class VisibilityQueries
     /// <summary>Schedule'ların görünürlük bölümü (Temporal: TemporalScheduler).</summary>
     public const string ScheduleDivision = "TemporalScheduler";
 
+    /// <summary>Batch işlerinin görünürlük bölümü (Temporal: batcher.NamespaceDivision).</summary>
+    public const string BatchDivision = "TemporalBatcher";
+
+    /// <summary>Batch işlerinin kayıtları (ListBatchOperations); <paramref name="runningOnly"/> ise yalnızca çalışanlar.</summary>
+    public static CatalogFilter BatchFilter(bool runningOnly)
+    {
+        CatalogFilter division = new CatalogCompare(PredefinedColumns[NamespaceDivision], CatalogOperator.Equal, BatchDivision);
+        return runningOnly
+            ? new CatalogAnd(division, Parse("ExecutionStatus = 'Running'", null, DateTimeOffset.UnixEpoch).Where!)
+            : division;
+    }
+
     /// <summary>ListSchedules/CountSchedules sorgusu: workflow sorgu dili, ek olarak <c>ScheduleId</c>; yalnızca schedule bölümü.</summary>
     public static VisibilityQuery ParseScheduleQuery(string query, IReadOnlyDictionary<string, CatalogColumn>? customAttributes, DateTimeOffset now)
     {

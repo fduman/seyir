@@ -289,6 +289,12 @@ public static class SeyirHost
             // Poller ölçekleme önerileri (Temporal: PollerScalingDecision) ve worker'ların otomatik katılımı.
             Lanes = nodeOptions.Lanes with { PollerScaling = BoolOf(config, "Seyir:PollerScaling:Enabled", nodeOptions.Lanes.PollerScaling) },
             PollerAutoscalingAutoEnroll = BoolOf(config, "Seyir:PollerScaling:AutoEnroll", nodeOptions.PollerAutoscalingAutoEnroll),
+            // Batch işleri (Temporal: frontend.MaxConcurrentBatchOperationPerNamespace, worker.BatcherRPS).
+            Batch = nodeOptions.Batch with
+            {
+                MaxConcurrentPerNamespace = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentPerNamespace", nodeOptions.Batch.MaxConcurrentPerNamespace),
+                MaxOperationsPerSecond = PositiveIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
+            },
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
@@ -447,6 +453,12 @@ public static class SeyirHost
         config[key] is not { } text ? fallback
         : bool.TryParse(text, out bool value) ? value
         : throw new InvalidOperationException($"{key} must be true or false, not '{text}'.");
+
+    /// <summary>Pozitif tam sayı ayarı; verilmezse varsayılan. Yanlış değer açılışı durdurur.</summary>
+    internal static int PositiveIntOf(IConfiguration config, string key, int fallback) =>
+        config[key] is not { } text ? fallback
+        : int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) && value > 0 ? value
+        : throw new InvalidOperationException($"{key} must be a positive integer, not '{text}'.");
 
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)

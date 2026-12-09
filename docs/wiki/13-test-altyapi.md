@@ -122,7 +122,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `ClusterDiagnosticsTests.cs` | 276 | Yük örnekleyicisi, küme darboğaz kuralları, teşhis RPC'lerinin sınırı ve paylaşılan cevap önbelleği (`DiagnosticsLimits`, `ResultCache`), yönetim servisinin `AnalyzeCluster`'ı ([API](11-api.md)). |
 | `StartMetadataTests.cs`, `HistoryPagingTests.cs`, `UpdateWithStartTests.cs`, `VisibilityTests.cs` (+ `Operator` yardımcısı) | 245 / 241 / 193 / 181 | Python paketinin yakaladığı tel ayrıntıları, history sayfaları, update-with-start, görünürlük. |
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
-| `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
+| `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 
 ### 2.7 `bench/` ve `eng/`
@@ -194,7 +194,7 @@ flowchart LR
 | `Persistence_adapters_do_not_know_features_or_transport` | SQLite ve Postgres adapter'ları → `Grpc`, `Microsoft.AspNetCore`, `Seyir.Features`, `Seyir.Server` yasak. |
 | `Server_does_not_ship_test_stores` | `Seyir.Server` → `Seyir.MemoryStore`, `Seyir.MemoryServer`, `Seyir.Testing` yok: test depoları üretim ikilisine girmez, `StoreRegistration` ile dışarıdan verilir. |
 
-[RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
+[RecordFormatTests.cs](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs): alarm, dispatch ve `Delivery` oneof dallarının ve `LinkKind` değerlerinin hepsi `RecordFormats` tablosunda (eksik ya da fazla yok) ve düzeyler negatif değil; flow türleri de (`RecordFormats.FlowKinds`) düzey taşır ve kapılı her düzey iki depoda da bir contract adımıdır. Yeni kayıt türü eklenince gereken küme biçim düzeyinin bilinçli seçilmesini zorlar ([04](04-cell-kuyruklar.md) §9).
 
 Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için kural yok; `Node_types` kuralı yalnızca imzalara bakar, metot gövdesindeki kullanım yakalanmaz.
 
@@ -639,4 +639,4 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (`OperatorService.CreateNexusEndpoint` yok), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
 - Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus endpoint'i, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
-- README'ye göre Temporal UI'ın batch sayfası (batch işlemleri olmadığı için) hata verir.
+- README'ye göre Temporal UI'ın batch sayfası listeler ama batch yürütücüsü olmadığı için işler hedeflere uygulanmaz.

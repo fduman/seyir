@@ -84,7 +84,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:385–387](../../src/Seyir.Server/SeyirHost.cs#L385) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:385–387](../../src/Seyir.Server/SeyirHost.cs#L391) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -142,8 +142,8 @@ classDiagram
 ```
 
 - **`WorkflowServiceEndpoint`** ([WorkflowServiceEndpoint.cs:27](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L27)):
-  primary constructor bağımlılıkları `SeyirNode`, `PeerClients`, `ClusterFormat` (kademeli yükseltme kapısı: `RequireFormat`, şu an
-  kapılı özellik yok, [:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L535)) ve `ICatalogStore` (görünürlük).
+  primary constructor bağımlılıkları `SeyirNode`, `PeerClients`, `ClusterFormat` (kademeli yükseltme kapısı: `RequireFormat`, tek
+  kapılı özellik batch işleri, [:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L535)) ve `ICatalogStore` (görünürlük).
   Sunucu sürümü olarak `1.25.0-seyir.0` bildirir ([:46](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L46)); SDK'ların
   sürüm denetimleri buna bakar.
 - **`TaskToken`** ([task_token.proto](../../protos/seyir/wire/v1/task_token.proto)): `realm_name`, `realm_id`, `flow_id`, `run_id`,
@@ -202,7 +202,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 - `Require(cond, msg)` → `InvalidArgument` ([:1507](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1507)). Mesajlar mümkün olduğunca Temporal'ınkiyle aynı (SDK testleri metne bakabilir).
 - Süreler: `PositiveOrNull` — `null`/0 "ayarlanmamış" (Go/Java ayarsız süreyi 0 gönderir), negatif ya da > 100 yıl `InvalidArgument` ([:1221](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1221)).
 - Boyutlar `FlowMachineLimits`'ten: `MaxPayloadBytes` (input, header, memo, user metadata, signal input, update isteği), `MaxIdBytes` (identity, update id, sticky kuyruk adı, schedule/activity id).
-- Ayrılmış adlar: `FlowMachine.IsSystemFlowId` (standalone activity ve schedule önekleri) workflow RPC'lerinden saklanır; `LanePartitions.IsValidName` ayrılmış task queue adlarını reddeder; `TemporalNamespaceDivision` değeri olarak `TemporalScheduler`/activity bölümü verilemez.
+- Ayrılmış adlar: `FlowMachine.IsSystemFlowId` (standalone activity, schedule ve batch önekleri) workflow RPC'lerinden saklanır; `LanePartitions.IsValidName` ayrılmış task queue adlarını reddeder; `TemporalNamespaceDivision` değeri olarak `TemporalScheduler`/activity bölümü verilemez.
 - Retry politikası `FlowMachine.ValidateRetryPolicy`, cron `CronValidation.Validate` ile doğrulanır.
 
 ### Hata eşleme (Core → gRPC)
@@ -426,6 +426,15 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | `ListSchedules` | [Schedules.cs:297](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs#L297) | `ParseScheduleQuery`, `ICatalogStore.ListAsync` | — |
 | `CountSchedules` | [Schedules.cs:332](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs#L332) | `ICatalogStore.CountAsync` | — |
 
+### Batch ([16-batch.md](16-batch.md))
+
+| RPC | İşleyici | Core API | Yön. |
+| --- | --- | --- | --- |
+| `StartBatchOperation` | [Batch.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L28) | `RequireFormat(BatchFlow)`, `ICatalogStore.CountAsync` (toplam, eşzamanlılık), `FlowEngine.StartAsync(Batch=BatchStart)` | C |
+| `DescribeBatchOperation` | [Batch.cs:135](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L135) | `ReadAsync` → `Info.Batch` | C |
+| `StopBatchOperation` | [Batch.cs:178](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L178) | `FlowMachine.Terminate` (yalnızca `IsBatch`) | C |
+| `ListBatchOperations` | [Batch.cs:199](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L199) | `VisibilityQueries.BatchFilter`, `ICatalogStore.ListAsync` | — |
+
 ### Görünürlük, task queue, worker kaydı
 
 | RPC | İşleyici | Core API | Yön. | Not |
@@ -445,13 +454,12 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 Taban sınıf, override edilmeyen her RPC için `Unimplemented` döner. Aşağıdaki liste, Seyir'in kopyaladığı API
 sürümündeki (`protos/TEMPORAL_API_VERSION` = `v1.64.3`, `protos/temporal/temporal/api/workflowservice/v1/service.proto`)
-123 `WorkflowService` RPC'si ile Seyir'deki 70 `override` arasındaki farktır (123 − 70 = 53).
+123 `WorkflowService` RPC'si ile Seyir'deki 74 `override` arasındaki farktır (123 − 74 = 49).
 
 | Grup | RPC'ler |
 | --- | --- |
 | Nexus | `PollNexusTaskQueue`, `RespondNexusTaskCompleted`, `RespondNexusTaskFailed`, `StartNexusOperationExecution`, `DescribeNexusOperationExecution`, `PollNexusOperationExecution`, `ListNexusOperationExecutions`, `CountNexusOperationExecutions`, `RequestCancelNexusOperationExecution`, `TerminateNexusOperationExecution`, `DeleteNexusOperationExecution` |
 | Worker deployment / versioning | `CreateWorkerDeployment`, `CreateWorkerDeploymentVersion`, `DeleteWorkerDeployment`, `DeleteWorkerDeploymentVersion`, `DescribeWorkerDeployment`, `DescribeWorkerDeploymentVersion`, `ListWorkerDeployments`, `SetWorkerDeploymentCurrentVersion`, `SetWorkerDeploymentRampingVersion`, `SetWorkerDeploymentManager`, `UpdateWorkerDeploymentVersionMetadata`, `UpdateWorkerDeploymentVersionComputeConfig`, `ValidateWorkerDeploymentVersionComputeConfig`, `DescribeDeployment`, `ListDeployments`, `GetCurrentDeployment`, `SetCurrentDeployment`, `GetDeploymentReachability`, `GetWorkerBuildIdCompatibility`, `UpdateWorkerBuildIdCompatibility`, `GetWorkerVersioningRules`, `UpdateWorkerVersioningRules`, `GetWorkerTaskReachability` |
-| Batch | `StartBatchOperation`, `StopBatchOperation`, `DescribeBatchOperation`, `ListBatchOperations` |
 | Workflow rule'ları | `CreateWorkflowRule`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ListWorkflowRules`, `TriggerWorkflowRule` |
 | Workflow pause / seçenekler | `PauseWorkflowExecution`, `UnpauseWorkflowExecution`, `UpdateWorkflowExecutionOptions` |
 | Eski görünürlük / arşiv | `ListOpenWorkflowExecutions`, `ListClosedWorkflowExecutions`, `ListArchivedWorkflowExecutions` |
@@ -636,7 +644,7 @@ sayılıp yükselir (park kararına girer).
 - **İç adres istemciye sızmaz**: iletilemeyen durumlarda mesaj genel tutulur (`Unavailable "...owned by another node..."`).
   İstisna: `ListTaskQueuePartitions`'ın `OwnerHostName` alanı iç adresi gösterir (Temporal'da da host adı döner).
 - `FlowDescription` yanıtı makinenin mesajlarını paylaşır; makinedeki "yerinde değiştirme yok" kuralına bağlıdır.
-- Kademeli yükseltme kapısı `RequireFormat` hazır ama şu an kullanılan bir özellik yok.
+- Kademeli yükseltme kapısı `RequireFormat`'ı bugün yalnızca `StartBatchOperation` kullanır.
 
 ## Kalıcılık / diğer alanlarla sınırlar
 
@@ -715,7 +723,7 @@ tek grup için `--filter "FullyQualifiedName~MultiNodeTests"`.
 README "Bilinen eksikler"inden ve koddan bu alana ait olanlar:
 - **Güvenlik:** SDK portunda ve iç portta kimlik doğrulama yok, düğümler arası trafik düz metin HTTP/2 (TLS/mTLS sonra). İç servis
   yalnızca iç porttan kabul edilir; iç port güvenlik duvarıyla küme ağına kapatılmalı. Yönetim servisi düğüm adlarını ve iç adresleri gösterir.
-- Uygulanmayan RPC grupları: Nexus, worker deployment ve versioning, batch işlemleri, workflow rule'ları, workflow pause/unpause,
+- Uygulanmayan RPC grupları: Nexus, worker deployment ve versioning, workflow rule'ları, workflow pause/unpause,
   `UpdateWorkflowExecutionOptions`, eski `ListOpen/ListClosed` (bkz. tablo).
 - Başlatmada `ContinuedFailure`/`LastCompletionResult`/`CompletionCallbacks`, standalone activity'de `completion_callbacks`,
   Reset'te `PostResetOperations` yok. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions`,

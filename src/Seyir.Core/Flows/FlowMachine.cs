@@ -84,6 +84,9 @@ public sealed record FlowStartRequest(
     /// <summary>Schedule (Temporal: CreateSchedule): turn'süz bir flow; takvime göre workflow başlatır.</summary>
     public ScheduleStart? Schedule { get; init; }
 
+    /// <summary>Batch işi (Temporal: StartBatchOperation): turn'süz bir flow; hedeflere işlemi düğümdeki yürütücü uygular.</summary>
+    public BatchStart? Batch { get; init; }
+
     /// <summary>Zincir bitince kapanışın bildirileceği flow (schedule'ın başlattığı workflow).</summary>
     public CloseWatcher? Watcher { get; init; }
 
@@ -598,6 +601,10 @@ public sealed partial class FlowMachine
         else if (request.Schedule is { } schedule)
         {
             machine.StartSchedule(schedule, now);
+        }
+        else if (request.Batch is { } batch)
+        {
+            machine.StartBatch(batch);
         }
         else if (delay > TimeSpan.Zero)
         {
