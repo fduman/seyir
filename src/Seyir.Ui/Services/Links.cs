@@ -52,6 +52,11 @@ public static class Links
 
     public static string Schedule(string ns, string scheduleId) => $"{Ns(ns)}/schedule?id={Uri.EscapeDataString(scheduleId)}";
 
+    public static string Batches(string ns) => $"{Ns(ns)}/batches";
+
+    /// <summary>Batch işinin ayrıntısı; iş kimliği sorgu dizgisinde.</summary>
+    public static string Batch(string ns, string jobId) => $"{Ns(ns)}/batch?id={Uri.EscapeDataString(jobId)}";
+
     public static string TaskQueues(string ns) => $"{Ns(ns)}/task-queues";
 
     /// <summary>Task queue adı sorgu dizgisinde (<c>/</c> içerebilir).</summary>

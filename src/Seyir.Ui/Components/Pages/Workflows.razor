@@ -15,6 +15,7 @@
     }
     <span class="sy-spacer"></span>
     <CliMenu Commands="@CliCommands.ForWorkflowList(Options, Namespace, _query)" />
+    <BatchStart Namespace="@Namespace" Query="@_query" />
     <a class="sy-btn" href="@Links.Start(Namespace)" title="Yeni bir workflow başlat">Başlat</a>
     <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto"
             title="@(_auto is null ? $"Listeyi ve sayıları {AutoRefresh.TotalSeconds:0} sn'de bir yenile" : "Otomatik yenilemeyi durdur")">

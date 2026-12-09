@@ -42,6 +42,7 @@ public static class Palette
         }
         all.Add(new("Git", "Activity'ler", "activity", Links.Activities(ns)));
         all.Add(new("Git", "Schedule'lar", "schedule", Links.Schedules(ns)));
+        all.Add(new("Git", "Toplu işlemler", "batch", Links.Batches(ns), Hint: "Batch işleri ve ilerlemeleri"));
         all.Add(new("Git", "Task queue'lar", "queue", Links.TaskQueues(ns)));
         all.Add(new("Git", "Worker'lar", "worker", Links.Workers(ns)));
         all.Add(new("Git", "Namespace ayrıntısı", "namespaces", Links.Namespace(ns), Hint: ns));

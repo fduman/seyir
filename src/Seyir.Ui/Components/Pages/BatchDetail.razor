@@ -1,0 +1,245 @@
+@page "/namespaces/{Namespace}/batch"
+@using Grpc.Core
+@using Temporalio.Api.Enums.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject UiOptions Options
+@inject UiClock Clock
+
+<PageTitle>@JobId · Toplu işlem · Seyir</PageTitle>
+
+<div class="sy-crumbs">
+    <a href="@Links.Batches(Namespace)">Toplu işlemler</a><Icon Name="chevron" Size="12" /><span class="sy-mono">@JobId</span>
+</div>
+
+@if (_error is { } error)
+{
+    <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+}
+
+@if (_batch is { } b)
+{
+    bool running = b.State == BatchOperationState.Running;
+    int? percent = BatchText.Percent(b);
+    <div class="sy-head">
+        <h1 class="sy-mono">@JobId</h1>
+        <CopyButton Text="@(JobId ?? "")" />
+        <span class="sy-pill sy-pill--@BatchText.Tone(b.State)">@BatchText.State(b.State)</span>
+        @if (running) { <span class="sy-live" title="Kendiliğinden yenileniyor"><i></i></span> }
+        <span class="sy-spacer"></span>
+        <CliMenu Commands="@CliCommands.ForBatch(Options, Namespace, JobId ?? "", running)" />
+        @if (!string.IsNullOrEmpty(b.Query))
+        {
+            <a class="sy-btn" href="@Links.Workflows(Namespace, new WorkflowFilter(Raw: b.Query))" title="İşin sorgusuna uyan workflow'lar (şu anki durumlarıyla)">Hedef workflow'lar</a>
+        }
+        @if (running && !Api.ReadOnly)
+        {
+            <button type="button" class="sy-btn sy-btn--danger" @onclick="@(() => (_stopOpen, _stopError) = (true, null))">Durdur</button>
+        }
+        <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync"><Icon Name="refresh" /></button>
+    </div>
+
+    @if (b.State == BatchOperationState.Failed)
+    {
+        <Banner Kind="warn" Title="İş tamamlanmadan kapandı">
+            Durduruldu ya da hedefler okunamadı (ör. sorgu artık geçerli değil). O ana kadar yapılan işlemler geri alınmaz.
+        </Banner>
+    }
+    else if (b.FailureOperationCount > 0)
+    {
+        <Banner Kind="warn" Title="@($"{b.FailureOperationCount} hedefte işlem yapılamadı")">
+            Hatalı hedefler işi durdurmaz. Yaygın nedenler: workflow zaten kapanmış (sonlandırma, signal), silinmiş ya da reset noktası yok.
+            Hangi hedefin neden hatalı olduğu bu sürümde arayüzde gösterilmiyor (Temporal API'si taşımıyor).
+        </Banner>
+    }
+
+    <div class="sy-tiles" style="margin-bottom: 12px">
+        <div class="sy-tile"><div class="sy-tile__label">İşlem</div><div class="sy-tile__value">@BatchText.Operation(b.OperationType)</div><div class="sy-tile__sub"></div></div>
+        <div class="sy-tile"><div class="sy-tile__label">İlerleme</div><div class="sy-tile__value sy-num">@(percent is { } p ? $"%{p}" : "—")</div>
+            <div class="sy-tile__sub sy-num">@(b.CompleteOperationCount + b.FailureOperationCount) / @b.TotalOperationCount</div></div>
+        <div class="sy-tile"><div class="sy-tile__label">Başarılı</div><div class="sy-tile__value sy-num">@b.CompleteOperationCount</div><div class="sy-tile__sub"></div></div>
+        <div class="sy-tile @(b.FailureOperationCount > 0 ? "sy-tile--fail" : "")"><div class="sy-tile__label">Hatalı</div><div class="sy-tile__value sy-num">@b.FailureOperationCount</div><div class="sy-tile__sub"></div></div>
+        <div class="sy-tile"><div class="sy-tile__label">Süre</div><div class="sy-tile__value sy-num">@Elapsed(b)</div><div class="sy-tile__sub">@(running ? "sürüyor" : "")</div></div>
+    </div>
+    @if (percent is { } bar)
+    {
+        <div class="sy-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="@bar" aria-label="İlerleme">
+            <span class="sy-progress__ok" style="width: @(Share(b.CompleteOperationCount, b))%"></span><span class="sy-progress__fail" style="width: @(Share(b.FailureOperationCount, b))%"></span>
+        </div>
+        <p class="sy-dim">Toplam, iş başlarken sorguya uyan workflow sayısıdır (tahmin): iş sürerken sorguya giren ya da çıkan workflow'lar sayıları değiştirebilir.</p>
+    }
+
+    <div class="sy-grid2">
+        <div class="sy-card">
+            <div class="sy-card__head">Ayrıntılar</div>
+            <div class="sy-card__body">
+                <dl class="sy-kv">
+                    <dt>Neden</dt><dd>@b.Reason</dd>
+                    <dt>Başlatan</dt><dd class="sy-mono">@b.Identity</dd>
+                    <dt>Başladı</dt><dd><Time Value="b.StartTime?.ToDateTimeOffset()" /></dd>
+                    <dt>Bitti</dt><dd>@if (b.CloseTime is null) { <span class="sy-dim">sürüyor</span> } else { <Time Value="b.CloseTime.ToDateTimeOffset()" /> }</dd>
+                    @if (!string.IsNullOrEmpty(b.Query))
+                    {
+                        <dt>Sorgu</dt><dd><code>@b.Query</code> <CopyButton Text="@b.Query" Title="Sorguyu kopyala" /></dd>
+                    }
+                </dl>
+            </div>
+        </div>
+        @if (b.Executions.Count > 0)
+        {
+            <div class="sy-card">
+                <div class="sy-card__head">Hedefler (@b.Executions.Count)</div>
+                <div class="sy-card__body">
+                    <ul class="sy-evlist">
+                        @foreach (var e in b.Executions.Take(200))
+                        {
+                            <li>
+                                @if (e.Type == ExecutionType.Activity)
+                                {
+                                    <span class="sy-mono">@e.BusinessId</span> <span class="sy-dim">(activity)</span>
+                                }
+                                else
+                                {
+                                    <a class="sy-mono" href="@Links.Workflow(Namespace, e.BusinessId, e.RunId)">@e.BusinessId</a>
+                                }
+                            </li>
+                        }
+                    </ul>
+                    @if (b.Executions.Count > 200) { <p class="sy-dim">İlk 200 hedef gösteriliyor.</p> }
+                </div>
+            </div>
+        }
+    </div>
+
+    <Modal @bind-Open="_stopOpen" Title="Toplu işlemi durdur" Dismissable="!_stopping" OnSubmit="StopAsync">
+        <ChildContent>
+            <p>İş durur: kalan hedeflere işlem yapılmaz. O ana kadar yapılanlar geri alınmaz. Durdurulan iş "Durduruldu ya da hata" görünür.</p>
+            <label class="sy-field"><span>Neden</span><input class="sy-input" maxlength="1000" @bind="_stopReason" @bind:event="oninput" placeholder="Arayüzden durduruldu." /></label>
+            @if (_stopError is { } stopError)
+            {
+                <Banner Kind="error" Title="@stopError.Title">@stopError.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _stopOpen = false)" disabled="@_stopping">Vazgeç</button>
+            <button type="submit" class="sy-btn sy-btn--danger-solid" disabled="@_stopping">@(_stopping ? "Durduruluyor…" : "Durdur")</button>
+        </Footer>
+    </Modal>
+}
+else if (_error is null)
+{
+    <div style="padding: 16px"><span class="sy-skel" style="width: 45%"></span></div>
+}
+
+@code {
+    /// <summary>İş çalışırken yenileme aralığı.</summary>
+    private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(2);
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    [SupplyParameterFromQuery(Name = "id")] public string? JobId { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private Temporalio.Api.WorkflowService.V1.DescribeBatchOperationResponse? _batch;
+    private (string Title, string Detail)? _error;
+    private (string, string?)? _loadedFor;
+    private bool _polling;
+    private bool _stopOpen;
+    private bool _stopping;
+    private string? _stopReason;
+    private (string Title, string Detail)? _stopError;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedFor != (Namespace, JobId))
+        {
+            _loadedFor = (Namespace, JobId);
+            _batch = null;
+            await LoadAsync();
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        if (string.IsNullOrEmpty(JobId))
+        {
+            _error = ("İş kimliği yok", "Adreste ?id= ile bir iş kimliği verilmeli.");
+            return;
+        }
+        try
+        {
+            _batch = await Api.DescribeBatchAsync(Namespace, JobId, _disposed.Token);
+            _error = null;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = BatchText.Explain(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+        if (!_polling && _batch?.State == BatchOperationState.Running)
+        {
+            _ = PollAsync();
+        }
+    }
+
+    private async Task PollAsync()
+    {
+        _polling = true;
+        try
+        {
+            while (!_disposed.IsCancellationRequested && _batch?.State == BatchOperationState.Running)
+            {
+                await Task.Delay(Refresh, _disposed.Token);
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    private async Task StopAsync()
+    {
+        if (_stopping || string.IsNullOrEmpty(JobId))
+        {
+            return;
+        }
+        (_stopping, _stopError) = (true, null);
+        try
+        {
+            await Api.StopBatchAsync(Namespace, JobId, _stopReason, CancellationToken.None);
+            _stopOpen = false;
+            await LoadAsync();
+        }
+        catch (RpcException e)
+        {
+            _stopError = BatchText.Explain(e);
+        }
+        finally
+        {
+            _stopping = false;
+        }
+    }
+
+    private string Elapsed(Temporalio.Api.WorkflowService.V1.DescribeBatchOperationResponse b) =>
+        b.StartTime is not { } start ? "—" : UiClock.Brief((b.CloseTime?.ToDateTimeOffset() ?? Clock.Now) - start.ToDateTimeOffset());
+
+    private static string Share(long part, Temporalio.Api.WorkflowService.V1.DescribeBatchOperationResponse b) =>
+        (b.TotalOperationCount <= 0 ? 0 : Math.Clamp(part * 100.0 / b.TotalOperationCount, 0, 100)).ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

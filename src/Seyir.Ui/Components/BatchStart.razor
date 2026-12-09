@@ -1,0 +1,155 @@
+@* Workflow listesindeki "Toplu işlem": listenin sorgusuna uyan bütün workflow'lara bir işlem (sunucuda batch işi). Yalnızca
+   ReadOnly=false iken. Sorgu boşsa (filtre yok) düğme kapalı: bütün namespace'e kazara işlem yapılmasın. *@
+@using Grpc.Core
+@implements IDisposable
+@inject SeyirApi Api
+@inject UiOptions Options
+@inject NavigationManager Navigation
+
+@if (!Api.ReadOnly)
+{
+    <button type="button" class="sy-btn" @onclick="OpenAsync" disabled="@(string.IsNullOrWhiteSpace(Query))"
+            title="@(string.IsNullOrWhiteSpace(Query) ? "Önce bir filtre ya da durum seçin" : "Bu sorguya uyan bütün workflow'lara bir işlem uygula")">
+        <Icon Name="batch" Size="14" /> Toplu işlem
+    </button>
+
+    <Modal @bind-Open="_open" Title="Toplu işlem" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            <p>Sorguya uyan workflow'lara sunucu tarafında bir toplu işlem (batch) uygulanır; ilerlemesi ayrı sayfasında izlenir.</p>
+            <div class="sy-query-line"><span>Sorgu</span><code>@Query</code></div>
+            <p class="sy-hint" aria-live="polite">
+                @if (_count is { } count)
+                {
+                    <span><b class="sy-num">@count</b> workflow şu an bu sorguya uyuyor.</span>
+                    @if (count == 0) { <span> İş hemen biter.</span> }
+                }
+                else
+                {
+                    <span>Sayılıyor…</span>
+                }
+            </p>
+            <label class="sy-field"><span>İşlem</span>
+                <select class="sy-select" @bind="_kind">
+                    @foreach (var kind in Enum.GetValues<BatchKind>())
+                    {
+                        <option value="@kind">@BatchText.Label(kind)</option>
+                    }
+                </select>
+            </label>
+            @if (_kind == BatchKind.Signal)
+            {
+                <div class="sy-modal__row">
+                    <label class="sy-field"><span>Signal adı</span><input class="sy-input sy-input--mono" @bind="_signalName" @bind:event="oninput" required /></label>
+                </div>
+                <label class="sy-field"><span>Girdi (JSON, isteğe bağlı)</span>
+                    <textarea class="sy-input sy-input--mono" rows="3" @bind="_signalInput" @bind:event="oninput" placeholder='{"onay": true}'></textarea></label>
+            }
+            <label class="sy-field"><span>Neden (geçmişe ve işe yazılır)</span>
+                <input class="sy-input" maxlength="1000" @bind="_reason" @bind:event="oninput" placeholder="Arayüzden toplu işlem." /></label>
+            <label class="sy-field"><span>Saniyedeki en çok işlem (boş: sunucunun varsayılanı)</span>
+                <input class="sy-input sy-num" type="number" min="0" step="any" @bind="_rate" /></label>
+            <p class="sy-dim">@Explain(_kind)</p>
+            <details class="sy-hint">
+                <summary>CLI karşılığı</summary>
+                <div class="sy-cli__line"><code>@CliCommands.ForBatchStart(Options, Namespace, Draft).Text</code><CopyButton Text="@CliCommands.ForBatchStart(Options, Namespace, Draft).Text" /></div>
+            </details>
+            @if (_error is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_kind is BatchKind.Delete or BatchKind.Terminate ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || (_kind == BatchKind.Signal && string.IsNullOrWhiteSpace(_signalName)))">
+                @(_busy ? "Başlatılıyor…" : $"{BatchText.Label(_kind)}: {(_count is { } c ? c.ToString(System.Globalization.CultureInfo.CurrentCulture) : "?")} workflow")
+            </button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    /// <summary>Listenin uygulanmış sorgusu (durum dahil).</summary>
+    [Parameter, EditorRequired] public string Query { get; set; } = "";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private bool _open;
+    private bool _busy;
+    private BatchKind _kind = BatchKind.Terminate;
+    private string? _reason;
+    private string? _signalName;
+    private string? _signalInput;
+    private float? _rate;
+    private long? _count;
+    private (string Title, string Detail)? _error;
+
+    /// <summary>Diyalog başına bir iş kimliği: yeniden deneme ikinci bir iş başlatmaz.</summary>
+    private string _jobId = "";
+
+    private BatchDraft Draft => new(_kind, Query, _reason ?? "", _signalName, _signalInput, _rate is > 0 ? _rate.Value : 0);
+
+    private static string Explain(BatchKind kind) => kind switch
+    {
+        BatchKind.Terminate => "Çalışan workflow'lar hemen sonlandırılır (workflow kodu çalışmaz). Zaten kapanmış olanlar hatalı sayılır.",
+        BatchKind.Cancel => "Workflow'lara iptal isteği gönderilir; workflow kodu isteği ele alıp kendisi kapanır.",
+        BatchKind.Signal => "Her workflow'a aynı signal gönderilir; kapanmış workflow'lar hatalı sayılır.",
+        BatchKind.ResetLast => "Her workflow son tamamlanan workflow task'ından yeni bir run'la yeniden başlar; güncel run sonlandırılır.",
+        BatchKind.ResetFirst => "Her workflow ilk tamamlanan workflow task'ından yeni bir run'la yeniden başlar; güncel run sonlandırılır.",
+        _ => "Workflow'lar (çalışıyorsa önce sonlandırılıp) durumları, geçmişleri ve görünürlük kayıtlarıyla kalıcı olarak silinir.",
+    };
+
+    private async Task OpenAsync()
+    {
+        (_open, _error, _count, _busy) = (true, null, null, false);
+        _jobId = Guid.NewGuid().ToString();
+        try
+        {
+            _count = (await Api.CountByStatusAsync(Namespace, Query, _disposed.Token)).Total;
+        }
+        catch (Exception e) when (e is RpcException or OperationCanceledException)
+        {
+            _count = null;
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy || (_kind == BatchKind.Signal && string.IsNullOrWhiteSpace(_signalName)))
+        {
+            return;
+        }
+        (_busy, _error) = (true, null);
+        try
+        {
+            string job = await Api.StartBatchAsync(Namespace, Draft, _jobId, CancellationToken.None);
+            _open = false;
+            Navigation.NavigateTo(Links.Batch(Namespace, job));
+        }
+        catch (RpcException e) when (e.StatusCode == StatusCode.AlreadyExists)
+        {
+            // Aynı diyalogdan yeniden deneme: iş zaten başladı.
+            _open = false;
+            Navigation.NavigateTo(Links.Batch(Namespace, _jobId));
+        }
+        catch (RpcException e)
+        {
+            _error = BatchText.Explain(e);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            _error = ("Girdi geçersiz", "Signal girdisi geçerli bir JSON değil.");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

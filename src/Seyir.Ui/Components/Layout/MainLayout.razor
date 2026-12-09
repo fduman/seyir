@@ -35,6 +35,7 @@
             <a href="@Links.Workflows(_namespace)" class="@Active(Section.Workflows)"><Icon Name="workflows" /> Workflow'lar</a>
             <a href="@Links.Activities(_namespace)" class="@Active(Section.Activities)"><Icon Name="activity" /> Activity'ler</a>
             <a href="@Links.Schedules(_namespace)" class="@Active(Section.Schedules)"><Icon Name="schedule" /> Schedule'lar</a>
+            <a href="@Links.Batches(_namespace)" class="@Active(Section.Batches)"><Icon Name="batch" /> Toplu işlemler</a>
             <a href="@Links.TaskQueues(_namespace)" class="@Active(Section.TaskQueues)"><Icon Name="queue" /> Task queue'lar</a>
             <a href="@Links.Workers(_namespace)" class="@Active(Section.Workers)"><Icon Name="worker" /> Worker'lar</a>
             <a href="@Links.Namespaces" class="@Active(Section.Namespaces)"><Icon Name="namespaces" /> Namespace'ler</a>
@@ -75,7 +76,7 @@
 </div>
 
 @code {
-    private enum Section { None, Workflows, Activities, Schedules, TaskQueues, Workers, Namespaces, Cluster }
+    private enum Section { None, Workflows, Activities, Schedules, Batches, TaskQueues, Workers, Namespaces, Cluster }
 
     private static readonly (string Key, string Icon, string Title)[] Themes =
         [("system", "monitor", "Sistem"), ("light", "sun", "Açık"), ("dark", "moon", "Koyu")];
@@ -153,6 +154,7 @@
             ["namespaces", _, "workflows", ..] or ["namespaces", _, "workflow", ..] or [] => Section.Workflows,
             ["namespaces", _, "activities", ..] or ["namespaces", _, "activity", ..] => Section.Activities,
             ["namespaces", _, "schedules", ..] or ["namespaces", _, "schedule", ..] => Section.Schedules,
+            ["namespaces", _, "batches", ..] or ["namespaces", _, "batch", ..] => Section.Batches,
             ["namespaces", _, "task-queues", ..] or ["namespaces", _, "task-queue", ..] => Section.TaskQueues,
             ["namespaces", _, "workers", ..] => Section.Workers,
             ["namespaces", ..] => Section.Namespaces,
@@ -172,6 +174,7 @@
                 Section.Namespaces => Links.Namespace(ns),
                 Section.Activities => Links.Activities(ns),
                 Section.Schedules => Links.Schedules(ns),
+                Section.Batches => Links.Batches(ns),
                 Section.TaskQueues => Links.TaskQueues(ns),
                 Section.Workers => Links.Workers(ns),
                 _ => Links.Workflows(ns),

@@ -582,7 +582,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ile): workflow listesi, sorgu ve ayrıntı (timeline, geçmiş, query, signal, update, iptal, sonlandırma, reset),
   schedule'lar (oluşturma, düzenleme, duraklatma, tetikleme, backfill, silme), worker'lar ve task queue'lar,
   namespace sayfası çalışır. Batch sayfası ve toplu sonlandırma, iptal, signal ve reset çalışır. Temporal CLI'ın
-  `workflow terminate|signal|cancel|reset|delete --query` ve `batch list|describe|terminate` komutları da çalışır.
+  `workflow terminate|signal|cancel|reset|delete --query` ve `batch list|describe|terminate` komutları da çalışır. Seyir
+  arayüzünde "Toplu işlemler" sayfası ve workflow listesinde "Toplu işlem" düğmesi var (işlemler `Seyir:Ui:ReadOnly=false` iken).
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç

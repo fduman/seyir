@@ -56,29 +56,31 @@ alarmı** (`BatchWake`) başlatır.
 4. Namespace (`startsWork`), flow kimliği ve motor: istek cell'in sahibine iletilir (yan etkiden önce).
 5. **Toplam tahmini:** sorgulu işte `CountAsync` (workflow sorgusu; standalone activity işlemlerinde activity sorgusu,
    `GROUP BY` reddedilir), hedef listesinde liste uzunluğu (Temporal: `TotalEstimate`).
-6. **Eşzamanlılık sınırı:** görünürlükte bu namespace'in çalışan batch'leri sayılır; `MaxConcurrentPerNamespace`'e (1)
+6. **Aynı iş kimliği:** bu kimlikle bir iş (çalışan ya da saklama süresindeki kapanmış) varsa `AlreadyExists`; sınır
+   denetiminden önce, böylece yanıtı kaybolmuş başlatmanın yeniden denemesi (arayüz dahil) sınıra takılmaz.
+7. **Eşzamanlılık sınırı:** görünürlükte bu namespace'in çalışan batch'leri sayılır; `MaxConcurrentPerNamespace`'e (1)
    ulaşıldıysa `ResourceExhausted` "Max concurrent batch operations is reached" (Temporal ile aynı). Sayım görünürlükten
    olduğu için kısa bir gecikmeyle günceldir: çok yakın iki başlatma sınırı bir kez aşabilir (Temporal'da da).
-7. `FlowEngine.StartAsync`: tip `temporal-sys-batch-workflow`, kuyruk `temporal-sys-batcher` (yalnızca kayıt, iş
+8. `FlowEngine.StartAsync`: tip `temporal-sys-batch-workflow`, kuyruk `temporal-sys-batcher` (yalnızca kayıt, iş
    dağıtılmaz), `RejectDuplicate` (iş kimliği saklama süresi boyunca tektir), `Fail`. Çakışma ya da yeniden kullanım
    reddi `AlreadyExists` + `WorkflowExecutionAlreadyStartedFailure`. Motorda `FlowMachine.Create` →
    [StartBatch](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L34) (`Kind = 3`, `BatchState`); turn zamanlanmaz.
 
 ### Describe, Stop, List
 
-- **Describe** ([DescribeBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L176)):
-  güncel run okunur ([BatchDescriptionOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L186)): işlem
+- **Describe** ([DescribeBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L182)):
+  güncel run okunur ([BatchDescriptionOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L192)): işlem
   türü (workflow işlemlerinde enum'un kullanımdan kalkmış eski değerleri, ör. `TERMINATE`: Temporal 1.29 da bunları döndürür,
   Temporal CLI yeni `..._WORKFLOW` değerlerini tanımaz; B4'te doğrulandı), durum, başlangıç/kapanış, sayaçlar,
   kimlik (işlem mesajındaki `identity`), neden, sorgu ve hedefler. İş yoksa `NotFound`.
-- **Durum eşlemesi** ([BatchStateOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L209)): çalışan →
+- **Durum eşlemesi** ([BatchStateOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L215)): çalışan →
   `Running`, tamamlanan → `Completed`, öbür kapanışlar (sonlandırılan dahil) → `Failed`. Stop sonrası `Failed` Temporal'dan
   doğrulanmadı (plan B0).
-- **Stop** ([StopBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L220)): `reason`
+- **Stop** ([StopBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L226)): `reason`
   zorunlu; iş `Terminate` ile kapatılır. Yalnızca batch flow'una uygulanır (Temporal #12077: aksi halde batch API'si
   herhangi bir workflow'u sonlandırmanın arka kapısı olurdu); önek bunu zaten sağlar, makinede tür de denetlenir. Kapanmış
   iş `NotFound` "batch operation already completed".
-- **List** ([ListBatchOperations](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L237)): istek iletilmez;
+- **List** ([ListBatchOperations](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L243)): istek iletilmez;
   görünürlükte `TemporalBatcher` bölümü (`VisibilityQueries.BatchFilter`), çalışan ve kapanmış işler. İşlem türü kaydın
   `batch_operation_type` memo'sundan okunur. Kısa bir gecikmeyle güncellenir.
 
@@ -166,6 +168,12 @@ sequenceDiagram
   hedefe ikinci sonlandırma `NotFound` döner ve **hatalı** sayılır. Görünürlük sayfa jetonu keyset olduğu için hedeflerin
   sonuçtan çıkması (ör. sonlandırılınca `Running` sorgusundan düşmesi) okunmamış hedefleri atlatmaz.
 
+## Arayüz
+
+Seyir arayüzünde (B5, [12](12-host-gozlem-ui.md)): yan menüde "Toplu işlemler" (liste ve ayrıntı sayfası, ilerleme, durdurma)
+ve workflow listesinde "Toplu işlem" düğmesi (listenin sorgusuna uyanlara sonlandırma, iptal, signal, reset, silme). Arayüz
+yalnızca Temporal API'sini kullanır; ek RPC yoktur.
+
 ## Kademeli yükseltme
 
 Batch, küme biçim kapısının **ilk kapılı türüdür** ([04](04-cell-kuyruklar.md) §9, [10](10-persistence.md)):
@@ -220,4 +228,5 @@ olduğunu zorlar.
   Temporal'a karşı doğrulanmadı (plan B4: Temporal'da küçük iş hız sınırına takılmadan bitti, çalışan iş durdurulamadı).
 - Hiç çalışmamış workflow'lara reset: Temporal yeni run yaratıp başarılı sayar, Seyir hatalı sayar (plan B4).
 - Hız sınırı: Seyir işlemleri eşit aralıkla yapar; Temporal küçük işlerde sınırı fiilen uygulamıyor (plan B4).
-- Seyir arayüzünde batch ekranı yok (plan B5, ertelendi).
+- Arayüz yalnızca sorgu tabanlı workflow toplu işlemlerini başlatır (seçili satırlar, activity işlemleri, hız dışında seçenekler
+  yok); hangi hedefin neden hatalı olduğu (`BatchState.recent_errors`) Temporal API'sinde taşınmadığı için gösterilmez.
