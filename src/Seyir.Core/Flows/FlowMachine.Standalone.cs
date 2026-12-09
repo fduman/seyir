@@ -192,7 +192,7 @@ public sealed partial class FlowMachine
         if (step.StartedTime is not null)
         {
             step.CancelRequestedEventId = requested.EventId;
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
             UpdateWaitReasons(now);
             return FlowOpResult.Ok;
         }

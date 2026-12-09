@@ -24,6 +24,7 @@ replay'inde ortaya çıkar.
 | 12 | **Bileşenler `TimeProvider.System`'ı doğrudan kullanmaz**, seçeneklerindeki `Time`'ı kullanır. | Motor testleri sahte saatle koşar. | [13](13-test-altyapi.md) |
 | 13 | **Geçici istisna listeleri üç yerde tutulur ve birlikte güncellenmelidir:** `NodeServiceEndpoint.IsTransient`, `PeerClients.IsUnreachable`, `PageProcessor.IsTransient`. | Eksik kalırsa görev 10 deneme ve 10 dk sonra park edilir. | [03](03-node-kume.md), [04](04-cell-kuyruklar.md) |
 | 14 | **Eşzamansız commit yalnızca kaybı kendiliğinden yeniden üretilen yazılara.** PostgreSQL'de kuyruk aralığı silme, park ve lane `CompleteAsync` `synchronous_commit = off` ile commit edilir (`PostgresAsyncCommit`). Görünürlük (`UpsertAsync`, `DeleteExecutionAsync`), lane `AppendAsync`, flow, kira ve journal yazıları dayanıklı kalmalı. | Veritabanı çöküp Seyir ayakta kalırsa kaybolan bir yazının kaynağı (kuyruk kaydı) çökmeden sonraki dayanıklı bir silmeyle yok olabilir: görünürlük kalıcı bayat kalır, iş kaybolur. Silme kaybı ise yalnızca yeniden işlemedir (kural 5). | [10](10-persistence.md) §8 |
+| 15 | **`FlowMachine`'de yazıya girecek değişiklik `Pending` ile yazılır, `PendingView` ile okunur.** Yeni bir geçici koleksiyon `PendingChanges`'e eklenir ve `HasChanges`/`IsEmpty`/`TooLarge`'a da girer. | `PendingView` boştayken süreç genelinde paylaşılan bir örnektir; ona yazmak bütün makineleri bozar. Koleksiyonlar önbellekteki boştaki makinelerde tutulmasın diye havuzdan alınıp boşalınca geri verilir (flow başına ≈ 800 bayt). | [05](05-flow-cekirdek.md) |
 
 ## Tarifler
 

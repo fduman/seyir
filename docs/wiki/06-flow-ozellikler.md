@@ -156,14 +156,14 @@ geçmişte iz bırakmaz; kabul ve sonuç `WorkflowExecutionUpdateAccepted` / `Wo
   ([FlowEngine.cs:1166](../../src/Seyir.Core/Flows/FlowEngine.cs#L1174)) önce `ReadAsync` içinde `Admit`
   ([FlowEngine.cs:1204](../../src/Seyir.Core/Flows/FlowEngine.cs#L1212)) ile sınırları denetler ve kaydı açar; turn
   gerekiyorsa ayrı bir `UpdateAsync` ile `FlowMachine.RequestTurnForUpdate`
-  ([FlowMachine.Updates.cs:61](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L61)) çağrılır. Bu metot olabiliyorsa
+  ([FlowMachine.Updates.cs:66](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L66)) çağrılır. Bu metot olabiliyorsa
   spekülatif turn açar (bkz. §2), değilse normal turn zamanlar; turn zaten bekliyor/çalışıyorsa ya da ilk turn
   gecikmesindeyse hiçbir şey yapmaz (update o turn'le ya da arkasındakiyle gider).
 - **Durum makinesi:** Mesajlar turn tamamlanırken `CompleteTurn` içinde işlenir: önce `ValidateMessages`
-  ([FlowMachine.Updates.cs:89](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L89)) bütün mesajları ve
+  ([FlowMachine.Updates.cs:94](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L94)) bütün mesajları ve
   `ProtocolMessage` komutlarını sırayla doğrular (Temporal'ın update durum geçişleri; hata
   `BadUpdateWorkflowExecutionMessage`, boyut aşımı run'ı sonlandırır), sonra `ApplyMessage`
-  ([FlowMachine.Updates.cs:256](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L256)) her mesajı
+  ([FlowMachine.Updates.cs:261](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L261)) her mesajı
   `ProtocolMessage` komutunun **yerinde**, komutla referanslanmamış kalanları komutlardan **sonra** uygular. Sonuçlar
   `LastUpdateOutcomes` listesine düşer; motor bunları yalnızca yazı commit edilince `FlowUpdates.ApplyTurn`
   ([FlowUpdates.cs:313](../../src/Seyir.Core/Flows/FlowUpdates.cs#L313)) ile bekleyenlere verir.
@@ -234,7 +234,7 @@ Kabul edilmemiş update yalnızca bellektedir.
   bekleyen isteklerin toplamı 20 MB (`MaxInFlightUpdateBytes`), run başına 2000 (`MaxUpdatesPerRun`). Turn denemesi ≥ 3
   ise `NotReady` ([FlowEngine.cs:1232](../../src/Seyir.Core/Flows/FlowEngine.cs#L1240)).
 - **Geçmişe yazılmış update (`InHistory`, reset'in yeniden uygulaması):** `RejectUnprocessedInHistory`
-  ([FlowMachine.Updates.cs:199](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L199)) turn'den önce yazılmış ama
+  ([FlowMachine.Updates.cs:204](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L204)) turn'den önce yazılmış ama
   worker'ın ne kabul ne ret ettiği istekleri reddeder ve kaydı siler (ör. olayı tanımayan eski worker). Bkz. §4.
 
 **Bilinen eksikler.** Kabul edilmemiş update'ler bellektedir: cell başka düğüme geçerse istemci `Unavailable` alır ve
@@ -255,7 +255,7 @@ bunu fark etmez; yalnızca "reddedilen update geçmişte görünmez" davranış�
 - **Açılış koşulu** `CanOpenSpeculative` ([:106](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L106)): run çalışıyor,
   turn yok, ilk turn gecikmesinde değil, ilk turn tamamlanmış, gelen kutusu boş, bu işlemde bekleyen değişiklik yok ve
   geçmişte kabul bekleyen update yok.
-- **`OpenSpeculative`** ([:113](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L113)) `WorkflowTaskScheduled`
+- **`OpenSpeculative`** ([:113](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L112)) `WorkflowTaskScheduled`
   olayını oluşturur ama yazmaz; kimliği `NextEventId` olarak **ayrılır**. Kalıcı dispatch kaydı yerine
   `_speculativeDispatch` hazırlanır; motor commit'ten (ya da yazısız işlemden) sonra bunu `DirectDispatch` ile doğrudan
   lane'e verir ([FlowEngine.cs:958](../../src/Seyir.Core/Flows/FlowEngine.cs#L966); `CellHost` bağlar). ScheduleToStart
@@ -263,16 +263,16 @@ bunu fark etmez; yalnızca "reddedilen update geçmişte görünmez" davranış�
 - **Başlama** (`RecordTurnStarted` → `StartSpeculative`): `WorkflowTaskStarted` sentezlenir (kimlik `NextEventId + 1`),
   StartToClose zaman aşımı yine bellekte. Poll yanıtına `SpeculativeEvents()` eklenir
   ([FlowTaskStarter.cs:122](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L122)).
-- **Atma** `TryDiscardSpeculative` ([:249](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L249)): komut yok,
+- **Atma** `TryDiscardSpeculative` ([:249](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L248)): komut yok,
   `ForceNewTurn` yok, yalnızca ret mesajları varsa ve önceki tamamlanan turn'den sonra worker'a olay gitmediyse (ya da
   worker `DiscardSpeculativeWithEvents` yeteneğini bildirdiyse ve olay sayısı ≤ 10) turn atılır, hiçbir şey yazılmaz.
   Atılamadıysa nedeni (`worker_returned_commands`, `force_create_task`, `interleaved_events`,
   `too_many_interleaved_events`, `update_accepted`) Temporal'ın metrik etiketiyle gözlemlenir.
-- **Çevirme** `Materialize` ([:172](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L172)): ayrılmış kimliklerle
+- **Çevirme** `Materialize` ([:172](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L171)): ayrılmış kimliklerle
   Scheduled (ve Started) yazılır; kimlik kayarsa `InvalidOperationException` (invariant). `withTasks` true ise turn'ün
   kalıcı işleri eklenir (başlamadıysa dispatch kaydı + sticky ise ScheduleToStart alarmı; başladıysa StartToClose
-  alarmı). `Append` her çağrıda önce `Materialize` çağırır ([FlowMachine.cs:2489](../../src/Seyir.Core/Flows/FlowMachine.cs#L2497)),
-  `TakeChanges` de bekleyen değişiklik varsa çağırır ([FlowMachine.cs:1283](../../src/Seyir.Core/Flows/FlowMachine.cs#L1291)):
+  alarmı). `Append` her çağrıda önce `Materialize` çağırır ([FlowMachine.cs:2491](../../src/Seyir.Core/Flows/FlowMachine.cs#L2499)),
+  `TakeChanges` de bekleyen değişiklik varsa çağırır ([FlowMachine.cs:1283](../../src/Seyir.Core/Flows/FlowMachine.cs#L1292)):
   böylece **spekülatif turn hiçbir zaman kalıcı duruma yazılmaz** (Temporal: closeTransaction'da çevirme). Başka bir
   yazının çevirmesi `close_transaction` nedeniyle sayılır.
 
@@ -298,7 +298,7 @@ stateDiagram-v2
 tarafında `Entry.SpeculativeAtRisk` ve `_speculativeTimers`.
 
 **Kalıcılık ve güvenlik ağı.** Spekülatif turn'ü olan makine önbellekten atılmaz (`EvictIdleLocked`,
-[FlowEngine.cs:2044](../../src/Seyir.Core/Flows/FlowEngine.cs#L2056)). İşlem spekülatif turn'ü çevirip yazamadan biterse
+[FlowEngine.cs:2046](../../src/Seyir.Core/Flows/FlowEngine.cs#L2058)). İşlem spekülatif turn'ü çevirip yazamadan biterse
 (`Entry.Forget`) `SpeculativeLost` ([FlowEngine.cs:1040](../../src/Seyir.Core/Flows/FlowEngine.cs#L1048)) query ve
 update'leri temizler ve `seyir_speculative_workflow_task_lost` metriğini artırır. Lane'e doğrudan teslim kaybolursa
 ScheduleToStart zaman aşımı turn'ü `WorkflowTaskTimedOut` ile normal turn'e çevirir (deneme sayılmadan).
@@ -332,11 +332,11 @@ worker baştan replay etmez. Worker süresinde almazsa task normal kuyruğa dön
   ([Sticky.cs:58](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L58)) boş, normal kuyrukla aynı, `/_sys/` önekli ya da
   kimlik sınırını aşan adı kabul etmez (sticky kapanır); süreyi 0 ise 10 sn'ye, 30 sn'den büyükse 30 sn'ye kırpar.
 - `ScheduleTurn` sticky açıksa turn'ü sticky kuyruğa yazar (`TaskQueueKind.Sticky`, `NormalName`) ve ScheduleToStart
-  alarmı kurar ([FlowMachine.cs:2590](../../src/Seyir.Core/Flows/FlowMachine.cs#L2598)).
+  alarmı kurar ([FlowMachine.cs:2592](../../src/Seyir.Core/Flows/FlowMachine.cs#L2600)).
 - `RecordTurnStarted` ([FlowMachine.cs:659](../../src/Seyir.Core/Flows/FlowMachine.cs#L666)): sticky poller'a normal turn
   verilmez (Stale); sticky turn başka kuyruktan alınırsa sticky kapanır (başka worker baştan replay eder).
 - Başarısızlık/zaman aşımında `RescheduleAfterFailure` sticky'yi kapatır ve sticky turn'ün hatası **deneme sayılmaz**
-  ([FlowMachine.cs:2712](../../src/Seyir.Core/Flows/FlowMachine.cs#L2720)).
+  ([FlowMachine.cs:2714](../../src/Seyir.Core/Flows/FlowMachine.cs#L2722)).
 - `TimeOutStickyTurn` ([Sticky.cs:82](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L82)): sticky turn süresinde
   başlamadıysa `WorkflowTaskTimedOut(ScheduleToStart)` yazılır, turn normal kuyrukta deneme sayılmadan yeniden zamanlanır.
 - `ResetSticky` ([Sticky.cs:40](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L40)): `ResetStickyTaskQueue` RPC'si ve
@@ -451,7 +451,7 @@ aşımına düşerdi); tabanın silme isteği yeni run'a geçmez.
   kutusunda bekleyen signal'lar da eklenir.
 - **Update yeniden uygulaması:** base'in (ve zincirin) R'den sonra kabul ettiği ya da geçmişe yazdığı istekler yeni run'a
   `WorkflowExecutionUpdateAdmitted` (origin `REAPPLY`) olarak yazılır (`AdmitUpdateInHistory`,
-  [FlowMachine.Updates.cs:227](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L227)); runner isteği olaydan okur, mesaj
+  [FlowMachine.Updates.cs:232](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L232)); runner isteği olaydan okur, mesaj
   gönderilmez. Güncel run'ın **bellekteki** (kabul edilmemiş) update'leri yeniden uygulanmaz, kapanışla iptal edilir.
   `ResetReapplyType`/`ExcludeTypes` eşlemesi API ucunda ([WorkflowServiceEndpoint.cs:461](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L461)).
 - **Ebeveyn bildirimi:** sonlanan run'ın yeni run'ı aynı ebeveynin aynı child'ıysa ebeveyne bildirim yapılmaz
@@ -640,8 +640,8 @@ döner (`ExternalWorkflowExecutionSignaled`, `ChildWorkflowExecutionStarted`, �
 **Seyir'de modelleme.** Gönderen ve hedef iki ayrı yerdedir:
 
 - **Gönderen (kaynak run):** komut işlenirken başlatan olay yazılır ve `AddLink`
-  ([FlowMachine.cs:1953](../../src/Seyir.Core/Flows/FlowMachine.cs#L1961)) bir `LinkInfo` (flow parçası) ve relay kuyruğuna
-  bir `RelayRecord` ekler — ikisi aynı yazıda. Run kapanınca `AddCloseLink` ([FlowMachine.cs:2264](../../src/Seyir.Core/Flows/FlowMachine.cs#L2272))
+  ([FlowMachine.cs:1955](../../src/Seyir.Core/Flows/FlowMachine.cs#L1963)) bir `LinkInfo` (flow parçası) ve relay kuyruğuna
+  bir `RelayRecord` ekler — ikisi aynı yazıda. Run kapanınca `AddCloseLink` ([FlowMachine.cs:2266](../../src/Seyir.Core/Flows/FlowMachine.cs#L2274))
   `LinkKind.Close` kaydı ekler (ebeveyne bildirim, close watcher'a bildirim, child'lara kapanış politikası).
 - **İşleyici:** `FlowRelayHandler.HandleAsync` ([QueueProcessors.cs:1327](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1432))
   kaynak run'dan kilit altında anlık görüntü (`Work`) alır; kaynak kapandıysa Close dışındaki işleri atar; başlatan olayı
@@ -685,7 +685,7 @@ child için `started_run_id`, `started_event_id`, `parent_close_policy`; close i
 `original_run_id`, `previous_run_id`, `close_watcher`.
 
 **Idempotency kimlikleri.**
-- Her dış işin istek kimliği **`"{runId}:{initiatedEventId}"`** (`NewLink`, [FlowMachine.cs:1966](../../src/Seyir.Core/Flows/FlowMachine.cs#L1974)):
+- Her dış işin istek kimliği **`"{runId}:{initiatedEventId}"`** (`NewLink`, [FlowMachine.cs:1968](../../src/Seyir.Core/Flows/FlowMachine.cs#L1976)):
   aynı iş her yeniden denemede aynı kimlikle gider. Run'a bağlı olduğu için reset'in yeni run'ı yeniden teslim eder
   (Temporal da yeni kimlik üretir). Close kaydı da aynı biçimde; watcher bildirimi `+":watch"`, child doğrulaması
   `+":verify"` son ekini alır.
@@ -736,7 +736,7 @@ Tarama yalnızca `Signal` türünde ve `SourceEventTime` taşıyan teslimlerde y
   [QueueProcessors.cs:1426](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1536)).
 - **Sonuç eşlemesi:** hedefte `Invalid` signal için `SignalLimitExceeded` (Temporal: `SignalCountLimitExceeded`),
   diğerleri için `NotFound`; `LimitExceeded`/`CellLost`/`Conflict` geçici → `RelayUnavailableException` → `DeferLink`
-  (1 sn → 1 dk, `RelayBackoff`, [FlowMachine.cs:2348](../../src/Seyir.Core/Flows/FlowMachine.cs#L2356)). Kaynak run'a
+  (1 sn → 1 dk, `RelayBackoff`, [FlowMachine.cs:2350](../../src/Seyir.Core/Flows/FlowMachine.cs#L2358)). Kaynak run'a
   yazı çakışırsa aralık yeniden işlenir; hedefte istek kimliği tekrarı engeller.
 
 **Kalıcılık.** `LinkInfo` flow parçası (kind = Link), `RelayRecord` relay kuyruğunda, `RelayRetry` alarmı. Hepsi kaynak
@@ -770,13 +770,13 @@ aşımı) sıradakini zamanlar. İptal ve sonlandırma cron'u durdurur. SDK'da `
   ifade reddedilir.
 - **İlk run:** `FlowMachine.Start` cron varsa ve devam (continuation) değilse ilk turn gecikmesini sonraki zamanlamaya
   kadar ayarlar ([FlowMachine.cs:478](../../src/Seyir.Core/Flows/FlowMachine.cs#L481)); `FirstTurn` alarmı ile açılır.
-- **Ardıl:** `CronSuccessor` ([FlowMachine.cs:1742](../../src/Seyir.Core/Flows/FlowMachine.cs#L1750)) tamamlanmada
+- **Ardıl:** `CronSuccessor` ([FlowMachine.cs:1744](../../src/Seyir.Core/Flows/FlowMachine.cs#L1752)) tamamlanmada
   (`CompleteWorkflowExecution`, sonuç `LastCompletionResult` olur), başarısızlık/zaman aşımında retry politikası izin
   vermediyse (`SuccessorAfterFailure`; önce retry) çağrılır; `ContinueAsNewInitiator.CronSchedule`, deneme 1,
   gecikme = sonraki zaman − şimdi (sıkı döngü koruması `MinRunBackoff` ile en az 1 sn ömür). Ardıl kapanışla aynı yazıda
   doğar; kapanış olayı `NewExecutionRunId` taşır. Girdi, header ve search attribute'lar motor tarafından önceki run'ın
   başlangıç olayından kopyalanır (`CompleteSuccessorAsync`).
-- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3375](../../src/Seyir.Core/Flows/FlowMachine.cs#L3383)).
+- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3377](../../src/Seyir.Core/Flows/FlowMachine.cs#L3385)).
 
 ```mermaid
 sequenceDiagram
@@ -881,7 +881,7 @@ sunucu ayağa kaldırır. Ayrıntı [13-test-altyapi.md](13-test-altyapi.md).
 
 ## Değişiklik yaparken dikkat
 
-- **`Append`'den önce `Materialize`:** spekülatif turn varken olay yazan yeni bir yol eklersen `Append`'i kullan; `_newEvents`'e
+- **`Append`'den önce `Materialize`:** spekülatif turn varken olay yazan yeni bir yol eklersen `Append`'i kullan; `Pending.NewEvents`'e
   doğrudan ekleme kimlik invariant'ını bozar. Turn'ü bitiren yeni yol `Materialize(withTasks: false)` çağırmalı (kalıcı
   dispatch/alarm gereksiz).
 - **`CanOpenSpeculative`/`HasPendingChanges`:** makineye yeni bir değişiklik koleksiyonu eklersen `HasPendingChanges`'e ve

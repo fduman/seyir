@@ -429,7 +429,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `Seyir:NodeId` | makine adı | yeniden başlatmada aynı kalmalı | [L254](../../src/Seyir.Server/SeyirHost.cs#L267), [SeyirNode.cs:21](../../src/Seyir.Features/Node/SeyirNode.cs#L21) |
 | `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L255](../../src/Seyir.Server/SeyirHost.cs#L268) |
 | `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L226](../../src/Seyir.Server/SeyirHost.cs#L271) |
-| `Seyir:Engine:MaxCachedFlows` | `2000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı; flow başına ≈ 5 KB) | [L296](../../src/Seyir.Server/SeyirHost.cs#L296) |
+| `Seyir:Engine:MaxCachedFlows` | `2000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı; flow başına ≈ 4 KB) | [L296](../../src/Seyir.Server/SeyirHost.cs#L296) |
 | `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L228](../../src/Seyir.Server/SeyirHost.cs#L273), [SeyirNode.cs:546](../../src/Seyir.Features/Node/SeyirNode.cs#L569) |
 | `Seyir:StickyExecution` | `true` | bool | [L293](../../src/Seyir.Server/SeyirHost.cs#L311) |
 | `Seyir:PollerScaling:Enabled` | `true` | bool: poll yanıtlarına poller ölçekleme önerisi ([07 §4.4](07-lanes-workers.md)) | [L290](../../src/Seyir.Server/SeyirHost.cs#L302) |

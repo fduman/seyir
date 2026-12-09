@@ -396,24 +396,14 @@ public sealed partial class FlowMachine
     private int _unstartedSteps; // lane'de bekleyen (başlamamış, geri çekilmede olmayan) step'ler
     private int _backoffSteps;   // yeniden deneme için geri çekilmede bekleyen step'ler
 
-    private readonly List<HistoryEvent> _newEvents = [];
-    private readonly List<HistoryEvent> _newInbox = [];
-    private readonly HashSet<long> _upsertSteps = [];
     // Zamanlama öznitelikleri (input) kayıttakinden farklı step'ler: yeni step, seçenek değişikliği, eski biçimden okunan.
     // Öznitelikler yerinde değiştirilmez; step.Scheduled'a atama yapan her yer MarkInputChanged çağırır.
     private HashSet<long>? _changedInputs;
-    private readonly HashSet<long> _deleteSteps = [];
-    private readonly HashSet<string> _upsertAlarms = [];
-    private readonly HashSet<string> _deleteAlarms = [];
-    private readonly HashSet<long> _upsertLinks = [];
-    private readonly HashSet<long> _deleteLinks = [];
-    private readonly List<PendingTask> _tasks = [];
     /// <summary>Görünürlük kaydını etkileyen bir değişiklik oldu (başlangıç, kapanış, search attribute, memo): yazıya catalog görevi eklenir.</summary>
     private bool _catalogChanged;
     private bool _clearInbox;
     private FlowSuccessor? _successor;
     private long _batchFirstEventId; // bu yazının ilk olayının ID'si (journal düğümü buradan başlar)
-    private readonly List<FlowObservation> _observations = [];
     private bool _speculativeCommitObserved;
     public const string TaskTypeWorkflow = "Workflow";
     public const string TaskTypeActivity = "Activity";
@@ -430,8 +420,18 @@ public sealed partial class FlowMachine
         _links = links;
         _inbox = inbox;
         _limits = limits;
-        _unstartedSteps = steps.Values.Count(s => s.StartedTime is null && s.RetryAt is null);
-        _backoffSteps = steps.Values.Count(s => s.RetryAt is not null);
+        // Sözlüğün kendisi gezilir: .Values her makinede ayrı bir ValueCollection nesnesi kurup sözlükte tutardı.
+        foreach (var (_, s) in steps)
+        {
+            if (s.RetryAt is not null)
+            {
+                _backoffSteps++;
+            }
+            else if (s.StartedTime is null)
+            {
+                _unstartedSteps++;
+            }
+        }
         // storedInput: zamanlama öznitelikleri ayrı parçada okunmuş step'ler. Öbürleri (öznitelikler eski biçimde step
         // kaydının içinde) ilk yazıda ayrı parçaya taşınır.
         if (storedInput is not null)
@@ -712,7 +712,7 @@ public sealed partial class FlowMachine
         if (requestId != InlineTurnRequestId) // Temporal yalnızca poll'la başlayan turn'leri ölçer
         {
             // Sticky turn normal kuyruğun adıyla, partition=__sticky__ (Temporal: StickyPartition.MetricTag).
-            _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeWorkflow, TaskQueue: Info.TaskQueue,
+            Pending.Observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeWorkflow, TaskQueue: Info.TaskQueue,
                 Sticky: turn.Sticky, Total: turn.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
         }
         if (turn.Speculative)
@@ -772,18 +772,18 @@ public sealed partial class FlowMachine
         }
         if (TryDiscardSpeculative(completion, out string? commitReason))
         {
-            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeRolledBack));
+            Pending.Observations.Add(new FlowObservation(FlowObservationKind.SpeculativeRolledBack));
             return FlowOpResult.Ok; // yalnızca ret: hiçbir şey yazılmaz
         }
         if (commitReason is not null)
         {
-            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: commitReason));
+            Pending.Observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: commitReason));
             _speculativeCommitObserved = true; // bu turn'ün çevrilmesi close_transaction sayılmaz
         }
 
         // Gelen kutusunda işlenmemiş olay varken flow kapatılamaz: runner önce o olayları görmeli (Temporal: UnhandledCommand).
         // Aynı turn'ün iptal ettiği ateşlenmiş timer'lar sayılmaz (iptal edildiklerinde olayları atılır).
-        if (commands.Any(IsCloseCommand) && _inbox.Count + _newInbox.Count - canceledBufferedTimers > 0)
+        if (commands.Any(IsCloseCommand) && _inbox.Count + PendingView.NewInbox.Count - canceledBufferedTimers > 0)
         {
             return Reject(turn, new TurnRejection(WorkflowTaskFailedCause.UnhandledCommand, "Flow has unhandled events; it cannot close yet."),
                 completion.Identity, now);
@@ -890,13 +890,13 @@ public sealed partial class FlowMachine
         }
 
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
-        _observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeActivity, TaskQueue: step.Scheduled.TaskQueue?.Name,
+        Pending.Observations.Add(new FlowObservation(FlowObservationKind.TaskStarted, TaskType: TaskTypeActivity, TaskQueue: step.Scheduled.TaskQueue?.Name,
             Total: step.AttemptScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
         step.RequestId = requestId;
         step.Identity = identity;
         step.LastHeartbeatTime = null;
         _unstartedSteps--;
-        _upsertSteps.Add(scheduledEventId);
+        Pending.UpsertSteps.Add(scheduledEventId);
         if (Positive(step.Scheduled.StartToCloseTimeout) is { } startToClose)
         {
             AddStepTimeout(step, TimeoutType.StartToClose, now + startToClose);
@@ -1010,7 +1010,7 @@ public sealed partial class FlowMachine
         // Temporal gibi ayrıntı koşulsuz yazılır (boş heartbeat önceki ayrıntıyı temizler).
         step.LastHeartbeatTime = Timestamp.FromDateTimeOffset(now);
         step.HeartbeatDetails = details;
-        _upsertSteps.Add(scheduledEventId);
+        Pending.UpsertSteps.Add(scheduledEventId);
         signal = new StepHeartbeatSignal(step.CancelRequestedEventId != 0, step.Paused, step.ResetRequested);
         return FlowOpResult.Ok;
     }
@@ -1071,12 +1071,12 @@ public sealed partial class FlowMachine
         // başına signal sınırı ve geçmiş payı. Signal + turn (Scheduled, Started, Completed) için yer bırakılır:
         // signal'lar bir çalıştırmayı sonlandırma sınırının ötesine itmemeli.
         if (Info.SignalCount >= _limits.MaxSignalsPerRun
-            || NextEventId - 1 + _inbox.Count + _newInbox.Count + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
+            || NextEventId - 1 + _inbox.Count + PendingView.NewInbox.Count + SignalHistoryHeadroom > _limits.MaxHistoryEvents)
         {
             return FlowOpResult.Invalid;
         }
         // Geçici ret (ResourceExhausted, istemci geri çekilip yeniden dener): turn sürerken gelen kutusu dolu.
-        if (TurnInFlight && _inbox.Count + _newInbox.Count >= _limits.MaxBufferedSignals)
+        if (TurnInFlight && _inbox.Count + PendingView.NewInbox.Count >= _limits.MaxBufferedSignals)
         {
             return FlowOpResult.LimitExceeded;
         }
@@ -1275,12 +1275,13 @@ public sealed partial class FlowMachine
     /// </summary>
     public IReadOnlyList<FlowObservation> TakeObservations()
     {
-        if (_observations.Count == 0)
+        if (_pending is not { Observations.Count: > 0 } pending)
         {
             return [];
         }
-        FlowObservation[] taken = [.. _observations];
-        _observations.Clear();
+        FlowObservation[] taken = [.. pending.Observations];
+        pending.Observations.Clear();
+        ReleasePendingIfEmpty();
         return taken;
     }
 
@@ -1300,16 +1301,16 @@ public sealed partial class FlowMachine
         if (_catalogChanged)
         {
             _catalogChanged = false;
-            _tasks.Add(new PendingTask(CellQueueKind.Catalog, default, new CatalogRecord
+            Pending.Tasks.Add(new PendingTask(CellQueueKind.Catalog, default, new CatalogRecord
             {
                 RealmId = Info.RealmId,
                 FlowId = Info.FlowId,
                 RunId = Info.RunId,
             }));
         }
-        if (_newEvents.Count == 0 && _newInbox.Count == 0 && !_clearInbox && _upsertSteps.Count == 0 && _deleteSteps.Count == 0
-            && _upsertAlarms.Count == 0 && _deleteAlarms.Count == 0 && _upsertLinks.Count == 0 && _deleteLinks.Count == 0 && _tasks.Count == 0)
+        if (!_clearInbox && !PendingView.HasChanges)
         {
+            ReleasePendingIfEmpty();
             return FlowChanges.None;
         }
         Info.StateTransitionCount++; // Temporal: her kalıcı geçişte (closeTransaction) bir artar
@@ -1318,7 +1319,7 @@ public sealed partial class FlowMachine
         {
             foreach (long id in _changedInputs)
             {
-                if (_upsertSteps.Contains(id))
+                if (PendingView.UpsertSteps.Contains(id))
                 {
                     (inputs ??= []).Add(id);
                 }
@@ -1326,22 +1327,23 @@ public sealed partial class FlowMachine
             _changedInputs.Clear(); // yazı düşerse makine zaten atılır (sınıf açıklaması)
         }
         var changes = new FlowChanges(
-            [.. _newEvents], [.. _newInbox], _clearInbox,
-            [.. _upsertSteps], [.. _deleteSteps], [.. _upsertAlarms], [.. _deleteAlarms], [.. _upsertLinks], [.. _deleteLinks], [.. _tasks])
+            [.. Pending.NewEvents], [.. Pending.NewInbox], _clearInbox,
+            [.. Pending.UpsertSteps], [.. Pending.DeleteSteps], [.. Pending.UpsertAlarms], [.. Pending.DeleteAlarms], [.. Pending.UpsertLinks], [.. Pending.DeleteLinks], [.. Pending.Tasks])
         {
             UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
         };
-        _inbox.AddRange(_newInbox);
-        _newEvents.Clear();
-        _newInbox.Clear();
+        _inbox.AddRange(Pending.NewInbox);
+        Pending.NewEvents.Clear();
+        Pending.NewInbox.Clear();
         _clearInbox = false;
-        _upsertSteps.Clear();
-        _deleteSteps.Clear();
-        _upsertAlarms.Clear();
-        _deleteAlarms.Clear();
-        _upsertLinks.Clear();
-        _deleteLinks.Clear();
-        _tasks.Clear();
+        Pending.UpsertSteps.Clear();
+        Pending.DeleteSteps.Clear();
+        Pending.UpsertAlarms.Clear();
+        Pending.DeleteAlarms.Clear();
+        Pending.UpsertLinks.Clear();
+        Pending.DeleteLinks.Clear();
+        Pending.Tasks.Clear();
+        ReleasePendingIfEmpty(); // gözlem yoksa koleksiyonlar şimdi, varsa TakeObservations'ta havuza döner
         return changes;
     }
 
@@ -1457,7 +1459,7 @@ public sealed partial class FlowMachine
             if (last + heartbeat > now)
             {
                 AddHeartbeatTimeout(step, last + heartbeat);
-                _upsertSteps.Add(step.ScheduledEventId);
+                Pending.UpsertSteps.Add(step.ScheduledEventId);
                 return FlowOpResult.Ok;
             }
         }
@@ -1530,7 +1532,7 @@ public sealed partial class FlowMachine
             return FlowOpResult.Stale;
         }
         LeaveBackoff(step);
-        _upsertSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Add(step.ScheduledEventId);
         if (!step.Paused)
         {
             DispatchStep(step, now); // duraklatılmışsa deneme bekler; duraklatma kalkınca dağıtılır
@@ -1612,7 +1614,7 @@ public sealed partial class FlowMachine
     /// <summary>Denemeyi kapatır ve sonrakini geri çekilmeden sonra dağıtılmak üzere kurar; journal'a yazılmaz.</summary>
     /// <summary>Activity sonucu gözlemi (Temporal: RecordActivityCompletionMetrics); zaman aşımında deneme süresi yok.</summary>
     private void ObserveStep(FlowObservationKind kind, StepInfo step, ActivityResult result, TimeoutType timeout, DateTimeOffset now) =>
-        _observations.Add(new FlowObservation(kind, ActivityType: step.Scheduled?.ActivityType?.Name is { Length: > 0 } type ? type : null,
+        Pending.Observations.Add(new FlowObservation(kind, ActivityType: step.Scheduled?.ActivityType?.Name is { Length: > 0 } type ? type : null,
             TaskQueue: step.Scheduled?.TaskQueue?.Name, Result: result, TimeoutType: timeout,
             AttemptDuration: result != ActivityResult.TimedOut && step.StartedTime is { } started ? now - started.ToDateTimeOffset() : null,
             Total: kind == FlowObservationKind.ActivityClosed && step.ScheduledTime is { } scheduled ? now - scheduled.ToDateTimeOffset() : null));
@@ -1640,7 +1642,7 @@ public sealed partial class FlowMachine
         step.LastHeartbeatTime = null;
         step.HeartbeatTimeoutTime = null;
         _backoffSteps++;
-        _upsertSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Add(step.ScheduledEventId);
         AddStepRetryAlarm(step, now + backoff);
         UpdateWaitReasons(now);
     }
@@ -1962,8 +1964,8 @@ public sealed partial class FlowMachine
         DateTimeOffset now)
     {
         _links[initiatedEventId] = NewLink(kind, initiatedEventId, ns, nsId, execution, control, _batchFirstEventId);
-        _upsertLinks.Add(initiatedEventId);
-        _deleteLinks.Remove(initiatedEventId);
+        Pending.UpsertLinks.Add(initiatedEventId);
+        Pending.DeleteLinks.Remove(initiatedEventId);
         AddRelayTask(initiatedEventId, now);
     }
 
@@ -1987,8 +1989,8 @@ public sealed partial class FlowMachine
     private void RemoveLink(long id)
     {
         _links.Remove(id);
-        _upsertLinks.Remove(id);
-        _deleteLinks.Add(id);
+        Pending.UpsertLinks.Remove(id);
+        Pending.DeleteLinks.Add(id);
     }
 
     // ------------------------------------------------------------------ iç işler: child workflow
@@ -2126,7 +2128,7 @@ public sealed partial class FlowMachine
             }
             link.StartedRunId = runId;
             link.Execution.RunId = runId;
-            _upsertLinks.Add(id);
+            Pending.UpsertLinks.Add(id);
             AddExternal(now, ChildStartedEvent(link, header, now));
             return FlowOpResult.Ok;
         }
@@ -2297,14 +2299,14 @@ public sealed partial class FlowMachine
             NotifyWatcher = notifyWatcher,
             SpareChildrenBeforeEventId = _spareChildrenBefore,
             RequestId = string.Create(CultureInfo.InvariantCulture, $"{Info.RunId}:{closeEventId}"),
-            InitiatedEventBatchId = _newEvents.Count > 0 ? _batchFirstEventId : closeEventId,
+            InitiatedEventBatchId = PendingView.NewEvents.Count > 0 ? _batchFirstEventId : closeEventId,
         };
-        _upsertLinks.Add(closeEventId);
-        _deleteLinks.Remove(closeEventId);
+        Pending.UpsertLinks.Add(closeEventId);
+        Pending.DeleteLinks.Remove(closeEventId);
         AddRelayTask(closeEventId, Info.CloseTime?.ToDateTimeOffset() ?? DateTimeOffset.UtcNow);
     }
 
-    private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => _tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
+    private void AddRelayTask(long initiatedEventId, DateTimeOffset now) => Pending.Tasks.Add(new PendingTask(CellQueueKind.Relay, now, new RelayRecord
     {
         RealmId = Info.RealmId,
         FlowId = Info.FlowId,
@@ -2328,7 +2330,7 @@ public sealed partial class FlowMachine
             return FlowOpResult.Closed; // kapanış işleri dışındakiler kapanışla düşer
         }
         link.Attempt++;
-        _upsertLinks.Add(initiatedEventId);
+        Pending.UpsertLinks.Add(initiatedEventId);
         AddAlarmTask(now + RelayBackoff(link.Attempt), NewAlarmRecord(r => r.RelayRetry = new RelayRetry
         {
             InitiatedEventId = initiatedEventId,
@@ -2394,8 +2396,8 @@ public sealed partial class FlowMachine
         }
 
         _steps.Remove(step.ScheduledEventId);
-        _upsertSteps.Remove(step.ScheduledEventId);
-        _deleteSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Remove(step.ScheduledEventId);
+        Pending.DeleteSteps.Add(step.ScheduledEventId);
 
         if (step.StartedTime is not null)
         {
@@ -2419,7 +2421,7 @@ public sealed partial class FlowMachine
 
     // ------------------------------------------------------------------ iç işler: gelen kutusu ve olaylar
 
-    private bool HasBufferedEvents => _inbox.Count > 0 || _newInbox.Count > 0;
+    private bool HasBufferedEvents => _inbox.Count > 0 || PendingView.NewInbox.Count > 0;
 
     /// <summary>Dış kaynaklı olaylar: turn çalışıyorsa gelen kutusuna; değilse journal'a ve gerekiyorsa turn zamanlanır.</summary>
     private void AddExternal(DateTimeOffset now, params HistoryEvent[] events)
@@ -2431,7 +2433,7 @@ public sealed partial class FlowMachine
         }
         if (TurnInFlight)
         {
-            _newInbox.AddRange(events);
+            Pending.NewInbox.AddRange(events);
         }
         else
         {
@@ -2456,11 +2458,11 @@ public sealed partial class FlowMachine
         {
             _clearInbox = true;
         }
-        var buffered = new HistoryEvent[_inbox.Count + _newInbox.Count];
+        var buffered = new HistoryEvent[_inbox.Count + PendingView.NewInbox.Count];
         _inbox.CopyTo(buffered, 0);
-        _newInbox.CopyTo(buffered, _inbox.Count);
+        PendingView.NewInbox.CopyTo(buffered, _inbox.Count);
         _inbox.Clear();
-        _newInbox.Clear();
+        _pending?.NewInbox.Clear();
         Append(buffered);
         return true;
     }
@@ -2472,11 +2474,11 @@ public sealed partial class FlowMachine
             list.FindIndex(e => e.AttributesCase == HistoryEvent.AttributesOneofCase.TimerFiredEventAttributes
                 && e.TimerFiredEventAttributes.TimerId == id);
 
-        int i = Find(_newInbox, timerId);
+        int i = Find(PendingView.NewInbox, timerId);
         if (i >= 0)
         {
-            var e = _newInbox[i];
-            _newInbox.RemoveAt(i);
+            var e = PendingView.NewInbox[i];
+            Pending.NewInbox.RemoveAt(i);
             return e;
         }
         i = Find(_inbox, timerId);
@@ -2497,7 +2499,7 @@ public sealed partial class FlowMachine
     private void Append(params HistoryEvent[] events)
     {
         Materialize(); // spekülatif turn varsa olayları ayrılmış kimlikleriyle önce yazılır
-        if (_newEvents.Count == 0)
+        if (PendingView.NewEvents.Count == 0)
         {
             _batchFirstEventId = NextEventId;
         }
@@ -2518,7 +2520,7 @@ public sealed partial class FlowMachine
             }
             LinkChildStarted(e, ref childStarted);
             Info.HistorySizeBytes += e.CalculateSize(); // bağlantıdan sonra: yazılacak boyut
-            _newEvents.Add(e);
+            Pending.NewEvents.Add(e);
             previous = e;
         }
     }
@@ -2535,7 +2537,7 @@ public sealed partial class FlowMachine
             if (_links.TryGetValue(s.InitiatedEventId, out var child) && child.Kind == LinkKind.Child)
             {
                 child.StartedEventId = e.EventId;
-                _upsertLinks.Add(s.InitiatedEventId);
+                Pending.UpsertLinks.Add(s.InitiatedEventId);
             }
             return;
         }
@@ -2769,7 +2771,7 @@ public sealed partial class FlowMachine
         }
         var timers = new HashSet<string>(_alarms.Keys, StringComparer.Ordinal);
         HashSet<string>? firedBuffered = null;
-        foreach (var e in _inbox.Concat(_newInbox))
+        foreach (var e in _inbox.Concat(PendingView.NewInbox))
         {
             if (e.AttributesCase == HistoryEvent.AttributesOneofCase.TimerFiredEventAttributes)
             {
@@ -3146,7 +3148,7 @@ public sealed partial class FlowMachine
 
     private bool HasBufferedResult(long scheduledEventId)
     {
-        foreach (var e in _inbox.Concat(_newInbox))
+        foreach (var e in _inbox.Concat(PendingView.NewInbox))
         {
             long id = e.AttributesCase switch
             {
@@ -3435,7 +3437,7 @@ public sealed partial class FlowMachine
         MarkInputChanged(step.ScheduledEventId);
         _steps[step.ScheduledEventId] = step;
         _unstartedSteps++;
-        _upsertSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Add(step.ScheduledEventId);
         if (startDelay > TimeSpan.Zero)
         {
             step.StartDelay = Duration.FromTimeSpan(startDelay);
@@ -3576,8 +3578,8 @@ public sealed partial class FlowMachine
         {
             // Başlamamış (lane'de ya da yeniden deneme için geri çekilmede): hemen iptal edilir.
             _steps.Remove(scheduledEventId);
-            _upsertSteps.Remove(scheduledEventId);
-            _deleteSteps.Add(scheduledEventId);
+            Pending.UpsertSteps.Remove(scheduledEventId);
+            Pending.DeleteSteps.Add(scheduledEventId);
             if (step.RetryAt is not null)
             {
                 _backoffSteps--;
@@ -3598,7 +3600,7 @@ public sealed partial class FlowMachine
         else
         {
             step.CancelRequestedEventId = requested.EventId;
-            _upsertSteps.Add(scheduledEventId);
+            Pending.UpsertSteps.Add(scheduledEventId);
         }
     }
 
@@ -3636,8 +3638,8 @@ public sealed partial class FlowMachine
         Append(started);
         var alarm = NewTimer(started.TimerStartedEventAttributes, started.EventId, now);
         _alarms[t.TimerId] = alarm;
-        _upsertAlarms.Add(t.TimerId);
-        _deleteAlarms.Remove(t.TimerId);
+        Pending.UpsertAlarms.Add(t.TimerId);
+        Pending.DeleteAlarms.Remove(t.TimerId);
         AddTimerTask(alarm);
     }
 
@@ -3683,8 +3685,8 @@ public sealed partial class FlowMachine
     private void RemoveAlarm(string timerId)
     {
         _alarms.Remove(timerId);
-        _upsertAlarms.Remove(timerId);
-        _deleteAlarms.Add(timerId);
+        Pending.UpsertAlarms.Remove(timerId);
+        Pending.DeleteAlarms.Add(timerId);
     }
 
     /// <summary>
@@ -3693,7 +3695,7 @@ public sealed partial class FlowMachine
     /// </summary>
     private void EnforceHistoryLimit()
     {
-        if (!IsRunning || _newEvents.Count == 0)
+        if (!IsRunning || PendingView.NewEvents.Count == 0)
         {
             return;
         }
@@ -3702,7 +3704,7 @@ public sealed partial class FlowMachine
             : null;
         if (reason is not null)
         {
-            var now = _newEvents[^1].EventTime.ToDateTimeOffset();
+            var now = PendingView.NewEvents[^1].EventTime.ToDateTimeOffset();
             TerminateRun(reason, null, ServerIdentity, now, StartedTurnToForceClose(ServerIdentity, new Failure { Message = reason }));
         }
     }
@@ -3780,7 +3782,7 @@ public sealed partial class FlowMachine
         _catalogChanged = true;
         if (HasTurns) // activity ve schedule workflow kapanışı sayılmaz
         {
-            _observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
+            Pending.Observations.Add(new FlowObservation(FlowObservationKind.WorkflowClosed, status,
                 Total: Info.StartTime is { } start ? now - start.ToDateTimeOffset() : null));
         }
         Info.Status = (int)status;
@@ -3792,7 +3794,7 @@ public sealed partial class FlowMachine
             _clearInbox = true;
         }
         _inbox.Clear();
-        _newInbox.Clear();
+        _pending?.NewInbox.Clear();
         UpdateWaitReasons(now);
     }
 
@@ -3888,7 +3890,7 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    private void AddDispatchTask(DateTimeOffset now, DispatchRecord record) => _tasks.Add(new PendingTask(CellQueueKind.Dispatch, now, record));
+    private void AddDispatchTask(DateTimeOffset now, DispatchRecord record) => Pending.Tasks.Add(new PendingTask(CellQueueKind.Dispatch, now, record));
 
-    private void AddAlarmTask(DateTimeOffset fireAt, AlarmRecord record) => _tasks.Add(new PendingTask(CellQueueKind.Alarm, fireAt, record));
+    private void AddAlarmTask(DateTimeOffset fireAt, AlarmRecord record) => Pending.Tasks.Add(new PendingTask(CellQueueKind.Alarm, fireAt, record));
 }

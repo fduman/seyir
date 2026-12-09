@@ -316,17 +316,17 @@ public sealed partial class FlowMachine
     {
         foreach (var step in _steps.Values)
         {
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
             AddStepTasks(step, now);
         }
         foreach (var alarm in _alarms.Values)
         {
-            _upsertAlarms.Add(alarm.TimerId);
+            Pending.UpsertAlarms.Add(alarm.TimerId);
             AddTimerTask(alarm);
         }
         foreach (var link in _links.Values)
         {
-            _upsertLinks.Add(link.InitiatedEventId);
+            Pending.UpsertLinks.Add(link.InitiatedEventId);
             // Başlamamış child yeniden başlatılır (çalışan aynı child'a bağlanılır); başlamışın canlılığı doğrulanır (base
             // kapalıyken gelen kapanış bildirimi düşmüş olabilir).
             AddRelayTask(link.InitiatedEventId, now);

@@ -11,7 +11,7 @@ public sealed record FlowEngineOptions
 {
     /// <summary>
     /// Bellekte tutulan en fazla flow (cell başına; aşılınca önce kapanmış, sonra en uzun süredir kullanılmayan boştakiler
-    /// atılır). Önbellekteki bir flow yaklaşık 5 KB tutar (activity senaryosu, 2026-12-09 ölçümü): 2000 × 16 cell ≈ 160 MB.
+    /// atılır). Önbellekteki bir flow yaklaşık 4 KB tutar (activity senaryosu, 2026-12-09 ölçümü): 2000 × 16 cell ≈ 130 MB.
     /// Eski varsayılan 10000 düğümde 160 000 flow (≈ 800 MB) biriktiriyordu; Temporal'ın karşılığı shard başına 512
     /// (history.cacheMaxSize).
     /// </summary>
@@ -2005,13 +2005,15 @@ public sealed partial class FlowEngine
         }
     }
 
+    private Action<FlowRef, string>? _speculativeLost; // yalnızca sözlük kilidi altında atanır
+
     private Entry Acquire(FlowRef flow)
     {
         lock (_entriesLock)
         {
             if (!_entries.TryGetValue(flow, out var entry))
             {
-                entry = new Entry(flow, SpeculativeLost);
+                entry = new Entry(flow, _speculativeLost ??= SpeculativeLost); // tek delegate: kayıt başına ayrı nesne yok
                 _entries[flow] = entry;
             }
             entry.Users++;

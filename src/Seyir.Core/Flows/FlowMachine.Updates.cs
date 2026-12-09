@@ -27,7 +27,7 @@ public sealed partial class FlowMachine
 {
     private const WorkflowTaskFailedCause BadUpdateMessage = WorkflowTaskFailedCause.BadUpdateWorkflowExecutionMessage;
 
-    private readonly List<UpdateMessageOutcome> _updateOutcomes = [];
+    private List<UpdateMessageOutcome>? _updateOutcomes; // çoğu run'da hiç update yok: gerekince kurulur
 
     /// <summary>Kabul edilmiş ya da isteği geçmişe yazılmış update'ler (kimlik → olay işaretçileri).</summary>
     public IReadOnlyDictionary<string, UpdateRecord> Updates => Info.Updates;
@@ -35,11 +35,16 @@ public sealed partial class FlowMachine
     /// <summary>Son <see cref="CompleteTurn"/>'ün update mesajlarının sonuçları (sırayla).</summary>
     public IReadOnlyList<UpdateMessageOutcome> LastUpdateOutcomes
     {
-        get => _updateOutcomes;
+        get => (IReadOnlyList<UpdateMessageOutcome>?)_updateOutcomes ?? [];
         private set
         {
-            _updateOutcomes.Clear();
-            _updateOutcomes.AddRange(value);
+            _updateOutcomes?.Clear(); // önceki listeyi tutan çağıran eskisi gibi boş görür
+            if (value.Count == 0)
+            {
+                _updateOutcomes = null;
+                return;
+            }
+            (_updateOutcomes ??= []).AddRange(value);
         }
     }
 
@@ -209,7 +214,7 @@ public sealed partial class FlowMachine
         foreach (string id in unprocessed ?? [])
         {
             Info.Updates.Remove(id);
-            _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: FlowUpdates.UnprocessedUpdateFailure()));
+            (_updateOutcomes ??= []).Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: FlowUpdates.UnprocessedUpdateFailure()));
         }
     }
 
@@ -262,7 +267,7 @@ public sealed partial class FlowMachine
             {
                 Info.Updates.Remove(id); // geçmişteki istek reddedildi: kaydı kalmaz (olay yok, Temporal ile aynı)
             }
-            _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: message.Body.Unpack<Rejection>().Failure));
+            (_updateOutcomes ??= []).Add(new UpdateMessageOutcome(id, UpdateMessageKind.Rejected, Rejection: message.Body.Unpack<Rejection>().Failure));
             return;
         }
         if (!IsRunning)
@@ -292,7 +297,7 @@ public sealed partial class FlowMachine
             {
                 Info.Updates[id] = new UpdateRecord { AcceptedEventId = e.EventId };
             }
-            _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Accepted, e.EventId));
+            (_updateOutcomes ??= []).Add(new UpdateMessageOutcome(id, UpdateMessageKind.Accepted, e.EventId));
             return;
         }
         var response = message.Body.Unpack<Response>();
@@ -307,7 +312,7 @@ public sealed partial class FlowMachine
         Append(done);
         record.CompletedEventId = done.EventId;
         record.CompletedBatchId = _batchFirstEventId;
-        _updateOutcomes.Add(new UpdateMessageOutcome(id, UpdateMessageKind.Completed, record.AcceptedEventId, Outcome: response.Outcome));
+        (_updateOutcomes ??= []).Add(new UpdateMessageOutcome(id, UpdateMessageKind.Completed, record.AcceptedEventId, Outcome: response.Outcome));
     }
 
     /// <summary>Mesajlar gönderildikleri sırayla; kimlikle alınanlar sıradan çıkar.</summary>

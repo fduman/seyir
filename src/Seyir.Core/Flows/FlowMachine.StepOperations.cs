@@ -55,7 +55,7 @@ public sealed partial class FlowMachine
                 PauseTime = Timestamp.FromDateTimeOffset(now),
                 Manual = new PendingActivityInfo.Types.PauseInfo.Types.Manual { Identity = identity, Reason = reason },
             };
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
         }
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
@@ -76,7 +76,7 @@ public sealed partial class FlowMachine
         {
             step.Paused = false;
             step.PauseInfo = null;
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
             if (step.StartedTime is not null)
             {
                 step.ResetAttemptRequested |= resetAttempts;
@@ -123,7 +123,7 @@ public sealed partial class FlowMachine
                 step.Paused = false;
                 step.PauseInfo = null;
             }
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
             if (step.StartedTime is not null)
             {
                 step.ResetRequested = true;
@@ -224,7 +224,7 @@ public sealed partial class FlowMachine
                     ApplyStartDelay(step, options.StartDelay, now);
                 }
             }
-            _upsertSteps.Add(step.ScheduledEventId);
+            Pending.UpsertSteps.Add(step.ScheduledEventId);
             updated = OptionsOf(step);
         }
         UpdateWaitReasons(now);
@@ -392,7 +392,7 @@ public sealed partial class FlowMachine
     {
         var fireTime = Timestamp.FromDateTimeOffset(at);
         step.RetryAt = fireTime;
-        _upsertSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Add(step.ScheduledEventId);
         AddAlarmTask(at, NewAlarmRecord(r => r.StepRetry = new StepRetry
         {
             ScheduledEventId = step.ScheduledEventId,
@@ -413,7 +413,7 @@ public sealed partial class FlowMachine
     private void DispatchStep(StepInfo step, DateTimeOffset now)
     {
         step.AttemptScheduledTime = Timestamp.FromDateTimeOffset(now);
-        _upsertSteps.Add(step.ScheduledEventId);
+        Pending.UpsertSteps.Add(step.ScheduledEventId);
         AddDispatchTask(now, new DispatchRecord
         {
             RealmId = Info.RealmId,

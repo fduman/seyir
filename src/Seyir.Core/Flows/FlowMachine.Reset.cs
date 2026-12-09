@@ -22,7 +22,7 @@ public sealed partial class FlowMachine
     private bool _reapplying;
 
     /// <summary>Turn sürerken gelen kutusunda bekleyen olaylar (reset'te yeniden uygulanacak signal'lar için).</summary>
-    public IEnumerable<HistoryEvent> BufferedEvents => _inbox.Concat(_newInbox);
+    public IEnumerable<HistoryEvent> BufferedEvents => _inbox.Concat(PendingView.NewInbox);
 
     /// <summary>Reset'le doğan run'ın journal ağacını paylaştığı taban run (yazı, tabanın hâlâ var olmasını koşul koyar).</summary>
     public Guid? ResetBaseRunId { get; private set; }

@@ -32,7 +32,7 @@ public sealed partial class FlowMachine
     private HistoryEvent? _speculativeScheduled;
     private HistoryEvent? _speculativeStarted;
     private DispatchRecord? _speculativeDispatch;
-    private readonly List<SpeculativeTimeout> _speculativeTimeouts = [];
+    private List<SpeculativeTimeout>? _speculativeTimeouts; // yalnızca spekülatif turn varken
     private bool _speculativeAfterCommit;
     private bool _materializing;
     private long _speculativeGeneration;
@@ -73,12 +73,12 @@ public sealed partial class FlowMachine
     /// <summary>Motorun kuracağı bellekteki zaman aşımları. Bir kez döner.</summary>
     public IReadOnlyList<SpeculativeTimeout> TakeSpeculativeTimeouts()
     {
-        if (_speculativeTimeouts.Count == 0)
+        if (_speculativeTimeouts is not { Count: > 0 })
         {
             return [];
         }
         SpeculativeTimeout[] timeouts = [.. _speculativeTimeouts];
-        _speculativeTimeouts.Clear();
+        _speculativeTimeouts = null;
         return timeouts;
     }
 
@@ -107,8 +107,7 @@ public sealed partial class FlowMachine
         && _inbox.Count == 0 && !HasPendingChanges
         && AdmittedInHistoryCount == 0; // geçmişteki update'in reddi (kayıt silinir) atılabilecek turn'de kalmamalı
 
-    private bool HasPendingChanges => _newEvents.Count > 0 || _newInbox.Count > 0 || _clearInbox || _upsertSteps.Count > 0 || _deleteSteps.Count > 0
-        || _upsertAlarms.Count > 0 || _deleteAlarms.Count > 0 || _upsertLinks.Count > 0 || _deleteLinks.Count > 0 || _tasks.Count > 0;
+    private bool HasPendingChanges => _clearInbox || PendingView.HasChanges;
 
     private void OpenSpeculative(DateTimeOffset now)
     {
@@ -150,7 +149,7 @@ public sealed partial class FlowMachine
         };
         // Lane'e teslim kaybolursa (Temporal: matching'e ekleme hatası) turn bu süre sonunda normal turn'e çevrilir.
         var scheduleToStart = sticky ? StickyScheduleToStart : SpeculativeScheduleToStart;
-        _speculativeTimeouts.Add(new SpeculativeTimeout(turn.ScheduledEventId, 0, TimeoutType.ScheduleToStart, now + scheduleToStart,
+        (_speculativeTimeouts ??= []).Add(new SpeculativeTimeout(turn.ScheduledEventId, 0, TimeoutType.ScheduleToStart, now + scheduleToStart,
             _speculativeGeneration));
     }
 
@@ -160,7 +159,7 @@ public sealed partial class FlowMachine
         started.EventId = NextEventId + 1; // Scheduled'dan hemen sonra
         _speculativeStarted = started;
         turn.StartedEventId = started.EventId;
-        _speculativeTimeouts.Add(new SpeculativeTimeout(turn.ScheduledEventId, turn.StartedEventId, TimeoutType.StartToClose,
+        (_speculativeTimeouts ??= []).Add(new SpeculativeTimeout(turn.ScheduledEventId, turn.StartedEventId, TimeoutType.StartToClose,
             now + turn.StartToCloseTimeout.ToTimeSpan(), _speculativeGeneration));
     }
 
@@ -180,7 +179,7 @@ public sealed partial class FlowMachine
         if (!_speculativeCommitObserved)
         {
             // Başka bir yazı spekülatif turn'ü kalıcı turn'e çevirdi (Temporal: reason=close_transaction).
-            _observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: "close_transaction"));
+            Pending.Observations.Add(new FlowObservation(FlowObservationKind.SpeculativeCommitted, Reason: "close_transaction"));
         }
         _speculativeCommitObserved = false;
         try
@@ -284,7 +283,7 @@ public sealed partial class FlowMachine
         _speculativeScheduled = null;
         _speculativeStarted = null;
         _speculativeDispatch = null;
-        _speculativeTimeouts.Clear();
+        _speculativeTimeouts = null;
         _speculativeGeneration = 0;
     }
 
