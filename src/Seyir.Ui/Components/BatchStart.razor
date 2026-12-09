@@ -1,6 +1,5 @@
 @* Workflow listesindeki "Toplu işlem": listenin sorgusuna uyan bütün workflow'lara bir işlem (sunucuda batch işi). Yalnızca
    ReadOnly=false iken. Sorgu boşsa (filtre yok) düğme kapalı: bütün namespace'e kazara işlem yapılmasın. *@
-@using Grpc.Core
 @implements IDisposable
 @inject SeyirApi Api
 @inject UiOptions Options
@@ -62,7 +61,7 @@
             <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
             <button type="submit" class="sy-btn @(_kind is BatchKind.Delete or BatchKind.Terminate ? "sy-btn--danger-solid" : "sy-btn--primary")"
                     disabled="@(_busy || (_kind == BatchKind.Signal && string.IsNullOrWhiteSpace(_signalName)))">
-                @(_busy ? "Başlatılıyor…" : $"{BatchText.Label(_kind)}: {(_count is { } c ? c.ToString(System.Globalization.CultureInfo.CurrentCulture) : "?")} workflow")
+                @SubmitText()
             </button>
         </Footer>
     </Modal>
@@ -89,6 +88,16 @@
     private string _jobId = "";
 
     private BatchDraft Draft => new(_kind, Query, _reason ?? "", _signalName, _signalInput, _rate is > 0 ? _rate.Value : 0);
+
+    private string SubmitText()
+    {
+        if (_busy)
+        {
+            return "Başlatılıyor…";
+        }
+        string count = _count is { } n ? n.ToString(System.Globalization.CultureInfo.CurrentCulture) : "?";
+        return $"{BatchText.Label(_kind)}: {count} workflow";
+    }
 
     private static string Explain(BatchKind kind) => kind switch
     {
