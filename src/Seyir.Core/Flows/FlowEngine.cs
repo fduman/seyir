@@ -9,8 +9,13 @@ namespace Seyir.Core.Flows;
 
 public sealed record FlowEngineOptions
 {
-    /// <summary>Bellekte tutulan en fazla flow (LRU değil, boşta olanlar atılır).</summary>
-    public int MaxCachedFlows { get; init; } = 10_000;
+    /// <summary>
+    /// Bellekte tutulan en fazla flow (cell başına; aşılınca önce kapanmış, sonra en uzun süredir kullanılmayan boştakiler
+    /// atılır). Önbellekteki bir flow yaklaşık 5 KB tutar (activity senaryosu, 2026-12-09 ölçümü): 2000 × 16 cell ≈ 160 MB.
+    /// Eski varsayılan 10000 düğümde 160 000 flow (≈ 800 MB) biriktiriyordu; Temporal'ın karşılığı shard başına 512
+    /// (history.cacheMaxSize).
+    /// </summary>
+    public int MaxCachedFlows { get; init; } = 2_000;
 
     /// <summary>Önbellek isabetleri, ıskaları ve atmalar buraya sayılır (küme analizi; düğümün bütün motorları paylaşır).</summary>
     public NodeCounters Counters { get; init; } = new();

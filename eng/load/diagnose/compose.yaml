@@ -1,6 +1,6 @@
 # Küme analizi (AdminService/AnalyzeCluster) kurallarının hata oluşturularak doğrulanması: eng/load/diagnose/run.sh.
 # eng/load ortamına dokunmaz: ayrı proje adı (seyir-diag) ve portlar (PostgreSQL'li Seyir 7333, SQLite'lı 7343).
-# DIAG_POOL: PostgreSQL bağlantı havuzu (varsayılan 100), DIAG_CACHE: Seyir:Engine:MaxCachedFlows (varsayılan 10000).
+# DIAG_POOL: PostgreSQL bağlantı havuzu (varsayılan 100), DIAG_CACHE: Seyir:Engine:MaxCachedFlows (varsayılan 2000).
 name: seyir-diag
 services:
   postgres:
@@ -15,7 +15,7 @@ services:
     environment:
       Seyir__Store: postgres
       Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=${DIAG_POOL:-100}"
-      Seyir__Engine__MaxCachedFlows: "${DIAG_CACHE:-10000}"
+      Seyir__Engine__MaxCachedFlows: "${DIAG_CACHE:-2000}"
     depends_on: { postgres: { condition: service_healthy } }
     healthcheck: { test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"], interval: 2s, timeout: 2s, retries: 60 }
     cpus: 2

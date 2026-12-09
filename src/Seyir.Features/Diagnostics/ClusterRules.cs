@@ -275,7 +275,7 @@ public static class ClusterRules
             findings.Add(Make("node.flow_cache_churn", FindingSeverity.Warning, node, "Flow önbelleği yetmiyor",
                 $"Son {Seconds(w)} içinde flow'ların %{Pct(100.0 * misses / (hits + misses))}'i önbellekte bulunamayıp veritabanından yeniden kuruldu ve "
                 + $"{evictions} flow önbellek dolduğu için atıldı. Her yeniden kurma geçmişi okur ve veritabanını yorar.",
-                "Seyir:Engine:MaxCachedFlows'u artırın (cell başına, varsayılan 10000, en çok 100000; düğümdeki toplam = değer × tuttuğu cell sayısı, "
+                "Seyir:Engine:MaxCachedFlows'u artırın (cell başına, varsayılan 2000, en çok 100000; önbellekteki flow başına ≈ 5 KB; düğümdeki toplam = değer × tuttuğu cell sayısı, "
                 + "belleği buna göre hesaplayın); bellek yetmiyorsa düğüm ekleyin.",
                 ("ıska oranı", "%" + Pct(100.0 * misses / (hits + misses)), $">= %{Pct(FlowCacheMissRatio * 100)}"), ("atılan", Int(evictions), "> 0")));
         }
