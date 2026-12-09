@@ -35,6 +35,18 @@ public sealed class LatencyRecorder(Meter meter, string scenario)
         }
     }
 
+    /// <summary>
+    /// Yalnızca ham döküme (SEYIR_LOADGEN_RAW) zaman damgalı bir olay yazar (ör. <c>error.Rpc.Unavailable</c>); rapora ve
+    /// metriklere girmez. Rolling deploy ölçümünde hataların ne zaman olduğunu görmek için.
+    /// </summary>
+    public void RecordEvent(string op)
+    {
+        if (RawPath is not null)
+        {
+            _raw.Enqueue((DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), op, 0, Measuring));
+        }
+    }
+
     /// <summary>Biriken örneklerin özeti; örnekler silinir (sonraki basamak boş başlar).</summary>
     public IReadOnlyDictionary<string, LatencySummary> TakeSummaries()
     {

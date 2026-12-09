@@ -1,0 +1,72 @@
+# Rolling deploy ölçümü için üç düğümlü küme ve önünde Envoy (eng/load/chaos5.sh): compose.yaml'ın üstüne eklenir.
+# İstemci ve worker'lar Envoy'a (host 7300) bağlanır; Envoy düğümlerin gRPC health'ine göre dağıtır.
+# seyir4 ("spare" profili) yeni NodeId ile gelen pod'u (Kubernetes Deployment) taklit eder.
+# stop_grace_period 30 sn: Kubernetes'in varsayılan terminationGracePeriodSeconds'ı.
+services:
+  envoy:
+    image: envoyproxy/envoy:v1.32-latest
+    command: ["envoy", "-c", "/etc/envoy/rolling.yaml", "--log-level", "warn"]
+    volumes:
+      - ./envoy/rolling.yaml:/etc/envoy/rolling.yaml:ro
+    ports:
+      - "7300:7300"
+      - "9901:9901"
+
+  seyir:
+    stop_grace_period: 30s
+    environment:
+      Seyir__NodeId: n1
+      Seyir__Address: seyir:7234
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=50${SEYIR_PG_EXTRA:-}"
+
+  seyir2: &node
+    image: seyir-server:load
+    stop_grace_period: 30s
+    environment: &node-env
+      Seyir__NodeId: n2
+      Seyir__Address: seyir2:7234
+      Seyir__Store: postgres
+      Seyir__Postgres__ConnectionString: "Host=postgres;Username=postgres;Password=seyir;Database=seyir;Maximum Pool Size=50${SEYIR_PG_EXTRA:-}"
+      Seyir__PollerScaling__Enabled: "${SEYIR_POLLER_SCALING:-true}"
+      Seyir__PollerScaling__AutoEnroll: "${SEYIR_POLLER_AUTOENROLL:-true}"
+      Seyir__EagerActivityExecution: "${SEYIR_EAGER_ACTIVITY:-true}"
+      Seyir__Otlp__Endpoint: "http://aspire:18889"
+      OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: "http://aspire:18889"
+      OTEL_SERVICE_NAME: seyir2
+      OTEL_TRACES_SAMPLER: parentbased_traceidratio
+      OTEL_TRACES_SAMPLER_ARG: ${SEYIR_TRACE_RATIO:-0.01}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      seyir:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/7233' || exit 1"]
+      interval: 2s
+      timeout: 2s
+      retries: 60
+    cpus: ${SEYIR_CPUS:-4}
+    mem_limit: ${SEYIR_MEMORY:-4g}
+    ports:
+      - "7235:7233"
+
+  seyir3:
+    <<: *node
+    environment:
+      <<: *node-env
+      Seyir__NodeId: n3
+      Seyir__Address: seyir3:7234
+      OTEL_SERVICE_NAME: seyir3
+    ports:
+      - "7236:7233"
+
+  seyir4:
+    <<: *node
+    profiles: ["spare"]
+    environment:
+      <<: *node-env
+      Seyir__NodeId: n4
+      Seyir__Address: seyir4:7234
+      OTEL_SERVICE_NAME: seyir4
+    ports:
+      - "7237:7233"

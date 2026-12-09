@@ -148,7 +148,9 @@ public sealed class LoadRunner
             {
                 Interlocked.Increment(ref _failedInWindow);
             }
-            _errors.AddOrUpdate(Describe(e), 1, (_, n) => n + 1);
+            string error = Describe(e);
+            _errors.AddOrUpdate(error, 1, (_, n) => n + 1);
+            _rec.RecordEvent("error." + error);
             _outcomes.Add(1, new KeyValuePair<string, object?>("outcome", "failed"), _scenarioTag);
         }
         finally
