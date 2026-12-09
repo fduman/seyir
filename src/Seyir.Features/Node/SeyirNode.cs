@@ -47,6 +47,13 @@ public sealed record SeyirNodeOptions
     /// </summary>
     public bool StickyExecution { get; init; } = true;
 
+    /// <summary>
+    /// Eager activity açık mı (Temporal: system.enableActivityEagerExecution). Açıksa turn tamamlanırken
+    /// <c>request_eager_execution</c> isteyen, workflow'un task queue'sundaki activity'ler aynı yazıda başlatılır ve
+    /// cevapta worker'a döner: dağıtım, lane ve ayrı "başladı" yazısı olmaz.
+    /// </summary>
+    public bool EagerActivityExecution { get; init; } = true;
+
     public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
 
     public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(10);

@@ -192,6 +192,13 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     public bool ForceNewTurn { get; init; }
 
     /// <summary>
+    /// Eager activity açık (Temporal: system.enableActivityEagerExecution): <c>request_eager_execution</c> isteyen ve
+    /// workflow'un task queue'sundaki activity'ler aynı yazıda başlatılıp cevapta döner
+    /// (<see cref="FlowMachine.LastEagerSteps"/>).
+    /// </summary>
+    public bool EagerActivities { get; init; }
+
+    /// <summary>
     /// Görev jetonundaki başlatma zamanı (Temporal: token.started_time); verilmişse turn'ünkiyle aynı olmalı. Aynı olay
     /// kimlikleriyle yeniden açılmış spekülatif turn'e eski worker'ın geç tamamlaması uygulanmasın.
     /// </summary>
@@ -749,6 +756,8 @@ public sealed partial class FlowMachine
         var turn = Info.Turn;
         LastTurnDiscarded = false;
         LastTurnStartedInline = false;
+        LastEagerSteps = [];
+        _eagerCandidates = null;
         if (turn is null || turn.StartedEventId != startedEventId || startedEventId == 0 || !SameStart(turn, completion.StartedTime))
         {
             return FlowOpResult.Stale;
@@ -812,6 +821,7 @@ public sealed partial class FlowMachine
         SetSticky(completion.StickyQueue, completion.StickyScheduleToStart); // sonraki turn bu worker'a
 
         _turnNeededAfterCommands = false;
+        _eagerTurn = completion.EagerActivities;
         var messages = new MessageQueue(completion.Messages);
         foreach (var command in commands)
         {
@@ -826,6 +836,8 @@ public sealed partial class FlowMachine
         {
             ApplyMessage(message, completion, now);
         }
+        _eagerTurn = false;
+        StartEagerSteps(completion.Identity, now);
         if (IsRunning && !completion.ForceNewTurn)
         {
             RejectUnprocessedInHistory(turn.StartedEventId);
@@ -2651,8 +2663,17 @@ public sealed partial class FlowMachine
     /// <summary>Aynı yazıda başlatılan turn'ün istek kimliği (Temporal ile aynı).</summary>
     internal const string InlineTurnRequestId = "request-from-RespondWorkflowTaskCompleted";
 
+    /// <summary>Eager activity istek kimliği (Temporal her biri için yeni kimlik üretir; tekrar denetimi step başına).</summary>
+    internal const string EagerStepRequestId = "eager-from-RespondWorkflowTaskCompleted";
+
     /// <summary>Son <see cref="CompleteTurn"/> yeni turn'ü aynı yazıda başlattı (runner'a cevapta dönecek).</summary>
     public bool LastTurnStartedInline { get; private set; }
+
+    /// <summary>Son <see cref="CompleteTurn"/>'ün aynı yazıda başlattığı eager step'ler (runner'a cevapta dönecek).</summary>
+    public IReadOnlyList<StepInfo> LastEagerSteps { get; private set; } = [];
+
+    private bool _eagerTurn;
+    private List<long>? _eagerCandidates;
 
     /// <summary>
     /// Yeni zamanlanan turn'ü tamamlayan runner adına başlatır (Temporal: AddWorkflowTaskStartedEvent,
@@ -3448,11 +3469,55 @@ public sealed partial class FlowMachine
             }
             RedispatchStep(step, now, startDelay);
         }
+        else if (_eagerTurn && a.RequestEagerExecution && taskQueue == Info.TaskQueue)
+        {
+            // Eager: turn'ün sonunda aynı yazıda başlatılır (StartEagerSteps); dağıtım ve ScheduleToStart süresi gerekmez.
+            // Temporal da yalnızca workflow'un kendi task queue'sundaki activity'yi eager başlatır.
+            (_eagerCandidates ??= []).Add(step.ScheduledEventId);
+            if (Positive(attrs.ScheduleToCloseTimeout) is { } toClose)
+            {
+                AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0);
+            }
+        }
         else
         {
             AddStepTasks(step, now);
         }
         return step;
+    }
+
+    /// <summary>
+    /// Turn'ün eager istenen step'lerini başlatır (Temporal: komutlar işlendikten sonra AddActivityTaskStartedEvent).
+    /// Flow aynı turn'de kapandıysa başlatılmaz. Başlatılamayan step kuyruktan gider.
+    /// </summary>
+    private void StartEagerSteps(string identity, DateTimeOffset now)
+    {
+        if (_eagerCandidates is not { Count: > 0 } candidates)
+        {
+            return;
+        }
+        _eagerCandidates = null;
+        if (!IsRunning)
+        {
+            return; // kapanış step'leri zaten bırakır
+        }
+        List<StepInfo>? started = null;
+        foreach (long id in candidates)
+        {
+            if (!_steps.TryGetValue(id, out var step) || step.StartedTime is not null)
+            {
+                continue; // olmamalı: aynı turn'de zamanlanan step o turn'de iptal edilemez (doğrulama reddeder)
+            }
+            if (RecordStepStarted(id, EagerStepRequestId, identity, now) == FlowOpResult.Ok)
+            {
+                (started ??= []).Add(step.Clone());
+            }
+            else
+            {
+                AddStepDispatch(step, now); // olmamalı; olursa kuyruktan gider (ScheduleToClose süresi zaten kuruldu)
+            }
+        }
+        LastEagerSteps = started ?? [];
     }
 
     /// <summary>Step'in zamanlama öznitelikleri (input) yeni ya da değişti: sonraki yazıda ayrı parçası da yazılır.</summary>
@@ -3472,6 +3537,16 @@ public sealed partial class FlowMachine
     /// <summary>Yeni (başlamamış, ilk denemedeki) step'in işleri: dağıtım ve zamanlama süreleri.</summary>
     private void AddStepTasks(StepInfo step, DateTimeOffset now)
     {
+        AddStepDispatch(step, now);
+        if (Positive(step.Scheduled.ScheduleToCloseTimeout) is { } toClose)
+        {
+            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0); // bütün denemeler
+        }
+    }
+
+    /// <summary>Başlamamış step'in dağıtımı ve ScheduleToStart süresi.</summary>
+    private void AddStepDispatch(StepInfo step, DateTimeOffset now)
+    {
         var attrs = step.Scheduled;
         AddDispatchTask(now, new DispatchRecord
         {
@@ -3484,10 +3559,6 @@ public sealed partial class FlowMachine
         if (Positive(attrs.ScheduleToStartTimeout) is { } toStart)
         {
             AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
-        }
-        if (Positive(attrs.ScheduleToCloseTimeout) is { } toClose)
-        {
-            AddStepTimeout(step, TimeoutType.ScheduleToClose, now + toClose, attempt: 0); // bütün denemeler
         }
     }
 

@@ -680,6 +680,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             DiscardSpeculativeWithEvents = request.Capabilities?.DiscardSpeculativeWorkflowTaskWithEvents == true,
             ForceNewTurn = request.ForceCreateNewWorkflowTask,
             ReturnNewTurn = request.ReturnNewWorkflowTask,
+            EagerActivities = node.Options.EagerActivityExecution,
             StartedTime = StartedTimeOf(token),
             StickyScheduleToStart = PositiveOrNull(request.StickyAttributes?.ScheduleToStartTimeout) ?? TimeSpan.Zero,
             SearchAttributeSchema = SearchAttributeNames(request.Commands) is { Count: > 0 } names
@@ -696,6 +697,12 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 ResetHistoryEventId = result.ResetHistoryEventId,
                 // Yeni turn aynı yazıda başlatıldıysa worker'a burada döner (Temporal: workflow_task).
                 WorkflowTask = result.InlineTurn is { } inline ? await InlineTaskAsync(engine, token, inline) : null,
+                // Aynı yazıda başlatılan eager activity'ler (Temporal: activity_tasks): worker poll etmeden çalıştırır.
+                ActivityTasks =
+                {
+                    (result.EagerSteps ?? []).Select(step => ActivityTask(token.RealmName,
+                        new StartedStep(FlowOf(token), result.WorkflowType ?? "", step, step.StartedTime.ToDateTimeOffset()))),
+                },
             },
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
             // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
@@ -758,12 +765,19 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             return new PollActivityTaskQueueResponse();
         }
 
+        var task = ActivityTask(ns, step);
+        task.PollerScalingDecision = ScalingDecision(step);
+        return task;
+    }
+
+    /// <summary>Başlatılmış step'in activity task'ı (poll yanıtı ve eager activity için ortak).</summary>
+    private static PollActivityTaskQueueResponse ActivityTask(string ns, StartedStep step)
+    {
         var scheduled = step.Step.Scheduled;
         // Standalone activity'de workflow yok: yürütmenin run kimliği activity_run_id'de (Temporal gibi).
         bool standalone = FlowMachine.IsActivityFlowId(step.Flow.FlowId);
         return new PollActivityTaskQueueResponse
         {
-            PollerScalingDecision = ScalingDecision(step),
             TaskToken = Token(ns, step.Flow, StepToken, step.Step.ScheduledEventId, 0, step.Step.Attempt),
             WorkflowNamespace = ns,
             WorkflowType = standalone ? null : new WorkflowType { Name = step.WorkflowType },

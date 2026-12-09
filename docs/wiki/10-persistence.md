@@ -171,7 +171,7 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L789)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L798)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
@@ -249,7 +249,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
-  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1647)): yazı başına tek commit, başarısız
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1664)): yazı başına tek commit, başarısız
   yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
   Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
   Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
@@ -617,7 +617,7 @@ Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
-  hiçbir şey yazmamıştır; [FlowEngine.cs:1610](../../src/Seyir.Core/Flows/FlowEngine.cs#L1610)).
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1627)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
@@ -694,11 +694,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:551](../../src/Seyir.Server/SeyirHost.cs#L551), iki geçişli `MigrateAsync`
-[SeyirHost.cs:638](../../src/Seyir.Server/SeyirHost.cs#L638), izleyici [SeyirHost.cs:697](../../src/Seyir.Server/SeyirHost.cs#L697),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:770](../../src/Seyir.Server/SeyirHost.cs#L770). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L553), iki geçişli `MigrateAsync`
+[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L640), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L699),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L772). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:591](../../src/Seyir.Server/SeyirHost.cs#L591)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L593)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1005,7 +1005,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:566](../../src/Seyir.Server/SeyirHost.cs#L566)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L568)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

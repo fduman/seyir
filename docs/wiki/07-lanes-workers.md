@@ -186,14 +186,14 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
 ### 4.1 Lane'in hangi düğümde yaşadığı
 
 - Halka (`CellRing`, bkz. [03](03-node-kume.md)) her `LaneKey`'i bir düğüme düşürür.
-  [SeyirNode.RouteLane](../../src/Seyir.Features/Node/SeyirNode.cs#L233) üç sonuç döner: `Local`, `Remote(adres)`,
+  [SeyirNode.RouteLane](../../src/Seyir.Features/Node/SeyirNode.cs#L240) üç sonuç döner: `Local`, `Remote(adres)`,
   `Unknown`. Halka lane'i bu düğüme veriyor ama üyelik görüntüsü bayatsa ya da düğüm kendini canlı üyeler arasında
   görmüyorsa sonuç `Unknown`'dır: sahipliği bilinmeyen lane iş vermesin.
 - Dispatch tarafı: [RoutedDispatchSink](../../src/Seyir.Features/Node/LaneRouting.cs#L53) işi yerel lane'e ya da
   `IPeerNodes.OfferAsync` ile sahibin `OfferTask` iç RPC'sine götürür. Alan düğüm kendini sahip saymıyorsa lane'i açmaz,
   `Unavailable` döner ([NodeServiceEndpoint.cs:45](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L45)):
   açsaydı doğru sahibin epoch'unu fence'lerdi.
-- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1259) lane yerelse
+- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1272) lane yerelse
   bekler, uzaksa poll'u sahibine iletir (bölüm `seyir-partition` başlığıyla taşınır). Sahip bilinmiyorsa ya da iletilmiş
   poll'u bu düğüm sahiplenmiyorsa 1 sn (`NotOwnedPollWait`) bekleyip boş yanıt döner: SDK sıcak döngüye girmeden yeniden
   poll eder.
@@ -201,7 +201,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   lane'leri `Remove` ile kapatır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe gider), kalanlarda
   `Lane.Refresh()` çağırır (epoch yeniden alınır: arada başka düğüm devraldıysa o fence'lenir; backlog store'dan yeniden
   okunur). Görüntü değişmese de her 10 sn'de (`LaneRecheckInterval`,
-  [SeyirNode.cs:531](../../src/Seyir.Features/Node/SeyirNode.cs#L554)) `Lane.Recheck()` store'u epoch'a dokunmadan
+  [SeyirNode.cs:538](../../src/Seyir.Features/Node/SeyirNode.cs#L561)) `Lane.Recheck()` store'u epoch'a dokunmadan
   yeniden okutur: bayat halkalı bir düğümün o arada yazdığı iş boşta beklemesin.
 
 ### 4.2 Teklif: sync match ya da backlog
@@ -312,7 +312,7 @@ sequenceDiagram
     EP-->>SDK: PollWorkflowTaskQueueResponse (boş ya da dolu)
 ```
 
-Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1292](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1292)):
+Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1305](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1305)):
 long poll süresi `SeyirNodeOptions.LongPollTimeout` (55 sn,
 [SeyirNode.cs:42](../../src/Seyir.Features/Node/SeyirNode.cs#L42)); istemcinin gRPC deadline'ı daha yakınsa `deadline - 1 sn`.
 Her poll için yeni bir `RequestId` (GUID) üretilir: aynı turn başka bir poll'a ikinci kez verilmez. Lane istisnaları
@@ -390,12 +390,12 @@ sequenceDiagram
 ```
 
 - [TryStartAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63): `engineFor(flow)` bu düğümde çalışan motoru verirse
-  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:337](../../src/Seyir.Features/Node/SeyirNode.cs#L360))
+  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:344](../../src/Seyir.Features/Node/SeyirNode.cs#L367))
   halkadan flow'un cell sahibini bulur ve `peers.StartAsync` çağırır. Sahip bilinmiyorsa ya da cell bu düğümde
   devralınıyorsa `TaskStartUnavailableException`: iş backlog'da kalır.
 - Turn ([StartTurnAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L100)): `FlowMachine.RecordTurnStarted` idempotenttir:
   turn zaten başlamışsa ve `RequestId` aynıysa `Ok`, farklıysa `Stale` döner
-  ([FlowMachine.cs:670](../../src/Seyir.Core/Flows/FlowMachine.cs#L677)). Sticky kayıt sticky olmayan bir turn'e ya da
+  ([FlowMachine.cs:677](../../src/Seyir.Core/Flows/FlowMachine.cs#L684)). Sticky kayıt sticky olmayan bir turn'e ya da
   sticky'si sıfırlanmış run'a verilmez (`Stale`); başka worker alırsa sticky kapanır. Ayrıntı [06](06-flow-ozellikler.md).
 - History: sticky kuyruktan alınmış, sticky'si hâlâ açık ve önceden tamamlanmış turn'ü olan run'da yalnızca son
   tamamlanan turn'den sonraki olaylar okunur (kısmi). Diğerlerinde baştan replay: en çok `MaxTurnHistoryPage = 1000`
@@ -407,7 +407,7 @@ sequenceDiagram
   query'ler ve update mesajları ölü turn'e bağlanmaz.
 - Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L222)): `RecordStepStarted(scheduledEventId,
   requestId, identity, now, attempt)`; deneme numarası tutmazsa (önceki denemenin geç dağıtımı), step geri çekilmedeyse
-  ya da duraklatılmışsa `Stale` ([FlowMachine.cs:869](../../src/Seyir.Core/Flows/FlowMachine.cs#L876)).
+  ya da duraklatılmışsa `Stale` ([FlowMachine.cs:881](../../src/Seyir.Core/Flows/FlowMachine.cs#L888)).
 - Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L246)): `Stale`, `Closed`, `NotFound`, `Invalid`
   → `null` (iş atılır, backlog'dan silinir). `CellLost`, `Conflict`, `LimitExceeded` ve `CellLostException` →
   `TaskStartUnavailableException` (geçici, iş kalır).
@@ -459,12 +459,12 @@ başlatır".
   henüz teslim edilmemiş işler `StickyHandOff` (düğümde `RoutedDispatchSink.DispatchAsync`) ile normal kuyruğa verilir;
   en çok 10 sn (`StickyHandOffLimit`), en iyi çaba. Teslim olmayan işler turn'ün ScheduleToStart alarmıyla normal kuyruğa
   geçer.
-- Düğüm kapanışında [BeginDrain](../../src/Seyir.Features/Node/SeyirNode.cs#L208) → `DrainAndCloseAsync`: önce sticky
+- Düğüm kapanışında [BeginDrain](../../src/Seyir.Features/Node/SeyirNode.cs#L215) → `DrainAndCloseAsync`: önce sticky
   backlog'lar devredilir (normal lane'ler hâlâ açıkken), sonra bütün lane'ler kapanır.
 
 ### 4.8 Worker heartbeat kaydı
 
-- Kaydın yeri: [SeyirNode.WorkerRegistryLane(realm)](../../src/Seyir.Features/Node/SeyirNode.cs#L187) =
+- Kaydın yeri: [SeyirNode.WorkerRegistryLane(realm)](../../src/Seyir.Features/Node/SeyirNode.cs#L194) =
   `LaneKey(realm, "/_sys/workers", Turn)`. Bu bir lane olarak **açılmaz**, yalnızca halkada sahip düğümü seçmek için
   kullanılır. `/_sys/` öneki kullanıcı task queue adlarında yasaktır (`LanePartitions.IsValidName`), çakışma olmaz.
 - [OnWorkerRegistryAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153): sahip bu düğümse

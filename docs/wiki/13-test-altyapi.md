@@ -59,6 +59,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineExternalTests.cs` | 309 | Dış signal ve iptal. |
 | `FlowMachineChildTests.cs` | 286 | Child workflow. |
 | `FlowMachineStickyTests.cs` | 236 | Sticky yürütme. |
+| `FlowMachineEagerActivityTests.cs` | 150 | Eager activity: kendi lane'ine zamanlanan step turn'ü tamamlayan yazıda başlar (dispatch ve ScheduleToStart alarmı yok); sunucuda kapalı, istenmemiş ya da başka lane'e giden step dispatch'ten gider; aynı turn'de kapanan run'da başlatılmaz; `LastEagerSteps` yalnızca son tamamlamayı raporlar. |
 | `FlowMachineWorkflowRetryTests.cs` | 226 | Workflow retry ve cron. |
 | `FlowMachineUpdateTests.cs` | 189 | Update mesajları. |
 | `FlowMachineCancelTests.cs` | 188 | İptal ve sonlandırma. |
@@ -112,6 +113,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
+| `EagerActivityTests.cs` | 82 | Eager activity SDK ile: varsayılan açık (`ActivityTaskStarted.RequestId` = `eager-from-RespondWorkflowTaskCompleted`), `--Seyir:EagerActivityExecution=false` ya da worker'da `DisableEagerActivityExecution` ile normal kuyruk. `TaskQueueTests`'teki istatistik testi eager'ı kapatır: eager activity task queue'ya girmez. |
 | `MultiNodeTests.cs` | 895 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
 | `UiInteractTests.cs` | 135 | Sorgu sekmesi gerçek sunucu ve .NET worker'ına karşı: tanımlar (metadata), query (argümanlı), yığın izi açık/kapalı ve açıklaması, Update (aynı kimlik tekrar uygulanmaz, validator reddi), salt okunurda Update reddi, JSON argümanlar. |
@@ -526,7 +528,7 @@ senaryoları etkiler: tarama ve diğer senaryolar ayrı koşularda karşılaşt�
 Ölçülen (2026-12-03, Mac, 4 CPU / 4 GB sunucu): Seyir activity'de 300/sn'yi p99 204 ms ile karşılıyor, ~380/sn'de doyuyor
 (PostgreSQL ~3 çekirdek); Temporal ~170/sn'de doyuyor, 300/sn'de "namespace concurrent poller limit exceeded" ile istek
 reddediyor. Aynı yükte Seyir'in sunucu işlemcisi ~%30, PostgreSQL işlemcisi ~%45 ve belleği 2–4 kat daha az; activity
-schedule-to-start'ta Temporal önde (eager activity, 0 ms; Seyir 3–10 ms), timer'da başlatma p99'u Temporal'da daha düşük.
+schedule-to-start'ta Temporal önde (eager activity, 0 ms; Seyir 3–10 ms; bu ölçüm Seyir'de eager activity eklenmeden önceydi), timer'da başlatma p99'u Temporal'da daha düşük.
 Runtime async belirgin fark yaratmadı (yüksek yükte işlemci ~%5 az, tek koşu). Ayrıntı: Faz Planı dokümanı.
 
 ## 5. Durum, invariant'lar ve eşzamanlılık

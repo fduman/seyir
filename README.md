@@ -87,6 +87,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
 | `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Namespace, task queue ya da tip etiketli metriklerde en çok 20 000, öbürlerinde 2000 seri. Loglar yalnızca `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` verilince ve yalnızca Warning ve üstü gider (ortak adres logları açmaz; konsol logu değişmez). |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
+| `Seyir:EagerActivityExecution` | `false`: eager activity yürütmeyi kapat (varsayılan `true`, Temporal'daki `system.enableActivityEagerExecution` gibi). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
 | `Seyir:Batch:MaxConcurrentPerNamespace` | Namespace başına aynı anda çalışan en çok batch işi (varsayılan 1, Temporal gibi). |
@@ -514,6 +515,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   kuyruğu veritabanında satır bırakmaz). Kuyruk başka düğüme geçerken ya da düğüm düzgün kapanırken içindeki işler normal
   kuyruğa aktarılır. Düğüm çökerse işler sticky süresi dolunca normal kuyruğa geçer; iş kaybolmaz, yalnızca bir kez tam
   replay olur. `Seyir:StickyExecution=false` ile kapatılabilir.
+- **Eager activity:** worker `ScheduleActivityTask`'ta eager yürütme isterse (.NET SDK varsayılan olarak ister) ve
+  activity workflow'un kendi task queue'suna gidiyorsa, sunucu activity'yi workflow task'ını tamamlayan yazıda başlatır
+  ve `RespondWorkflowTaskCompleted` cevabında worker'a döner. Activity task queue'ya hiç girmez, ayrı bir poll eşleşmesi
+  yazısı da olmaz. Workflow aynı task'ta kapanıyorsa uygulanmaz. `Seyir:EagerActivityExecution=false` ile kapatılabilir.
 - **Reset:** Temporal gibi `ResetWorkflowExecution`. Yeni run, base run'ın geçmişini bir turn sonu olayında
   (`WorkflowTaskCompleted`, `Failed`, `TimedOut`; ya da hiç tamamlanmamış turn için `WorkflowTaskStarted`) paylaşır: journal dalı o noktada çatallanır, olaylar kopyalanmaz. Durum
   bu geçmişten yeniden kurulur; bekleyen activity'ler ilk denemeden, timer'lar kendi zamanlarıyla yeniden kurulur. O noktadaki

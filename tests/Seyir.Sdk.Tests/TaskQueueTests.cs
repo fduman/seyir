@@ -20,7 +20,8 @@ public sealed class TaskQueueTests
         using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
         var workflows = new WorkflowServiceClient(channel);
         string queue = $"describe-{Guid.NewGuid():N}";
-        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue)
+        // Eager activity'ler task queue'ya girmez (Temporal'da da), activity istatistiği boş kalırdı.
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue) { DisableEagerActivityExecution = true }
             .AddWorkflow<FanOutWorkflow>()
             .AddActivity(FanOutWorkflow.EchoAsync));
 

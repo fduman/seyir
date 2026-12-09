@@ -149,6 +149,15 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 
     /// <summary>Turn tamamlanırken aynı yazıda başlatılan yeni turn (runner'a cevapta döner); yoksa null.</summary>
     public InlineTurn? InlineTurn { get; init; }
+
+    /// <summary>
+    /// Turn tamamlanırken aynı yazıda başlatılan eager activity'ler (Temporal: RespondWorkflowTaskCompletedResponse.activity_tasks);
+    /// yoksa boş.
+    /// </summary>
+    public IReadOnlyList<Protocol.Persistence.StepInfo> EagerSteps { get; init; } = [];
+
+    /// <summary><see cref="EagerSteps"/>'in workflow türü (cevaptaki activity task'ları için).</summary>
+    public string? WorkflowType { get; init; }
 }
 
 /// <summary>
@@ -1175,6 +1184,8 @@ public sealed partial class FlowEngine
         ArgumentNullException.ThrowIfNull(completion);
         long reset = 0;
         InlineTurn? inline = null;
+        IReadOnlyList<Protocol.Persistence.StepInfo> eager = [];
+        string? workflowType = null;
         // Mesajlar bellekteki update'lere göre doğrulanır; gönderilmemiş update varsa turn'ün arkasından yeni turn açılır.
         var outcome = await UpdateAsync(flow, (m, now) => m.CompleteTurn(startedEventId, completion with
             {
@@ -1191,6 +1202,8 @@ public sealed partial class FlowEngine
                 {
                     _updates.ApplyTurn(flow, startedEventId, m.LastUpdateOutcomes, m.IsRunning, extending: completion.ForceNewTurn);
                     reset = m.LastTurnDiscarded ? m.Info.LastCompletedTurnStartedId : 0;
+                    eager = m.LastEagerSteps;
+                    workflowType = m.Info.WorkflowType;
                     if (m.LastTurnStartedInline && m.Info.Turn is { } next)
                     {
                         inline = new InlineTurn(m.Info.WorkflowType, m.Info.TaskQueue, next.ScheduledEventId, next.StartedEventId, next.Attempt,
@@ -1208,7 +1221,11 @@ public sealed partial class FlowEngine
                 }
             },
             assertNegative: true, ct);
-        return outcome with { ResetHistoryEventId = reset, InlineTurn = outcome.IsOk ? inline : null };
+        return outcome with
+        {
+            ResetHistoryEventId = reset, InlineTurn = outcome.IsOk ? inline : null,
+            EagerSteps = outcome.IsOk ? eager : [], WorkflowType = workflowType,
+        };
     }
 
     // ------------------------------------------------------------------ update
