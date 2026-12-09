@@ -318,7 +318,13 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Yük ortamında ölçülmedi (plan: `eng/load` mongodb profili, PostgreSQL ile karşılaştırma).
+- İlk ölçüm (2026-12-09, `a62979f`, `eng/load` varsayılan sınırlar: Seyir 4 CPU, veritabanı 4 CPU / 4 GB, tek düğüm,
+  dayanıklı commit): activity taramasında PostgreSQL 800/sn'de 764/sn, MongoDB 600/sn'de 593/sn ve 800/sn'de 484/sn
+  tamamladı. child (150/sn önerilen) PostgreSQL 79/sn, MongoDB 52–54/sn. İki koşuda da veritabanı CPU'su sınırdaydı
+  (MongoDB ortalama ≈ %350/400); MongoDB aynı CPU ile PostgreSQL'in işinin yaklaşık üçte ikisini yapıyor. `FenceStripes`
+  64 → 256 WriteConflict'i 350/sn'den 88/sn'ye indirdi ama verimi değiştirmedi: darboğaz şerit çakışması değil, işlem
+  başına mongod CPU'su. `flow_run` güncellemeleri oplog'a neredeyse bütün belgeyi yazar (her yazıda değişen `info` blob'u).
+  Alarm işleme hızı ve flow yeniden yüklemeleri bu turda ölçülmedi.
 - Text eşleşmesi PostgreSQL'in `to_tsvector('simple')` bölmesine yakındır ama aynı değildir (ör. noktalı sayılar,
   e-posta adresleri farklı bölünebilir); doğrulanmadı.
 - Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.
