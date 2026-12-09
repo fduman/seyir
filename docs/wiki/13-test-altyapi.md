@@ -65,7 +65,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineCancelTests.cs` | 188 | İptal ve sonlandırma. |
 | `FlowMachineContinueAsNewTests.cs` | 185 | Continue-as-new, ilk turn gecikmesi, zincir süresi. |
 | `FlowMachineHeartbeatTests.cs` | 155 | Local activity: turn uzatma ve marker'lar. |
-| `FlowMachineStandaloneTests.cs` | 146 | Standalone activity flow'u. |
+| `FlowMachineStandaloneTests.cs` | 225 | Standalone activity flow'u. |
 | `CellContextTests.cs` | 411 | Okuma sınırları, kira, drain; `InMemoryCellLeaseStore` + `FaultInjectingCellLeaseStore`, deterministik. |
 | `JournalReaderTests.cs` / `JournalChainTests.cs` | 122 / 61 | Atalı daldan okuma; düğüm başına en yüksek geçerli txn seçimi. |
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
