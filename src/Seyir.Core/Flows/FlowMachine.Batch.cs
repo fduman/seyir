@@ -1,5 +1,6 @@
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
 using Temporalio.Api.WorkflowService.V1;
 
 namespace Seyir.Core.Flows;
@@ -8,6 +9,13 @@ namespace Seyir.Core.Flows;
 /// <param name="Request">Doğrulanmış istek; hedef listesi <c>target_executions</c>'ta.</param>
 /// <param name="TotalEstimate">Sorgulu işte başlangıçtaki sayım, hedef listesinde liste uzunluğu.</param>
 public sealed record BatchStart(StartBatchOperationRequest Request, long TotalEstimate);
+
+/// <summary>Yürütücünün bir checkpoint'te yazdığı ilerleme (sayaçlar bu checkpoint'ten bu yana artış).</summary>
+/// <param name="PageToken">Sorgulu işte sıradaki sayfanın jetonu (boş: sayfa kalmadı).</param>
+/// <param name="NextTarget">Hedef listesinde sıradaki hedefin sırası.</param>
+/// <param name="Errors">Bu aralıkta hatalı biten hedeflerin özetleri (en yenisi sonda).</param>
+public sealed record BatchProgress(long Succeeded, long Failed, Google.Protobuf.ByteString PageToken, int NextTarget,
+    IReadOnlyList<string> Errors);
 
 /// <summary>
 /// Batch işi (Temporal: <c>temporal-sys-batch-workflow</c>): turn'süz bir flow. Hedeflere işlem uygulamak flow'un
@@ -31,10 +39,101 @@ public sealed partial class FlowMachine
 
     public bool IsBatch => Info.Kind == BatchKind;
 
-    private void StartBatch(BatchStart start)
+    /// <summary>
+    /// Yürütücünün checkpoint'ler arası en uzun sessizliği: checkpoint ya da uyanma olmadan bu süre geçerse uyanma alarmı
+    /// yürütücüyü (gerekirse cell'in yeni sahibinde) yeniden başlatır (Temporal: batch activity'sinin heartbeat zaman aşımı).
+    /// </summary>
+    public static readonly TimeSpan BatchLease = TimeSpan.FromSeconds(30);
+
+    private void StartBatch(BatchStart start, DateTimeOffset now)
     {
         Info.Kind = BatchKind;
         Info.Batch = new BatchState { Request = start.Request, TotalEstimate = start.TotalEstimate };
+        AddBatchWake(now);
+    }
+
+    private void AddBatchWake(DateTimeOffset at)
+    {
+        long version = Info.Batch.ProgressVersion;
+        AddAlarmTask(at, NewAlarmRecord(r => r.BatchWake = new BatchWake { ProgressVersion = version }));
+    }
+
+    /// <summary>
+    /// Uyanma: iş çalışıyor ve uyanma güncelse (arada checkpoint yazılmadıysa) sonraki uyanma kurulur ve Ok döner; alarm
+    /// işleyicisi bunun üzerine yürütücüyü dürter (zaten çalışıyorsa bir şey olmaz). Eski uyanma bayattır.
+    /// </summary>
+    private FlowOpResult FireBatchWake(BatchWake wake, DateTimeOffset now)
+    {
+        if (!IsBatch || !IsRunning || wake.ProgressVersion != Info.Batch.ProgressVersion)
+        {
+            return FlowOpResult.Stale;
+        }
+        AddBatchWake(now + BatchLease);
+        return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Yürütücünün checkpoint'i: ilerleme eklenir, sürüm artar ve yeni uyanma kurulur (eski uyanmalar bayatlar). İş bittiyse
+    /// (<paramref name="done"/>) Temporal gibi başarıyla kapanır: hatalı hedefler işi başarısız yapmaz, sayaçlarda görünür.
+    /// Sürüm tutmazsa (başka bir yürütücü ilerletti) <see cref="FlowOpResult.Stale"/>: çağıran durmalı.
+    /// <paramref name="failure"/>: iş sürdürülemiyor (ör. sorgu artık geçersiz); iş bu hatayla Failed kapanır.
+    /// </summary>
+    public FlowOpResult CheckpointBatch(long expectedVersion, BatchProgress progress, bool done, DateTimeOffset now, string? failure = null)
+    {
+        ArgumentNullException.ThrowIfNull(progress);
+        if (!IsBatch)
+        {
+            return FlowOpResult.Invalid;
+        }
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        var state = Info.Batch;
+        if (state.ProgressVersion != expectedVersion)
+        {
+            return FlowOpResult.Stale;
+        }
+        state.SuccessCount += progress.Succeeded;
+        state.FailureCount += progress.Failed;
+        state.PageToken = progress.PageToken;
+        state.NextTarget = progress.NextTarget;
+        foreach (string error in progress.Errors.Skip(Math.Max(0, progress.Errors.Count - BatchRecentErrors)))
+        {
+            state.RecentErrors.Add(error.Length > 1000 ? error[..1000] : error);
+        }
+        while (state.RecentErrors.Count > BatchRecentErrors)
+        {
+            state.RecentErrors.RemoveAt(0);
+        }
+        state.ProgressVersion++;
+        if (failure is not null)
+        {
+            var failed = NewEvent(EventType.WorkflowExecutionFailed, now);
+            failed.WorkflowExecutionFailedEventAttributes = new WorkflowExecutionFailedEventAttributes
+            {
+                Failure = new Temporalio.Api.Failure.V1.Failure
+                {
+                    Message = failure.Length > 1000 ? failure[..1000] : failure,
+                    ApplicationFailureInfo = new Temporalio.Api.Failure.V1.ApplicationFailureInfo { NonRetryable = true },
+                },
+                RetryState = RetryState.NonRetryableFailure,
+            };
+            Append(failed);
+            Close(WorkflowExecutionStatus.Failed, now);
+        }
+        else if (done)
+        {
+            var completed = NewEvent(EventType.WorkflowExecutionCompleted, now);
+            completed.WorkflowExecutionCompletedEventAttributes = new WorkflowExecutionCompletedEventAttributes();
+            Append(completed);
+            Close(WorkflowExecutionStatus.Completed, now);
+        }
+        else
+        {
+            AddBatchWake(now + BatchLease);
+        }
+        return FlowOpResult.Ok;
     }
 }
 

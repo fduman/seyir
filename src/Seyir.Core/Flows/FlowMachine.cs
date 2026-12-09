@@ -604,7 +604,7 @@ public sealed partial class FlowMachine
         }
         else if (request.Batch is { } batch)
         {
-            machine.StartBatch(batch);
+            machine.StartBatch(batch, now);
         }
         else if (delay > TimeSpan.Zero)
         {
@@ -1256,6 +1256,7 @@ public sealed partial class FlowMachine
             AlarmRecord.WorkOneofCase.StepRetry => RetryStep(record.StepRetry, now),
             AlarmRecord.WorkOneofCase.FirstTurn => StartFirstTurn(now),
             AlarmRecord.WorkOneofCase.ScheduleWake => FireScheduleWake(record.ScheduleWake, now),
+            AlarmRecord.WorkOneofCase.BatchWake => FireBatchWake(record.BatchWake, now),
             AlarmRecord.WorkOneofCase.DispatchRetry => RetryDispatch(record.DispatchRetry, now),
             _ => FlowOpResult.Invalid,
         };

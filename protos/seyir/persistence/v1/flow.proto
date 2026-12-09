@@ -434,6 +434,7 @@ message AlarmRecord {
     JournalCleanup journal_cleanup = 19;
     ScheduleWake schedule_wake = 20;
     DispatchRetry dispatch_retry = 21;
+    BatchWake batch_wake = 22;
   }
 }
 
@@ -526,4 +527,10 @@ message CellState {
 // Schedule'ın uyanması: takvimdeki anlar ve bekleyen başlatmalar işlenir.
 message ScheduleWake {
   google.protobuf.Timestamp fire_time = 1;
+}
+
+// Batch işinin uyanması: yürütücü bu düğümde çalışmıyorsa başlar. İşin ilerleme sürümü değiştiyse (yeni checkpoint kendi
+// uyanmasını kurdu) bayattır.
+message BatchWake {
+  int64 progress_version = 1;
 }

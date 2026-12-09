@@ -52,6 +52,8 @@ MAP = [
     ("src/Seyir.Cluster/", ["03"]),
     ("src/Seyir.Features/Node/NamespacePurger.cs", ["03", "08"]),
     ("src/Seyir.Features/Node/BatchOptions.cs", ["03", "16"]),
+    ("src/Seyir.Features/Node/IBatchWakes.cs", ["03", "16"]),
+    ("src/Seyir.Features/Batch/", ["16"]),
     ("src/Seyir.Features/Node/", ["03"]),
     ("src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs", ["09", "11"]),
     ("src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs", ["11", "16"]),

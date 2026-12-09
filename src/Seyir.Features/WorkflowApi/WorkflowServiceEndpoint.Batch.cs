@@ -40,10 +40,12 @@ public sealed partial class WorkflowServiceEndpoint
         Require(!string.IsNullOrEmpty(request.Reason), "Reason is not set on request.");
         Require(System.Text.Encoding.UTF8.GetByteCount(request.Reason) <= limits.MaxReasonBytes, "Reason exceeds size limit.");
         Require(request.OperationCase != StartBatchOperationRequest.OperationOneofCase.None, "Batch operation is not set on request.");
-        if (request.OperationCase == StartBatchOperationRequest.OperationOneofCase.UpdateWorkflowOptionsOperation)
+        if (request.OperationCase is not (StartBatchOperationRequest.OperationOneofCase.TerminationOperation
+            or StartBatchOperationRequest.OperationOneofCase.CancellationOperation or StartBatchOperationRequest.OperationOneofCase.DeletionOperation))
         {
-            // UpdateWorkflowExecutionOptions bu sunucuda yok.
-            throw new RpcException(new Status(StatusCode.Unimplemented, "Batch operation UpdateWorkflowOptions is not supported by this Seyir server."));
+            // Yürütücü henüz yalnızca workflow sonlandırma, iptal ve silmeyi uygular (öbürleri plan B3; UpdateWorkflowOptions:
+            // UpdateWorkflowExecutionOptions bu sunucuda yok).
+            throw new RpcException(new Status(StatusCode.Unimplemented, $"Batch operation {request.OperationCase} is not supported by this Seyir server."));
         }
         Require(request.MaxOperationsPerSecond >= 0 && float.IsFinite(request.MaxOperationsPerSecond), "MaxOperationsPerSecond must not be negative.");
 #pragma warning disable CS0612 // eski executions alanı hâlâ kabul edilir (Temporal gibi)

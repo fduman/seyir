@@ -192,7 +192,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L517)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L518)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -322,7 +322,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1724](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1775)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1724](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1780)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -694,11 +694,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:478](../../src/Seyir.Server/SeyirHost.cs#L491), iki geçişli `MigrateAsync`
-[SeyirHost.cs:558](../../src/Seyir.Server/SeyirHost.cs#L570), izleyici [SeyirHost.cs:617](../../src/Seyir.Server/SeyirHost.cs#L629),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:690](../../src/Seyir.Server/SeyirHost.cs#L702). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:478](../../src/Seyir.Server/SeyirHost.cs#L497), iki geçişli `MigrateAsync`
+[SeyirHost.cs:558](../../src/Seyir.Server/SeyirHost.cs#L576), izleyici [SeyirHost.cs:617](../../src/Seyir.Server/SeyirHost.cs#L635),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:690](../../src/Seyir.Server/SeyirHost.cs#L708). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L523)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L529)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1004,7 +1004,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:205](../../src/Seyir.Server/SeyirHost.cs#L205))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:494](../../src/Seyir.Server/SeyirHost.cs#L506)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:494](../../src/Seyir.Server/SeyirHost.cs#L512)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

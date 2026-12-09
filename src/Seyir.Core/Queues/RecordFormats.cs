@@ -59,6 +59,7 @@ public static class RecordFormats
         [AlarmRecord.WorkOneofCase.JournalCleanup] = Ungated,
         [AlarmRecord.WorkOneofCase.ScheduleWake] = Ungated,
         [AlarmRecord.WorkOneofCase.DispatchRetry] = Ungated,
+        [AlarmRecord.WorkOneofCase.BatchWake] = BatchFlow,
     };
 
     /// <summary>Dispatch kuyruğu ve lane backlog'u kayıt türleri (<see cref="DispatchRecord"/> work oneof'u).</summary>

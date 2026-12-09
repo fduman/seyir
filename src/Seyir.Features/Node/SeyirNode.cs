@@ -78,6 +78,9 @@ public sealed record SeyirNodeOptions
     /// <summary>Batch işlerinin sınırları.</summary>
     public BatchOptions Batch { get; init; } = new();
 
+    /// <summary>Batch işlerinin yürütücüsü (host kurar); yoksa batch işleri ilerlemez.</summary>
+    public IBatchWakes? BatchWakes { get; init; }
+
     /// <summary>
     /// Namespace yeteneklerinde poller ölçeklemesine otomatik katılım bildirilir (Temporal: PollerAutoscalingAutoEnroll):
     /// poller ayarı verilmemiş worker'lar (SDK .NET 1.22+, Go 1.47+, Java 1.38+, Python 1.36+) sabit poller yerine
@@ -391,7 +394,7 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 EngineOptions(), options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                SearchAttributes: SearchAttributes);
+                SearchAttributes: SearchAttributes, BatchWakes: options.BatchWakes);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

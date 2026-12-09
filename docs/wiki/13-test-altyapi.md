@@ -54,6 +54,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineStepOperationTests.cs` | 388 | Pause/Unpause/Reset/UpdateActivityOptions. |
 | `FlowMachineSpeculativeTests.cs` | 370 | Spekülatif turn: bellekte açılır, retle atılır, gerekince normal turn'e çevrilir. |
 | `FlowMachineScheduleTests.cs` | 359 | Schedule flow'u: alarm, relay ile başlatma, kapanış izleme. |
+| `FlowMachineBatchTests.cs` | 110 | Batch flow'u: uyanma alarmı, checkpoint, bayat uyanma/checkpoint, kapanış. |
 | `FlowMachineRebuildTests.cs` | 350 | Reset'in geçmişten yeniden kurduğu durum = canlı makinenin durumu. |
 | `FlowMachineExternalTests.cs` | 309 | Dış signal ve iptal. |
 | `FlowMachineChildTests.cs` | 286 | Child workflow. |
@@ -639,4 +640,4 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (`OperatorService.CreateNexusEndpoint` yok), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
 - Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus endpoint'i, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
-- README'ye göre Temporal UI'ın batch sayfası listeler ama batch yürütücüsü olmadığı için işler hedeflere uygulanmaz.
+- README'ye göre Temporal UI'ın batch sayfası listeler; batch'te signal ve reset henüz yok.

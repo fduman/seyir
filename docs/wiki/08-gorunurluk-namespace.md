@@ -336,7 +336,7 @@ sequenceDiagram
   ([FlowMachine.cs:618](../../src/Seyir.Core/Flows/FlowMachine.cs#L625)), kapanışta (`Close`, L3769), search attribute
   upsert'inde (`MergeSearchAttributes`, L3072), memo değişikliğinde (`MergeMemo`, L3090), başlatma gecikmesindeki run'a
   gelen signal yürütme zamanını değiştirince (L1136), reset, rebuild, schedule durum değişiklikleri ve standalone
-  activity'nin başlatma gecikmesi değişince doğru yapılır. `TakeChanges` ([FlowMachine.cs:1292](../../src/Seyir.Core/Flows/FlowMachine.cs#L1299))
+  activity'nin başlatma gecikmesi değişince doğru yapılır. `TakeChanges` ([FlowMachine.cs:1292](../../src/Seyir.Core/Flows/FlowMachine.cs#L1300))
   yazı başına **tek** bir catalog görevi ekler (test: `Start_and_close_each_write_one_catalog_task`).
 - **Görev veri taşımaz:** işleyici run'ın o anki durumunu okur. Böylece birden çok görev birikse de son durum yazılır;
   geç işlenen eski görev `Version` sayesinde yeni kaydı ezmez.
@@ -348,7 +348,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1784)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1789)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
   yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.
@@ -386,7 +386,7 @@ sequenceDiagram
   ([WorkflowServiceEndpoint.cs:255](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L255)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
-  [FlowMachine.cs:3024](../../src/Seyir.Core/Flows/FlowMachine.cs#L3031); başka realm'e giden child'da yalnızca boyut).
+  [FlowMachine.cs:3024](../../src/Seyir.Core/Flows/FlowMachine.cs#L3032); başka realm'e giden child'da yalnızca boyut).
 - `IsReserved`: sistem adları, önceden tanımlılar, sütunsuz önceden tanımlılar (`BatcherNamespace`, `TemporalPauseInfo`,
   `TemporalReportedProblems`: saklanır ama sorgulanamaz), `NamespaceId`, `Memo`, `MemoEncoding`, `VisibilityTaskKey`,
   `Temporal` ile başlayan her ad ve ayrılmış sütun adları.
@@ -461,7 +461,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:376](../../src/Seyir.Server/SeyirHost.cs#L382)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:376](../../src/Seyir.Server/SeyirHost.cs#L388)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 
@@ -469,8 +469,8 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:376](../../src/Seyir.Server/SeyirHost.c
   gitmez, çünkü run kapanırken yazı yolunda çağrılır). Liste henüz yüklenmediyse ya da realm bilinmiyorsa `null` döner:
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
-  ([SeyirNode.cs:159](../../src/Seyir.Features/Node/SeyirNode.cs#L162)).
-- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3857) `kapanış + retention`
+  ([SeyirNode.cs:159](../../src/Seyir.Features/Node/SeyirNode.cs#L165)).
+- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3858) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1629) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**
@@ -577,7 +577,7 @@ Kim çağırır: Workflow API uç noktaları (`RealmAsync` her RPC'de), `FlowCat
 - Eski `ListOpenWorkflowExecutions` / `ListClosedWorkflowExecutions` RPC'leri yok (README "Görünürlük").
 - `ORDER BY` ve `LIMIT` desteklenmez (SQL visibility gibi); `GROUP BY` yalnızca üç alanda.
 - `StateTransitionCount` sorguda kabul edilir; kodda `TakeChanges` her kalıcı geçişte `Info.StateTransitionCount++` yapıyor
-  ([FlowMachine.cs:1307](../../src/Seyir.Core/Flows/FlowMachine.cs#L1314)) ve `CatalogEntries.Of` kapanışta bunu yazıyor,
+  ([FlowMachine.cs:1307](../../src/Seyir.Core/Flows/FlowMachine.cs#L1315)) ve `CatalogEntries.Of` kapanışta bunu yazıyor,
   ama README "Seyir durum geçişlerini saymaz, değeri her zaman boştur" diyor. README eskimiş olabilir; bu fark
   doğrulanmadı.
 - `RunId` için `STARTS_WITH` ve sıralama karşılaştırmaları yok; geçersiz kimlik hiçbir run'a uymaz.

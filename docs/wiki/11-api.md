@@ -84,7 +84,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:385–387](../../src/Seyir.Server/SeyirHost.cs#L391) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:385–387](../../src/Seyir.Server/SeyirHost.cs#L397) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -431,9 +431,9 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | RPC | İşleyici | Core API | Yön. |
 | --- | --- | --- | --- |
 | `StartBatchOperation` | [Batch.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L28) | `RequireFormat(BatchFlow)`, `ICatalogStore.CountAsync` (toplam, eşzamanlılık), `FlowEngine.StartAsync(Batch=BatchStart)` | C |
-| `DescribeBatchOperation` | [Batch.cs:135](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L135) | `ReadAsync` → `Info.Batch` | C |
-| `StopBatchOperation` | [Batch.cs:178](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L178) | `FlowMachine.Terminate` (yalnızca `IsBatch`) | C |
-| `ListBatchOperations` | [Batch.cs:199](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L199) | `VisibilityQueries.BatchFilter`, `ICatalogStore.ListAsync` | — |
+| `DescribeBatchOperation` | [Batch.cs:135](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L137) | `ReadAsync` → `Info.Batch` | C |
+| `StopBatchOperation` | [Batch.cs:178](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L180) | `FlowMachine.Terminate` (yalnızca `IsBatch`) | C |
+| `ListBatchOperations` | [Batch.cs:199](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L201) | `VisibilityQueries.BatchFilter`, `ICatalogStore.ListAsync` | — |
 
 ### Görünürlük, task queue, worker kaydı
 

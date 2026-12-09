@@ -85,6 +85,8 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void NamespacePurged(string name) => LogNamespacePurged(name);
 
+    public void BatchRunnerFailed(string realmId, string jobId, Exception error) => LogBatchRunnerFailed(error, realmId, jobId);
+
     public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
 
     public void JournalTreesScavenged(string nodeId, CellId cell, int trees) => LogJournalTreesScavenged(nodeId, cell.Value, trees);
@@ -135,6 +137,9 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1401, Level = LogLevel.Warning, Message = "Batch job {JobId} (realm {Realm}) runner failed; its next wake restarts it.")]
+    private partial void LogBatchRunnerFailed(Exception error, string realm, string jobId);
 
     [LoggerMessage(EventId = 1103, Level = LogLevel.Warning, Message = "Cell {Cell} {Queue} queue batch preparation failed; the page is processed task by task.")]
     private partial void LogPrepareFailed(Exception error, int cell, string queue);

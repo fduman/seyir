@@ -16,6 +16,7 @@ namespace Seyir.Features.Node;
 /// <param name="RetryDelay">Devralma reddedilince ya da kira kaybedilince yeniden denemeden önce bekleme.</param>
 /// <param name="Catalog">Görünürlük deposu; yoksa catalog görevleri yazılmadan silinir (kuyruk büyümesin).</param>
 /// <param name="SearchAttributes">Search attribute şemaları (görünürlük kaydının sütunları); yoksa depodan okunur.</param>
+/// <param name="BatchWakes">Batch işlerinin yürütücüsü; yoksa batch işleri uyanır ama ilerlemez.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
     IFlowStore Flows,
@@ -31,7 +32,8 @@ public sealed record CellHostServices(
     TimeSpan RetryDelay,
     TimeProvider Time,
     ICatalogStore? Catalog = null,
-    SearchAttributeRegistry? SearchAttributes = null);
+    SearchAttributeRegistry? SearchAttributes = null,
+    IBatchWakes? BatchWakes = null);
 
 /// <summary>
 /// Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Cell'i devralır;
@@ -168,8 +170,13 @@ public sealed class CellHost : IAsyncDisposable
         {
             var engine = new FlowEngine(cell, _services.Flows, _services.Journal, _services.Engine with { Time = _services.Time });
             var queues = _services.Queues with { Time = _services.Time, Events = _services.Events };
+            // Cell bırakılınca ya da durdurulunca iptal: işleyiciler ve batch yürütücüleri.
+            using var owned = CancellationTokenSource.CreateLinkedTokenSource(stop);
             var dispatch = new DispatchProcessor(cell, _services.Queue, _services.Dispatch, queues, engine.DeferDispatchAsync);
-            var alarms = new AlarmProcessor(cell, _services.Queue, new FlowAlarmHandler(engine), queues);
+            var batchWakes = _services.BatchWakes;
+            var ownedToken = owned.Token;
+            var alarms = new AlarmProcessor(cell, _services.Queue,
+                new FlowAlarmHandler(engine, batchWakes is null ? null : flow => batchWakes.Wake(engine, flow, ownedToken)), queues);
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             var catalog = new CatalogProcessor(cell, _services.Queue,
                 _services.Catalog is { } store ? new FlowCatalogHandler(engine, store, SearchAttributeRegistryOf(store)) : DiscardCatalogHandler.Instance, queues);
@@ -186,7 +193,6 @@ public sealed class CellHost : IAsyncDisposable
             _context = cell;
             _engine = engine;
             _ready.TrySetResult(engine);
-            using var owned = CancellationTokenSource.CreateLinkedTokenSource(stop);
             try
             {
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,

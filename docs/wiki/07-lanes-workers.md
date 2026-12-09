@@ -186,7 +186,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
 ### 4.1 Lane'in hangi düğümde yaşadığı
 
 - Halka (`CellRing`, bkz. [03](03-node-kume.md)) her `LaneKey`'i bir düğüme düşürür.
-  [SeyirNode.RouteLane](../../src/Seyir.Features/Node/SeyirNode.cs#L230) üç sonuç döner: `Local`, `Remote(adres)`,
+  [SeyirNode.RouteLane](../../src/Seyir.Features/Node/SeyirNode.cs#L233) üç sonuç döner: `Local`, `Remote(adres)`,
   `Unknown`. Halka lane'i bu düğüme veriyor ama üyelik görüntüsü bayatsa ya da düğüm kendini canlı üyeler arasında
   görmüyorsa sonuç `Unknown`'dır: sahipliği bilinmeyen lane iş vermesin.
 - Dispatch tarafı: [RoutedDispatchSink](../../src/Seyir.Features/Node/LaneRouting.cs#L53) işi yerel lane'e ya da
@@ -201,7 +201,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   lane'leri `Remove` ile kapatır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe gider), kalanlarda
   `Lane.Refresh()` çağırır (epoch yeniden alınır: arada başka düğüm devraldıysa o fence'lenir; backlog store'dan yeniden
   okunur). Görüntü değişmese de her 10 sn'de (`LaneRecheckInterval`,
-  [SeyirNode.cs:531](../../src/Seyir.Features/Node/SeyirNode.cs#L551)) `Lane.Recheck()` store'u epoch'a dokunmadan
+  [SeyirNode.cs:531](../../src/Seyir.Features/Node/SeyirNode.cs#L554)) `Lane.Recheck()` store'u epoch'a dokunmadan
   yeniden okutur: bayat halkalı bir düğümün o arada yazdığı iş boşta beklemesin.
 
 ### 4.2 Teklif: sync match ya da backlog
@@ -390,7 +390,7 @@ sequenceDiagram
 ```
 
 - [TryStartAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63): `engineFor(flow)` bu düğümde çalışan motoru verirse
-  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:337](../../src/Seyir.Features/Node/SeyirNode.cs#L357))
+  yerelde başlatır; vermezse `remote` temsilcisi ([SeyirNode.cs:337](../../src/Seyir.Features/Node/SeyirNode.cs#L360))
   halkadan flow'un cell sahibini bulur ve `peers.StartAsync` çağırır. Sahip bilinmiyorsa ya da cell bu düğümde
   devralınıyorsa `TaskStartUnavailableException`: iş backlog'da kalır.
 - Turn ([StartTurnAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L100)): `FlowMachine.RecordTurnStarted` idempotenttir:
@@ -459,12 +459,12 @@ başlatır".
   henüz teslim edilmemiş işler `StickyHandOff` (düğümde `RoutedDispatchSink.DispatchAsync`) ile normal kuyruğa verilir;
   en çok 10 sn (`StickyHandOffLimit`), en iyi çaba. Teslim olmayan işler turn'ün ScheduleToStart alarmıyla normal kuyruğa
   geçer.
-- Düğüm kapanışında [BeginDrain](../../src/Seyir.Features/Node/SeyirNode.cs#L205) → `DrainAndCloseAsync`: önce sticky
+- Düğüm kapanışında [BeginDrain](../../src/Seyir.Features/Node/SeyirNode.cs#L208) → `DrainAndCloseAsync`: önce sticky
   backlog'lar devredilir (normal lane'ler hâlâ açıkken), sonra bütün lane'ler kapanır.
 
 ### 4.8 Worker heartbeat kaydı
 
-- Kaydın yeri: [SeyirNode.WorkerRegistryLane(realm)](../../src/Seyir.Features/Node/SeyirNode.cs#L184) =
+- Kaydın yeri: [SeyirNode.WorkerRegistryLane(realm)](../../src/Seyir.Features/Node/SeyirNode.cs#L187) =
   `LaneKey(realm, "/_sys/workers", Turn)`. Bu bir lane olarak **açılmaz**, yalnızca halkada sahip düğümü seçmek için
   kullanılır. `/_sys/` öneki kullanıcı task queue adlarında yasaktır (`LanePartitions.IsValidName`), çakışma olmaz.
 - [OnWorkerRegistryAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153): sahip bu düğümse

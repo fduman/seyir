@@ -10,8 +10,8 @@ using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.Workfl
 namespace Seyir.Sdk.Tests;
 
 /// <summary>
-/// Batch işleri (B1: API iskeleti): doğrulama, Describe/List/Stop, iş kimliğinin tekliği, namespace başına eşzamanlılık
-/// sınırı ve küme biçim kapısı. Hedeflere işlem uygulayan yürütücü B2'de gelir; burada iş Running kalır.
+/// Batch işleri: doğrulama, Describe/List/Stop, iş kimliğinin tekliği, namespace başına eşzamanlılık sınırı, küme biçim
+/// kapısı ve yürütücü (sonlandırma, iptal, silme; durdurma; düğüm yeniden başlayınca devam ve tekrara dayanıklılık).
 /// </summary>
 public sealed class BatchTests
 {
@@ -68,6 +68,7 @@ public sealed class BatchTests
             start.Executions.Add(new WorkflowExecution { WorkflowId = "wf-a" });
             start.Executions.Add(new WorkflowExecution { WorkflowId = "wf-b", RunId = Guid.NewGuid().ToString() });
 #pragma warning restore CS0612
+            start.MaxOperationsPerSecond = 0.01f; // ilk hedeften sonra 100 sn bekler: iş test boyunca çalışır
             await service.StartBatchOperationAsync(start, cancellationToken: Ct);
 
             var described = await service.DescribeBatchOperationAsync(new DescribeBatchOperationRequest { Namespace = Ns, JobId = job }, cancellationToken: Ct);
@@ -197,6 +198,204 @@ public sealed class BatchTests
             Assert.Equal(StatusCode.FailedPrecondition, ex.StatusCode);
         });
     }
+
+    [Fact]
+    public async Task Terminate_job_terminates_listed_workflows_and_counts_the_missing_one_as_a_failure()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string prefix = "bt-" + Guid.NewGuid().ToString("N");
+        await Within(async () =>
+        {
+            await StartWorkflowsAsync(service, prefix, 3);
+            string job = "job-" + Guid.NewGuid().ToString("N");
+            var start = Terminate(job, $"{prefix}-0", $"{prefix}-1", $"{prefix}-2", $"{prefix}-missing");
+            start.TerminationOperation.Details = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("\"d\"") } } };
+            await service.StartBatchOperationAsync(start, cancellationToken: Ct);
+
+            var done = await CompletedAsync(service, job);
+            Assert.Equal(BatchOperationState.Completed, done.State);
+            Assert.Equal(3, done.CompleteOperationCount);
+            Assert.Equal(1, done.FailureOperationCount);
+            for (int i = 0; i < 3; i++)
+            {
+                var history = await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+                {
+                    Namespace = Ns, Execution = new WorkflowExecution { WorkflowId = $"{prefix}-{i}" },
+                }, cancellationToken: Ct);
+                var close = history.History.Events.Last();
+                Assert.Equal(EventType.WorkflowExecutionTerminated, close.EventType);
+                Assert.Equal("test reason", close.WorkflowExecutionTerminatedEventAttributes.Reason);
+                Assert.Equal("tester", close.WorkflowExecutionTerminatedEventAttributes.Identity);
+                Assert.Equal("\"d\"", close.WorkflowExecutionTerminatedEventAttributes.Details.Payloads_[0].Data.ToStringUtf8());
+            }
+        });
+    }
+
+    [Fact]
+    public async Task Query_jobs_cancel_and_delete_matching_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string prefix = "bq" + Guid.NewGuid().ToString("N");
+        await Within(async () =>
+        {
+            string type = await StartWorkflowsAsync(service, prefix, 5);
+            string query = $"WorkflowType = '{type}'";
+            await Eventually(async () => (await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = Ns, Query = query },
+                cancellationToken: Ct)).Count, c => c == 5);
+
+            string cancel = "job-" + Guid.NewGuid().ToString("N");
+            await service.StartBatchOperationAsync(new StartBatchOperationRequest
+            {
+                Namespace = Ns, JobId = cancel, Reason = "cancel all", VisibilityQuery = query,
+                CancellationOperation = new BatchOperationCancellation { Identity = "tester" },
+            }, cancellationToken: Ct);
+            var canceled = await CompletedAsync(service, cancel);
+            Assert.Equal((5, 0L), (canceled.CompleteOperationCount, canceled.FailureOperationCount));
+            var history = await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = Ns, Execution = new WorkflowExecution { WorkflowId = $"{prefix}-0" },
+            }, cancellationToken: Ct);
+            var requested = Assert.Single(history.History.Events, e => e.EventType == EventType.WorkflowExecutionCancelRequested);
+            Assert.Equal("cancel all", requested.WorkflowExecutionCancelRequestedEventAttributes.Cause);
+
+            // Namespace başına bir iş: önceki işin kapanışı görünürlüğe yansıyınca silme başlar.
+            string delete = "job-" + Guid.NewGuid().ToString("N");
+            await Eventually(async () =>
+            {
+                try
+                {
+                    await service.StartBatchOperationAsync(new StartBatchOperationRequest
+                    {
+                        Namespace = Ns, JobId = delete, Reason = "delete all", VisibilityQuery = query,
+                        DeletionOperation = new BatchOperationDeletion { Identity = "tester" },
+                    }, cancellationToken: Ct);
+                    return true;
+                }
+                catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+                {
+                    return false;
+                }
+            }, ok => ok);
+            var deleted = await CompletedAsync(service, delete);
+            Assert.Equal(5, deleted.CompleteOperationCount);
+            await Eventually(async () => (await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = Ns, Query = query },
+                cancellationToken: Ct)).Count, c => c == 0);
+        });
+    }
+
+    [Fact]
+    public async Task Stopped_job_stops_applying_the_operation()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string prefix = "bs-" + Guid.NewGuid().ToString("N");
+        await Within(async () =>
+        {
+            await StartWorkflowsAsync(service, prefix, 10);
+            string job = "job-" + Guid.NewGuid().ToString("N");
+            var start = Terminate(job, [.. Enumerable.Range(0, 10).Select(i => $"{prefix}-{i}")]);
+            start.MaxOperationsPerSecond = 2;
+            await service.StartBatchOperationAsync(start, cancellationToken: Ct);
+            await Task.Delay(1200, Ct);
+            await service.StopBatchOperationAsync(new StopBatchOperationRequest { Namespace = Ns, JobId = job, Reason = "enough" }, cancellationToken: Ct);
+            await Task.Delay(3000, Ct); // durdurmadan sonra en çok ~1 sn daha işlem yapılabilir
+
+            int terminated = 0;
+            for (int i = 0; i < 10; i++)
+            {
+                var described = await service.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+                {
+                    Namespace = Ns, Execution = new WorkflowExecution { WorkflowId = $"{prefix}-{i}" },
+                }, cancellationToken: Ct);
+                terminated += described.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Terminated ? 1 : 0;
+            }
+            Assert.InRange(terminated, 1, 6);
+            var job2 = await service.DescribeBatchOperationAsync(new DescribeBatchOperationRequest { Namespace = Ns, JobId = job }, cancellationToken: Ct);
+            Assert.Equal(BatchOperationState.Failed, job2.State);
+        });
+    }
+
+    [Fact]
+    public async Task Job_resumes_on_restart_and_repeated_cancels_are_deduplicated()
+    {
+        string db = TestServer.NewDatabasePath();
+        int port = TestServer.FreePort();
+        string prefix = "br-" + Guid.NewGuid().ToString("N");
+        string job = "job-" + Guid.NewGuid().ToString("N");
+        await using (var first = await TestServer.StartAsync(db, port, deleteOnDispose: false))
+        {
+            using var channel = first.OpenChannel();
+            var service = new WorkflowServiceClient(channel);
+            await Within(async () =>
+            {
+                await StartWorkflowsAsync(service, prefix, 6);
+                var start = new StartBatchOperationRequest
+                {
+                    Namespace = Ns, JobId = job, Reason = "cancel", MaxOperationsPerSecond = 2,
+                    CancellationOperation = new BatchOperationCancellation { Identity = "tester" },
+                };
+                start.TargetExecutions.Add(Enumerable.Range(0, 6).Select(i => new Execution { Type = ExecutionType.Workflow, BusinessId = $"{prefix}-{i}" }));
+                await service.StartBatchOperationAsync(start, cancellationToken: Ct);
+                await Task.Delay(1500, Ct); // birkaç hedef işlendi, checkpoint henüz yok (tek sayfa)
+            });
+        }
+        await using (var second = await TestServer.StartAsync(db, port, deleteOnDispose: true))
+        {
+            using var channel = second.OpenChannel();
+            var service = new WorkflowServiceClient(channel);
+            await Within(async () =>
+            {
+                // Uyanma alarmı (kira süresi) yürütücüyü yeni süreçte başlatır; sayfa baştan işlenir.
+                var done = await CompletedAsync(service, job);
+                Assert.Equal((6L, 0L), (done.CompleteOperationCount, done.FailureOperationCount));
+                for (int i = 0; i < 6; i++)
+                {
+                    var history = await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+                    {
+                        Namespace = Ns, Execution = new WorkflowExecution { WorkflowId = $"{prefix}-{i}" },
+                    }, cancellationToken: Ct);
+                    Assert.Single(history.History.Events, e => e.EventType == EventType.WorkflowExecutionCancelRequested);
+                }
+            });
+        }
+    }
+
+    [Fact]
+    public void Request_ids_are_deterministic_version_5_uuids()
+    {
+        var target = new Execution { Type = ExecutionType.Workflow, BusinessId = "wf", RunId = "r" };
+        string a = Seyir.Features.Batch.BatchRunner.RequestIdOf("job", target);
+        Assert.Equal(a, Seyir.Features.Batch.BatchRunner.RequestIdOf("job", target));
+        Assert.NotEqual(a, Seyir.Features.Batch.BatchRunner.RequestIdOf("job2", target));
+        Assert.Equal('5', a[14]); // sürüm
+        Assert.Contains(a[19], "89ab");
+    }
+
+    private static async Task<string> StartWorkflowsAsync(WorkflowServiceClient service, string prefix, int count)
+    {
+        string type = "BatchTarget" + prefix.Replace("-", "", StringComparison.Ordinal);
+        for (int i = 0; i < count; i++)
+        {
+            await service.StartWorkflowExecutionAsync(new StartWorkflowExecutionRequest
+            {
+                Namespace = Ns,
+                WorkflowId = $"{prefix}-{i}",
+                WorkflowType = new WorkflowType { Name = type },
+                TaskQueue = new TaskQueue { Name = "q-" + prefix },
+                RequestId = Guid.NewGuid().ToString(),
+            }, cancellationToken: Ct);
+        }
+        return type;
+    }
+
+    private static Task<DescribeBatchOperationResponse> CompletedAsync(WorkflowServiceClient service, string job) =>
+        Eventually(async () => await service.DescribeBatchOperationAsync(new DescribeBatchOperationRequest { Namespace = Ns, JobId = job }, cancellationToken: Ct),
+            d => d.State != BatchOperationState.Running);
 
     private static StartBatchOperationRequest Terminate(string job, params string[] workflowIds)
     {

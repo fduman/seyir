@@ -6,8 +6,8 @@
 > tek bir uzun activity görünürlüğü sayfa sayfa okur ve her hedef için normal API çağrısını yapar. Temporal UI'nin toplu
 > seçim düğmeleri ve CLI'ın `--query` seçenekleri bu API'yi kullanır.
 
-Plan ve kararlar: [docs/plan-batch.md](../plan-batch.md). **Durum: B1** — API iskeleti ve küme biçim kapısı var; hedeflere
-işlemi uygulayan yürütücü (B2) henüz yok, başlatılan iş `Running` kalır.
+Plan ve kararlar: [docs/plan-batch.md](../plan-batch.md). **Durum: B2** — API, küme biçim kapısı ve yürütücü var; yürütücü
+workflow sonlandırma, iptal ve silmeyi uygular. Signal, reset ve activity işlemleri (B3) henüz `Unimplemented`.
 
 ## Özet
 
@@ -17,14 +17,18 @@ kullanıcı workflow'larıyla çakışmayı ve workflow API'lerinin batch flow'u
 flow kaydındadır: isteğin kendisi, toplam tahmini, başarılı/hatalı sayaçları ve yürütücünün ilerlemesi (sayfa jetonu ya da
 hedef listesindeki sıra). Görünürlükte `TemporalBatcher` bölümündedir; workflow listesinde çıkmaz.
 
-Hedeflere işlemi uygulamak flow'un işi değildir: B2'de gelecek düğüm yürütücüsü var olan API işleyicilerini çağırıp
-ilerlemeyi flow'a checkpoint olarak yazacak (Temporal'daki activity + heartbeat'in karşılığı).
+Hedeflere işlemi uygulamak flow'un işi değildir: işin cell'ini taşıyan düğümdeki **yürütücü** (`BatchRunner`) hedefleri
+sayfa sayfa okur, her hedef için düğümün kendi SDK portundaki API'yi çağırır ve her sayfadan sonra ilerlemeyi flow'a
+**checkpoint** olarak yazar (Temporal'daki batcher activity'si ve heartbeat'inin karşılığı). Yürütücüyü işin **uyanma
+alarmı** (`BatchWake`) başlatır.
 
 ## Dosya haritası
 
 | Dosya | Ne |
 | --- | --- |
-| [FlowMachine.Batch.cs](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs) | `BatchStart`, `BatchKind`, flow kimliği öneki, `StartBatch`; `BatchOperationKinds` (işlem dalı → API türü ve Temporal memo adı) |
+| [FlowMachine.Batch.cs](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs) | `BatchStart`, `BatchProgress`, `BatchKind`, `BatchLease`, flow kimliği öneki, `StartBatch`, `FireBatchWake`, `CheckpointBatch`; `BatchOperationKinds` (işlem dalı → API türü ve Temporal memo adı) |
+| [BatchRunner.cs](../../src/Seyir.Features/Batch/BatchRunner.cs) | Yürütücü: sayfalama, hız sınırı, işlem çağrıları, yeniden deneme, checkpoint; belirlenimli istek kimlikleri |
+| [IBatchWakes.cs](../../src/Seyir.Features/Node/IBatchWakes.cs) | Cell'in alarm işleyicisinden yürütücüye köprü (`CellHostServices.BatchWakes`) |
 | [WorkflowServiceEndpoint.Batch.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs) | Start/Describe/Stop/List RPC'leri, doğrulama, eşzamanlılık sınırı |
 | [BatchOptions.cs](../../src/Seyir.Features/Node/BatchOptions.cs) | Sınırlar (`Seyir:Batch:*`) |
 | [flow.proto `BatchState`](../../protos/seyir/persistence/v1/flow.proto#L290) | Kalıcı durum |
@@ -59,18 +63,18 @@ ilerlemeyi flow'a checkpoint olarak yazacak (Temporal'daki activity + heartbeat'
 
 ### Describe, Stop, List
 
-- **Describe** ([DescribeBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L138)):
-  güncel run okunur ([BatchDescriptionOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L148)): işlem
+- **Describe** ([DescribeBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L140)):
+  güncel run okunur ([BatchDescriptionOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L150)): işlem
   türü (API'nin yeni, kullanımdan kalkmamış değerleri, ör. `TERMINATE_WORKFLOW`), durum, başlangıç/kapanış, sayaçlar,
   kimlik (işlem mesajındaki `identity`), neden, sorgu ve hedefler. İş yoksa `NotFound`.
-- **Durum eşlemesi** ([BatchStateOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L171)): çalışan →
+- **Durum eşlemesi** ([BatchStateOf](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L173)): çalışan →
   `Running`, tamamlanan → `Completed`, öbür kapanışlar (sonlandırılan dahil) → `Failed`. Stop sonrası `Failed` Temporal'dan
   doğrulanmadı (plan B0).
-- **Stop** ([StopBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L182)): `reason`
+- **Stop** ([StopBatchOperationLocalAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L184)): `reason`
   zorunlu; iş `Terminate` ile kapatılır. Yalnızca batch flow'una uygulanır (Temporal #12077: aksi halde batch API'si
   herhangi bir workflow'u sonlandırmanın arka kapısı olurdu); önek bunu zaten sağlar, makinede tür de denetlenir. Kapanmış
   iş `NotFound` "batch operation already completed".
-- **List** ([ListBatchOperations](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L199)): istek iletilmez;
+- **List** ([ListBatchOperations](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs#L201)): istek iletilmez;
   görünürlükte `TemporalBatcher` bölümü (`VisibilityQueries.BatchFilter`), çalışan ve kapanmış işler. İşlem türü kaydın
   `batch_operation_type` memo'sundan okunur. Kısa bir gecikmeyle güncellenir.
 
@@ -81,10 +85,69 @@ kayıt kimliği iş kimliği (önek atılır), memo'lar Temporal'ın adlarıyla:
 `batch_operation_reason`, sorgulu işte `batch_operation_visibility_query` (JSON dizesi). Workflow listesi bölüm filtresi
 yüzünden batch'leri göstermez ([08](08-gorunurluk-namespace.md)).
 
+### Uyanma ve yürütücünün başlaması
+
+```mermaid
+sequenceDiagram
+    participant AQ as Alarm kuyruğu (işin cell'i)
+    participant H as FlowAlarmHandler
+    participant FM as FlowMachine (batch)
+    participant R as BatchRunner (düğüm)
+    participant API as Bu düğümün SDK portu
+    AQ->>H: BatchWake{progress_version}
+    H->>FM: FireBatchWake
+    FM->>FM: sürüm güncel mi? evet: yeni BatchWake (şimdi + 30 sn)
+    FM-->>H: Ok
+    H->>R: Wake(engine, flow, cell iptali)
+    R->>R: bu iş için çalışmıyorsa başlat
+    loop sayfa sayfa
+        R->>API: List(Workflow|Activity)Executions (sorgulu iş)
+        R->>API: Terminate / RequestCancel / Delete (hız sınırlı)
+        R->>FM: CheckpointBatch(sürüm, ilerleme, son mu)
+        FM->>FM: sayaçlar, jeton, sürüm++ ve yeni BatchWake (ya da kapanış)
+    end
+```
+
+- **Başlatma:** [StartBatch](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L48) hemen ateşlenecek bir `BatchWake{0}` kurar.
+- **Uyanma** ([FireBatchWake](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L65)): iş çalışıyor ve alarmın sürümü işin
+  `progress_version`'ına eşitse bir sonraki uyanmayı `BatchLease` (30 sn) sonrasına kurar ve `Ok` döner; değilse bayat
+  (arada checkpoint yazıldı, o kendi uyanmasını kurdu). `Ok` üzerine [FlowAlarmHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1318)
+  düğüme haber verir (`batchWake` geri çağrısı → `IBatchWakes.Wake`). Böylece yürütücü çalışırken de her 30 sn'de bir uyanma
+  olur; yürütücü zaten çalışıyorsa bir şey yapılmaz. Düğüm çökerse ya da cell taşınırsa yeni sahipte en geç 30 sn sonra
+  bir uyanma yürütücüyü başlatır (Temporal: activity heartbeat zaman aşımı).
+- **Yürütücü** ([BatchRunner.Wake](../../src/Seyir.Features/Batch/BatchRunner.cs#L47)): iş başına en çok bir yürütücü (düğüm içi
+  sözlük); cell bırakılınca (`CellHost`'un `owned` iptali) durur. Beklenmedik hata `INodeEvents.BatchRunnerFailed` (log 1401)
+  ile bildirilir; sonraki uyanma yeniden başlatır.
+- **Döngü** ([RunAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L81)): durumu okur (kapanmışsa biter), sayfayı alır —
+  sorgulu işte `ListWorkflowExecutions` (standalone activity işlemlerinde `ListActivityExecutions`) işin sayfa jetonuyla,
+  hedef listesinde `next_target`'tan itibaren. Sayfa boyutu `clamp(hız × 20, 1, 1000)`: bir sayfa ≈20 sn sürer, ilerleme kira
+  süresi içinde yazılır (Temporal'ın sayfası hep 1000). Her hedeften önce hız sınırı (eşit aralık, `1 / hız` sn; hız
+  istekteki değer, 0 ise ayar, ayarla tavanlanır) ve saniyede bir "iş hâlâ çalışıyor mu" denetimi (Stop sonrası en çok ~1 sn
+  daha işlem). Sayfa bitince `CheckpointBatch`; sonuç `Ok` değilse (iş kapandı, başka yürütücü ilerletti, cell kaybedildi) ya
+  da son sayfaysa biter.
+- **İşlem çağrısı** ([ApplyAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L212)): istekteki `reason`, işlem mesajının
+  `identity`'si ve sonlandırmada `details` hedef çağrıya taşınır (Temporal #12077). Çağrılar düğümün kendi SDK portuna
+  (`localhost:Seyir:Port`, host'taki `BatchChannel`) gider: yönlendirme, doğrulama, hata eşlemesi ve metrikler normal istekteki
+  gibidir (Temporal'da da batcher frontend'i çağırır).
+- **Yeniden deneme** ([CallAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L250)): çağrı başına 30 sn süre sınırı;
+  `Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, `Aborted`, `Internal`, `Unknown` geçici sayılır, 100 ms'den 5 sn'ye
+  geri çekilmeyle en çok 50 deneme. Öbür kodlar (`InvalidArgument`, `NotFound`, `FailedPrecondition` ...) hemen hatalı sayılır
+  ve özeti (`hedef: kod: ayrıntı`) işin son hatalarına girer. Temporal da `InvalidArgument`'ı yeniden denemez; öbür kalıcı
+  kodları nasıl ele aldığı doğrulanmadı.
+- **Checkpoint** ([FlowMachine.CheckpointBatch](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L81)):
+  beklenen sürüm tutmazsa bayat. Tutarsa sayaçlara artış eklenir, jeton/sıra yazılır, son 10 hata tutulur, sürüm artar ve yeni
+  uyanma kurulur. Son sayfada iş `Completed` kapanır (hatalı hedefler işi başarısız yapmaz, Temporal gibi). Sorgu artık
+  çalışmıyorsa (liste kalıcı hata verdi) iş `Failed` kapanır.
+- **Tekrar güvenliği:** yarıda kalan sayfa sonraki yürütücüde baştan işlenir; sayaçlar yalnızca checkpoint'te eklendiği için
+  çift sayılmaz. İptal isteği belirlenimli istek kimliği taşır (`BatchRunner.RequestIdOf`: iş kimliği + hedef türü + kimlik +
+  run, UUIDv5; Temporal: SHA-1 UUID) ve hedefte tekilleşir. Sonlandırma ve silme kimlik taşımaz (Temporal gibi); zaten kapanmış
+  hedefe ikinci sonlandırma `NotFound` döner ve **hatalı** sayılır. Görünürlük sayfa jetonu keyset olduğu için hedeflerin
+  sonuçtan çıkması (ör. sonlandırılınca `Running` sorgusundan düşmesi) okunmamış hedefleri atlatmaz.
+
 ## Kademeli yükseltme
 
 Batch, küme biçim kapısının **ilk kapılı türüdür** ([04](04-cell-kuyruklar.md) §9, [10](10-persistence.md)):
-`RecordFormats.FlowKinds[BatchKind] = BatchFlow (2)` ve iki depoda `0002_contract_format_batch.sql` (yalnızca `SELECT 1`).
+`RecordFormats.FlowKinds[BatchKind]` ve `RecordFormats.Alarms[BatchWake]` = `BatchFlow (2)` ve iki depoda `0002_contract_format_batch.sql` (yalnızca `SELECT 1`).
 Contract adımı ancak bütün canlı düğümler sürüm 2'yi bildiğinde uygulanır; o zamana kadar `StartBatchOperation`
 `FailedPrecondition` döner. Describe, Stop ve List kapısızdır (yalnızca var olan işleri okur ya da kapatır).
 
@@ -93,14 +156,19 @@ Contract adımı ancak bütün canlı düğümler sürüm 2'yi bildiğinde uygul
 | Anahtar | Varsayılan | Not |
 | --- | --- | --- |
 | `Seyir:Batch:MaxConcurrentPerNamespace` | 1 | Temporal: `frontend.MaxConcurrentBatchOperationPerNamespace` |
-| `Seyir:Batch:MaxOperationsPerSecond` | 50 | Temporal: `worker.BatcherRPS`; istekteki değer bununla tavanlanır (B2'de yürütücü uygular) |
+| `Seyir:Batch:MaxOperationsPerSecond` | 50 | Temporal: `worker.BatcherRPS`; istekteki değer bununla tavanlanır |
+| `FlowMachine.BatchLease` | 30 sn | Uyanma aralığı: yürütücü yoksa en geç bu kadar sonra başlar |
+| `BatchRunner.CallTimeout`, `MaxAttempts`, `MaxPageSize` | 30 sn, 50, 1000 | Çağrı süre sınırı, geçici hatada deneme, en büyük sayfa |
 | `BatchOptions.MaxTargets` | 1000 | Açık hedef listesinin üst sınırı (ayar anahtarı yok) |
 
 ## Testler
 
 [BatchTests.cs](../../tests/Seyir.Sdk.Tests/BatchTests.cs): doğrulama hataları, Describe alanları (eski `executions`
 çevirisi dahil), iş kimliği tekliği, liste, eşzamanlılık sınırı, batch flow'unun workflow API'lerinden görünmemesi, Stop ve
-sonrası, sorgulu işin toplam tahmini, eski şemada kapının kapalı olması. Mimari test
+sonrası, sorgulu işin toplam tahmini, eski şemada kapının kapalı olması; yürütücü: listeli sonlandırma (neden, kimlik,
+ayrıntı; olmayan hedef hatalı), sorgulu iptal ve silme, durdurulan işin durması, düğüm yeniden başlayınca devam ve iptal
+isteklerinin tekilleşmesi, istek kimliklerinin UUIDv5 olması. [FlowMachineBatchTests.cs](../../tests/Seyir.Core.Tests/FlowMachineBatchTests.cs):
+uyanma, checkpoint, bayat uyanma ve checkpoint, kapanış. Mimari test
 [RecordFormatTests](../../tests/Seyir.Architecture.Tests/RecordFormatTests.cs) her kapılı düzeyin iki depoda da contract adımı
 olduğunu zorlar.
 
@@ -108,12 +176,17 @@ olduğunu zorlar.
 
 - `BatchState`'e alan eklemek de biçim kuralına tabidir: eski düğüm yeni alanı bilmeden kaydı yeniden yazar. Batch kapılı
   olduğu için düzey 2'den sonra eklenen anlamlı bir alan yeni bir contract adımı gerektirebilir.
-- Yeni işlem dalı (`StartBatchOperationRequest.operation`) eklenince `BatchOperationKinds.Of`, `FromName` ve
-  `BatchIdentity` birlikte güncellenmeli.
+- Yeni işlem dalı (`StartBatchOperationRequest.operation`) eklenince `BatchOperationKinds.Of`, `FromName`,
+  `BatchIdentity`, `StartBatchOperation`'daki desteklenen dallar ve `BatchRunner.ApplyAsync` birlikte güncellenmeli.
+- Yürütücünün yaptığı her işlem tekrara dayanıklı olmalı (yarım sayfa yeniden işlenir): hedef istek kimliğini destekliyorsa
+  `RequestIdOf` ile verin.
+- Yürütücü API'yi kendi SDK portundan çağırır: SDK portuna kimlik doğrulama eklenince yürütücüye iç bir kimlik gerekir.
 
 ## Bilinen eksikler
 
-- Yürütücü yok (B2): iş hedeflere dokunmaz, `Running` kalır; sayaçlar 0.
+- Signal, reset ve activity işlemleri yok (B3): `Unimplemented`.
+- İşlemler sırayla yapılır (eşzamanlılık yok): hedef başına gecikme ~10 ms ise üst sınır ≈100 işlem/sn (varsayılan 50/sn için yeterli).
+- `BatchWake` alarmı span eşlemesinde (`QueueProcessors.TaskTypeOf`) yok (schedule'ın uyanması gibi): span adı `SeyirUnknownTimer`.
 - `update_workflow_options` işlemi desteklenmez (`UpdateWorkflowExecutionOptions` yok).
 - Stop sonrası durum (`Failed`), hedef listesi üst sınırı ve `executions`/`target_executions` birlikteliğindeki davranış
   Temporal'a karşı doğrulanmadı (plan B4).

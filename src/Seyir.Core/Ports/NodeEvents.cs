@@ -59,6 +59,11 @@ public interface INodeEvents
     void NamespacePurged(string name)
     {
     }
+
+    /// <summary>Batch yürütücüsü beklenmedik bir hatayla durdu; işin sonraki uyanması (en geç bir kira süresi) onu yeniden başlatır.</summary>
+    void BatchRunnerFailed(string realmId, string jobId, Exception error)
+    {
+    }
 }
 
 /// <summary>Hiçbir şey yapmayan uygulama (testler ve varsayılan).</summary>
