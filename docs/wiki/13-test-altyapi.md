@@ -512,6 +512,25 @@ Düzeltmelerden sonra (`chaos3b`, saat kayması dahil, 5 dk, 2026-12-03): 25.500
 unavailable"). Saat kaymasının asıl etkisi (kayan düğümde timer'ın erken ya da geç ateşlenmesi) hiçbir kapıya yansımaz:
 doğrulama timer zamanını denetlemiyor (yukarıdaki kör noktalar).
 
+#### MongoDB ile kaos testleri
+
+`CHAOS_STORE=mongodb` her iki betiği MongoDB'yle koşar: `compose.chaos.mongodb.yaml` / `compose.chaos3.mongodb.yaml` üstte,
+ayrı docker projesi `seyir-chaos-mongo` (`down -v` yük ortamının verisine dokunmaz; portlar ortak olduğundan ikisi aynı anda
+koşamaz), imaj `seyir-server:chaos-mongo`. Kapılar aynıdır, sorgular `db_gate` ile MongoDB'den okunur. Farklar:
+
+- 65. sn (`chaos_break_commits`): 10 sn boyunca saniyede bir `killAllSessions`; `failCommand` hata noktasıyla commit'lerin
+  %30'unda ilk 5 sn bağlantı commit'ten önce kapanır, sonraki 5 sn commit uygulanır ama yanıt write concern hatasıdır.
+  82. sn'de birincil görevi 5 sn bırakır (`replSetStepDown`). PostgreSQL'dekinden ağır bir takvimdir: `chaos2` gecikmeleri
+  iki depo arasında karşılaştırılamaz.
+- `chaos3`: `pg-nX` proxy'leri MongoDB'ye gider (`toxiproxy/proxies-mongodb.json`); düğümler `directConnection=true` ile
+  bağlanır, yoksa replica set keşfi sürücüyü proxy'nin arkasındaki adrese götürürdü.
+
+Ölçülen (2026-12-09, `e80423a`): `chaos2-mongo` 10.200 workflow / 15.000 run, `chaos3-mongo` 25.500 workflow / 37.500 run;
+ikisinde de bütün kapılar geçti, geçmiş doğrulaması sorun 0. `chaos2` kuyruk işleyicileri 9 kez
+`CommitOutcomeUnknownException` gördü. Kesintilerde sürücünün bekleme sırası dolar (`MongoWaitQueueFullException`); yeniden
+denemeyle toparlandı. Sınanmayan: tek düğümlü replica set olduğu için gerçek birincil devri ve `w:1` (eşzamansız)
+commit'lerin geri alınması; sayfa önbelleği kaldığı için fsync dayanıklılığı.
+
 ### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
 
 `bash eng/load/compare.sh [etiket] [sunucular]` sunucuları (`seyir`, `temporal`, `seyir-sqlite`, `seyir-ra`) sırayla,

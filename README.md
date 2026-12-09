@@ -658,6 +658,7 @@ belirsiz commit (PostgreSQL bağlantıları sonlandırılır), düğüm ve Postg
 hatalarda yeniden dener (`--RetryFor`); sonra her workflow'un geçmişi doğrulanır (`--Mode=verify`): olay kimlikleri
 kesintisiz, her activity, timer, workflow task ve child için tek sonuç, signal sayısı tam, SDK replayer'dan geçer, her
 başlatılan ID'nin workflow'u var ve tamamlanmış. Ayrıca açık run, zamanı gelmiş kuyruk görevi ve lane görevi kalmamalı.
+`CHAOS_STORE=mongodb` aynı testi (ve `chaos3.sh`'i) MongoDB ile koşar.
 
 ## Çalıştırma
 

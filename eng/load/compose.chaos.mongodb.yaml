@@ -1,0 +1,25 @@
+# chaos2.sh'in MongoDB'li biçimi (CHAOS_STORE=mongodb): compose.yaml + compose.chaos.yaml'ın üstüne. Ayrı docker projesi
+# (seyir-chaos-mongo) ve ayrı imaj etiketi: yük ortamına dokunmaz. PostgreSQL kalkmaz (depends_on değiştirilir).
+services:
+  mongo:
+    profiles: !reset []
+    # failCommand hata noktası (chaos_break_commits) için; yalnızca test.
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--oplogSize", "2048",
+              "--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1.5}", "--setParameter", "enableTestCommands=1"]
+
+  seyir: &mongo-node
+    image: seyir-server:chaos-mongo
+    environment:
+      Seyir__Store: mongodb
+      Seyir__Mongo__ConnectionString: "mongodb://mongo:27017/?replicaSet=rs0&maxPoolSize=80"
+    depends_on: !override
+      mongo:
+        condition: service_healthy
+
+  seyir2:
+    <<: *mongo-node
+    depends_on: !override
+      mongo:
+        condition: service_healthy
+      seyir:
+        condition: service_healthy

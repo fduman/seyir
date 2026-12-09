@@ -1,15 +1,93 @@
 # Çökme ve kaos testlerinin ortak parçaları (eng/load/chaos2.sh, eng/load/chaos3.sh tarafından source edilir).
-# Kullanmadan önce: root (depo kökü), tag, dir, c (docker compose komutu, dizi) ve nodes (Seyir servis adları, dizi).
+# Kullanmadan önce: root (depo kökü), tag, dir, c (docker compose komutu, dizi; chaos_compose kurar) ve nodes (Seyir
+# servis adları, dizi).
+# CHAOS_STORE: postgres (varsayılan) ya da mongodb. MongoDB ayrı bir docker projesinde (seyir-chaos-mongo) koşar:
+# chaos_up'ın "down -v"si yük ortamının (seyir-load) verisine dokunmaz. Portlar ortaktır: ikisi aynı anda koşamaz.
+store=${CHAOS_STORE:-postgres}
+case "$store" in
+  postgres) project=seyir-load ;;
+  mongodb) project=seyir-chaos-mongo ;;
+  *) echo "CHAOS_STORE postgres ya da mongodb olmalı: $store" >&2; exit 2 ;;
+esac
+
+# $1: compose eki (chaos | chaos3). c dizisini kurar; MongoDB'de üstüne <ek>.mongodb eklenir.
+chaos_compose() {
+  c=(docker compose -p $project -f eng/load/compose.yaml -f eng/load/compose.$1.yaml)
+  [ "$store" = mongodb ] && c+=(-f eng/load/compose.$1.mongodb.yaml)
+  return 0
+}
 
 q() { docker exec seyir-load-postgres-1 psql -U postgres -d seyir -X -A -t -c "$1"; }
+m() { docker exec $project-mongo-1 mongosh --quiet seyir --eval "$1"; }
+
+# Depoya göre kapı sorguları: db_gate <running|statuses|queue|due|behind|lane|runs>
+db_gate() {
+  if [ "$store" = mongodb ]; then
+    # Kuyruk anahtarı ikili _id: cell(4) tür(2) fire_at(8) task_no(8); büyük uçlu, işaret biti çevrilmiş (MongoIds.Queue).
+    local js='const now = BigInt(Date.now()) * 10000n + 621355968000000000n, late = now - 100000000n;
+      const rows = () => db.cell_queue.find({}, {_id: 1}).toArray().map(d => { const h = d._id.toString("hex");
+        return {cell: (parseInt(h.slice(0, 8), 16) ^ 0x80000000), kind: parseInt(h.slice(8, 12), 16), fire: BigInt("0x" + h.slice(12, 28)) - (1n << 63n)}; });
+      const group = (xs, f) => { const g = {}; xs.forEach(x => { const k = f(x); g[k] = (g[k] || 0) + 1; }); Object.keys(g).sort().forEach(k => print(k + "|" + g[k])); };'
+    case $1 in
+      running) m 'print(db.flow_run.countDocuments({st: {$ne: 2}}))' ;;
+      statuses) m 'db.flow_run.aggregate([{$group: {_id: "$st", n: {$sum: 1}}}, {$sort: {_id: 1}}]).forEach(x => print(x._id + "|" + x.n))' ;;
+      queue) m "$js group(rows(), x => x.kind + '|' + (x.fire <= now ? 't' : 'f'))" ;;
+      due) m "$js print(rows().filter(x => x.fire <= late).length)" ;;
+      behind) m "$js rows().filter(x => x.fire <= late).slice(0, 20).forEach(x => print(x.cell + '|' + x.kind + '|' + (now - x.fire) / 10000000n + ' sn'))" ;;
+      lane) m 'print(db.lane_task.countDocuments({}))' ;;
+      runs) m 'print(db.flow_run.countDocuments({}))' ;;
+    esac
+    return
+  fi
+  # Yeni zamanı gelen görev (ör. biten activity'nin bayat zaman aşımı alarmı) bir sonraki okumayı bekleyebilir; geride
+  # kalmak 10 sn'den eski görevdir.
+  local behind="fire_at <= $now_ticks - 100000000"
+  case $1 in
+    running) q "SELECT count(*) FROM flow_run WHERE status <> 2" ;;
+    statuses) q "SELECT status, count(*) FROM flow_run GROUP BY 1 ORDER BY 1" ;;
+    queue) q "SELECT queue_kind, fire_at <= $now_ticks AS due, count(*) FROM cell_queue GROUP BY 1, 2 ORDER BY 1, 2" ;;
+    due) q "SELECT count(*) FROM cell_queue WHERE $behind" ;;
+    behind) q "SELECT cell_no, queue_kind, count(*), (($now_ticks) - min(fire_at)) / 10000000 AS oldest_s FROM cell_queue WHERE $behind GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 20" ;;
+    lane) q "SELECT count(*) FROM lane_task" ;;
+    runs) q "SELECT count(*) FROM flow_run" ;;
+  esac
+}
+
+# 10 sn boyunca commit'leri ve bağlantıları bozar.
+#   PostgreSQL: Seyir bağlantıları her saniye sonlandırılır.
+#   MongoDB: her saniye bütün oturumlar öldürülür (killAllSessions); ayrıca failCommand ile commit'lerin %30'unda ilk 5 sn
+#   bağlantı commit'ten ÖNCE kapanır, sonraki 5 sn commit UYGULANIR ama yanıt write concern hatasıdır (sonucu belirsiz).
+chaos_break_commits() {
+  local i fail
+  for i in $(seq 10); do
+    if [ "$store" = mongodb ]; then
+      fail='closeConnection: true'; [ $i -gt 5 ] && fail='writeConcernError: {code: 91, errmsg: "chaos"}'
+      m "db.adminCommand({configureFailPoint: 'failCommand', mode: {activationProbability: 0.3}, data: {failCommands: ['commitTransaction'], $fail}});
+         db.adminCommand({killAllSessions: []}); print('sessions killed, failpoint: $(echo $fail | cut -d: -f1)')"
+    else
+      q "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = 'seyir' AND backend_type = 'client backend' AND pid <> pg_backend_pid() AND application_name NOT LIKE 'psql%'" | sed 's/^/terminated /'
+    fi
+    sleep 1
+  done
+  if [ "$store" = mongodb ]; then
+    m "const r = db.adminCommand({configureFailPoint: 'failCommand', mode: 'off'}); print('failpoint off, isabet', r.count)"
+  fi
+}
+
 lg() { dotnet bench/Seyir.LoadGen/bin/Release/net11.0/Seyir.LoadGen.dll "$@"; }
 now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
 scenarios=(activity signal child history timer)
 
 # Ortamı temiz kaldırır ve LoadGen'i derler.
 chaos_up() {
-  "${c[@]}" --profile '*' down -v --remove-orphans; docker network rm seyir-load_default 2>/dev/null
-  "${c[@]}" up -d --build --wait || return 1
+  "${c[@]}" --profile '*' down -v --remove-orphans; docker network rm ${project}_default 2>/dev/null
+  if [ "$store" = mongodb ]; then
+    # mongo profilde: adıyla istenir (seyir-mongo ve PostgreSQL kalkmaz). seyir2/seyir3 imajı seyir'inkidir: önce derlenir.
+    "${c[@]}" build seyir || return 1
+    "${c[@]}" up -d --wait mongo "${nodes[@]}" aspire || return 1
+  else
+    "${c[@]}" up -d --build --wait || return 1
+  fi
   dotnet build bench/Seyir.LoadGen -c Release -v q -nologo || return 1
 }
 
@@ -44,24 +122,22 @@ chaos_gates() {
     python3 -c "import json,sys; r=json.load(open('$dir/$s.json'))[0]; print('$s', r['Attempted'], r['Started'], r['Completed'], r['Failed'], r['Incomplete'], r['Errors'])" 2>&1
   done
   echo "--- çalışan run (0 olmalı)"
-  local running; running=$(q "SELECT count(*) FROM flow_run WHERE status <> 2" 2>&1); echo "$running"
-  q "SELECT status, count(*) FROM flow_run GROUP BY 1 ORDER BY 1"
+  local running; running=$(db_gate running 2>&1); echo "$running"
+  db_gate statuses
   echo "--- zamanı 10 sn'den uzun süre önce gelmiş kuyruk görevi (0 olmalı) ve gelecek alarmlar"
-  # Yeni zamanı gelen görev (ör. biten activity'nin bayat zaman aşımı alarmı) bir sonraki okumayı bekleyebilir; geride kalmak
-  # 10 sn'den eski görevdir. Varsa görev kalmayana kadar en çok 2 dk izlenir: yavaşlık mı, takılma mı ayırt edilir.
-  local behind="fire_at <= $now_ticks - 100000000"
-  q "SELECT queue_kind, fire_at <= $now_ticks AS due, count(*) FROM cell_queue GROUP BY 1, 2 ORDER BY 1, 2"
-  local due; due=$(q "SELECT count(*) FROM cell_queue WHERE $behind" 2>&1)
+  # Varsa görev kalmayana kadar en çok 2 dk izlenir: yavaşlık mı, takılma mı ayırt edilir.
+  db_gate queue
+  local due; due=$(db_gate due 2>&1)
   if [ "$due" != 0 ]; then
-    q "SELECT cell_no, queue_kind, count(*), (($now_ticks) - min(fire_at)) / 10000000 AS oldest_s FROM cell_queue WHERE $behind GROUP BY 1, 2 ORDER BY 4 DESC LIMIT 20"
+    db_gate behind
     local waited=0 left=$due
-    while [ "$left" != 0 ] && [ $waited -lt 120 ]; do sleep 5; waited=$((waited + 5)); left=$(q "SELECT count(*) FROM cell_queue WHERE $behind" 2>&1); done
+    while [ "$left" != 0 ] && [ $waited -lt 120 ]; do sleep 5; waited=$((waited + 5)); left=$(db_gate due 2>&1); done
     echo "geride kalan görev $waited sn sonra: $left"
   fi
   echo "--- lane görevi (0 olmalı)"
-  local lane; lane=$(q "SELECT count(*) FROM lane_task" 2>&1); echo "$lane"
+  local lane; lane=$(db_gate lane 2>&1); echo "$lane"
   echo "--- run sayısı (beklenen: activity + signal + child x (1 + 5) + history x 4 + timer)"
-  local runs; runs=$(q "SELECT count(*) FROM flow_run" 2>&1)
+  local runs; runs=$(db_gate runs 2>&1)
   local expected; expected=$(python3 -c "
 import json
 n = {s: json.load(open('$dir/' + s + '.json'))[0]['Attempted'] for s in ['activity', 'signal', 'child', 'history', 'timer']}
@@ -72,9 +148,9 @@ import json
 print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
   echo "--- kuyruk işleyici hataları (istisna türüne göre)"
   for n in "${nodes[@]}"; do
-    docker logs seyir-load-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \
+    docker logs $project-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \
       | grep -oE '^[A-Za-z.]+(Exception|Error)( \(0x[0-9A-Fa-f]+\))?(: [0-9A-Z]{5})?' | sed -E 's/ \(0x[0-9A-Fa-f]+\)//' | sort | uniq -c | sed "s/^/$n /"
-    docker logs seyir-load-$n-1 2>&1 | grep -c "parked" | sed "s/^/$n parked-log-lines /"
+    docker logs $project-$n-1 2>&1 | grep -c "parked" | sed "s/^/$n parked-log-lines /"
   done
 
   echo "--- geçmiş doğrulaması"

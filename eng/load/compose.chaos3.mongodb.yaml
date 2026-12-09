@@ -1,0 +1,37 @@
+# chaos3.sh'in MongoDB'li biçimi (CHAOS_STORE=mongodb): compose.yaml + compose.chaos3.yaml'ın üstüne. Toxiproxy'deki pg-nX
+# proxy'leri MongoDB'ye gider (adlar aynı: betik ortak). directConnection: replica set keşfi sürücüyü proxy'nin arkasındaki
+# asıl adrese (mongo:27017) yönlendirip ağ hatalarını atlatırdı.
+services:
+  mongo:
+    profiles: !reset []
+    # failCommand hata noktası (chaos_break_commits) için; yalnızca test.
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--oplogSize", "2048",
+              "--wiredTigerCacheSizeGB", "${MONGO_CACHE_GB:-1.5}", "--setParameter", "enableTestCommands=1"]
+
+  toxiproxy:
+    volumes:
+      - ./toxiproxy/proxies-mongodb.json:/config/proxies.json:ro
+    depends_on: !override
+      mongo:
+        condition: service_healthy
+
+  seyir:
+    image: seyir-server:chaos-mongo
+    environment:
+      Seyir__Store: mongodb
+      Seyir__Mongo__ConnectionString: "mongodb://toxiproxy:15431/?directConnection=true&maxPoolSize=55"
+    depends_on: !override
+      toxiproxy:
+        condition: service_healthy
+
+  seyir2:
+    image: seyir-server:chaos-mongo
+    environment:
+      Seyir__Store: mongodb
+      Seyir__Mongo__ConnectionString: "mongodb://toxiproxy:15432/?directConnection=true&maxPoolSize=55"
+
+  seyir3:
+    image: seyir-server:chaos-mongo
+    environment:
+      Seyir__Store: mongodb
+      Seyir__Mongo__ConnectionString: "mongodb://toxiproxy:15433/?directConnection=true&maxPoolSize=55"

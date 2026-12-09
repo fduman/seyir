@@ -22,18 +22,18 @@
 #       kayan düğümde etkilenen, onun yazdığı zaman damgaları ve alarm (timer, zaman aşımı) zamanlarıdır.
 # Yük 5 dk; istemciler geçici hatalarda 3 dk'ya kadar yeniden dener (--RetryFor).
 #
-# Kullanım: eng/load/chaos3.sh [etiket]   (çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/ dizini)
+# Kullanım: [CHAOS_STORE=mongodb] eng/load/chaos3.sh [etiket]   (çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/ dizini)
 # Çıkış kodu 0 yalnızca bütün kapılar geçerse (chaos2.sh ile aynı kapılar).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-c=(docker compose -f eng/load/compose.yaml -f eng/load/compose.chaos3.yaml)
 nodes=(seyir seyir2 seyir3)
 tag=${1:-chaos3}
 dir=BenchmarkDotNet.Artifacts/$tag
 out=BenchmarkDotNet.Artifacts/$tag.out
 mkdir -p "$dir"
 . eng/load/chaos-lib.sh
+chaos_compose chaos3
 
 # Toxiproxy API'si: tp <yöntem> <yol> [json]
 tp() {
@@ -73,7 +73,7 @@ addr_child=localhost:7236
     sleep 15; echo "=== $(date +%T) seyir'in veritabanı yavaş (pg-n1 +300±200 ms)"
     tp POST /proxies/pg-n1/toxics '{"name": "lat", "type": "latency", "stream": "downstream", "attributes": {"latency": 300, "jitter": 200}}'
     sleep 25; echo "=== $(date +%T) pg-n1 gecikmesi kalktı"; tp DELETE /proxies/pg-n1/toxics/lat
-    sleep 10; echo "=== $(date +%T) kill seyir (giriş düğümü)"; docker kill -s KILL seyir-load-seyir-1; sleep 5; docker start seyir-load-seyir-1
+    sleep 10; echo "=== $(date +%T) kill seyir (giriş düğümü)"; docker kill -s KILL $project-seyir-1; sleep 5; docker start $project-seyir-1
     sleep 20; echo "=== $(date +%T) seyir2 tam bölünme, kara delik (pg-n2, in-n2)"
     for p in pg-n2 in-n2; do blackhole $p upstream; blackhole $p downstream; done
     sleep 25; echo "=== $(date +%T) seyir2 bölünmesi iyileşti"; heal pg-n2; heal in-n2
