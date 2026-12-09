@@ -2,6 +2,7 @@ using MongoDB.Bson;
 using MongoDB.Driver;
 using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 using Seyir.Persistence.Mongo;
 using Testcontainers.MongoDb;
 
@@ -309,5 +310,82 @@ public sealed class MongoFenceTests(MongoFixture fixture)
         var stripes = await wider.Collection("cell_fence").Find(new BsonDocument()).ToListAsync(Ct);
         Assert.Equal(5, stripes.Count);
         Assert.All(stripes, s => Assert.Equal(1L, s["epoch"].AsInt64));
+    }
+}
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoCatalogStoreTests(MongoFixture fixture) : CatalogStoreContract
+{
+    protected override async Task<ICatalogStore> CreateStoreAsync() => new MongoCatalogStore(await fixture.CreateMigratedAsync());
+}
+
+/// <summary>Görünürlük filtreleri kısmi indeksleri kullanabiliyor mu (PostgreSQL'deki <c>PostgresCatalogPlanTests</c>'in karşılığı).</summary>
+[Collection(MongoCollection.Name)]
+public sealed class MongoCatalogPlanTests(MongoFixture fixture) : IAsyncLifetime
+{
+    private static readonly RealmId Realm = new(Guid.Parse("21212121-4343-6565-8787-090909090909"));
+    private static readonly DateTimeOffset Now = new(2026, 12, 3, 12, 0, 0, TimeSpan.Zero);
+    private MongoContext _db = null!;
+
+    public async ValueTask InitializeAsync()
+    {
+        _db = await fixture.CreateMigratedAsync();
+        // 4 000 run; yalnızca %1'inde search attribute ve parent var, yarısı kapanmış.
+        var entries = Enumerable.Range(1, 4000).Select(i =>
+        {
+            var start = Now.AddSeconds(-i);
+            bool closed = i % 2 == 0;
+            string? attributes = i % 100 == 0
+                ? $$"""{"Keyword01":"k{{i % 5}}","Int01":{{i}},"Bool01":true,"Double01":{{i * 1.5}},"Datetime01":{{i}},"KeywordList01":["a{{i % 3}}"],"Text01":"hello w{{i}}","BatcherUser":"u"}"""
+                : null;
+            return new CatalogEntry(Realm, "wf-" + i, Guid.CreateVersion7(), 1, "Flow", "q", closed ? 2 : 1, start, start, closed ? Now : null,
+                closed ? 10 : null, null, closed ? i * 1_000_000_000L : null, i % 100 == 0 ? "parent-" + i : null, null, "wf-" + i, "r", attributes,
+                new Blob(new byte[] { 1 }, new BlobFormat(BlobFormat.Protobuf, 1)));
+        }).ToList();
+        await new MongoCatalogStore(_db).UpsertManyAsync(entries, Ct);
+    }
+
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+
+    [Theory]
+    [InlineData("Keyword01 = 'k1'", "vis_by_keyword01")]
+    [InlineData("Keyword01 IN ('k1', 'k2')", "vis_by_keyword01")]
+    [InlineData("Keyword01 STARTS_WITH 'k'", "vis_by_keyword01")]
+    [InlineData("Int01 > 10", "vis_by_int01")]
+    [InlineData("Int01 BETWEEN 100 AND 300", "vis_by_int01")]
+    [InlineData("Bool01 = true", "vis_by_bool01")]
+    [InlineData("Double01 >= 3", "vis_by_double01")]
+    [InlineData("Datetime01 > '1970-01-01T00:00:00Z'", "vis_by_datetime01")]
+    [InlineData("KeywordList01 = 'a1'", "vis_by_keywordlist01")]
+    [InlineData("KeywordList01 IN ('a1', 'a2')", "vis_by_keywordlist01")]
+    [InlineData("Text01 = 'hello'", "vis_by_text01")]
+    [InlineData("BatcherUser = 'u'", "vis_by_batcheruser")]
+    [InlineData("ParentWorkflowId = 'parent-100'", "vis_by_parent_workflow_id")]
+    [InlineData("ExecutionDuration > '3990s'", "vis_by_execution_duration")]
+    public async Task Search_attribute_filters_use_the_partial_indexes(string query, string index)
+    {
+        var filter = VisibilityQueries.Parse(query, null, Now).Filter;
+        var find = new BsonDocument
+        {
+            { "find", MongoNames.Visibility },
+            { "filter", MongoCatalogStore.ListFilter(new CatalogListRequest(Realm, 100, null, filter)) },
+            { "sort", new BsonDocument { { "ck", -1 }, { "start_time", -1 }, { "_id.u", -1 } } },
+            { "limit", 101 },
+        };
+        var plan = await _db.Database.RunCommandAsync<BsonDocument>(
+            new BsonDocument { { "explain", find }, { "verbosity", "queryPlanner" } }, cancellationToken: Ct);
+        Assert.Contains(index, plan["queryPlanner"]["winningPlan"].ToJson(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Documents_without_attributes_are_not_in_the_partial_indexes()
+    {
+        var stats = await _db.Database.RunCommandAsync<BsonDocument>(
+            new BsonDocument { { "validate", MongoNames.Visibility }, { "full", false } }, cancellationToken: Ct);
+        var keys = stats["keysPerIndex"].AsBsonDocument;
+        Assert.Equal(40, keys["vis_by_keyword01"].ToInt64());
+        Assert.Equal(40, keys["vis_by_text01"].ToInt64() / 2); // iki kelime: "hello", "w<i>"
+        Assert.Equal(2000, keys["vis_by_history_length"].ToInt64());
+        Assert.Equal(4000, keys["vis_by_division"].ToInt64());
     }
 }

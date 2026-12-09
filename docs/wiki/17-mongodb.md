@@ -17,8 +17,8 @@
 `MongoDB.Driver`). Tasarım kararları ve gerekçeleri plan belgesinde (2026-12-09, kullanıcı onaylı): run başına tek belge,
 fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün altyapı (bağlam,
 transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration, `ICellLeaseStore` (fence şeritleriyle),
-`IFlowStore`, `IJournalStore`, `ICellQueueStore`, `ILaneStore`, `IMembershipStore` ve `IClusterSettingsStore` var ve
-ortak sözleşmeleri geçiyor; katalog henüz yok (bkz. §5 Bilinen eksikler).
+`IFlowStore`, `IJournalStore`, `ICellQueueStore`, `ILaneStore`, `IMembershipStore`, `IClusterSettingsStore` ve
+`ICatalogStore` (görünürlük) var ve ortak sözleşmeleri geçiyor; sunucu henüz MongoDB'yi seçemiyor (bkz. §5 Bilinen eksikler).
 
 ## 2. Dosya haritası
 
@@ -32,6 +32,8 @@ ortak sözleşmeleri geçiyor; katalog henüz yok (bkz. §5 Bilinen eksikler).
 | [MongoJournalAndQueueStores.cs](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs) | `MongoJournalStore`, `MongoJournalWrites` (düğüm upsert'i ve içerik karşılaştırması), `MongoCellQueueStore`, `MongoLeaseProbe` (yazısız kira denetimi) |
 | [MongoLaneStore.cs](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs) | `MongoLaneStore` (Temporal: matching'in task store'u): epoch belgesi, lane fence şeritleri, işler |
 | [MongoMembershipStores.cs](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs) | `MongoMembershipStore` (sunucu saatiyle heartbeat), `MongoClusterSettingsStore` |
+| [MongoCatalogStore.cs](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs) | `MongoCatalogStore` (Temporal: visibility store): görünürlük belgesi, sürüm korumalı upsert, liste/sayım, search attribute takma adları ve temizliği, namespace kayıtları |
+| [MongoCatalogFilter.cs](../../src/Seyir.Persistence.Mongo/MongoCatalogFilter.cs) | `MongoCatalogFilter`: `CatalogFilter` → Mongo sorgusu (SQL'in üç değerli mantığıyla), Text kelimelerine bölme |
 | [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | `MongoKeys`: sıralı ikili kodlama (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması. `MongoIds`: belge kimlikleri ve `_id` aralıkları |
 
 ## 3. Temel kurallar
@@ -109,7 +111,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
 
 | Sürüm | Ad | Faz | İçerik |
 | --- | --- | --- | --- |
-| 1 | `baseline` | Expand | Bütün koleksiyonlar; ikincil indeksler `flow_run_by_tree (_id.c, tree)`, `namespaces_name` (benzersiz), `search_attributes_column (_id.r, col)` (benzersiz). Görünürlük indeksleri katalog adımında eklenecek |
+| 1 | `baseline` | Expand | Bütün koleksiyonlar; ikincil indeksler `flow_run_by_tree (_id.c, tree)`, `namespaces_name` (benzersiz), `search_attributes_column (_id.r, col)` (benzersiz); görünürlük indeksleri (§3.12) |
 | 2 | `contract_format_batch` | Contract | Şema değişikliği yok; küme biçim düzeyi 2 (batch flow'u). PostgreSQL/SQLite'taki `0002_contract_format_batch` ile aynı sürüm |
 
 - **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
@@ -250,13 +252,50 @@ milisaniye hassasiyetindedir.
 [MongoClusterSettingsStore](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs#L72): `$setOnInsert` upsert'i, dönen
 belgenin değeri; eşzamanlı ilk yazımda yinelenen anahtar hatası gelirse kayıtlı değer okunur.
 
+### 3.12 Katalog (görünürlük)
+
+Görünürlük, Temporal'daki "visibility store"un karşılığıdır: run'ların listelenip sorgulandığı ikincil kayıt
+(`ListWorkflowExecutions` ve benzeri). Belgeyi catalog kuyruğunun işleyicisi run'ın durumundan yazar.
+
+- Belge: `_id: {r, u}` (realm, run). Run alanları PostgreSQL sütun adlarıyla, zamanları UTC tick (Int64). `ck` (kapanış
+  anahtarı) kapanış zamanıdır, çalışan run'da `long.MaxValue`: PostgreSQL'deki `COALESCE(close_time, infinity)`. Search
+  attribute'lar JSON'dan çözülüp `sa` alt belgesine yazılır (boş değerler yazılmaz; Datetime attribute'ları Unix
+  mikrosaniye). Text attribute'larının kelimeleri `tok.<sütun>` dizisinde: harf ve rakam dizileri, küçük harfle
+  ([MongoCatalogFilter.Words](../../src/Seyir.Persistence.Mongo/MongoCatalogFilter.cs#L71)).
+- Upsert: [MongoCatalogStore.Upsert](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs#L59) boru hattıyla tek
+  komuttur: `$replaceWith` + `$cond`, kayıttaki sürüm yeniden büyükse belge olduğu gibi kalır. Filtrede sürüm olmadığı için
+  eski sürüm yinelenen anahtar hatası vermez; `UpsertManyAsync` bu sayede bütün partiyi tek transaction'da istemci düzeyi
+  bulk yazısıyla yazar.
+- Liste: sıralama `ck`, `start_time`, `_id.u` azalan; imleç bu üçlünün "küçüğü" koşuludur
+  ([ListFilter](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs#L158)). Sayım `CountDocuments`, gruplu sayım `$group`.
+- Filtre çevirisi ([MongoCatalogFilter.True](../../src/Seyir.Persistence.Mongo/MongoCatalogFilter.cs#L28)): Mongo'nun
+  `$ne`/`$nin`'i eksik alanı da eşleştirir, SQL'de ise NULL karşılaştırması ne doğrudur ne yanlış. Bu yüzden her koşulun
+  "doğru" ve "yanlış" çevirisi ayrı üretilir; `NOT` ikisini yer değiştirir. `!=` ve `NOT IN` listeye `null` eklenmiş
+  `$nin`'dir. KeywordList ve Text koşulları PostgreSQL'de boş sütunda yanlıştır: olumsuzlamaları (`$nor`) boş belgeleri
+  kapsar. `STARTS_WITH` başa bağlı, ASCII noktalama karakterleri kaçışlanmış düzenli ifadedir (büyük/küçük harf duyarlı,
+  indeks aralığına döner). Text eşleşmesi: token'lardan biri (VEYA), bir token birden çok kelimeye bölünürse hepsi (`$all`).
+- İndeksler ([MongoSchema.VisibilityIndexes](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L153)) PostgreSQL'dekilerin
+  karşılığı: hepsi `_id.r` ile başlar ve sıralama alanlarıyla biter. Her belgede dolu alanlar ve bölüm
+  (`sa.TemporalNamespaceDivision`, filtresiz her sorgunun "boş" koşulu için) tam indekslidir; search attribute'lar ve
+  çoğu belgede boş alanlar `$exists: true` ile kısmidir. KeywordList ve `tok` dizileri çok anahtarlıdır (multikey).
+- Takma adlar `search_attributes` koleksiyonunda (`_id: {r, n}`, `(_id.r, col)` benzersiz): ad ya da sütun çakışması
+  yinelenen anahtar hatasıdır ve transaction geri alınır. Silinen takma adın sütunu `search_attribute_scrub`'a sunucu
+  saatiyle (`$$NOW`) işaretlenir; [ScrubSearchAttributeColumnAsync](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs#L302)
+  önce işarete yazar (yeniden ekleme ile çarpışsın), sonra en çok `limit` belgeden alanı `$unset` eder.
+- Namespace güncellemesi `{_id, ver}` filtreli replace'tir; ad çakışması benzersiz indeksten gelir. `PurgedAt` yazılınca
+  cell ilerleme kayıtları silinir. [MarkCellPurgedAsync](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs#L414)
+  namespace belgesinde bir sayaç artırır (PostgreSQL'deki `FOR SHARE` yerine): temizlendi işaretiyle eşzamanlı yazı
+  çarpışır, temizlenmiş namespace'e kayıt eklenmez.
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
 `MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoStoreSetTests`: flow, journal ve
 kuyruk sözleşmesi (`StoreSetContract`). `MongoLaneStoreTests`, `MongoMembershipStoreTests`,
-`MongoClusterSettingsStoreTests`: ortak lane, üyelik ve küme ayarları sözleşmeleri. `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
+`MongoClusterSettingsStoreTests`, `MongoCatalogStoreTests`: ortak lane, üyelik, küme ayarları ve katalog sözleşmeleri.
+`MongoCatalogPlanTests`: search attribute filtrelerinin kısmi indeksleri kullandığı (explain) ve değeri olmayan
+belgelerin bu indekslere girmediği (`validate` anahtar sayıları). `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
 büyüyen belge) `StateTooLargeException` olur ve hiçbir şey yazılmaz; tek şeride düşen eşzamanlı yazıların hepsi commit
 edilir. `MongoFenceTests`: kira değişimi
 commit edilmemiş fence'li yazıyı bekler ve devraldıktan sonra eski epoch'lu yazı şeridi eşleştiremez; şerit sayısı
@@ -271,6 +310,7 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Katalog (görünürlük) portu henüz yok; `SeyirHost` MongoDB'yi seçemez. Plan sırası: katalog, sunucu bağlaması, yük
-  ortamı ve ölçüm.
+- `SeyirHost` MongoDB'yi seçemez. Plan sırası: sunucu bağlaması, yük ortamı ve ölçüm.
+- Text eşleşmesi PostgreSQL'in `to_tsvector('simple')` bölmesine yakındır ama aynı değildir (ör. noktalı sayılar,
+  e-posta adresleri farklı bölünebilir); doğrulanmadı.
 - Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.

@@ -2,6 +2,8 @@ using System.Security.Cryptography;
 using System.Text;
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Seyir.Core.Ports;
+using Seyir.Core.Visibility;
 
 namespace Seyir.Persistence.Mongo;
 
@@ -139,7 +141,60 @@ public static class MongoSchema
             new(MongoNames.FlowRun, "flow_run_by_tree", Asc("_id.c", "tree")),
             new(MongoNames.Namespaces, "namespaces_name", Asc("name"), Unique: true),
             new(MongoNames.SearchAttributes, "search_attributes_column", Asc("_id.r", "col"), Unique: true),
+            .. VisibilityIndexes(),
         ]);
+
+    /// <summary>
+    /// Görünürlük indeksleri (PostgreSQL: vis_*). Hepsi realm ile başlar ve varsayılan sırayla (<c>ck</c>, başlangıç, run
+    /// kimliği azalan) biter: tek alanlı eşitlik filtresi sıralamayı da indeksten alır. Her belgede dolu alanların indeksi
+    /// tamdır; search attribute'lar ve çoğu belgede boş alanlar kısmidir (<c>$exists: true</c>): değeri olmayan belge
+    /// indekse girmez. Keyword listeleri ve Text kelimeleri dizi olduğu için çok anahtarlıdır (multikey).
+    /// </summary>
+    private static IEnumerable<MongoIndex> VisibilityIndexes()
+    {
+        static BsonDocument Keys(string? field)
+        {
+            var keys = new BsonDocument("_id.r", 1);
+            if (field is not null)
+            {
+                keys.Add(field, 1);
+            }
+            keys.Add("ck", -1);
+            keys.Add("start_time", -1);
+            keys.Add("_id.u", -1);
+            return keys;
+        }
+        static MongoIndex Full(string name, string? field) => new(MongoNames.Visibility, name, Keys(field));
+        static MongoIndex Partial(string name, string field) =>
+            new(MongoNames.Visibility, name, Keys(field), Partial: new BsonDocument(field, new BsonDocument("$exists", true)));
+
+        yield return Full("vis_default", null);
+        foreach (string field in new[] { "workflow_id", "workflow_type_name", "status", "task_queue", "execution_time", "root_workflow_id" })
+        {
+            yield return Full("vis_by_" + field, field);
+        }
+        foreach (string field in new[] { "parent_workflow_id", "history_length", "execution_duration", "state_transition_count" })
+        {
+            yield return Partial("vis_by_" + field, field);
+        }
+        // Filtresiz her sorguya eklenen "bölüm boş" koşulunu karşılar: tam indeks.
+        yield return Full("vis_by_division", "sa." + VisibilityQueries.NamespaceDivisionName);
+        // Önceden tanımlı search attribute'lar (VisibilityQueries'deki liste; bölüm yukarıda).
+        foreach (string name in new[]
+        {
+            "TemporalChangeVersion", "BinaryChecksums", "BuildIds", "BatcherUser", "TemporalScheduledStartTime", "TemporalScheduledById",
+            "TemporalSchedulePaused",
+        })
+        {
+            yield return Partial("vis_by_" + name.ToLowerInvariant(), "sa." + name);
+        }
+        foreach (var column in VisibilityQueries.PreallocatedColumns.Values)
+        {
+            yield return column.Type == CatalogValueType.Text
+                ? Partial("vis_by_" + column.Name.ToLowerInvariant(), "tok." + column.Name)
+                : Partial("vis_by_" + column.Name.ToLowerInvariant(), "sa." + column.Name);
+        }
+    }
 
     /// <summary>Sürüm 2 (contract): küme biçim düzeyi 2, batch flow'u (PostgreSQL: 0002_contract_format_batch). Şema değişikliği yok.</summary>
     public static MongoSchemaStep FormatBatch { get; } = new(2, "contract_format_batch", MigrationPhase.Contract, [], []);
