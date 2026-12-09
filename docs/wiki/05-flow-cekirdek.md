@@ -241,12 +241,12 @@ Bir run'ın kalıcı durumu iki ayrı depodadır:
 | --- | --- |
 | `(Cell, TreeId, BranchId)` | Run'ın ağacı ve dalı. Yeni run'da ikisi aynı GUID ([FlowMachine.cs:504-505](../../src/Seyir.Core/Flows/FlowMachine.cs#L504)); reset yeni dal açar ve atalarını `JournalAncestors`'ta tutar. |
 | `NodeId` | Düğümün **ilk olayının ID'si**. |
-| `TxnId` | Bu yazının txn'i: cell bileti başından (`ticket.Start + düğüm sırası`, [FlowCodec.cs:57](../../src/Seyir.Core/Flows/FlowCodec.cs#L57)); task ID'leriyle aynı epoch bloğundan geldiği için cell içinde artar. |
+| `TxnId` | Bu yazının txn'i: cell bileti başından (`ticket.Start + düğüm sırası`, [FlowCodec.cs:175](../../src/Seyir.Core/Flows/FlowCodec.cs#L175)); task ID'leriyle aynı epoch bloğundan geldiği için cell içinde artar. |
 | `PrevTxnId` | Zincirde önceki geçerli düğümün txn'i (`Info.LastJournalTxnId`). |
 | `EventVersion` | Çok kümeli replikasyon için ayrılmış (`Info.LastWriteVersion`); kodda hiçbir yerde atanmıyor, hep 0. |
 | `Events` | Temporal `History` protobuf baytları — olaylar **Temporal'ın kendi proto'su** olarak saklanır, okuma yolunda parse edilmeden de aktarılabilir. |
 
-Düğüm bölme kuralı ([FlowCodec.cs:120-155](../../src/Seyir.Core/Flows/FlowCodec.cs#L120)): bir düğüm en çok
+Düğüm bölme kuralı ([FlowCodec.cs:238-273](../../src/Seyir.Core/Flows/FlowCodec.cs#L238)): bir düğüm en çok
 `MaxEventBatchBytes` (8 MB) olur; **turn'ü kapatan olay** (`WorkflowTaskCompleted/Failed/TimedOut`) her zaman yeni
 düğüm başlatır, çünkü reset bu olaylarda dalı çatallar ve çatal düğüm sınırına düşmelidir. Tek bir olay sınırı
 aşıyorsa `null` → `LimitExceeded`.
@@ -261,12 +261,12 @@ Olay ID sürekliliği `JournalReader`'da doğrulanır. Yetim ağaçlar (ardıl r
 temizleyiciyle silinir (`ScavengeJournalAsync`, bkz. §6).
 
 **Codec.** `FlowCodec` blob formatını `BlobFormat(Protobuf=1, Version=1)` olarak yazar; okuyucu desteklenmeyen
-formatta `UnsupportedBlobFormatException` atar ([FlowCodec.cs:24-41](../../src/Seyir.Core/Flows/FlowCodec.cs#L24)).
+formatta `UnsupportedBlobFormatException` atar ([FlowCodec.cs:24-159](../../src/Seyir.Core/Flows/FlowCodec.cs#L24)).
 `ToSnapshot` yeni run'ı (sürüm 1), `ToMutation` delta yazıyı üretir; spekülatif turn'lü bir makine yazılmaya
 çalışılırsa `InvalidOperationException` (önce normal turn'e çevrilmiş olmalı,
-[FlowCodec.cs:167-173](../../src/Seyir.Core/Flows/FlowCodec.cs#L167)). `EncodeStep` step'i input'suz kodlamak için
+[FlowCodec.cs:285-291](../../src/Seyir.Core/Flows/FlowCodec.cs#L285)). `EncodeStep` step'i input'suz kodlamak için
 `step.Scheduled`'ı geçici olarak null'a çeker — makine tek yazarlı olduğu için kopyasız
-([FlowCodec.cs:258-274](../../src/Seyir.Core/Flows/FlowCodec.cs#L258)). `Load` eski biçimli (input step kaydının
+([FlowCodec.cs:376-392](../../src/Seyir.Core/Flows/FlowCodec.cs#L376)). `EncodeInfo` run bilgisini (`flow_run.info`) önce değişen, sonra nadiren değişen alanlar ([`StableInfoFieldNumbers`](../../src/Seyir.Core/Flows/FlowCodec.cs#L48): kimlikler, tür, kuyruk, süreler, zincir, ebeveyn, retry, memo, arama öznitelikleri …) sırasıyla yazar ([FlowCodec.cs:73](../../src/Seyir.Core/Flows/FlowCodec.cs#L73)): mesaj olağan biçimde yazılır, üst düzey alanların baytları tel düzeyinde yeniden sıralanır; mesaja dokunulmaz. Protobuf alan sırasından bağımsız okunduğu için okuyan (eski sürümler dahil) aynı mesajı görür; format sürümü değişmez. Amaç PostgreSQL WAL'ı: aynı sayfadaki (HOT) güncellemede satırın eski sürümle aynı baş ve son baytları WAL'a yazılmaz, `info`'dan sonraki sütunlar da değişmediği için kaydın sabit sonu WAL'a girmez (plan, teşhis 6 ve P11; `wal_level=logical`'da, TOAST'a taşan büyük kayıtlarda ve checkpoint sonrası ilk dokunuşta bu kazanç yoktur). `Load` eski biçimli (input step kaydının
 içinde) step'leri ilk yazıda ayrı parçaya taşınmak üzere işaretler (`storedInput`,
 [FlowMachine.cs:432-443](../../src/Seyir.Core/Flows/FlowMachine.cs#L432)).
 
@@ -504,7 +504,7 @@ ScheduleToClose'a eşitlenir ve onu aşamaz; Heartbeat StartToClose'u aşamaz
 `FireUserTimer` ([1342](../../src/Seyir.Core/Flows/FlowMachine.cs#L1342)): kayıt yoksa ya da aynı ID başka bir
 `StartedEventId` ile yeniden kurulmuşsa `Stale`; değilse `TimerFired` dış olay olarak yazılır. İptal kuyruktaki
 alarmı silmez; ateşlenince `StartedEventId` tutmadığı için yok sayılır. Alarm kuyruğunun okuma sınırı ve
-`AlarmFloorTicks` kuralı (geçmişe yazılan alarm kaybolmasın, [FlowCodec.cs:97-112](../../src/Seyir.Core/Flows/FlowCodec.cs#L97))
+`AlarmFloorTicks` kuralı (geçmişe yazılan alarm kaybolmasın, [FlowCodec.cs:215-230](../../src/Seyir.Core/Flows/FlowCodec.cs#L215))
 için [04](04-cell-kuyruklar.md).
 
 `FireAlarm` bütün alarm türlerinin tek giriş noktasıdır ([1227-1255](../../src/Seyir.Core/Flows/FlowMachine.cs#L1227)):

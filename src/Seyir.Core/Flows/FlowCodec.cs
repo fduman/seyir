@@ -40,6 +40,124 @@ public static class FlowCodec
         return parser.ParseFrom(blob.Data.Span);
     }
 
+    /// <summary>
+    /// Run bilgisinde nadiren değişen üst düzey alanların numaraları (kimlikler, tür, kuyruk, süreler, zincir, ebeveyn,
+    /// retry, memo, arama öznitelikleri ...). <see cref="EncodeInfo"/> bunları kaydın sonuna taşır. Liste yalnızca verimi
+    /// etkiler, doğruluğu değil: alanların baytları değişmeden yalnızca yerleri değişir.
+    /// </summary>
+    internal static readonly int[] StableInfoFieldNumbers =
+        [1, 2, 3, 4, 5, 6, 7, 8, 11, 12, 13, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 45, 46, 47,
+         49, 50, 51, 55, 58, 59, 60, 62];
+
+    private static readonly bool[] StableInfoField = StableSet(StableInfoFieldNumbers);
+
+    private static bool[] StableSet(int[] numbers)
+    {
+        var set = new bool[numbers.Max() + 1];
+        foreach (int n in numbers)
+        {
+            set[n] = true;
+        }
+        return set;
+    }
+
+    /// <summary>
+    /// Run bilgisinin kaydı: önce değişen alanlar, sonra nadiren değişenler (<see cref="StableInfoFieldNumbers"/>).
+    /// Mesaj bir kez olağan biçimde yazılır, sonra üst düzey alanların baytları tel düzeyinde yeniden sıralanır; mesaja
+    /// dokunulmaz. Protobuf alan sırasından bağımsız okunur ve aynı alanın tekrarları kendi aralarındaki sırayı korur:
+    /// okuyan (eski sürümler dahil) aynı mesajı görür. Kazanç PostgreSQL'de: aynı sayfadaki güncellemede (HOT) WAL kaydına
+    /// satırın eski sürümle aynı olan baş ve son baytları yazılmaz; <c>info</c>'dan sonraki sütunlar değişmediği için
+    /// kaydın değişmeyen sonu da WAL'a girmez. Alan numarası sırasıyla yazılınca değişen alanlar (turn, sayaçlar) kaydın
+    /// ortasında kalıyordu (plan, teşhis 6).
+    /// </summary>
+    public static Blob EncodeInfo(FlowInfo info)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        int size = info.CalculateSize();
+        var result = new byte[size];
+        var scratch = System.Buffers.ArrayPool<byte>.Shared.Rent(Math.Max(size, 1));
+        try
+        {
+            var source = scratch.AsSpan(0, size);
+            info.WriteTo(source);
+            int written = CopyFields(source, result, 0, stable: false);
+            if (written < 0 || CopyFields(source, result, written, stable: true) != size)
+            {
+                source.CopyTo(result); // beklenmeyen tel biçimi: olağan sıra (doğru, yalnızca kazançsız)
+            }
+            return new Blob(result, Current);
+        }
+        finally
+        {
+            System.Buffers.ArrayPool<byte>.Shared.Return(scratch);
+        }
+    }
+
+    /// <summary>Kararlılığı <paramref name="stable"/> olan üst düzey alanları sırayla kopyalar; yazılan sonu ya da -1 döner.</summary>
+    private static int CopyFields(ReadOnlySpan<byte> source, Span<byte> target, int at, bool stable)
+    {
+        int pos = 0;
+        while (pos < source.Length)
+        {
+            int start = pos;
+            if (!TryReadVarint(source, ref pos, out ulong tag))
+            {
+                return -1;
+            }
+            ulong number = tag >> 3;
+            switch ((int)(tag & 7))
+            {
+                case 0:
+                    if (!TryReadVarint(source, ref pos, out _))
+                    {
+                        return -1;
+                    }
+                    break;
+                case 1:
+                    pos += 8;
+                    break;
+                case 2:
+                    if (!TryReadVarint(source, ref pos, out ulong length) || length > (ulong)(source.Length - pos))
+                    {
+                        return -1;
+                    }
+                    pos += (int)length;
+                    break;
+                case 5:
+                    pos += 4;
+                    break;
+                default:
+                    return -1; // grup: proto3'te yok
+            }
+            if (pos > source.Length || number == 0)
+            {
+                return -1;
+            }
+            bool isStable = number < (ulong)StableInfoField.Length && StableInfoField[number];
+            if (isStable == stable)
+            {
+                source[start..pos].CopyTo(target[at..]);
+                at += pos - start;
+            }
+        }
+        return at;
+    }
+
+    private static bool TryReadVarint(ReadOnlySpan<byte> source, ref int pos, out ulong value)
+    {
+        value = 0;
+        for (int shift = 0; shift < 64 && pos < source.Length; shift += 7)
+        {
+            byte b = source[pos++];
+            value |= (ulong)(b & 0x7F) << shift;
+            if (b < 0x80)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Journal düğümünün içeriği: Temporal'ın History mesajı (doğruluk kuralı 5: olaylar Temporal proto baytlarıdır).</summary>
     public static Blob EncodeEvents(IEnumerable<HistoryEvent> events)
     {
@@ -188,7 +306,7 @@ public static class FlowCodec
             StateVersion: 1,
             NextEntryId: machine.NextEventId,
             info.LastWriteVersion,
-            Encode(info),
+            EncodeInfo(info),
             machine.Steps.ToDictionary(kv => kv.Key, kv => EncodeStep(kv.Value)),
             machine.Alarms.ToDictionary(kv => kv.Key, kv => Encode(kv.Value), StringComparer.Ordinal),
             machine.Links.ToDictionary(kv => kv.Key, kv => Encode(kv.Value)),
@@ -226,7 +344,7 @@ public static class FlowCodec
             info.Status,
             machine.NextEventId,
             info.LastWriteVersion,
-            Encode(info),
+            EncodeInfo(info),
             changes.UpsertSteps.ToDictionary(id => id, id => EncodeStep(machine.Steps[id])),
             changes.DeleteSteps,
             changes.UpsertAlarms.ToDictionary(id => id, id => Encode(machine.Alarms[id]), StringComparer.Ordinal),

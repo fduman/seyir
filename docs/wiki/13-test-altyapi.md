@@ -25,7 +25,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | [global.json](../../global.json) | 4 | SDK `11.0.100` (`latestFeature`), test runner `Microsoft.Testing.Platform`. |
 | [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
 | `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |
-| `tests/Seyir.Core.Tests` | 7 446 | 336 `[Fact]`/`[Theory]`. |
+| `tests/Seyir.Core.Tests` | 7 670 | 343 `[Fact]`/`[Theory]`. |
 | `tests/Seyir.Engine.Tests` | 6 407 | 196 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
@@ -66,6 +66,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineStandaloneTests.cs` | 146 | Standalone activity flow'u. |
 | `CellContextTests.cs` | 411 | Okuma sınırları, kira, drain; `InMemoryCellLeaseStore` + `FaultInjectingCellLeaseStore`, deterministik. |
 | `JournalReaderTests.cs` / `JournalChainTests.cs` | 122 / 61 | Atalı daldan okuma; düğüm başına en yüksek geçerli txn seçimi. |
+| `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |

@@ -500,7 +500,7 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `cell_queue` | `(cell_no, queue_kind, fire_at, task_no)` | PK yeterli (satır-değer aralık taraması) | yazma `IFlowStore`, okuma/silme `ICellQueueStore` | `payload`: `DispatchRecord` / `AlarmRecord` / `RelayRecord` / `CatalogRecord` |
 | `journal_node` | `(cell_no, tree_id, branch_id, node_no, txn_no)` | PK; orphan taraması `(cell_no, tree_id)` önekini kullanır. `tree_id` UUIDv7: eklemeler indeksin sağ ucunda toplanır | `IJournalStore`; silme/tarama `IFlowStore` | `events`: Temporal `History` mesajı. `events_ver DEFAULT 1` |
 | `flow_current` | `(cell_no, realm_id, flow_id)` | — | `IFlowStore` | Temporal `current_executions`. `start_time`: SQLite Unix **ms**, Postgres `timestamptz` |
-| `flow_run` | `(cell_no, realm_id, flow_id, run_id)` | `flow_run_by_tree (cell_no, journal_tree_id)` | `IFlowStore` | `state_version` her yazıda +1; `info` = `FlowInfo`; `journal_tree_id` silmede ağacı bulmak için |
+| `flow_run` | `(cell_no, realm_id, flow_id, run_id)` | `flow_run_by_tree (cell_no, journal_tree_id)` | `IFlowStore` | `state_version` her yazıda +1; `info` = `FlowInfo` (değişen alanlar önce, nadiren değişenler sonda: HOT güncellemede sabit son WAL'a girmez, [05](05-flow-cekirdek.md)); `journal_tree_id` silmede ağacı bulmak için |
 | `flow_part` | `(cell_no, realm_id, flow_id, run_id, part_kind, part_key)` | — | `IFlowStore` | `part_kind`: 1 Step, 2 Alarm, 3 Link ("subflow"), 4 StepInput. **Şema yorumu yalnızca 1–3'ü anar** ([0001_baseline.sql:80](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql#L80)); 4 koddadır ([FlowParts.cs:11](../../src/Seyir.Core/Ports/FlowParts.cs#L11)) |
 | `flow_inbox` | `(cell_no, realm_id, flow_id, run_id, seq)` | — | `IFlowStore` | Temporal `buffered_events`; `seq = MAX(seq)+1` ile eklenir; yalnızca eklenir ya da toptan silinir |
 | `lane_state` | `(realm_id, lane_name, lane_kind)` | — | `ILaneStore` | `epoch` |
@@ -571,7 +571,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 | Sütun | Mesaj |
 | --- | --- |
 | `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`) ve schedule (`kind=2`, `ScheduleState`) alanları |
-| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:257](../../src/Seyir.Core/Flows/FlowCodec.cs#L257)) |
+| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
 | `flow_part` kind 3 | `LinkInfo` (signal/cancel/child/close/scheduled-start) |
