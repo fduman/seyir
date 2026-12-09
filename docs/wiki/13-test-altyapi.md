@@ -103,7 +103,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
 | `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
-| `MongoContracts.cs` | — | `MongoFixture` (tek `mongo:8.0` konteyneri, tek düğümlü replica set, her test kendi veritabanı), `[Collection("mongo")]`; bugün yalnızca sürücü varsayım testleri (`MongoDriverAssumptionTests`). Ayrıntı [17](17-mongodb.md). |
+| `MongoContracts.cs` | — | `MongoFixture` (tek `mongo:8.0` konteyneri, tek düğümlü replica set, her test kendi veritabanı), `[Collection("mongo")]`; sürücü varsayım, migration, fence ve Mongo'ya özgü flow testleri; ortak sözleşmelerden `CellLeaseStoreContract` ve `StoreSetContract`. Ayrıntı [17](17-mongodb.md). |
 | `InMemoryContracts.cs`, `InMemoryIsolationTests.cs` | 54 / 35 | `InMemoryCellLeaseStore` kira sözleşmesinden; `bench/Seyir.MemoryStore` adapter'ları (store kümesi, lane, catalog, üyelik, küme ayarları) kendi sözleşmelerinden geçer. Ayrıca veri kopyalama ve eşzamanlı ilk yazı testleri. |
 | `MigrationRunnerTests.cs` | 178 | Veritabanından bağımsız migration korumaları. |
 

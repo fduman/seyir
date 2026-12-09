@@ -58,12 +58,10 @@ internal static class MongoTransactions
 /// </summary>
 internal static class MongoErrors
 {
-    /// <summary>Belgenin 16 MB sınırına güvenli pay: plugin de belgeleri 12 MB'ta keser (Mongo'nun hatası yeniden denenmesin).</summary>
-    public const int MaxDocumentBytes = 12 * 1024 * 1024;
-
     private const int DuplicateKeyCode = 11000;
     private const int BsonObjectTooLargeCode = 10334;
     private const int TransactionTooLargeCode = 257;
+    private const int UpdatedDocumentTooLargeCode = 17419;
 
     /// <summary>Transaction kesin olarak işlenmedi ve baştan yeniden denenebilir (WriteConflict, seçim, NoSuchTransaction).</summary>
     public static bool IsTransient(Exception ex) =>
@@ -79,9 +77,11 @@ internal static class MongoErrors
 
     public static bool IsTooLarge(Exception ex) => ex switch
     {
-        MongoCommandException c => c.Code is BsonObjectTooLargeCode or TransactionTooLargeCode,
-        MongoWriteException w => w.WriteError?.Code == BsonObjectTooLargeCode,
-        ClientBulkWriteException b => b.WriteErrors.Values.Any(e => e.Code == BsonObjectTooLargeCode),
+        MongoCommandException c => c.Code is BsonObjectTooLargeCode or TransactionTooLargeCode or UpdatedDocumentTooLargeCode,
+        MongoWriteException w => w.WriteError?.Code is BsonObjectTooLargeCode or UpdatedDocumentTooLargeCode,
+        // Komutun kendisi 16 MB'ı aşarsa (ör. tek bir dev blob) sunucu bulk'ı komut hatasıyla reddeder: iç hatadadır.
+        ClientBulkWriteException b => b.WriteErrors.Values.Any(e => e.Code is BsonObjectTooLargeCode or UpdatedDocumentTooLargeCode)
+            || (b.InnerException is { } inner && IsTooLarge(inner)),
         _ => false,
     };
 }

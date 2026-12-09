@@ -2,7 +2,9 @@ using System.Buffers.Binary;
 using System.Runtime.InteropServices;
 using System.Text;
 using MongoDB.Bson;
+using Seyir.Core;
 using Seyir.Core.Ports;
+using Seyir.Core.Queues;
 
 namespace Seyir.Persistence.Mongo;
 
@@ -113,4 +115,131 @@ internal static class MongoKeys
     public static string Field(long key) => key.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     public static long UnfieldLong(string field) => long.Parse(field, System.Globalization.CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// Belge kimlikleri. Metin içeren anahtarlar (flow ID) alt belge <c>_id</c>'dir: Mongo alt belgeleri alan alan, sırayla
+/// karşılaştırır, kısa olan önce gelir; böylece <c>{c, r}</c> önekiyle <c>_id</c> aralığı taranabilir. Sabit uzunluklu
+/// anahtarlar (kuyruk, journal) ikilidir: Mongo ikili değerleri önce uzunluğa, sonra baytlara göre sıralar, bu yüzden
+/// aralık sınırları da aynı uzunlukta üretilir.
+/// </summary>
+internal static class MongoIds
+{
+    public const int QueueKeyLength = 22;
+    public const int JournalKeyLength = 52;
+
+    public static BsonDocument Flow(CellId cell, RealmId realm, string flowId) => new()
+    {
+        { "c", cell.Value },
+        { "r", MongoKeys.Uuid(realm.Value) },
+        { "f", flowId },
+    };
+
+    public static BsonDocument Run(CellId cell, FlowRef flow) => new()
+    {
+        { "c", cell.Value },
+        { "r", MongoKeys.Uuid(flow.Realm.Value) },
+        { "f", flow.FlowId },
+        { "u", MongoKeys.Uuid(flow.RunId) },
+    };
+
+    public static FlowRef AsRun(BsonValue id)
+    {
+        var doc = id.AsBsonDocument;
+        return new FlowRef(new RealmId(MongoKeys.AsGuid(doc["r"])), doc["f"].AsString, MongoKeys.AsGuid(doc["u"]));
+    }
+
+    public static BsonDocument Input(CellId cell, FlowRef flow, long step)
+    {
+        var id = Run(cell, flow);
+        id.Add("k", step);
+        return id;
+    }
+
+    /// <summary>Bir run'ın bütün input belgeleri: <c>{c,r,f,u}</c> &lt;= _id &lt;= <c>{c,r,f,u,k: MaxKey}</c>.</summary>
+    public static BsonDocument InputRange(CellId cell, FlowRef flow)
+    {
+        var upper = Run(cell, flow);
+        upper.Add("k", BsonMaxKey.Value);
+        return new BsonDocument { { "$gte", Run(cell, flow) }, { "$lte", upper } };
+    }
+
+    /// <summary>Realm'in cell'deki run'ları: <c>{c, r}</c> &lt;= _id &lt;= <c>{c, r, f: MaxKey}</c>.</summary>
+    public static BsonDocument RealmRange(CellId cell, RealmId realm) => new()
+    {
+        { "$gte", new BsonDocument { { "c", cell.Value }, { "r", MongoKeys.Uuid(realm.Value) } } },
+        { "$lte", new BsonDocument { { "c", cell.Value }, { "r", MongoKeys.Uuid(realm.Value) }, { "f", BsonMaxKey.Value } } },
+    };
+
+    /// <summary>Kuyruk anahtarı: cell(4) · tür(2) · fire_at(8) · task_no(8).</summary>
+    public static byte[] Queue(CellId cell, CellQueueKind kind, QueueKey key)
+    {
+        var bytes = new byte[QueueKeyLength];
+        MongoKeys.WriteInt32(bytes, cell.Value);
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(4), (byte)kind);
+        MongoKeys.WriteInt64(bytes.AsSpan(6), key.FireAtTicks);
+        MongoKeys.WriteInt64(bytes.AsSpan(14), key.TaskId);
+        return bytes;
+    }
+
+    public static QueueKey AsQueueKey(ReadOnlySpan<byte> id) => new(MongoKeys.ReadInt64(id[6..]), MongoKeys.ReadInt64(id[14..]));
+
+    /// <summary>
+    /// Journal anahtarı: cell(4) · ağaç(16) · dal(16) · düğüm(8) · ~txn(8). Txn ters çevrilmiş yazılır: artan <c>_id</c>
+    /// taraması düğüm artan, aynı düğümde txn AZALAN sırayı verir (<see cref="Seyir.Core.Ports.JournalChain"/>'in beklediği).
+    /// </summary>
+    public static byte[] Journal(CellId cell, Guid tree, Guid branch, long node, long txn)
+    {
+        var bytes = JournalPrefix(cell, tree, branch);
+        MongoKeys.WriteInt64(bytes.AsSpan(36), node);
+        MongoKeys.WriteInt64(bytes.AsSpan(44), ~txn);
+        return bytes;
+    }
+
+    /// <summary>Dalın <paramref name="node"/> düğümünün en küçük anahtarı (aralık sınırı).</summary>
+    public static byte[] JournalNodeStart(CellId cell, Guid tree, Guid branch, long node)
+    {
+        var bytes = JournalPrefix(cell, tree, branch);
+        MongoKeys.WriteInt64(bytes.AsSpan(36), node);
+        return bytes;
+    }
+
+    public static (long Node, long Txn) AsJournalKey(ReadOnlySpan<byte> id) => (MongoKeys.ReadInt64(id[36..]), ~MongoKeys.ReadInt64(id[44..]));
+
+    public static Guid AsJournalTree(ReadOnlySpan<byte> id) => MongoKeys.ReadGuid(id[4..]);
+
+    /// <summary>Ağacın bütün düğümleri: [<c>cell·ağaç·00…</c>, <c>cell·ağaç·FF…</c>].</summary>
+    public static BsonDocument JournalTreeRange(CellId cell, Guid tree)
+    {
+        var low = new byte[JournalKeyLength];
+        MongoKeys.WriteInt32(low, cell.Value);
+        MongoKeys.WriteGuid(low.AsSpan(4), tree);
+        var high = (byte[])low.Clone();
+        high.AsSpan(20).Fill(0xFF);
+        return new BsonDocument { { "$gte", MongoKeys.Binary(low) }, { "$lte", MongoKeys.Binary(high) } };
+    }
+
+    /// <summary>Cell'de <paramref name="after"/>'dan sonraki ağaçların düğümleri (yoksa cell'in başından).</summary>
+    public static BsonDocument JournalTreesAfter(CellId cell, Guid? after)
+    {
+        var low = new byte[JournalKeyLength];
+        MongoKeys.WriteInt32(low, cell.Value);
+        if (after is { } tree)
+        {
+            MongoKeys.WriteGuid(low.AsSpan(4), tree);
+            low.AsSpan(20).Fill(0xFF);
+        }
+        var high = new byte[JournalKeyLength];
+        MongoKeys.WriteInt32(high, cell.Value + 1);
+        return new BsonDocument { { after is null ? "$gte" : "$gt", MongoKeys.Binary(low) }, { "$lt", MongoKeys.Binary(high) } };
+    }
+
+    private static byte[] JournalPrefix(CellId cell, Guid tree, Guid branch)
+    {
+        var bytes = new byte[JournalKeyLength];
+        MongoKeys.WriteInt32(bytes, cell.Value);
+        MongoKeys.WriteGuid(bytes.AsSpan(4), tree);
+        MongoKeys.WriteGuid(bytes.AsSpan(20), branch);
+        return bytes;
+    }
 }

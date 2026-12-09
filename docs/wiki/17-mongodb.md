@@ -15,8 +15,9 @@
 
 `src/Seyir.Persistence.Mongo`, Seyir'in depolama portlarının MongoDB uygulamasıdır (MongoDB 8.0+, resmî
 `MongoDB.Driver`). Tasarım kararları ve gerekçeleri plan belgesinde (2026-12-09, kullanıcı onaylı): run başına tek belge,
-fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün yalnızca
-altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımcıları) migration ve `ICellLeaseStore` (fence şeritleriyle) var; diğer portlar henüz yok
+fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün altyapı (bağlam,
+transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration, `ICellLeaseStore` (fence şeritleriyle),
+`IFlowStore`, `IJournalStore` ve `ICellQueueStore` var ve ortak `StoreSetContract`'ı geçiyor; diğer portlar henüz yok
 (bkz. §5 Bilinen eksikler).
 
 ## 2. Dosya haritası
@@ -27,7 +28,9 @@ altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımc
 | [MongoTransactions.cs](../../src/Seyir.Persistence.Mongo/MongoTransactions.cs) | `MongoTransactions.RunAsync` (sürücünün `WithTransactionAsync` döngüsü + belirsiz commit eşlemesi), `MongoErrors` (tek hata sınıflandırma tablosu) |
 | [MongoSchema.cs](../../src/Seyir.Persistence.Mongo/MongoSchema.cs) | `MongoNames` (koleksiyon adları), `MongoIndex`, kodlu şema adımı `MongoSchemaStep`, adım listesi `MongoSchema.Steps`, `MongoSchemaSession` (kilit, geçmiş) |
 | [MongoCellLeaseStore.cs](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs) | `MongoCellLeaseStore` (Temporal: ShardStore), `MongoFence` (fence şeritleri: koşul, taşıma, oluşturma modelleri) |
-| [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | Sıralı ikili `_id` kodlaması (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması |
+| [MongoFlowStore.cs](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs) | `MongoFlowStore`: run belgesi, current, step input'ları; koşullu bulk yazısı ve kararı (`ExecuteAsync`, `Decide`), silmeler, yetim ağaç taraması |
+| [MongoJournalAndQueueStores.cs](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs) | `MongoJournalStore`, `MongoJournalWrites` (düğüm upsert'i ve içerik karşılaştırması), `MongoCellQueueStore`, `MongoLeaseProbe` (yazısız kira denetimi) |
+| [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | `MongoKeys`: sıralı ikili kodlama (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması. `MongoIds`: belge kimlikleri ve `_id` aralıkları |
 
 ## 3. Temel kurallar
 
@@ -52,14 +55,17 @@ iptal jetonu daha önce keser.
 - Koşul tutmazsa gövde `AbortTransactionAsync` çağırıp sonucu döndürür; transaction açık olmadığı için sürücü commit etmez.
 - Gövde başarıyla döndükten sonra (commit aşamasında) gelen ve `TransientTransactionError` taşımayan her hata
   `CommitOutcomeUnknownException`'dır (yazı işlenmiş olabilir). Gövdenin kendi hataları kesin reddir, olduğu gibi yayılır.
-- Boyut hataları (`BSONObjectTooLarge` 10334, `TransactionTooLarge` 257) `StateTooLargeException` olur.
+- Boyut hataları `StateTooLargeException` olur ve yeniden denenmez: `BSONObjectTooLarge` 10334 (belge ya da komutun
+  kendisi 16 MB'ı aşıyor; istemci düzeyi bulk'ta iç hatadadır), güncellenen belgenin sınırı aşması 17419,
+  `TransactionTooLarge` 257.
 
 ### 3.3 `MongoErrors`
 
-Tek sınıflandırma tablosu ([MongoErrors](../../src/Seyir.Persistence.Mongo/MongoTransactions.cs#L60)):
+Tek sınıflandırma tablosu ([MongoErrors](../../src/Seyir.Persistence.Mongo/MongoTransactions.cs#L59)):
 `IsTransient` (etiket), `IsDuplicateKey` (11000; tek yazı, komut ve istemci düzeyi toplu yazı hataları), `IsTooLarge`.
-`MaxDocumentBytes = 12 MB`: store'lar büyük belgeleri yazmadan önce bu sınırla keser (16 MB'ın %80'i; plugin dersi:
-Mongo'nun boyut hatası çağırana geçici hata gibi görünüp sonsuz yeniden denenmesin).
+Plugin dersi (boyut hatası geçici hata gibi görünüp sonsuz yeniden denenmesin) burada sınıflandırmayla karşılanır: Seyir
+yazmadan önce belge boyutunu ölçmez, sunucunun boyut hataları kesin `StateTooLargeException`'dır ve motor bunu
+`LimitExceeded` olarak işler (PostgreSQL'de karşılığı yok; satırlar 1 GB'a kadar büyüyebilir).
 
 ### 3.4 Anahtarlar ve blob'lar
 
@@ -71,6 +77,23 @@ Mongo'nun boyut hatası çağırana geçici hata gibi görünüp sonsuz yeniden 
   dizinin tamamıysa kopyalanmadan sürücüye verilir (`MongoKeys.Bytes`).
 - Harita anahtarları alan adı olur. Alarm anahtarları kullanıcı metni (timer ID) olabildiğinden `%`, `.`, `$` ve NUL
   yüzde kodlanır (`MongoKeys.Field` / `Unfield`).
+- Mongo ikili değerleri önce **uzunluğa**, sonra baytlara göre sıralar. Bu yüzden bir koleksiyonun bütün ikili anahtarları
+  ve aralık sınırları aynı uzunluktadır ([MongoIds](../../src/Seyir.Persistence.Mongo/MongoKeys.cs#L126)).
+- Metin içeren kimlikler (flow ID) alt belge `_id`'dir. Mongo alt belgeleri alan alan, sırayla karşılaştırır ve kısa olan
+  önce gelir; böylece önek aralığı `_id` indeksinden taranır: realm'in run'ları `{c, r}` ≤ `_id` ≤ `{c, r, f: MaxKey}`,
+  bir run'ın input'ları `{c, r, f, u}` ≤ `_id` ≤ `{c, r, f, u, k: MaxKey}`. Alan sırası her yerde aynı kurulmalı
+  (`{c, r}` ile `{r, c}` farklı değerlerdir).
+
+| Koleksiyon | `_id` | Alanlar |
+| --- | --- | --- |
+| `cell_queue` | ikili 22 bayt: cell(4) · tür(2) · fire_at(8) · task_no(8) | `p` (blob) |
+| `journal_node` | ikili 52 bayt: cell(4) · ağaç(16) · dal(16) · düğüm(8) · ~txn(8) | `t` (txn), `p` (prev_txn), `v` (event_version), `e` (blob) |
+| `flow_current` | `{c, r, f}` | `run`, `req`, `st`, `es`, `start` (UTC tick), `lwv` |
+| `flow_run` | `{c, r, f, u}` | `tree`, `req`, `st`, `es`, `start`, `ver`, `ne`, `lwv`, `info`, `steps`/`alarms`/`links` (anahtar → blob), `inbox` (blob dizisi), `pin` (reset tabanı sayacı) |
+| `flow_input` | `{c, r, f, u, k}` | `d` (blob) |
+
+Journal anahtarında txn **ters çevrilmiş** (`~txn`) yazılır: artan `_id` taraması düğüm artan, aynı düğümde txn azalan
+sırayı verir; `JournalChain`'in beklediği sıra budur, sıralama ya da ters çevirme gerekmez.
 
 ### 3.5 Migration
 
@@ -125,11 +148,82 @@ başına `FenceStripes` (varsayılan 64) belge, `{_id: {c, s}, epoch, w}`.
 - Şerit sayısı artırılabilir: yeni şeritler bir sonraki kira değişiminde eklenir; o zamana kadar yeni şeride düşen yazı
   kira kaybı görür ve cell yeniden devralınınca düzelir. Bütün düğümler aynı değeri kullanmalı.
 
+### 3.7 Flow yazısı
+
+[MongoFlowStore](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L23) bir run'ı tek belgede tutar: özet alanlar,
+haritalar ve gelen kutusu gömülüdür; step input'ları ayrı belgelerdir (step kaydı her yazıda yeniden yazılırken input'lar
+yazılmaz, [10 §3](10-persistence.md)'teki ayrımın karşılığı). Her yazı **iki gidiş-dönüştür**: denetimler ve bütün
+yazılar tek bir sıralı istemci `bulkWrite`'ında, sonra commit.
+
+Bulk'ın başında denetimler, koşullu yazılar olarak durur:
+
+| Yazı | 0 | 1 | 2 | 3 |
+| --- | --- | --- | --- | --- |
+| [CreateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L30) | fence | current: BrandNew'de `$setOnInsert` upsert (eklendi mi?), ReplaceClosed'da `{run: önceki, st: Closed}` koşullu taşıma | — | — |
+| [UpdateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L73) | fence | run: `{_id, ver: beklenen}` koşullu güncelleme | current: `{run: bu run}` koşulu | reset tabanı: `$inc pin` |
+| [DeleteRunAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L294) | fence | run: `{_id, ver}` koşullu silme | — | — |
+
+Ardından journal düğümleri (`$setOnInsert` upsert), run yazıları, input'lar ve görevler gelir.
+
+- **Karar** ([Decide](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L513)): eşleşmeyen koşul hata vermez, eşleşme
+  sayısı 0 olur. Fence tutmazsa `LeaseLost`, başka bir denetim tutmazsa `ConditionFailed`; transaction iptal edilir. Sıralı
+  bulk bir yazı hatasında durur ve kısmi sonuç önceki modellerin sonuçlarını taşır
+  ([ExecuteAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L495)); böylece sonucu belirsiz bir yazının
+  tekrarında (run ya da görev zaten var, yinelenen anahtar hatası) karar yine denetimlere göre verilir. Denetimler tuttuğu
+  halde bir yazı hata verdiyse hata gerçektir ve yayılır. Hata bir denetim modelindeyse sonuçları eksiktir, hata yayılır.
+- **Gelen kutusu:** ekleme `$push`'tur (yerine geçmez); temizle + ekle tek `$set inbox: [yeni]` olur (aynı alana `$set`
+  ve `$push` birlikte yazılamaz).
+- **Harita delta'ları:** `$set steps.<k>` / `$unset steps.<k>`. Aynı yazıda hem eklenen hem silinen anahtarda ekleme kazanır
+  (PostgreSQL'de silmeler önce uygulanır). Silinen step'in input belgesi de silinir.
+- **Current:** UpdateCurrent'ta `{run: bu run}` koşuluyla durum (ya da continue-as-new'de yeni run) yazılır; değer
+  değişmediyse Mongo belgeyi yazmaz ama eşleşme sayılır. BypassCurrent'ta aynı koşulla değişmeyen bir `$set`: eşleşme varsa
+  run current'tır ve yazı reddedilir. Değişmeyen yazı çakışma üretmez; bu güvenlidir, çünkü current'ı yazmayan bir yazının
+  sonucu, current'ı taşıyan eşzamanlı yazıdan önce sıralanmasıyla aynıdır.
+- **Reset tabanı** bir okuma değil gerçek yazıdır (`$inc pin`): tabanı silen eşzamanlı yazıyla aynı belgeye yazdığı için
+  çarpışır ve sıralanır (PostgreSQL'de tabanın `FOR SHARE` kilidi).
+- **Okuma** ([GetAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L202)): snapshot oturumu, run belgesi ve
+  input'lar aynı anlık görüntüden.
+- **Silmeler:** `DeleteRealmRunsAsync` ve `DeleteJournalTreeAsync` transaction içinde önce kimlikleri okur, sonra `$in` ile
+  siler (Mongo'da `deleteMany` limit almaz). Ağacın kullanımda olup olmadığı `flow_run_by_tree` indeksiyle bakılır.
+- **Yetim ağaç taraması:** ağaçtan ağaca atlanır (sıradaki ağacın ilk düğümü, `_id > cell·ağaç·FF…`); kullanılmayan
+  ağaçta eşikten yeni bir düğüm `t` alanıyla aranır.
+- Eşzamanlı yazılar aynı belgeye (şerit, run, current) yazdıkları için WriteConflict alır ve sürücünün döngüsünde baştan
+  yeniden denenir (`MongoFlowStoreTests`: tek şeritte eşzamanlı yazıların hepsi commit edilir).
+
+### 3.8 Journal
+
+[MongoJournalStore](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs#L14): düğüm yazısı `$setOnInsert`
+upsert'tür (PostgreSQL'deki `ON CONFLICT DO NOTHING`). Eklenmediyse düğüm zaten vardır: `prev_txn` ve olay baytları
+karşılaştırılır, farklıysa `JournalConflictException`. Flow yazısında karşılaştırma aynı transaction'da, bulk'tan sonra
+yapılır ([CheckInsertedAsync](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs#L105)); hata bütün yazıyı
+geri alır. Okuma tek `_id` aralığıdır, sayfalama ortak `JournalPaging` ile.
+
+### 3.9 Kuyruk
+
+[MongoCellQueueStore](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs#L143): `(fire_at, task_no)`
+aralığı tek `_id` aralığıdır.
+
+- `RangeCompleteAsync` ve `ParkAsync` `RelaxedTxn` ile (eşzamansız commit) yazılır.
+- **Okumalar `local` okuma düzeyindedir.** Eşzamansız commit edilen silme çoğunluk anlık görüntüsüne journal yazılınca
+  girer (en geç 100 ms); `majority` okuyan okuyucu silinmiş görevleri yeniden görebilirdi. PostgreSQL'de de commit edilen
+  yazı hemen görünür.
+- **Fence yazısızdır** ([MongoLeaseProbe](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs#L225)): kira
+  belgesi `{_id: cell, epoch}` filtresiyle değişmeyen bir `$set` ile eşleştirilir; eşleşme transaction'ın snapshot'ına
+  göredir, yazı ve oplog kaydı yoktur. Bu yeterlidir, çünkü silme ve park yalnızca snapshot'ta görünen görevlere dokunur:
+  snapshot yeni sahibin yazdığı bir görevi içeriyorsa ondan önce commit edilen kira değişimini de içerir ve epoch tutmaz;
+  snapshot kira değişiminden eskiyse yeni sahibin görevlerini görmez. Yeni belge yazan flow yazıları ise şeride yazmak
+  zorundadır (§3.6). Ayrıca eşzamansız yazılar şerit belgelerine dokunmaz.
+- Park: görev transaction'da okunur; park kopyası `$setOnInsert` upsert'iyle eklenir, asıl görev silinir. Görev yoksa
+  (zaten park edildi) yalnızca fence denetlenir.
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
-`MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoFenceTests`: kira değişimi
+`MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoStoreSetTests`: flow, journal ve
+kuyruk sözleşmesi (`StoreSetContract`). `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
+büyüyen belge) `StateTooLargeException` olur ve hiçbir şey yazılmaz; tek şeride düşen eşzamanlı yazıların hepsi commit
+edilir. `MongoFenceTests`: kira değişimi
 commit edilmemiş fence'li yazıyı bekler ve devraldıktan sonra eski epoch'lu yazı şeridi eşleştiremez; şerit sayısı
 artırılınca eksik şeritler kira değişiminde eklenir. `MongoMigrationTests`: iki kez migration no-op ve her adım kayıtlı, baseline koleksiyon ve indeksleri, kilidin
 bırakılana kadar dışlayıcı olması, commit edilmemiş oturumun kayıt bırakmaması. `MongoDriverAssumptionTests` adaptörün dayandığı sürücü/sunucu davranışlarını sınar: istemci düzeyi `bulkWrite`
@@ -142,5 +236,6 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Portların hiçbiri henüz uygulanmadı; `SeyirHost` MongoDB'yi seçemez. Plan sırası:
-  flow/journal/kuyruk, lane/üyelik/küme ayarları, katalog, sunucu bağlaması, yük ortamı ve ölçüm.
+- Lane, üyelik, küme ayarları ve katalog portları henüz yok; `SeyirHost` MongoDB'yi seçemez. Plan sırası:
+  lane/üyelik/küme ayarları, katalog, sunucu bağlaması, yük ortamı ve ölçüm.
+- Flow yazısı ölçülmedi: şerit başına WriteConflict oranı ve uygun `FenceStripes` değeri yük testinde belirlenecek.

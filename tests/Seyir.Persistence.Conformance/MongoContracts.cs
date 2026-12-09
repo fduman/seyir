@@ -152,6 +152,95 @@ public sealed class MongoCellLeaseStoreTests(MongoFixture fixture) : CellLeaseSt
     protected override async Task<ICellLeaseStore> CreateStoreAsync() => new MongoCellLeaseStore(await fixture.CreateMigratedAsync());
 }
 
+[Collection(MongoCollection.Name)]
+public sealed class MongoStoreSetTests(MongoFixture fixture) : StoreSetContract
+{
+    protected override async Task<StoreSet> CreateStoresAsync()
+    {
+        var db = await fixture.CreateMigratedAsync();
+        return new StoreSet(new MongoCellLeaseStore(db), new MongoFlowStore(db), new MongoJournalStore(db), new MongoCellQueueStore(db));
+    }
+}
+
+/// <summary>Mongo'ya özgü flow yazısı davranışları: belge sınırı ve aynı şeride düşen eşzamanlı yazılar.</summary>
+[Collection(MongoCollection.Name)]
+public sealed class MongoFlowStoreTests(MongoFixture fixture)
+{
+    private static readonly BlobFormat Pb = new(BlobFormat.Protobuf, 1);
+    private static readonly CellId Cell = new(2);
+    private static readonly RealmId Realm = new(Guid.Parse("11111111-2222-3333-4444-555555555555"));
+
+    [Fact]
+    public async Task A_state_over_the_document_limit_is_rejected_as_too_large_and_writes_nothing()
+    {
+        var (db, flows, epoch) = await OpenAsync(new MongoStoreOptions());
+        var snap = Snapshot("big");
+        Assert.Equal(FlowWriteOutcome.Committed, (await flows.CreateAsync(new(Cell, epoch, FlowCreateMode.BrandNew, snap), Ct)).Outcome);
+
+        var huge = new Blob(new byte[17 * 1024 * 1024], Pb);
+        await Assert.ThrowsAsync<StateTooLargeException>(() => flows.UpdateAsync(new(Cell, epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, new Dictionary<long, Blob> { [1] = huge })), Ct).AsTask());
+        Assert.Equal(1, (await flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.StateVersion);
+
+        // Belge küçük yazılarla büyüyüp sınırı aşarsa da (sunucu: güncellenen belge çok büyük) aynı hata.
+        var part = new Blob(new byte[6 * 1024 * 1024], Pb);
+        for (long v = 1; v <= 2; v++)
+        {
+            Assert.Equal(FlowWriteOutcome.Committed, await flows.UpdateAsync(new(Cell, epoch, FlowUpdateMode.UpdateCurrent,
+                Mutation(snap.Flow, v, new Dictionary<long, Blob> { [v] = part })), Ct));
+        }
+        await Assert.ThrowsAsync<StateTooLargeException>(() => flows.UpdateAsync(new(Cell, epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 3, new Dictionary<long, Blob> { [3] = part })), Ct).AsTask());
+        Assert.Equal(3, (await flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.StateVersion);
+        Assert.NotNull(db);
+    }
+
+    [Fact]
+    public async Task Concurrent_writes_of_flows_sharing_a_stripe_all_commit()
+    {
+        // Tek şerit: bütün yazılar aynı fence belgesine yazar, WriteConflict alır ve sürücünün döngüsünde yeniden denenir.
+        var (_, flows, epoch) = await OpenAsync(new MongoStoreOptions { FenceStripes = 1 });
+        var snaps = Enumerable.Range(0, 8).Select(i => Snapshot($"stripe-{i}")).ToArray();
+        foreach (var s in snaps)
+        {
+            await flows.CreateAsync(new(Cell, epoch, FlowCreateMode.BrandNew, s), Ct);
+        }
+        var outcomes = await Task.WhenAll(snaps.SelectMany(s => Enumerable.Range(1, 3).Select(v => (s, v))).GroupBy(x => x.s).Select(async g =>
+        {
+            var results = new List<FlowWriteOutcome>();
+            foreach (var (s, v) in g)
+            {
+                results.Add(await flows.UpdateAsync(new(Cell, epoch, FlowUpdateMode.UpdateCurrent,
+                    Mutation(s.Flow, v, new Dictionary<long, Blob> { [v] = new(new[] { (byte)v }, Pb) })), Ct));
+            }
+            return results;
+        }));
+        Assert.All(outcomes.SelectMany(o => o), o => Assert.Equal(FlowWriteOutcome.Committed, o));
+        foreach (var s in snaps)
+        {
+            Assert.Equal(4, (await flows.GetAsync(Cell, s.Flow, Ct))!.Snapshot.StateVersion);
+        }
+    }
+
+    private async Task<(MongoContext Db, MongoFlowStore Flows, Epoch Epoch)> OpenAsync(MongoStoreOptions options)
+    {
+        var db = await fixture.CreateMigratedAsync(options);
+        var leases = new MongoCellLeaseStore(db);
+        var empty = new Blob(ReadOnlyMemory<byte>.Empty, Pb);
+        await leases.GetOrCreateAsync(Cell, () => empty, Ct);
+        await leases.UpdateAsync(Cell, new Epoch(0), new Epoch(1), Guid.CreateVersion7(), empty, Ct);
+        return (db, new MongoFlowStore(db), new Epoch(1));
+    }
+
+    private static FlowSnapshot Snapshot(string flowId) =>
+        new(new FlowRef(Realm, flowId, Guid.CreateVersion7()), "req", FlowRunStatus.Running, 1, DateTimeOffset.UnixEpoch, 1, 3, 0,
+            new Blob(new byte[] { 1 }, Pb), new Dictionary<long, Blob>(), new Dictionary<string, Blob>(), new Dictionary<long, Blob>(), []);
+
+    private static FlowMutation Mutation(FlowRef flow, long expected, Dictionary<long, Blob> steps) =>
+        new(flow, expected, FlowRunStatus.Running, 1, 10, 0, new Blob(new byte[] { 2 }, Pb), steps, [], new Dictionary<string, Blob>(), [],
+            new Dictionary<long, Blob>(), [], null, false, []);
+}
+
 /// <summary>Fence şeritleri: kira değişimi devam eden bir fence'li yazıyı bekler; devraldıktan sonra eski epoch yazamaz.</summary>
 [Collection(MongoCollection.Name)]
 public sealed class MongoFenceTests(MongoFixture fixture)
