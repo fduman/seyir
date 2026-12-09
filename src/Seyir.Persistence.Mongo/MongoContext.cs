@@ -12,7 +12,8 @@ public sealed record MongoStoreOptions
     /// <summary>
     /// Cell başına fence şeridi sayısı. Her flow yazısı kendi şeridine (flow kimliğinin karması) epoch koşullu yazar,
     /// kira değişimi bütün şeritlere yazar. Aynı cell'in eşzamanlı yazıları ancak aynı şeride düşerse çarpışır.
-    /// Değişmesi için veritabanı sıfırdan kurulmalı (alfa); şeritler kira oluşturulurken yazılır.
+    /// Artırılabilir: eksik şeritler bir sonraki kira değişiminde eklenir (o zamana kadar yeni şeritlere düşen yazılar
+    /// kira kaybı görür). Bütün düğümler aynı değeri kullanmalı.
     /// </summary>
     public int FenceStripes { get; init; } = 64;
 }

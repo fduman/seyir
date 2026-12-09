@@ -1,5 +1,7 @@
 using MongoDB.Bson;
 using MongoDB.Driver;
+using Seyir.Core;
+using Seyir.Core.Ports;
 using Seyir.Persistence.Mongo;
 using Testcontainers.MongoDb;
 
@@ -141,5 +143,64 @@ public sealed class MongoMigrationTests(MongoFixture fixture)
         }
         await using var check = new MongoSchemaSession(db);
         Assert.Empty(await check.GetAppliedAsync(Ct));
+    }
+}
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoCellLeaseStoreTests(MongoFixture fixture) : CellLeaseStoreContract
+{
+    protected override async Task<ICellLeaseStore> CreateStoreAsync() => new MongoCellLeaseStore(await fixture.CreateMigratedAsync());
+}
+
+/// <summary>Fence şeritleri: kira değişimi devam eden bir fence'li yazıyı bekler; devraldıktan sonra eski epoch yazamaz.</summary>
+[Collection(MongoCollection.Name)]
+public sealed class MongoFenceTests(MongoFixture fixture)
+{
+    private static readonly Blob Empty = new(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 1));
+
+    [Fact]
+    public async Task Lease_change_waits_for_an_in_flight_fenced_write_and_fences_it_afterwards()
+    {
+        var db = await fixture.CreateMigratedAsync(new MongoStoreOptions { FenceStripes = 4 });
+        var leases = new MongoCellLeaseStore(db);
+        var cell = new CellId(3);
+        await leases.GetOrCreateAsync(cell, () => Empty, Ct);
+        Assert.True((await leases.UpdateAsync(cell, new Epoch(0), new Epoch(1), Guid.CreateVersion7(), Empty, Ct)).IsHeld);
+
+        // Eski sahip epoch 1 ile bir yazı başlatır ama henüz commit etmez.
+        using var session = await db.Client.StartSessionAsync(cancellationToken: Ct);
+        session.StartTransaction(db.DurableTxn);
+        var check = await db.Client.BulkWriteAsync(session, [MongoFence.CheckModel(db, cell, new Epoch(1), stripe: 2)], MongoFence.Verbose, Ct);
+        Assert.Equal(1, check.UpdateResults[0].MatchedCount);
+
+        // Yeni sahip devralmaya çalışır: aynı şeride yazdığı için eski yazı bitene kadar ilerleyemez.
+        var takeover = leases.UpdateAsync(cell, new Epoch(1), new Epoch(2), Guid.CreateVersion7(), Empty, Ct).AsTask();
+        await Task.Delay(500, Ct);
+        Assert.False(takeover.IsCompleted);
+
+        await session.CommitTransactionAsync(Ct);
+        Assert.True((await takeover).IsHeld);
+
+        // Devraldıktan sonra eski epoch'la başlayan yazı şeridi eşleştiremez: kira kaybı.
+        bool stale = await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
+        {
+            var r = await db.Client.BulkWriteAsync(s, [MongoFence.CheckModel(db, cell, new Epoch(1), stripe: 0)], MongoFence.Verbose, c);
+            return r.UpdateResults[0].MatchedCount == 1;
+        }, Ct);
+        Assert.False(stale);
+    }
+
+    [Fact]
+    public async Task Raising_the_stripe_count_adds_stripes_at_the_next_lease_change()
+    {
+        var context = await fixture.CreateMigratedAsync(new MongoStoreOptions { FenceStripes = 2 });
+        var cell = new CellId(1);
+        await new MongoCellLeaseStore(context).GetOrCreateAsync(cell, () => Empty, Ct);
+
+        var wider = new MongoContext(context.Client, context.Options with { FenceStripes = 5 });
+        Assert.True((await new MongoCellLeaseStore(wider).UpdateAsync(cell, new Epoch(0), new Epoch(1), Guid.CreateVersion7(), Empty, Ct)).IsHeld);
+        var stripes = await wider.Collection("cell_fence").Find(new BsonDocument()).ToListAsync(Ct);
+        Assert.Equal(5, stripes.Count);
+        Assert.All(stripes, s => Assert.Equal(1L, s["epoch"].AsInt64));
     }
 }

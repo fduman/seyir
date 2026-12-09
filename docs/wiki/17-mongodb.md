@@ -16,7 +16,7 @@
 `src/Seyir.Persistence.Mongo`, Seyir'in depolama portlarının MongoDB uygulamasıdır (MongoDB 8.0+, resmî
 `MongoDB.Driver`). Tasarım kararları ve gerekçeleri plan belgesinde (2026-12-09, kullanıcı onaylı): run başına tek belge,
 fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün yalnızca
-altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımcıları) ve migration var, portlar henüz yok
+altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımcıları) migration ve `ICellLeaseStore` (fence şeritleriyle) var; diğer portlar henüz yok
 (bkz. §5 Bilinen eksikler).
 
 ## 2. Dosya haritası
@@ -26,6 +26,7 @@ altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımc
 | [MongoContext.cs](../../src/Seyir.Persistence.Mongo/MongoContext.cs) | `MongoStoreOptions` (veritabanı adı, `FenceStripes`), `MongoContext`: istemci, veritabanı, write concern profilleri (`Durable`, `Relaxed`), transaction ayarları (`DurableTxn`, `RelaxedTxn`), açılışta replica set denetimi (`OpenAsync`) |
 | [MongoTransactions.cs](../../src/Seyir.Persistence.Mongo/MongoTransactions.cs) | `MongoTransactions.RunAsync` (sürücünün `WithTransactionAsync` döngüsü + belirsiz commit eşlemesi), `MongoErrors` (tek hata sınıflandırma tablosu) |
 | [MongoSchema.cs](../../src/Seyir.Persistence.Mongo/MongoSchema.cs) | `MongoNames` (koleksiyon adları), `MongoIndex`, kodlu şema adımı `MongoSchemaStep`, adım listesi `MongoSchema.Steps`, `MongoSchemaSession` (kilit, geçmiş) |
+| [MongoCellLeaseStore.cs](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs) | `MongoCellLeaseStore` (Temporal: ShardStore), `MongoFence` (fence şeritleri: koşul, taşıma, oluşturma modelleri) |
 | [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | Sıralı ikili `_id` kodlaması (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması |
 
 ## 3. Temel kurallar
@@ -96,11 +97,41 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
   adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
   (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
 
+### 3.6 Kira ve fence şeritleri
+
+**Sorun:** PostgreSQL flow yazısında kira satırını `FOR SHARE` okur; kira değişimi (`UPDATE`) devam eden yazıları bekler, bu
+yüzden eski sahibin yazısı ya devralmadan önce commit edilir ya da reddedilir ([10 §7.1](10-persistence.md)). Mongo'da
+paylaşımlı kilit yoktur, transaction snapshot okur ve yalnızca **aynı belgeye iki yazı** çakışma sayılır. Kira belgesini
+yalnızca okuyan bir flow yazısı, kendi snapshot'ından sonra commit edilen kira değişimini fark etmez.
+
+**Çözüm** ([MongoFence](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs#L110)): `cell_fence` koleksiyonunda cell
+başına `FenceStripes` (varsayılan 64) belge, `{_id: {c, s}, epoch, w}`.
+
+- Cell'e yazan her transaction ilk işlem olarak bir şeride
+  [CheckModel](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs#L124) yazar: `{_id, epoch: beklenen}` filtresiyle
+  `$inc w`. Eşleşme yoksa kira kaybedilmiştir (`LeaseLost` / `false`). Flow yazıları şeridi flow kimliğinin karmasıyla
+  seçer (`StripeOf`), diğerleri rastgele (`AnyStripe`); doğruluk hangi şeride yazıldığına bağlı değildir.
+- [UpdateAsync](../../src/Seyir.Persistence.Mongo/MongoCellLeaseStore.cs#L50) tek transaction'da kira belgesini
+  `{_id, epoch: expected}` koşuluyla, bütün şeritleri `MoveModel` ile (`_id` aralığı `{c}` ≤ `{c, s}` < `{c+1}`) yeni epoch'a
+  yazar ve eksik şeritleri ekler (şerit sayısı artırıldıysa). Kira koşulu tutmazsa transaction iptal edilir, kayıttaki
+  epoch okunup `Lost` döner.
+- Bir flow yazısı ile kira değişimi aynı anda çalışırsa ikisi aynı şerit belgesine yazar; ikinci yazan WriteConflict alır ve
+  sürücü onu yeniden dener. Kira önce commit edildiyse flow yazısı yeni epoch'u görüp kira kaybı döner; flow yazısı önce
+  commit edildiyse kira ondan sonra gelir. Sonuç PostgreSQL'dekiyle aynı sıralamadır (`MongoFenceTests`).
+- Neden şerit: Temporal MongoDB plugin'i shard başına tek belgeye yazar ve 512 shard'la ölçmüştür. Seyir'de cell sayısı
+  varsayılan 16 ve `CellContext` aynı cell'in birçok yazısını aynı anda uçuşta tutar; tek belge bütün bu yazıları birbirine
+  çarptırırdı. İki yazı ancak aynı şeride düşerse çarpışır.
+- `GetOrCreateAsync`: kira ve şeritler tek transaction'da `$setOnInsert` upsert'iyle (yarışta tek kayıt kalır).
+- Şerit sayısı artırılabilir: yeni şeritler bir sonraki kira değişiminde eklenir; o zamana kadar yeni şeride düşen yazı
+  kira kaybı görür ve cell yeniden devralınınca düzelir. Bütün düğümler aynı değeri kullanmalı.
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
-`MongoMigrationTests`: iki kez migration no-op ve her adım kayıtlı, baseline koleksiyon ve indeksleri, kilidin
+`MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoFenceTests`: kira değişimi
+commit edilmemiş fence'li yazıyı bekler ve devraldıktan sonra eski epoch'lu yazı şeridi eşleştiremez; şerit sayısı
+artırılınca eksik şeritler kira değişiminde eklenir. `MongoMigrationTests`: iki kez migration no-op ve her adım kayıtlı, baseline koleksiyon ve indeksleri, kilidin
 bırakılana kadar dışlayıcı olması, commit edilmemiş oturumun kayıt bırakmaması. `MongoDriverAssumptionTests` adaptörün dayandığı sürücü/sunucu davranışlarını sınar: istemci düzeyi `bulkWrite`
 (`IMongoClient.BulkWriteAsync`, MongoDB 8.0+) transaction içinde iki koleksiyona yazar; gövdenin iptali sonraki yazıları
 da geri alır. Sürücü ya da sunucu sürümü yükseltilirken ilk bakılacak testler bunlardır.
@@ -111,5 +142,5 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Portların hiçbiri henüz uygulanmadı; `SeyirHost` MongoDB'yi seçemez. Plan sırası: kira + fence şeritleri,
+- Portların hiçbiri henüz uygulanmadı; `SeyirHost` MongoDB'yi seçemez. Plan sırası:
   flow/journal/kuyruk, lane/üyelik/küme ayarları, katalog, sunucu bağlaması, yük ortamı ve ölçüm.
