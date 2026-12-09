@@ -374,11 +374,46 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         var samples = counters.AlarmOutcomes.Read();
         Assert.All(samples, s => Assert.Equal(AlarmRecord.WorkOneofCase.TurnTimeout, s.Kind));
-        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Stale, Cached: true }).Count);
-        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Cached: true }).Count);
-        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Cached: false }).Count);
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Stale, Source: AlarmSource.Cache }).Count);
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Source: AlarmSource.Cache }).Count);
+        Assert.Equal(1, samples.Single(s => s is { Outcome: AlarmOutcome.Closed, Source: AlarmSource.Store }).Count);
         Assert.Equal(3, samples.Sum(s => s.Count));
         Assert.Equal("WorkflowTaskTimeout", AlarmProcessor.TaskTypeOf(samples[0].Kind));
+    }
+
+    [Fact]
+    public async Task Stale_alarms_of_closed_runs_evicted_from_the_cache_are_dropped_without_loading_the_run()
+    {
+        var counters = new NodeCounters();
+        var engine = NewEngine(new FlowEngineOptions { Counters = counters, MaxCachedFlows = 10 });
+        var handler = new FlowAlarmHandler(engine);
+        var started = await engine.StartAsync(Request(), Ct);
+        var flow = new FlowRef(Realm, "order-1", started.RunId);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
+        for (int i = 0; i < 20; i++)
+        {
+            await engine.StartAsync(Request($"other-{i}", $"req-{i}"), Ct); // kapanmış run önce atılır
+        }
+        var before = counters.Read();
+        var timeout = new AlarmRecord
+        {
+            RealmId = Realm.Value.ToString("N"), FlowId = "order-1", RunId = started.RunId.ToString(),
+            TurnTimeout = new TurnTimeout { ScheduledEventId = 2, StartedEventId = 3, Attempt = 1 },
+        };
+        Assert.True(await handler.HandleAsync(timeout, Ct));
+
+        Assert.Equal(0, (counters.Read() - before).FlowCacheMisses); // veritabanından yüklenmedi
+        var sample = Assert.Single(counters.AlarmOutcomes.Read());
+        Assert.Equal((AlarmOutcome.Closed, AlarmSource.ClosedRuns, 1L), (sample.Outcome, sample.Source, sample.Count));
+
+        // Çalışan bir run'ın alarmı listede değildir: makineye gider.
+        var running = new FlowRef(Realm, "other-19", (await engine.StartAsync(Request("other-19", "req-19"), Ct)).RunId);
+        var live = timeout.Clone();
+        live.FlowId = running.FlowId;
+        live.RunId = running.RunId.ToString();
+        Assert.True(await handler.HandleAsync(live, Ct));
+        Assert.Equal(1, counters.AlarmOutcomes.Read().Single(s => s.Source == AlarmSource.ClosedRuns).Count);
+        Assert.Contains(counters.AlarmOutcomes.Read(), s => s is { Outcome: AlarmOutcome.Stale, Source: AlarmSource.Cache });
     }
 
     /// <summary>Büyük ağacı taklit eder: ilk <c>fullBatches</c> silme adımı "dolu" döner.</summary>

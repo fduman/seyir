@@ -1343,7 +1343,7 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
     {
         ArgumentNullException.ThrowIfNull(record);
         long started = System.Diagnostics.Stopwatch.GetTimestamp();
-        bool cached = record.WorkCase != AlarmRecord.WorkOneofCase.None && engine.IsCached(FlowOf(record));
+        var source = record.WorkCase == AlarmRecord.WorkOneofCase.None ? AlarmSource.Cache : engine.SourceOf(FlowOf(record));
         var outcome = AlarmOutcome.Other;
         try
         {
@@ -1352,7 +1352,7 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
         }
         finally
         {
-            engine.Counters.AlarmOutcomes.Record(record.WorkCase, outcome, cached, System.Diagnostics.Stopwatch.GetElapsedTime(started));
+            engine.Counters.AlarmOutcomes.Record(record.WorkCase, outcome, source, System.Diagnostics.Stopwatch.GetElapsedTime(started));
         }
     }
 
@@ -1410,7 +1410,7 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
                 }
                 return (true, AlarmOutcome.Stale);
         }
-        var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
+        var result = await engine.FireAlarmAsync(flow, record, ct);
         if (result.Status == FlowCallStatus.Ok && record.WorkCase == AlarmRecord.WorkOneofCase.BatchWake)
         {
             batchWake?.Invoke(flow);

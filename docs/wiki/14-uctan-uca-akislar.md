@@ -136,9 +136,9 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L94) |
-| Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L483) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
+| Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L518) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
 | Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L470) |
-| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L718) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L221) → `IFlowStore.CreateAsync` ([FlowEngine.cs:746](../../src/Seyir.Core/Flows/FlowEngine.cs#L746)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L291) |
+| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L753) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L221) → `IFlowStore.CreateAsync` ([FlowEngine.cs:781](../../src/Seyir.Core/Flows/FlowEngine.cs#L781)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L291) |
 
 Önemli noktalar:
 
@@ -225,7 +225,7 @@ sequenceDiagram
 | Başlatıcı | [`FlowTaskStarter.TryStartAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63) → `StartTurnAsync` (L98) |
 | Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L226) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L68) |
 | Makine | [`FlowMachine.RecordTurnStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L666) |
-| History | `ReadHistoryPageAsync` ([FlowEngine.cs:236](../../src/Seyir.Core/Flows/FlowEngine.cs#L239)) |
+| History | `ReadHistoryPageAsync` ([FlowEngine.cs:245](../../src/Seyir.Core/Flows/FlowEngine.cs#L248)) |
 
 **Neden iş kaybolmaz, neden iki kez verilmez?** Lane işi **en az bir kez** yazar ve teslim eder. Flow ise turn'ü
 **en çok bir kez** başlatır, çünkü `RecordTurnStarted` turn'ün hâlâ beklediğini ve poll'un `RequestId`'sini denetler.
@@ -242,9 +242,9 @@ Ayrıntı: [05 §4.3–4.5](05-flow-cekirdek.md), [06](06-flow-ozellikler.md).
 | Adım | Kod |
 | --- | --- |
 | RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L662): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
-| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1137) |
+| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1172) |
 | Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L734): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
-| Yazı | `WriteAsync` ([FlowEngine.cs:1510](../../src/Seyir.Core/Flows/FlowEngine.cs#L1518)) |
+| Yazı | `WriteAsync` ([FlowEngine.cs:1545](../../src/Seyir.Core/Flows/FlowEngine.cs#L1553)) |
 
 `CompleteTurn` bir transaction'ın içinde şunları üretir:
 
@@ -354,8 +354,8 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 | Adım | Kod |
 | --- | --- |
 | Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3335) |
-| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:826–814](../../src/Seyir.Core/Flows/FlowEngine.cs#L834)) |
-| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1544–1544](../../src/Seyir.Core/Flows/FlowEngine.cs#L1554)): kapanan run ve ardılı aynı transaction'da |
+| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:861–814](../../src/Seyir.Core/Flows/FlowEngine.cs#L869)) |
+| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1579–1544](../../src/Seyir.Core/Flows/FlowEngine.cs#L1589)): kapanan run ve ardılı aynı transaction'da |
 
 Retry ve cron ardılları da aynı yolu kullanır. Sıkı continue-as-new döngüsüne karşı ardılın ilk turn'ü, ömrü 1 sn'den
 kısaysa bekletilir ([05 §4.10](05-flow-cekirdek.md)).
@@ -395,11 +395,11 @@ Child zinciri kapanınca `AddCloseLink` bir kapanış bağlantısı ekler. Relay
 Ayrıntı: [06](06-flow-ozellikler.md) (Update, Speculative).
 
 1. [`UpdateWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L23) →
-   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1186): update **bellekte** `FlowUpdates`'e kabul edilir.
+   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1221): update **bellekte** `FlowUpdates`'e kabul edilir.
 2. Bekleyen turn yoksa `RequestTurnForUpdate` ([FlowMachine.Updates.cs:66](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L66))
    → `OpenSpeculative` ([FlowMachine.Speculative.cs:112](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L112)):
    yalnızca bellekte duran, olayları yazılmayan bir turn açılır.
-3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:970](../../src/Seyir.Core/Flows/FlowEngine.cs#L978)).
+3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:1005](../../src/Seyir.Core/Flows/FlowEngine.cs#L1013)).
 4. Worker turn'ü alır. `FlowTaskStarter` sentezlenmiş `Scheduled`/`Started` olaylarını ve update mesajlarını ekler.
 5. `CompleteTurnAsync`: worker yalnızca reddettiyse turn atılır (`TryDiscardSpeculative`) ve history'de iz kalmaz.
    Kabul, komut ya da araya giren olay varsa turn `Materialize` edilip normal turn olarak yazılır. Sonuçlar
@@ -437,7 +437,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
    (`AddRetentionAlarm`, [FlowMachine.cs:3852](../../src/Seyir.Core/Flows/FlowMachine.cs#L3852)).
-2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1649) kapanış işlerine
+2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1684) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.
 3. Journal ağacı sınırlı transaction'larla ayrıca silinir. Büyük ağacın kalanı için yeni bir alarm kurulur, böylece

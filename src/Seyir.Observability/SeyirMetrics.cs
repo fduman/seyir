@@ -165,7 +165,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _meter.CreateObservableCounter("seyir_queue_read_tasks", () => ObserveQueueReads(s => s.Tasks),
             description: "Cell kuyruğu okumalarının döndürdüğü task'lar (task_category, reason).");
         _meter.CreateObservableCounter("seyir_alarm_tasks", () => ObserveAlarmOutcomes(s => s.Count),
-            description: "İşlenen alarmlar (task_type, outcome: handled, stale, closed, not_found, other; source: cache, store).");
+            description: "İşlenen alarmlar (task_type, outcome: handled, stale, closed, not_found, other; source: cache, closed_runs, store).");
         _meter.CreateObservableCounter("seyir_alarm_task_time", () => ObserveAlarmOutcomes(s => s.Ticks / TimeSpan.TicksPerMillisecond),
             unit: "ms", description: "Alarm işlemede geçen toplam süre (task_type, outcome, source).");
 
@@ -499,7 +499,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
             yield return new Measurement<long>(value(sample), new TagList
             {
                 { "service_name", History }, { "task_type", AlarmProcessor.TaskTypeOf(sample.Kind) },
-                { "outcome", OutcomeName(sample.Outcome) }, { "source", sample.Cached ? "cache" : "store" },
+                { "outcome", OutcomeName(sample.Outcome) }, { "source", sample.Source switch { AlarmSource.Cache => "cache", AlarmSource.ClosedRuns => "closed_runs", _ => "store" } },
             });
         }
     }

@@ -17,6 +17,13 @@ public sealed record FlowEngineOptions
     /// </summary>
     public int MaxCachedFlows { get; init; } = 2_000;
 
+    /// <summary>
+    /// Önbellekten atılan kapanmış run'lardan en son bu kadarının kimliği (cell başına) hatırlanır: o run'ın bayat alarmları
+    /// (zaman aşımları, timer'lar) veritabanından yüklenmeden <see cref="FlowCallStatus.Closed"/> sayılır. Kayıt başına
+    /// ≈ 40 bayt (16384 × 16 cell ≈ 10 MB). 0: kapalı.
+    /// </summary>
+    public int ClosedRunMemory { get; init; } = 16_384;
+
     /// <summary>Önbellek isabetleri, ıskaları ve atmalar buraya sayılır (küme analizi; düğümün bütün motorları paylaşır).</summary>
     public NodeCounters Counters { get; init; } = new();
 
@@ -171,6 +178,7 @@ public sealed partial class FlowEngine
     private readonly IJournalStore _journal;
     private readonly FlowEngineOptions _options;
     private readonly Dictionary<FlowRef, Entry> _entries = [];
+    private readonly ClosedRunSet _closedRuns; // yalnızca _entriesLock altında
     private readonly Lock _entriesLock = new();
     private long _useClock; // yalnızca _entriesLock altında
     private readonly FlowQueryBuffer _queries = new();
@@ -186,6 +194,7 @@ public sealed partial class FlowEngine
         _flows = flows;
         _journal = journal;
         _options = options ?? new FlowEngineOptions();
+        _closedRuns = new ClosedRunSet(_options.ClosedRunMemory);
     }
 
     public CellId Cell => _cell.Cell;
@@ -451,12 +460,38 @@ public sealed partial class FlowEngine
     /// <summary>Düğüm sayaçları (yapılandırmadan).</summary>
     internal NodeCounters Counters => _options.Counters;
 
-    /// <summary>Flow'un durumu şu an önbellekte mi (yalnızca gözlem için: cevap hemen eskiyebilir).</summary>
-    internal bool IsCached(FlowRef flow)
+    /// <summary>Flow'un durumu şu an nereden okunur (yalnızca gözlem için: cevap hemen eskiyebilir).</summary>
+    internal Queues.AlarmSource SourceOf(FlowRef flow)
     {
         lock (_entriesLock)
         {
-            return _entries.TryGetValue(flow, out var entry) && entry.Machine is not null;
+            return _entries.TryGetValue(flow, out var entry) && entry.Machine is not null ? Queues.AlarmSource.Cache
+                : _closedRuns.Contains(flow.RunId) ? Queues.AlarmSource.ClosedRuns
+                : Queues.AlarmSource.Store;
+        }
+    }
+
+    /// <summary>
+    /// Alarmı run'a uygular (<see cref="FlowMachine.FireAlarm"/>). Önbellekten atılmış ama kapandığı bilinen run'da makine
+    /// yüklenmeden <see cref="FlowCallStatus.Closed"/> döner (kapanmış run aynı RunId ile yeniden açılmaz; makine de kapanmış
+    /// run'da <c>RelayRetry</c> dışındaki her alarma Closed der). Olumsuz cevaptan önce kira sorulmaz: alarmın silinmesi
+    /// (<see cref="Ports.ICellQueueStore.RangeCompleteAsync"/>) epoch'la korunur; cell farkında olmadan devredildiyse silme
+    /// reddedilir ve yeni sahip alarmı yeniden işler.
+    /// </summary>
+    internal ValueTask<FlowCallResult> FireAlarmAsync(FlowRef flow, Protocol.Persistence.AlarmRecord record, CancellationToken ct)
+    {
+        if (record.WorkCase != Protocol.Persistence.AlarmRecord.WorkOneofCase.RelayRetry && IsKnownClosed(flow))
+        {
+            return ValueTask.FromResult(new FlowCallResult(FlowCallStatus.Closed, flow.RunId));
+        }
+        return UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), null, assertNegative: false, ct);
+    }
+
+    private bool IsKnownClosed(FlowRef flow)
+    {
+        lock (_entriesLock)
+        {
+            return !(_entries.TryGetValue(flow, out var entry) && entry.Machine is not null) && _closedRuns.Contains(flow.RunId);
         }
     }
 
@@ -785,14 +820,14 @@ public sealed partial class FlowEngine
     /// yüklenip tekrar çağrılabilir.
     /// </summary>
     public ValueTask<FlowCallResult> UpdateAsync(FlowRef flow, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct) =>
-        UpdateAsync(flow, operation, null, ct);
+        UpdateAsync(flow, operation, null, assertNegative: true, ct);
 
     /// <summary>
     /// <paramref name="committed"/>: yazı commit edildikten sonra, flow'un kilidi bırakılmadan çağrılır (işlemin sonucu ve
     /// makineyle). Hızlı ve atmayan olmalı.
     /// </summary>
     private async ValueTask<FlowCallResult> UpdateAsync(FlowRef flow, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation,
-        Action<FlowMachine, FlowOpResult>? committed, CancellationToken ct)
+        Action<FlowMachine, FlowOpResult>? committed, bool assertNegative, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(operation);
         var entry = Acquire(flow);
@@ -846,7 +881,7 @@ public sealed partial class FlowEngine
                             {
                                 entry.Forget(); // yazılmayan sonuç durumu değiştirmemeli; değiştirdiyse güvenme
                             }
-                            if (cached && !writes && result is FlowOpResult.Stale or FlowOpResult.Closed
+                            if (assertNegative && cached && !writes && result is FlowOpResult.Stale or FlowOpResult.Closed
                                 && !await _cell.AssertOwnedAsync(ct))
                             {
                                 // Önbellekteki durumla verilen olumsuz cevap: cell farkında olmadan devredilmişse yeni
@@ -1172,7 +1207,7 @@ public sealed partial class FlowEngine
                     _updates.AbortSent(flow, startedEventId);
                 }
             },
-            ct);
+            assertNegative: true, ct);
         return outcome with { ResetHistoryEventId = reset, InlineTurn = outcome.IsOk ? inline : null };
     }
 
@@ -2078,6 +2113,10 @@ public sealed partial class FlowEngine
         {
             if (_entries.Remove(idle[i].Key, out var removed))
             {
+                if (removed.Machine is { IsRunning: false })
+                {
+                    _closedRuns.Add(idle[i].Key.RunId); // kapanmış: bayat alarmları yüklemeden düşsün (FireAlarmAsync)
+                }
                 removed.Dispose();
                 evicted++;
             }

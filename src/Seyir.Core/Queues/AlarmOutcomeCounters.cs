@@ -21,14 +21,26 @@ public enum AlarmOutcome : byte
     Other = 4,
 }
 
+/// <summary>Alarmı işlerken flow'un durumu nereden öğrenildi.</summary>
+public enum AlarmSource : byte
+{
+    /// <summary>Flow önbellekteydi.</summary>
+    Cache = 0,
+
+    /// <summary>Flow önbellekte değildi ama run'ın kapandığı biliniyordu (<c>FlowEngine</c>'in kapanmış run listesi); veritabanına gidilmedi.</summary>
+    ClosedRuns = 1,
+
+    /// <summary>Flow veritabanından yüklendi (ya da hiç bulunamadı).</summary>
+    Store = 2,
+}
+
 /// <summary>Bir alarm türü, sonucu ve flow'un nereden geldiği için kümülatif sayılar.</summary>
-/// <param name="Cached">İşlemeye başlarken flow önbellekte miydi; değilse veritabanından yüklendi (ya da hiç bulunamadı).</param>
 /// <param name="Count">İşlenen alarmlar.</param>
 /// <param name="Ticks">İşlemede geçen toplam süre (<see cref="TimeSpan.Ticks"/>).</param>
-public readonly record struct AlarmOutcomeSample(AlarmRecord.WorkOneofCase Kind, AlarmOutcome Outcome, bool Cached, long Count, long Ticks);
+public readonly record struct AlarmOutcomeSample(AlarmRecord.WorkOneofCase Kind, AlarmOutcome Outcome, AlarmSource Source, long Count, long Ticks);
 
 /// <summary>
-/// Alarm kuyruğunun işlediği alarmların tür, sonuç ve kaynak (önbellek ya da veritabanı) kırılımında kümülatif sayaçları
+/// Alarm kuyruğunun işlediği alarmların tür, sonuç ve kaynak (önbellek, kapanmış run listesi ya da veritabanı) kırılımında kümülatif sayaçları
 /// (kalıcı metrik: <c>seyir_alarm_tasks</c>, <c>seyir_alarm_task_time</c>). Alarm kuyruğu geride kaldığında zamanın
 /// bayat alarmlara ve veritabanından yüklenen flow'lara mı gittiğini gösterir. Bir düğümün bütün cell'leri aynı örneği
 /// paylaşır (<see cref="NodeCounters.AlarmOutcomes"/>).
@@ -41,14 +53,15 @@ public sealed class AlarmOutcomeCounters
     private const int FirstCase = (int)AlarmRecord.WorkOneofCase.Timer; // oneof alan numaraları 10'dan başlar
     private const int Kinds = 16; // 0: tanınmayan; 1..15: FirstCase..FirstCase+14
     private const int Outcomes = 5;
-    private const int Slots = Kinds * Outcomes * 2;
+    private const int Sources = 3;
+    private const int Slots = Kinds * Outcomes * Sources;
 
     private readonly long[] _counts = new long[Slots];
     private readonly long[] _ticks = new long[Slots];
 
-    public void Record(AlarmRecord.WorkOneofCase kind, AlarmOutcome outcome, bool cached, TimeSpan elapsed)
+    public void Record(AlarmRecord.WorkOneofCase kind, AlarmOutcome outcome, AlarmSource source, TimeSpan elapsed)
     {
-        int slot = Slot(KindIndex(kind), outcome, cached);
+        int slot = Slot(KindIndex(kind), outcome, source);
         Interlocked.Increment(ref _counts[slot]);
         Interlocked.Add(ref _ticks[slot], elapsed.Ticks);
     }
@@ -61,14 +74,14 @@ public sealed class AlarmOutcomeCounters
         {
             for (int o = 0; o < Outcomes; o++)
             {
-                foreach (bool cached in (ReadOnlySpan<bool>)[true, false])
+                for (int src = 0; src < Sources; src++)
                 {
-                    int slot = Slot(k, (AlarmOutcome)o, cached);
+                    int slot = Slot(k, (AlarmOutcome)o, (AlarmSource)src);
                     long count = Volatile.Read(ref _counts[slot]);
                     if (count > 0)
                     {
                         var kind = k == 0 ? AlarmRecord.WorkOneofCase.None : (AlarmRecord.WorkOneofCase)(FirstCase + k - 1);
-                        samples.Add(new AlarmOutcomeSample(kind, (AlarmOutcome)o, cached, count, Volatile.Read(ref _ticks[slot])));
+                        samples.Add(new AlarmOutcomeSample(kind, (AlarmOutcome)o, (AlarmSource)src, count, Volatile.Read(ref _ticks[slot])));
                     }
                 }
             }
@@ -82,5 +95,5 @@ public sealed class AlarmOutcomeCounters
         return i is >= 1 and < Kinds ? i : 0;
     }
 
-    private static int Slot(int kind, AlarmOutcome outcome, bool cached) => ((kind * Outcomes) + (int)outcome) * 2 + (cached ? 1 : 0);
+    private static int Slot(int kind, AlarmOutcome outcome, AlarmSource source) => ((kind * Outcomes) + (int)outcome) * Sources + (int)source;
 }

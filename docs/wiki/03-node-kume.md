@@ -347,7 +347,7 @@ sequenceDiagram
 
 - B'nin heartbeat'leri başarısız olur; `IsFresh` son başarılı turun başlangıcından `Ttl` sonra `false` olur. `MembershipWatch` her 2 sn'de `Reconcile(view, fresh: false)` çağırır → `CellController` **bütün** cell'leri bırakır, `LaneController` bütün lane'leri kapatır, `RouteLane` `Unknown` döner.
 - `_lastSuccess` yazıdan önceki zamanı tuttuğu için B'nin kendi tazeliği genellikle veritabanındaki kaydından önce biter. Yine de saatler/duraklamalar yüzünden çakışma olursa yazıları epoch fence ayırır.
-- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:842](../../src/Seyir.Core/Flows/FlowEngine.cs#L850)); genel okumalar için böyle bir yoklama görülmedi.
+- Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:877](../../src/Seyir.Core/Flows/FlowEngine.cs#L885)); genel okumalar için böyle bir yoklama görülmedi. Alarmlar bu yoklamayı yapmaz (`FireAlarmAsync`): olumsuz cevapla alarm silinir ve silme epoch'la korunur.
 - B yeniden ulaşınca heartbeat yazar; aynı oturum olduğu için kabul edilir, tazelik döner, `VerifySchemaAfterJoin` yeniden çalışır, cell'ler halkaya göre yeniden alınır.
 - Aynı `NodeId` ile yeni bir süreç başlatıldıysa eski sürecin heartbeat'i `false` döner → eski süreç `MembershipSupersededException` ile kapanır.
 

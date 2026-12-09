@@ -207,7 +207,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 
 ### Hata eşleme (Core → gRPC)
 
-Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:86](../../src/Seyir.Core/Flows/FlowEngine.cs#L89)); handler'lar bunu bağlama göre çevirir:
+Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:93](../../src/Seyir.Core/Flows/FlowEngine.cs#L96)); handler'lar bunu bağlama göre çevirir:
 
 | Core sonucu / istisna | Genel eşleme (`Failure`, [:1526](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1526)) | Bağlama özgü |
 | --- | --- | --- |
