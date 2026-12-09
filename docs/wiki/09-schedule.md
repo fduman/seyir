@@ -65,10 +65,10 @@ başlatılır; başlatılan zincir kapanınca kapanış "close watcher" mekanizm
 | [FlowMachine.Schedule.cs](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs) | 779 | Schedule durum makinesi: normalleştirme, uyanma, takvim işleme, tampon (buffer), örtüşme politikaları, backfill, başlatma/kapanış kaydı, Update/Patch. |
 | [WorkflowServiceEndpoint.Schedules.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs) | 380 | `CreateSchedule`, `DescribeSchedule`, `UpdateSchedule`, `PatchSchedule`, `DeleteSchedule`, `ListScheduleMatchingTimes`, `ListSchedules`, `CountSchedules`. |
 | İlgili: [FlowRelay.cs](../../src/Seyir.Core/Flows/FlowRelay.cs) | 362 | `RelayTarget.StartScheduledAsync` (hedef cell'de başlatma), scheduler kimliğiyle iptal/sonlandırma, `WatchedClosed` teslimi. |
-| İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1427) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
+| İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1432) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
 | İlgili: [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs) | 157 | Görünürlük kaydı: `TemporalScheduler` bölümü, `TemporalSchedulePaused`, `__temporal_schedule_info` memo'su. |
-| İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L91) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
-| İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L285) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
+| İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L103) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
+| İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L308) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
 | İlgili: [node.proto](../../protos/seyir/node/v1/node.proto#L141) | 279 | `DeliverScheduledStart`, `DeliverWatchedClosed`. |
 | Ayrı motor: [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` (Cronos üzerinde) — schedule'larla kod paylaşmaz. |
 
@@ -180,7 +180,7 @@ ayrıca bir sonraki nominal anı geçemeyecek şekilde kırpılır ([ScheduleSpe
 `CatalogEntries.ScheduleListInfoOf`. Ardışık anlar aranırken bir sonraki arama **jitter'lı** an (`Next`) üzerinden yapılır
 (`t = next.Next`), nominal üzerinden değil.
 
-### `ScheduleState` ([flow.proto:286](../../protos/seyir/persistence/v1/flow.proto#L286))
+### `ScheduleState` ([flow.proto:286](../../protos/seyir/persistence/v1/flow.proto#L309))
 
 | Alan | Anlam |
 | --- | --- |
@@ -225,14 +225,14 @@ sequenceDiagram
   running" hatası buna bakar; `features` `schedule/duplicate_error`).
 - Aynı `request_id` ile tekrar: motor `Started=false` döner, uç nokta güncel conflict token'ı okuyup başarı döner (yanıtı
   kaybolan istemci yeniden denemesi idempotenttir).
-- Motor tarafı: [FlowMachine.cs:598](../../src/Seyir.Core/Flows/FlowMachine.cs#L598) `request.Schedule` varsa
+- Motor tarafı: [FlowMachine.cs:598](../../src/Seyir.Core/Flows/FlowMachine.cs#L601) `request.Schedule` varsa
   `StartSchedule` ([FlowMachine.Schedule.cs:141](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L141)) çağrılır;
   turn zamanlanmaz.
 
 ### Uyanma ve takvim işleme (`ProcessSchedule`)
 
 Alarm kuyruğu (`AlarmProcessor` → `FlowAlarmHandler`) zamanı gelen `ScheduleWake` kaydını motorun `UpdateAsync`'iyle
-`FlowMachine.FireAlarm`'a verir ([FlowMachine.cs:1251](../../src/Seyir.Core/Flows/FlowMachine.cs#L1251)) →
+`FlowMachine.FireAlarm`'a verir ([FlowMachine.cs:1251](../../src/Seyir.Core/Flows/FlowMachine.cs#L1258)) →
 `FireScheduleWake` ([:209](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L209)). Alarmın `fire_time`'ı
 `ScheduleData.WakeTime`'la eşleşmiyorsa `Stale` (eski/yinelenen alarm hiçbir şey yapmaz); eşleşiyorsa `WakeTime` temizlenip
 `ProcessSchedule(now)` ([:221](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L221)) çalışır:
@@ -274,7 +274,7 @@ Notlar:
 kayıt cell'in genel alarm kuyruğunda (timer'lar, zaman aşımları, saklama süresi silmeleriyle aynı sırada) işlenir. Alarm
 kaydı flow yazısıyla aynı transaction'da yazılır (`AddAlarmTask`), bu yüzden durum ve alarm tutarlıdır. Cell başka düğüme
 geçerse yeni sahip kuyruğu okuyup aynı alarmı ateşler. Eski sürüm bir düğüm `ScheduleWake` türünü tanımaz
-(`FlowAlarmHandler` tanımadığı alarmı içeriğiyle yaklaşık 1 dk erteler, [QueueProcessors.cs:1244](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1344); kuyruk tıkanmaz ama alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez) —
+(`FlowAlarmHandler` tanımadığı alarmı içeriğiyle yaklaşık 1 dk erteler, [QueueProcessors.cs:1244](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1345); kuyruk tıkanmaz ama alarm, cell yeni sürümlü düğüme geçene kadar ateşlenmez) —
 README "kümede schedule oluşturmadan önce bütün düğümler bu sürüme yükseltilmiş olmalı" der.
 
 ### Bekleyenlerin başlatılması ve örtüşme politikaları (`ProcessBuffer`)
@@ -294,7 +294,7 @@ README "kümede schedule oluşturmadan önce bütün düğümler bu sürüme yü
 | `BufferOne` | Tamponda zaten bir `BufferOne` varsa atılır (`OverlapSkipped++`), yoksa tutulur. Çalışan kapanınca başlatılır. |
 | `BufferAll` | Hepsi tutulur (tampon sınırı 1000; aşan `Buffer()` çağrısı `BufferDropped++`). Çalışan kapandıkça sırayla birer birer başlar. |
 | `CancelOther` | `StopRunning`: her başlamış, durdurulması istenmemiş, `AllowAll` olmayan çalışana **bir kez** iptal bağlantısı açılır (`StopRequested = true`). Aynı politikadaki daha eski bekleyenler atılır, yalnızca en yenisi tutulur. Çalışan iptali işleyip kapanınca yeni çalışma başlar. |
-| `TerminateOther` | `CancelOther` ile aynı akış, bağlantı `TerminateMarker` işaretlidir; relay teslimi bunu sonlandırmaya çevirir ([QueueProcessors.cs:1635](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1743)). |
+| `TerminateOther` | `CancelOther` ile aynı akış, bağlantı `TerminateMarker` işaretlidir; relay teslimi bunu sonlandırmaya çevirir ([QueueProcessors.cs:1635](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1748)). |
 | `AllowAll` | Her zaman hemen başlar; örtüşmeye katılmaz. Başladıktan sonra `Running`'den çıkarılır (izlenmez; `RecordScheduledStart` [:553](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L553)), son sonuç/hata devrine ve `pause_on_failure`'a katılmaz; Describe'ın `running_workflows`'unda görünmez. Kapanışı yalnızca son çalışmalardaki durumu günceller (Temporal: `DontTrackOverlapping`). |
 
 `StopRunning` ([:390](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L390)) iptal/sonlandırmayı workflow kimliğiyle ve
@@ -329,7 +329,7 @@ sequenceDiagram
 
 - `StartScheduledWorkflow` ([:429](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L429)): workflow kimliği
   `<action.workflow_id>-<nominal UTC, yyyy-MM-ddTHH:mm:ssZ>` (`KeepOriginalWorkflowId` politikasında değiştirilmez). Bağlantının
-  istek kimliği `"<schedule run id>:<negatif id>"` (`NewLink`, [FlowMachine.cs:1966](../../src/Seyir.Core/Flows/FlowMachine.cs#L1966)) —
+  istek kimliği `"<schedule run id>:<negatif id>"` (`NewLink`, [FlowMachine.cs:1966](../../src/Seyir.Core/Flows/FlowMachine.cs#L1974)) —
   hedefte tekrar engelleme ve close watcher anahtarı budur.
 - **Neden olaysız?** Normal workflow'da relay işinin girdisi, journal'daki "başlatan olay"dan (ör. `StartChildWorkflowExecutionInitiated`)
   okunur. Schedule journal'a yazmadığı için bağlantılar negatif kimlikle anahtarlanır (`IsScheduleLinkId(id) => id < 0`) ve
@@ -346,7 +346,7 @@ sequenceDiagram
   `LastCompletionResult` ve `ContinuedFailure` devredilir (`DeliverScheduledStart` alanları).
 - `RelayTarget.StartScheduledAsync` ([FlowRelay.cs:172](../../src/Seyir.Core/Flows/FlowRelay.cs#L172)): parent yok; `Watcher` alanı
   yeni run'ın `FlowInfo.CloseWatcher`'ına yazılır ve continue-as-new/retry/cron ardıllarına devredilir
-  ([FlowMachine.cs:1774](../../src/Seyir.Core/Flows/FlowMachine.cs#L1774)). `AlreadyRunning/ReuseRejected` gelirse güncel run'ın
+  ([FlowMachine.cs:1774](../../src/Seyir.Core/Flows/FlowMachine.cs#L1782)). `AlreadyRunning/ReuseRejected` gelirse güncel run'ın
   close watcher'ı bu schedule + bu anahtarsa "bu başlatmanın kendisi" sayılır (yanıtı kaybolmuş yeniden deneme) ve `Delivered` döner;
   değilse `AlreadyStarted`. Geçici hatalar (`LimitExceeded`, `CellLost`, `Conflict`) `RelayUnavailableException` → relay işi geri
   çekilmeyle (`DeferLink`) yeniden denenir. Kalıcı hatalar (geçersiz istek, namespace yok) `NotFound` → başlatma atlanır, çalışanlar
@@ -357,14 +357,14 @@ sequenceDiagram
 - Kenar durum: kapanış bildirimi başlatma sonucundan **önce** gelebilir (hedef çok hızlı bitti). `RecordWatchedClosed` başlatmayı
   kendisi kaydeder ve çalışan kaydını siler; geç gelen başlatma sonucu bağlantıyı kapatıp `Ok` döner
   ([:546](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L546)). Relay işlenirken çalışan kaydı yoksa `ScheduleLinkEvent` null
-  döner ve `FlowRelayHandler` bağlantıyı `DropScheduleLink` ile kapatır ([QueueProcessors.cs:1381](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1486)).
+  döner ve `FlowRelayHandler` bağlantıyı `DropScheduleLink` ile kapatır ([QueueProcessors.cs:1381](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1491)).
 
 ### Kapanışın schedule'a dönmesi (close watcher)
 
 Başlatılan zincir bittiğinde (continue-as-new, retry ve cron ardıllarında değil; reset'in sonlandırdığı run'da da değil)
-`AddCloseLink` `NotifyWatcher = true` olan bir `Close` bağlantısı ekler ([FlowMachine.cs:2268](../../src/Seyir.Core/Flows/FlowMachine.cs#L2268)).
+`AddCloseLink` `NotifyWatcher = true` olan bir `Close` bağlantısı ekler ([FlowMachine.cs:2268](../../src/Seyir.Core/Flows/FlowMachine.cs#L2276)).
 Relay işleyicisi `CloseAsync` içinde `DeliverWatchedClosed{key, first_run_id, close_event}`'i schedule'ın run'ına teslim eder
-([QueueProcessors.cs:1514](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1614)); hedefte `RecordWatchedClosed`
+([QueueProcessors.cs:1514](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1619)); hedefte `RecordWatchedClosed`
 ([FlowMachine.Schedule.cs:591](../../src/Seyir.Core/Flows/FlowMachine.Schedule.cs#L591)) çalışır:
 
 1. Anahtarla `Running` kaydı bulunamazsa (izlenmeyen `AllowAll`): yalnızca `RecentActions`'taki durum güncellenir (zincirin ilk run kimliğiyle eşleştirilir).
@@ -408,10 +408,10 @@ Schedule silinmiş ya da kapanmışsa teslim `Closed` → `NotFound` olur ve bil
 - `ListScheduleMatchingTimes`: `ScheduleTimes(start, 1000, end)` — en çok 1000 an.
 - `ListSchedules`/`CountSchedules` istek iletmez; paylaşılan görünürlük deposundan (`ICatalogStore`) okur. Sorgu workflow
   sorgu dilidir, `ScheduleId` takma adı `WorkflowId` sütunudur; filtreye her zaman `TemporalNamespaceDivision = 'TemporalScheduler'`
-  ve `ExecutionStatus = 'Running'` eklenir ([VisibilityQuery.cs:91](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L91)).
+  ve `ExecutionStatus = 'Running'` eklenir ([VisibilityQuery.cs:91](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L103)).
   Liste girdisinin `info`'su görünürlük kaydındaki `__temporal_schedule_info` memo'sundan (binary/protobuf `ScheduleListInfo`)
   çözülür; bu memo ve `TemporalSchedulePaused` attribute'u yanıttan çıkarılır. Özet `CatalogEntries.ScheduleListInfoOf`
-  ([CatalogEntries.cs:124](../../src/Seyir.Core/Flows/CatalogEntries.cs#L124)) ile kayıt yazılırken üretilir: spec listeleri 10'a
+  ([CatalogEntries.cs:124](../../src/Seyir.Core/Flows/CatalogEntries.cs#L163)) ile kayıt yazılırken üretilir: spec listeleri 10'a
   kısaltılmış, son 5 çalışma, 5 gelecek zaman. Liste görünürlük kuyruğu yüzünden **kısa bir gecikmeyle** güncellenir.
 - `DeleteSchedule`: schedule çalışıyorsa `DeleteFlowAsync` → `RequestDeletion` (önce sonlandırma, sonra silme alarmı;
   bkz. [05-flow-cekirdek.md](05-flow-cekirdek.md)). Başlattığı workflow'lar **çalışmaya devam eder** (bağlantılar `Child`
@@ -422,7 +422,7 @@ Schedule silinmiş ya da kapanmışsa teslim `Closed` → `NotFound` olur ve bil
 - **Tek yazar:** bütün schedule işlemleri `FlowEngine.UpdateAsync`/`ReadAsync` üzerinden flow'un kilidi altında, flow'un cell'inin
   sahibi düğümde çalışır (bkz. [05-flow-cekirdek.md](05-flow-cekirdek.md)). `FlowMachine.Schedule.cs` kendi kilidini tutmaz.
 - **Journal'a olay yazılmaz:** schedule'ın `NextEventId`'si başlangıçtakinden ilerlemez (`RecordLinkOutcome` schedule için olay
-  yazmadan döner, [FlowMachine.cs:1880](../../src/Seyir.Core/Flows/FlowMachine.cs#L1880)). Bu yüzden geçmiş sınırı (51 200 olay)
+  yazmadan döner, [FlowMachine.cs:1880](../../src/Seyir.Core/Flows/FlowMachine.cs#L1888)). Bu yüzden geçmiş sınırı (51 200 olay)
   ve continue-as-new gerekmez (test: `Many_actions_and_stops_do_not_grow_the_history`). Bedeli: her değişiklik bütün
   `ScheduleState`'i yeniden yazar; durum `RecentActions ≤ 10`, `Buffered ≤ 1000`, `Backfills ≤ 1000` ile sınırlıdır.
 - **Bağlantı kimlikleri:** schedule bağlantıları `< 0`, normal olay kimlikleri `> 0`; `StartSequence` yalnızca artar. Sıfırlanırsa

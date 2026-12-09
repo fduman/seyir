@@ -107,7 +107,8 @@ Gömülü SQL kaynakları csproj'larda bildirilir:
 `<EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Sqlite.Schema.%(Filename)%(Extension)" />`
 ([Seyir.Persistence.Sqlite.csproj](../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj#L6),
 [Seyir.Persistence.Postgres.csproj](../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj#L7)).
-Bugün her iki adapter'da da tek adım var: `0001_baseline.sql` (expand).
+Bugün her iki adapter'da iki adım var: `0001_baseline.sql` (expand) ve `0002_contract_format_batch.sql` (contract; şema
+değişikliği yok, yalnızca batch flow'unun küme biçim düzeyi 2'yi işaretler, [16](16-batch.md)).
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -191,7 +192,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L494)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L518)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -321,7 +322,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1724](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1775)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1724](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1780)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -570,7 +571,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 
 | Sütun | Mesaj |
 | --- | --- |
-| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`) ve schedule (`kind=2`, `ScheduleState`) alanları |
+| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları |
 | `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
@@ -693,11 +694,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:478](../../src/Seyir.Server/SeyirHost.cs#L478), iki geçişli `MigrateAsync`
-[SeyirHost.cs:558](../../src/Seyir.Server/SeyirHost.cs#L558), izleyici [SeyirHost.cs:617](../../src/Seyir.Server/SeyirHost.cs#L617),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:690](../../src/Seyir.Server/SeyirHost.cs#L690). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:478](../../src/Seyir.Server/SeyirHost.cs#L497), iki geçişli `MigrateAsync`
+[SeyirHost.cs:558](../../src/Seyir.Server/SeyirHost.cs#L576), izleyici [SeyirHost.cs:617](../../src/Seyir.Server/SeyirHost.cs#L635),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:690](../../src/Seyir.Server/SeyirHost.cs#L708). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L511)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:511](../../src/Seyir.Server/SeyirHost.cs#L529)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -950,7 +951,8 @@ Proje ilkesi: *alfa sürümler arasındaki uyumsuzluk göz ardı edilebilir (ver
 - `MigrationRunner` checksum hatası mesajı açıkça "Alpha versions do not upgrade each other's databases: delete the
   database and start again." der ([MigrationRunner.cs:174](../../src/Seyir.Persistence/MigrationRunner.cs#L174)); README
   "Alpha sürümler arasında yükseltme desteklenmez: sürüm değiştirirken veritabanı sıfırdan kurulmalı" der.
-- Bu nedenle alfa döneminde değişiklikler bugün **`0001_baseline.sql` yerinde düzenlenerek** yapılıyor (tek adım var; şema
+- Bu nedenle alfa döneminde şema değişiklikleri bugün **`0001_baseline.sql` yerinde düzenlenerek** yapılıyor (biçim
+  işaretleri ayrı contract adımlarıdır, ör. `0002_contract_format_batch.sql`; şema
   yorumu "Sonraki değişiklikler yeni adımlarla gelir" diyor). Düzenleme mevcut alfa veritabanlarını checksum ile açılmaz
   kılar; bu kabul edilen bedeldir.
 - Korunması gerekenler (silinmemeli, "alfa" gerekçesiyle gevşetilmemeli): checksum denetimi, bilinmeyen contract adımında
@@ -1002,7 +1004,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:205](../../src/Seyir.Server/SeyirHost.cs#L205))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:494](../../src/Seyir.Server/SeyirHost.cs#L494)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:494](../../src/Seyir.Server/SeyirHost.cs#L512)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

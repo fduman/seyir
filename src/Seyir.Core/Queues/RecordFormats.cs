@@ -14,9 +14,9 @@ namespace Seyir.Core.Queues;
 /// bütün canlı düğümler onu bildiğinde uygulanır ve uygulandıktan sonra eski sürüm düğümler açılamaz; düzey yalnızca yükselir.
 /// Yeni bir tür kapılanacaksa her store'a (Postgres ve SQLite, aynı sürüm numarasıyla) yalnızca yorum ya da <c>SELECT 1;</c>
 /// içeren bir <c>NNNN_contract_format_&lt;ad&gt;.sql</c> adımı eklenir ve türün düzeyi o adımın sürümü (<c>NNNN</c>) yapılır.
-/// Bekleyen contract adımı sonraki expand adımlarını da bekletir. Bugün kapılı tür yoktur (hepsi 0); çalışma zamanı denetimi ilk kapılı türle birlikte gelir: türü
-/// üreten komut ya da RPC, düzey desteklenmiyorsa isteği reddeder (API'de <c>RequireFormat</c>, motorda düzey bilgisi
-/// <c>FlowEngineOptions</c> üzerinden).
+/// Bekleyen contract adımı sonraki expand adımlarını da bekletir. Türü üreten komut ya da RPC, düzey desteklenmiyorsa isteği
+/// reddeder (API'de <c>RequireFormat</c>, motorda düzey bilgisi <c>FlowEngineOptions</c> üzerinden). İlk kapılı tür batch
+/// flow'udur (<see cref="BatchFlow"/>): <c>StartBatchOperation</c> onu kapıyla açar.
 /// </para>
 /// <para>
 /// Yeni bir oneof dalı ya da <see cref="LinkKind"/> değeri eklenince buraya da eklenmelidir: mimari test
@@ -31,6 +31,18 @@ public static class RecordFormats
 {
     /// <summary>Kapı yok: her sürüm düğüm tanır.</summary>
     public const int Ungated = 0;
+
+    /// <summary>Batch flow'u (kind 3) ve onun kayıtları: <c>0002_contract_format_batch.sql</c>.</summary>
+    public const int BatchFlow = 2;
+
+    /// <summary>Flow türleri (<see cref="FlowInfo.Kind"/>): eski düğüm bilmediği türü workflow sanıp işlerdi.</summary>
+    public static IReadOnlyDictionary<int, int> FlowKinds { get; } = new Dictionary<int, int>
+    {
+        [0] = Ungated, // workflow
+        [Flows.FlowMachine.StandaloneActivityKind] = Ungated,
+        [Flows.FlowMachine.ScheduleKind] = Ungated,
+        [Flows.FlowMachine.BatchKind] = BatchFlow,
+    };
 
     /// <summary>Alarm kuyruğu kayıt türleri (<see cref="AlarmRecord"/> work oneof'u).</summary>
     public static IReadOnlyDictionary<AlarmRecord.WorkOneofCase, int> Alarms { get; } = new Dictionary<AlarmRecord.WorkOneofCase, int>
@@ -47,6 +59,7 @@ public static class RecordFormats
         [AlarmRecord.WorkOneofCase.JournalCleanup] = Ungated,
         [AlarmRecord.WorkOneofCase.ScheduleWake] = Ungated,
         [AlarmRecord.WorkOneofCase.DispatchRetry] = Ungated,
+        [AlarmRecord.WorkOneofCase.BatchWake] = BatchFlow,
     };
 
     /// <summary>Dispatch kuyruğu ve lane backlog'u kayıt türleri (<see cref="DispatchRecord"/> work oneof'u).</summary>

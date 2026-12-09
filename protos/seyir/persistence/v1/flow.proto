@@ -16,6 +16,7 @@ import "temporal/api/history/v1/message.proto";
 import "temporal/api/schedule/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/workflow/v1/message.proto";
+import "temporal/api/workflowservice/v1/request_response.proto";
 
 // Bir flow çalıştırmasının özet durumu (flow_run.info).
 message FlowInfo {
@@ -142,6 +143,8 @@ message FlowInfo {
   // Zincirde bir önceki run (continue-as-new, retry, cron; Temporal: continued_execution_run_id). Geç gelen RunId'siz
   // signal'ın tekilleştirmesi önceki run'ların kimliklerine de bakar.
   string previous_run_id = 62;
+  // Batch işinin durumu (kind = 3).
+  BatchState batch = 63;
 }
 
 message JournalAncestor {
@@ -282,6 +285,26 @@ message CloseWatcher {
   string key = 4;
 }
 
+// Batch işinin kalıcı durumu (Temporal: batcher workflow'unun girdisi ve activity heartbeat'i). İlerleme yürütücünün
+// checkpoint'iyle güncellenir; journal'a olay yazılmaz.
+message BatchState {
+  // İstek olduğu gibi (namespace, sorgu ya da hedef listesi, neden, hız, işlem). Hedef listesi eski `executions`
+  // alanıyla geldiyse `target_executions`'a çevrilmiş olarak saklanır.
+  temporal.api.workflowservice.v1.StartBatchOperationRequest request = 1;
+  // Sorgulu işte başlangıçtaki sayım (Temporal: TotalEstimate), hedef listesinde liste uzunluğu.
+  int64 total_estimate = 2;
+  int64 success_count = 3;
+  int64 failure_count = 4;
+  // Sorgulu işte sıradaki görünürlük sayfasının jetonu (boş: baştan ya da bitti).
+  bytes page_token = 5;
+  // Hedef listesinde sıradaki hedefin sırası.
+  int32 next_target = 6;
+  // Kaç checkpoint yazıldı (yürütücünün eski yazısını ayırmak için).
+  int64 progress_version = 7;
+  // Son hatalar (en çok 10; teşhis için).
+  repeated string recent_errors = 8;
+}
+
 // Schedule'ın kalıcı durumu (Temporal: CHASM scheduler'ın Generator/Invoker durumu).
 message ScheduleState {
   // Tanım (spec yapılandırılmış biçimde) ve eylem.
@@ -411,6 +434,7 @@ message AlarmRecord {
     JournalCleanup journal_cleanup = 19;
     ScheduleWake schedule_wake = 20;
     DispatchRetry dispatch_retry = 21;
+    BatchWake batch_wake = 22;
   }
 }
 
@@ -503,4 +527,10 @@ message CellState {
 // Schedule'ın uyanması: takvimdeki anlar ve bekleyen başlatmalar işlenir.
 message ScheduleWake {
   google.protobuf.Timestamp fire_time = 1;
+}
+
+// Batch işinin uyanması: yürütücü bu düğümde çalışmıyorsa başlar. İşin ilerleme sürümü değiştiyse (yeni checkpoint kendi
+// uyanmasını kurdu) bayattır.
+message BatchWake {
+  int64 progress_version = 1;
 }

@@ -83,6 +83,39 @@ public static class CliCommands
         ];
     }
 
+    /// <summary>Batch işinin ayrıntısı ve (çalışıyorsa) durdurulması.</summary>
+    public static IReadOnlyList<CliCommand> ForBatch(UiOptions options, string ns, string jobId, bool running)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        string target = $"--job-id {Quote(jobId)}";
+        var list = new List<CliCommand> { new("Ayrıntı", Build(options, ns, "batch describe", target)), new("Bütün toplu işlemler", Build(options, ns, "batch list", "")) };
+        if (running)
+        {
+            list.Add(new("Durdur", Build(options, ns, "batch terminate", target + " --reason " + Quote("arayüzden")), "Yapılan işlemler geri alınmaz."));
+        }
+        return list;
+    }
+
+    /// <summary>Formdaki toplu işlemin CLI karşılığı (<c>temporal workflow … --query</c>; CLI iş kimliğini kendisi üretir).</summary>
+    public static CliCommand ForBatchStart(UiOptions options, string ns, BatchDraft draft)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(draft);
+        string common = $"--query {Quote(draft.Query)} --reason {Quote(string.IsNullOrWhiteSpace(draft.Reason) ? "arayüzden" : draft.Reason.Trim())}"
+            + (draft.Rate > 0 ? $" --rps {draft.Rate.ToString(CultureInfo.InvariantCulture)}" : "") + " --yes";
+        string line = draft.Kind switch
+        {
+            BatchKind.Terminate => Build(options, ns, "workflow terminate", common),
+            BatchKind.Cancel => Build(options, ns, "workflow cancel", common),
+            BatchKind.Signal => Build(options, ns, "workflow signal", $"--name {Quote(string.IsNullOrWhiteSpace(draft.SignalName) ? "<signal-adı>" : draft.SignalName.Trim())}"
+                + (string.IsNullOrWhiteSpace(draft.SignalInput) ? "" : $" --input {Quote(draft.SignalInput.Trim())}") + " " + common),
+            BatchKind.ResetLast => Build(options, ns, "workflow reset", "--type LastWorkflowTask " + common),
+            BatchKind.ResetFirst => Build(options, ns, "workflow reset", "--type FirstWorkflowTask " + common),
+            _ => Build(options, ns, "workflow delete", common),
+        };
+        return new("Toplu işlem", line, "Sunucuda bir batch işi başlatır; ilerlemesi `temporal batch describe` ile izlenir.");
+    }
+
     /// <summary>Workflow başlatma (<c>temporal workflow start</c>); <paramref name="arguments"/> tırnaklanmış olarak verilir.</summary>
     public static CliCommand ForStart(UiOptions options, string ns, string arguments)
     {

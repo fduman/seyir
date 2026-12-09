@@ -1314,7 +1314,8 @@ internal static class QueueProcessorDelay
 public sealed class AlarmNotHandledException(string message) : Exception(message);
 
 /// <summary>Alarmları motora iletir: kayıt kendi çalıştırmasını adresler.</summary>
-public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
+/// <param name="batchWake">Batch işinin güncel uyanması işlendi: düğüm yürütücüyü başlatsın (zaten çalışıyorsa bir şey olmaz).</param>
+public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWake = null) : IAlarmHandler
 {
     /// <summary>Kapanış işleri bitmemiş run'ın silinmesi bu kadar sonraya ertelenir.</summary>
     public static readonly TimeSpan DeletionRetryDelay = TimeSpan.FromMinutes(1);
@@ -1382,6 +1383,10 @@ public sealed class FlowAlarmHandler(FlowEngine engine) : IAlarmHandler
                 return true;
         }
         var result = await engine.UpdateAsync(flow, (machine, now) => machine.FireAlarm(record, now), ct);
+        if (result.Status == FlowCallStatus.Ok && record.WorkCase == AlarmRecord.WorkOneofCase.BatchWake)
+        {
+            batchWake?.Invoke(flow);
+        }
         return result.Status switch
         {
             // İşlendi ya da artık geçersiz: alarm silinebilir.

@@ -36,14 +36,16 @@ public static class CatalogEntries
         // Standalone activity: kendi kimliğiyle ve bölümüyle (workflow listesinde çıkmaz; ListActivityExecutions bölümü sorgular).
         bool activity = info.Kind == FlowMachine.StandaloneActivityKind;
         bool schedule = info.Kind == FlowMachine.ScheduleKind;
+        bool batch = info.Kind == FlowMachine.BatchKind;
         var searchAttributes = info.SearchAttributes;
-        if (activity || schedule)
+        if (activity || schedule || batch)
         {
             searchAttributes = searchAttributes?.Clone() ?? new Temporalio.Api.Common.V1.SearchAttributes();
             searchAttributes.IndexedFields[VisibilityQueries.NamespaceDivisionName] = new Temporalio.Api.Common.V1.Payload
             {
                 Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
-                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision : VisibilityQueries.ScheduleDivision) + "\""),
+                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision
+                    : schedule ? VisibilityQueries.ScheduleDivision : VisibilityQueries.BatchDivision) + "\""),
             };
             if (schedule)
             {
@@ -65,9 +67,21 @@ public static class CatalogEntries
                 Data = ScheduleListInfoOf(info, state, spec).ToByteString(),
             };
         }
+        if (batch && info.Batch?.Request is { } request)
+        {
+            // Temporal: batcher workflow'unun memo'ları (işlem türü, neden, sorgu); liste işlem türünü buradan okur.
+            execution.Memo = execution.Memo?.Clone() ?? new Temporalio.Api.Common.V1.Memo();
+            execution.Memo.Fields[BatchOperationKinds.TypeMemoKey] = JsonString(BatchOperationKinds.Of(request).Name);
+            execution.Memo.Fields[BatchOperationKinds.ReasonMemoKey] = JsonString(request.Reason);
+            if (request.VisibilityQuery.Length > 0)
+            {
+                execution.Memo.Fields[BatchOperationKinds.QueryMemoKey] = JsonString(request.VisibilityQuery);
+            }
+        }
         return new CatalogEntry(
             new RealmId(Guid.ParseExact(info.RealmId, "N")),
-            activity ? FlowMachine.ActivityIdOf(info.FlowId) : schedule ? FlowMachine.ScheduleIdOf(info.FlowId) : info.FlowId,
+            activity ? FlowMachine.ActivityIdOf(info.FlowId) : schedule ? FlowMachine.ScheduleIdOf(info.FlowId)
+                : batch ? FlowMachine.BatchJobIdOf(info.FlowId) : info.FlowId,
             Guid.Parse(info.RunId, System.Globalization.CultureInfo.InvariantCulture),
             version,
             info.WorkflowType,
@@ -88,6 +102,31 @@ public static class CatalogEntries
         {
             StateTransitionCount = closed ? info.StateTransitionCount : null,
         };
+    }
+
+    /// <summary>JSON dizesi taşıyan payload (json/plain).</summary>
+    private static Temporalio.Api.Common.V1.Payload JsonString(string value) => new()
+    {
+        Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
+        Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + System.Text.Json.JsonEncodedText.Encode(value).Value + "\""),
+    };
+
+    /// <summary>JSON dizesi payload'ının değeri; çözülemezse null.</summary>
+    public static string? JsonStringOf(Temporalio.Api.Common.V1.Payload? payload)
+    {
+        if (payload is null)
+        {
+            return null;
+        }
+        try
+        {
+            var reader = new System.Text.Json.Utf8JsonReader(payload.Data.Span);
+            return reader.Read() && reader.TokenType == System.Text.Json.JsonTokenType.String ? reader.GetString() : null;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Schedule kaydının memo anahtarı (liste özeti).</summary>

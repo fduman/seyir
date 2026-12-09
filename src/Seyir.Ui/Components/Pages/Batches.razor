@@ -1,0 +1,147 @@
+@page "/namespaces/{Namespace}/batches"
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>Toplu işlemler · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Toplu işlemler</h1>
+    <span class="sy-spacer"></span>
+    <a class="sy-btn" href="@Links.Workflows(Namespace)" title="Workflow listesinde filtre seçip 'Toplu işlem' ile başlatılır">Yeni toplu işlem</a>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="() => LoadAsync(reset: true)" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">
+    Bir sorguya uyan bütün workflow'lara aynı işlemi (sonlandırma, iptal, signal, reset, silme) uygulayan sunucu işleri. Namespace
+    başına aynı anda sınırlı sayıda iş çalışır. Çalışan iş varken liste kendiliğinden yenilenir.
+</p>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Toplu işlemler okunamadı">@_error</Banner>
+}
+
+<div class="sy-table-wrap">
+    @if (_rows.Count == 0 && _loading)
+    {
+        <div style="padding: 16px"><span class="sy-skel" style="width: 55%"></span></div>
+    }
+    else if (_rows.Count == 0 && _error is null)
+    {
+        <div class="sy-empty">
+            <div class="sy-empty__title">Toplu işlem yok</div>
+            <div>Workflow listesinde bir filtre seçip <b>Toplu işlem</b> düğmesiyle ya da CLI'ın <span class="sy-mono">--query</span> seçenekleriyle başlatılan işler burada görünür.</div>
+        </div>
+    }
+    else if (_rows.Count > 0)
+    {
+        <table>
+            <thead><tr><th>Durum</th><th>İş kimliği</th><th>İşlem</th><th>Başladı</th><th>Bitti</th></tr></thead>
+            <tbody>
+                @foreach (var b in _rows)
+                {
+                    <tr>
+                        <td><span class="sy-pill sy-pill--@BatchText.Tone(b.State)">@BatchText.State(b.State)</span></td>
+                        <td><span class="sy-cell-id"><a class="sy-rowlink sy-mono" href="@Links.Batch(Namespace, b.JobId)">@b.JobId</a><CopyButton Text="@b.JobId" /></span></td>
+                        <td>@BatchText.Operation(b.OperationType)</td>
+                        <td><Time Value="b.StartTime?.ToDateTimeOffset()" /></td>
+                        <td><Time Value="b.CloseTime?.ToDateTimeOffset()" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    }
+</div>
+@if (!_next.IsEmpty)
+{
+    <div class="sy-more"><button type="button" class="sy-btn" @onclick="() => LoadAsync(reset: false)" disabled="@_loading">Daha fazla yükle</button></div>
+}
+
+@code {
+    private const int PageSize = 50;
+
+    /// <summary>Çalışan iş varken yenileme aralığı.</summary>
+    private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(3);
+
+    [Parameter] public string Namespace { get; set; } = "default";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private readonly List<Temporalio.Api.Batch.V1.BatchOperationInfo> _rows = [];
+    private Google.Protobuf.ByteString _next = Google.Protobuf.ByteString.Empty;
+    private string? _error;
+    private bool _loading;
+    private string? _loadedFor;
+    private bool _polling;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedFor != Namespace)
+        {
+            _loadedFor = Namespace;
+            await LoadAsync(reset: true);
+        }
+    }
+
+    private async Task LoadAsync(bool reset)
+    {
+        (_loading, _error) = (true, null);
+        try
+        {
+            var page = await Api.ListBatchesAsync(Namespace, PageSize, reset ? null : _next, _disposed.Token);
+            if (reset)
+            {
+                _rows.Clear();
+            }
+            _rows.AddRange(page.Items);
+            _next = page.NextPageToken;
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception) when (_disposed.IsCancellationRequested)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+        if (!_polling && _rows.Any(r => r.State == Temporalio.Api.Enums.V1.BatchOperationState.Running))
+        {
+            _ = PollAsync();
+        }
+    }
+
+    /// <summary>Çalışan iş kaldıkça ilk sayfayı yeniler.</summary>
+    private async Task PollAsync()
+    {
+        _polling = true;
+        try
+        {
+            while (!_disposed.IsCancellationRequested && _rows.Any(r => r.State == Temporalio.Api.Enums.V1.BatchOperationState.Running))
+            {
+                await Task.Delay(Refresh, _disposed.Token);
+                if (!_loading && _next.IsEmpty)
+                {
+                    await InvokeAsync(async () =>
+                    {
+                        await LoadAsync(reset: true);
+                        StateHasChanged();
+                    });
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _polling = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

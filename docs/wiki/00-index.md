@@ -30,6 +30,7 @@ anlatır: hangi sınıf ne yapar, istek nereden geçer, neyi değiştirince ne k
 9. [08 — Görünürlük ve namespace'ler](08-gorunurluk-namespace.md): sorgu dili, search attribute, namespace yaşam
    döngüsü, retention.
 10. [09 — Schedule'lar](09-schedule.md): takvim motoru, örtüşme politikaları, backfill.
+    [16 — Batch işleri](16-batch.md): toplu işlemler (StartBatchOperation), batch flow türü, ilk kapılı kayıt türü.
 11. [10 — Persistence](10-persistence.md): port sözleşmeleri, tam şema, SQLite ve Postgres farkları, migration'lar.
 12. [11 — gRPC API katmanı](11-api.md): her Temporal RPC'si → işleyici → çekirdek eşlemesi; Admin/Operator/Node servisleri.
 13. [12 — Host, gözlemlenebilirlik ve arayüz](12-host-gozlem-ui.md): `SeyirHost`, yapılandırma, metrikler, trace'ler, Blazor UI.

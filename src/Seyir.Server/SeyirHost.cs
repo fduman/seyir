@@ -289,6 +289,12 @@ public static class SeyirHost
             // Poller ölçekleme önerileri (Temporal: PollerScalingDecision) ve worker'ların otomatik katılımı.
             Lanes = nodeOptions.Lanes with { PollerScaling = BoolOf(config, "Seyir:PollerScaling:Enabled", nodeOptions.Lanes.PollerScaling) },
             PollerAutoscalingAutoEnroll = BoolOf(config, "Seyir:PollerScaling:AutoEnroll", nodeOptions.PollerAutoscalingAutoEnroll),
+            // Batch işleri (Temporal: frontend.MaxConcurrentBatchOperationPerNamespace, worker.BatcherRPS).
+            Batch = nodeOptions.Batch with
+            {
+                MaxConcurrentPerNamespace = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentPerNamespace", nodeOptions.Batch.MaxConcurrentPerNamespace),
+                MaxOperationsPerSecond = PositiveIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
+            },
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),
@@ -315,7 +321,13 @@ public static class SeyirHost
         {
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Seyir.Core.NodeCounters>() },
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
+            BatchWakes = sp.GetRequiredService<Seyir.Features.Batch.BatchRunner>(),
         });
+        // Batch yürütücüsü hedeflere işlemi bu düğümün kendi SDK portundan uygular (Temporal: batcher frontend'i çağırır):
+        // yönlendirme, doğrulama ve hata eşlemesi normal istekteki gibi.
+        builder.Services.AddSingleton(_ => new BatchChannel(port));
+        builder.Services.AddSingleton(sp => new Seyir.Features.Batch.BatchRunner(
+            () => sp.GetRequiredService<BatchChannel>().Client, nodeOptions.Batch, sp.GetRequiredService<INodeEvents>(), nodeOptions.Time));
         // Şema adımı yoksa (dışarıdan verilen depo) her sürüm bir biçim düzeyidir: bütün özellikler açık.
         var format = new ClusterFormat(steps?
             .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
@@ -447,6 +459,12 @@ public static class SeyirHost
         config[key] is not { } text ? fallback
         : bool.TryParse(text, out bool value) ? value
         : throw new InvalidOperationException($"{key} must be true or false, not '{text}'.");
+
+    /// <summary>Pozitif tam sayı ayarı; verilmezse varsayılan. Yanlış değer açılışı durdurur.</summary>
+    internal static int PositiveIntOf(IConfiguration config, string key, int fallback) =>
+        config[key] is not { } text ? fallback
+        : int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) && value > 0 ? value
+        : throw new InvalidOperationException($"{key} must be a positive integer, not '{text}'.");
 
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)
@@ -740,4 +758,22 @@ internal static partial class MigrationLog
     [LoggerMessage(EventId = 1007, Level = LogLevel.Warning,
         Message = "Schema check after joining the cluster failed; it is retried before cells are owned.")]
     public static partial void VerifyRetry(ILogger logger, Exception error);
+}
+
+/// <summary>Batch yürütücüsünün bu düğümün SDK portuna kanalı (ilk kullanımda açılır, host kapanınca kapanır).</summary>
+internal sealed class BatchChannel(int port) : IDisposable
+{
+    private readonly Lazy<Grpc.Net.Client.GrpcChannel> _channel = new(() => Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{port}"));
+    private Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient? _client;
+
+    public Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient Client =>
+        _client ??= new Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(_channel.Value);
+
+    public void Dispose()
+    {
+        if (_channel.IsValueCreated)
+        {
+            _channel.Value.Dispose();
+        }
+    }
 }

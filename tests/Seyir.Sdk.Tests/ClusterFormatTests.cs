@@ -56,7 +56,7 @@ public sealed class ClusterFormatTests
             await using (var conn = await sqlite.OpenAsync(Ct))
             await using (var session = new SqliteSchemaSession(conn))
             {
-                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, OldSchema, contractGateOpen: false, Ct);
+                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, OldSchema, contractGateOpen: true, Ct); // eski sürüm kendi contract adımlarını (ör. batch biçimi) uygulamıştı
             }
             Assert.True(await new SqliteMembershipStore(sqlite).HeartbeatAsync(
                 new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, OldSchema, TimeSpan.FromMinutes(10)), Ct));

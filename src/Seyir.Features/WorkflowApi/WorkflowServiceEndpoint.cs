@@ -1330,7 +1330,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     private static async ValueTask<FlowRef> ResolveRunAsync(FlowEngine engine, RealmId realm, WorkflowExecution execution, ServerCallContext context,
         bool standalone = false)
     {
-        if ((standalone ? FlowMachine.IsScheduleFlowId(execution.WorkflowId) : FlowMachine.IsSystemFlowId(execution.WorkflowId)))
+        if (standalone ? FlowMachine.IsScheduleFlowId(execution.WorkflowId) || FlowMachine.IsBatchFlowId(execution.WorkflowId) : FlowMachine.IsSystemFlowId(execution.WorkflowId))
         {
             throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found")); // standalone activity'nin alanı
         }

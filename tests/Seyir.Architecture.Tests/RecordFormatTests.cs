@@ -29,8 +29,28 @@ public sealed class RecordFormatTests
 
     [Fact]
     public void Format_levels_are_not_negative() =>
-        Assert.All(RecordFormats.Alarms.Values.Concat(RecordFormats.Dispatches.Values).Concat(RecordFormats.Links.Values)
-            .Concat(RecordFormats.Deliveries.Values), level => Assert.True(level >= 0));
+        Assert.All(AllLevels(), level => Assert.True(level >= 0));
+
+    /// <summary>
+    /// Kapılı her düzey, iki deponun da (PostgreSQL ve SQLite, aynı sürüm numarasıyla) bir contract adımıdır: aksi halde
+    /// düzey hiç yükselmez ve özellik sonsuza dek kapalı kalır (ya da yalnızca bir depoda açılır).
+    /// </summary>
+    [Fact]
+    public void Every_gated_level_is_a_contract_step_in_every_store()
+    {
+        foreach (var (store, steps) in new[] { ("PostgreSQL", Seyir.Persistence.Postgres.PostgresSchema.Steps), ("SQLite", Seyir.Persistence.Sqlite.SqliteSchema.Steps) })
+        {
+            var contracts = steps.Where(s => s.Phase == Seyir.Persistence.MigrationPhase.Contract).Select(s => s.Version).ToHashSet();
+            foreach (int level in AllLevels().Where(l => l != RecordFormats.Ungated).Distinct())
+            {
+                Assert.True(contracts.Contains(level), $"{store}: düzey {level} için contract adımı yok.");
+            }
+        }
+    }
+
+    private static IEnumerable<int> AllLevels() =>
+        RecordFormats.Alarms.Values.Concat(RecordFormats.Dispatches.Values).Concat(RecordFormats.Links.Values)
+            .Concat(RecordFormats.Deliveries.Values).Concat(RecordFormats.FlowKinds.Values);
 
     /// <summary>Oneof enum'unun "dal yok" (None = 0) dışındaki değerleri.</summary>
     private static IEnumerable<T> Kinds<T>() where T : struct, Enum =>

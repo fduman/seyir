@@ -86,6 +86,8 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
+| `Seyir:Batch:MaxConcurrentPerNamespace` | Namespace başına aynı anda çalışan en çok batch işi (varsayılan 1, Temporal gibi). |
+| `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem; istekteki değer bununla tavanlanır (varsayılan 50, Temporal: `worker.BatcherRPS`). Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
 | `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
@@ -487,7 +489,17 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   sorgu dilinde, ek olarak `ActivityId` ve `ActivityType`. Workflow RPC'leri ve komutları activity alanına erişemez.
   Eksikler: tamamlanma callback'leri (`completion_callbacks`); listede ve sayımda `PAUSED` durumu (Describe verir,
   liste `RUNNING` gösterir); Describe uzun beklemesi yalnızca seçenek değişikliğinde uyanmaz.
-- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch işlemleri; workflow rule'ları;
+- **Batch işleri (geliştiriliyor):** `StartBatchOperation`, `DescribeBatchOperation`, `StopBatchOperation` ve
+  `ListBatchOperations` var; iş turn'süz özel bir flow'dur ve görünürlükte `TemporalBatcher` bölümündedir. Namespace başına
+  bir iş (`Seyir:Batch:MaxConcurrentPerNamespace`). İşi, cell'ini taşıyan düğümdeki yürütücü uygular: hedefleri sayfa
+  sayfa okur, düğümün kendi SDK portundaki API'yi saniyede en çok `Seyir:Batch:MaxOperationsPerSecond` (50) çağrıyla
+  çağırır, geçici hatayı (en çok 50 deneme) yeniden dener, her sayfadan sonra ilerlemeyi yazar. Düğüm çökerse ya da cell
+  taşınırsa iş en geç 30 sn içinde kaldığı sayfadan sürer (yarım sayfa yeniden işlenir; iptal istekleri tekilleşir,
+  zaten kapanmış hedefe sonlandırma hatalı sayılır). İşlemler: workflow sonlandırma, iptal, signal, silme, reset (ilk/son
+  workflow task ya da olay kimliği; `build_id` ve `post_reset_operations` yok), workflow activity'lerinde unpause, sıfırlama ve
+  seçenek güncelleme, standalone activity iptali, sonlandırması ve silmesi (plan: `docs/plan-batch.md`).
+  Kümede batch'i tanımayan eski sürüm düğüm varken başlatma `FailedPrecondition` döner (küme biçim düzeyi 2).
+- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; workflow rule'ları;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
@@ -569,7 +581,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `docker run -p 8233:8080 -e TEMPORAL_ADDRESS=host.docker.internal:7233 temporalio/ui` (sunucu `--Seyir:Bind=any`
   ile): workflow listesi, sorgu ve ayrıntı (timeline, geçmiş, query, signal, update, iptal, sonlandırma, reset),
   schedule'lar (oluşturma, düzenleme, duraklatma, tetikleme, backfill, silme), worker'lar ve task queue'lar,
-  namespace sayfası çalışır. Batch sayfası batch işlemleri olmadığından hata verir.
+  namespace sayfası çalışır. Batch sayfası ve toplu sonlandırma, iptal, signal ve reset çalışır. Temporal CLI'ın
+  `workflow terminate|signal|cancel|reset|delete --query` ve `batch list|describe|terminate` komutları da çalışır. Seyir
+  arayüzünde "Toplu işlemler" sayfası ve workflow listesinde "Toplu işlem" düğmesi var (işlemler `Seyir:Ui:ReadOnly=false` iken).
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
   update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
   `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç

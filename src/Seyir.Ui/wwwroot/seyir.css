@@ -499,3 +499,9 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-sched__row { display: flex; gap: 6px; width: 100%; }
 .sy-sched__row .sy-input { flex: 1; }
 .sy-json { width: 100%; height: auto; min-height: 24rem; padding: 8px 10px; resize: vertical; box-sizing: border-box; }
+
+/* ---------------------------------------------------------------- ilerleme çubuğu (toplu işlem) */
+
+.sy-progress { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--sy-surface-2, var(--sy-border)); margin: 0 0 6px; }
+.sy-progress__ok { background: var(--sy-ok); }
+.sy-progress__fail { background: var(--sy-fail); }

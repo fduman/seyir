@@ -59,8 +59,8 @@ public sealed partial class FlowMachine
 
     public static string ScheduleIdOf(string flowId) => IsScheduleFlowId(flowId) ? flowId[ScheduleFlowPrefix.Length..] : flowId;
 
-    /// <summary>Workflow RPC'lerinin erişemeyeceği iç flow'lar (standalone activity, schedule).</summary>
-    public static bool IsSystemFlowId(string flowId) => IsActivityFlowId(flowId) || IsScheduleFlowId(flowId);
+    /// <summary>Workflow RPC'lerinin erişemeyeceği iç flow'lar (standalone activity, schedule, batch).</summary>
+    public static bool IsSystemFlowId(string flowId) => IsActivityFlowId(flowId) || IsScheduleFlowId(flowId) || IsBatchFlowId(flowId);
 
     public bool IsSchedule => Info.Kind == ScheduleKind;
 
