@@ -22,6 +22,16 @@ public sealed class MongoFixture : IAsyncLifetime
     /// <summary>Boş bir veritabanı için bağlam açar.</summary>
     public Task<MongoContext> CreateContextAsync(MongoStoreOptions? options = null) =>
         MongoContext.OpenAsync(ConnectionString, (options ?? new MongoStoreOptions()) with { Database = $"seyir_{Guid.NewGuid():N}" }, Ct);
+
+    /// <summary>Boş bir veritabanı açar ve migration'ları uygular.</summary>
+    public async Task<MongoContext> CreateMigratedAsync(MongoStoreOptions? options = null)
+    {
+        var db = await CreateContextAsync(options);
+        await using var session = new MongoSchemaSession(db);
+        var runner = new MigrationRunner(MongoSchema.Steps, TimeProvider.System);
+        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        return db;
+    }
 }
 
 [CollectionDefinition(Name)]
@@ -77,4 +87,59 @@ public sealed class MongoDriverAssumptionTests(MongoFixture fixture)
             }
             return true;
         }, Ct);
+}
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoMigrationTests(MongoFixture fixture)
+{
+    [Fact]
+    public async Task Migrating_twice_is_a_no_op_and_records_every_step()
+    {
+        var db = await fixture.CreateMigratedAsync();
+        await using var session = new MongoSchemaSession(db);
+        var runner = new MigrationRunner(MongoSchema.Steps, TimeProvider.System);
+        var plan = await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        Assert.Empty(plan.Pending);
+        Assert.Equal(runner.LatestVersion, plan.CurrentVersion);
+        var applied = await session.GetAppliedAsync(Ct);
+        Assert.Equal(MongoSchema.Steps.Select(s => (s.Version, s.Checksum)), applied.OrderBy(a => a.Key).Select(a => (a.Key, a.Value.Checksum)));
+    }
+
+    [Fact]
+    public async Task Baseline_creates_collections_and_indexes()
+    {
+        var db = await fixture.CreateMigratedAsync();
+        var names = await (await db.Database.ListCollectionNamesAsync(cancellationToken: Ct)).ToListAsync(Ct);
+        Assert.Subset(names.ToHashSet(), MongoSchema.Baseline.Collections.ToHashSet());
+        var indexes = await (await db.Collection("namespaces").Indexes.ListAsync(Ct)).ToListAsync(Ct);
+        Assert.Contains(indexes, i => i["name"] == "namespaces_name" && i["unique"].ToBoolean());
+    }
+
+    [Fact]
+    public async Task Schema_lock_is_exclusive_until_released()
+    {
+        var db = await fixture.CreateMigratedAsync();
+        await using (var first = new MongoSchemaSession(db))
+        {
+            await first.AcquireLockAsync(Ct);
+            await using var second = new MongoSchemaSession(db, lockTimeout: TimeSpan.FromSeconds(2));
+            await Assert.ThrowsAsync<TimeoutException>(() => second.AcquireLockAsync(Ct).AsTask());
+        }
+        await using var third = new MongoSchemaSession(db, lockTimeout: TimeSpan.FromSeconds(2));
+        await third.AcquireLockAsync(Ct);
+    }
+
+    [Fact]
+    public async Task Uncommitted_session_records_nothing()
+    {
+        var db = await fixture.CreateContextAsync();
+        await using (var session = new MongoSchemaSession(db))
+        {
+            await session.AcquireLockAsync(Ct);
+            await MongoSchema.Baseline.ApplyAsync(session, Ct);
+            await session.RecordAppliedAsync(MongoSchema.Baseline, TimeSpan.Zero, Ct);
+        }
+        await using var check = new MongoSchemaSession(db);
+        Assert.Empty(await check.GetAppliedAsync(Ct));
+    }
 }

@@ -32,13 +32,13 @@ public sealed class RecordFormatTests
         Assert.All(AllLevels(), level => Assert.True(level >= 0));
 
     /// <summary>
-    /// Kapılı her düzey, iki deponun da (PostgreSQL ve SQLite, aynı sürüm numarasıyla) bir contract adımıdır: aksi halde
+    /// Kapılı her düzey, bütün depoların da (PostgreSQL, SQLite ve MongoDB, aynı sürüm numarasıyla) bir contract adımıdır: aksi halde
     /// düzey hiç yükselmez ve özellik sonsuza dek kapalı kalır (ya da yalnızca bir depoda açılır).
     /// </summary>
     [Fact]
     public void Every_gated_level_is_a_contract_step_in_every_store()
     {
-        foreach (var (store, steps) in new[] { ("PostgreSQL", Seyir.Persistence.Postgres.PostgresSchema.Steps), ("SQLite", Seyir.Persistence.Sqlite.SqliteSchema.Steps) })
+        foreach (var (store, steps) in new[] { ("PostgreSQL", Seyir.Persistence.Postgres.PostgresSchema.Steps), ("SQLite", Seyir.Persistence.Sqlite.SqliteSchema.Steps), ("MongoDB", Seyir.Persistence.Mongo.MongoSchema.Steps) })
         {
             var contracts = steps.Where(s => s.Phase == Seyir.Persistence.MigrationPhase.Contract).Select(s => s.Version).ToHashSet();
             foreach (int level in AllLevels().Where(l => l != RecordFormats.Ungated).Distinct())

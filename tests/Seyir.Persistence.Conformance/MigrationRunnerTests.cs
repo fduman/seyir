@@ -164,13 +164,18 @@ public sealed class MigrationRunnerTests
 /// </summary>
 public sealed class SchemaPolicyTests
 {
-    public static TheoryData<string> Adapters => new() { "sqlite", "postgres" };
+    public static TheoryData<string> Adapters => new() { "sqlite", "postgres", "mongo" };
 
     [Theory]
     [MemberData(nameof(Adapters))]
     public void Contract_steps_are_format_markers_and_no_notx_steps_exist(string adapter)
     {
-        var steps = adapter == "sqlite" ? Sqlite.SqliteSchema.Steps : Postgres.PostgresSchema.Steps;
+        var steps = adapter switch
+        {
+            "sqlite" => Sqlite.SqliteSchema.Steps,
+            "postgres" => Postgres.PostgresSchema.Steps,
+            _ => Mongo.MongoSchema.Steps,
+        };
         Assert.All(steps.Where(s => s.Phase == MigrationPhase.Contract),
             s => Assert.StartsWith("contract_format_", s.Name, StringComparison.Ordinal));
         Assert.All(steps, s => Assert.True(s.Transactional, $"{s.Name}: _notx step needs the INVALID index check first"));

@@ -16,7 +16,7 @@
 `src/Seyir.Persistence.Mongo`, Seyir'in depolama portlarının MongoDB uygulamasıdır (MongoDB 8.0+, resmî
 `MongoDB.Driver`). Tasarım kararları ve gerekçeleri plan belgesinde (2026-12-09, kullanıcı onaylı): run başına tek belge,
 fence şeritleri, `w: majority, j: true`, sürücünün transaction döngüsü. Uygulama adım adım geliyor; bugün yalnızca
-altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımcıları) var, portlar henüz yok
+altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımcıları) ve migration var, portlar henüz yok
 (bkz. §5 Bilinen eksikler).
 
 ## 2. Dosya haritası
@@ -25,6 +25,7 @@ altyapı (bağlam, transaction çalıştırıcı, hata tablosu, anahtar yardımc
 | --- | --- |
 | [MongoContext.cs](../../src/Seyir.Persistence.Mongo/MongoContext.cs) | `MongoStoreOptions` (veritabanı adı, `FenceStripes`), `MongoContext`: istemci, veritabanı, write concern profilleri (`Durable`, `Relaxed`), transaction ayarları (`DurableTxn`, `RelaxedTxn`), açılışta replica set denetimi (`OpenAsync`) |
 | [MongoTransactions.cs](../../src/Seyir.Persistence.Mongo/MongoTransactions.cs) | `MongoTransactions.RunAsync` (sürücünün `WithTransactionAsync` döngüsü + belirsiz commit eşlemesi), `MongoErrors` (tek hata sınıflandırma tablosu) |
+| [MongoSchema.cs](../../src/Seyir.Persistence.Mongo/MongoSchema.cs) | `MongoNames` (koleksiyon adları), `MongoIndex`, kodlu şema adımı `MongoSchemaStep`, adım listesi `MongoSchema.Steps`, `MongoSchemaSession` (kilit, geçmiş) |
 | [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | Sıralı ikili `_id` kodlaması (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması |
 
 ## 3. Temel kurallar
@@ -70,11 +71,37 @@ Mongo'nun boyut hatası çağırana geçici hata gibi görünüp sonsuz yeniden 
 - Harita anahtarları alan adı olur. Alarm anahtarları kullanıcı metni (timer ID) olabildiğinden `%`, `.`, `$` ve NUL
   yüzde kodlanır (`MongoKeys.Field` / `Unfield`).
 
+### 3.5 Migration
+
+SQL dosyası yoktur; adımlar kodla tanımlanır ([MongoSchemaStep](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L43)):
+oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atlama, checksum, contract kapısı;
+[10 §7.3](10-persistence.md)) aynen kullanılır.
+
+| Sürüm | Ad | Faz | İçerik |
+| --- | --- | --- | --- |
+| 1 | `baseline` | Expand | Bütün koleksiyonlar; ikincil indeksler `flow_run_by_tree (_id.c, tree)`, `namespaces_name` (benzersiz), `search_attributes_column (_id.r, col)` (benzersiz). Görünürlük indeksleri katalog adımında eklenecek |
+| 2 | `contract_format_batch` | Contract | Şema değişikliği yok; küme biçim düzeyi 2 (batch flow'u). PostgreSQL/SQLite'taki `0002_contract_format_batch` ile aynı sürüm |
+
+- **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
+  indeks tanımı değişirse uygulanmış veritabanı açılmaz (alfa'da baseline yerinde düzenlenir, [10 §13.1](10-persistence.md)).
+- **İdempotent:** var olan koleksiyon atlanır (yarışta `NamespaceExists` yutulur); aynı tanımlı indeks yeniden
+  oluşturulmaz. `Transactional = true` (Mongo'da `_notx` kavramı yok); `SchemaPolicyTests` Mongo adımlarını da sınar.
+- **Kilit** ([TryLockAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L187)): `schema_lock` koleksiyonunda
+  `_id: "migration"` belgesi, sahibi ve bitişi (`$$NOW + 10 dk`, sunucu saati). Upsert filtresinde `$expr` kullanılamadığı
+  için (sunucu hatası 224) önce belge yoksa eklenir, sonra "bizimse ya da süresi dolmuşsa" koşuluyla güncellenir.
+  Çöken düğümün kilidi süre dolunca devralınır. Alınamazsa 1 sn aralıkla 5 dk denenir, sonra `TimeoutException`.
+  `DisposeAsync` kendi kilidini siler.
+- **Geri alma karşılığı:** Mongo DDL'i transaction'a alınamaz. Geçmiş kayıtları bellekte toplanır ve
+  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L237)'te yazılır; commit edilmeden kapanan oturumun
+  adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
+  (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
+
 ## 4. Testler
 
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
-`MongoDriverAssumptionTests` adaptörün dayandığı sürücü/sunucu davranışlarını sınar: istemci düzeyi `bulkWrite`
+`MongoMigrationTests`: iki kez migration no-op ve her adım kayıtlı, baseline koleksiyon ve indeksleri, kilidin
+bırakılana kadar dışlayıcı olması, commit edilmemiş oturumun kayıt bırakmaması. `MongoDriverAssumptionTests` adaptörün dayandığı sürücü/sunucu davranışlarını sınar: istemci düzeyi `bulkWrite`
 (`IMongoClient.BulkWriteAsync`, MongoDB 8.0+) transaction içinde iki koleksiyona yazar; gövdenin iptali sonraki yazıları
 da geri alır. Sürücü ya da sunucu sürümü yükseltilirken ilk bakılacak testler bunlardır.
 
@@ -84,5 +111,5 @@ dotnet test --project tests/Seyir.Persistence.Conformance -- --filter-class "*Mo
 
 ## 5. Bilinen eksikler
 
-- Portların hiçbiri henüz uygulanmadı; `SeyirHost` MongoDB'yi seçemez. Plan sırası: migration, kira + fence şeritleri,
+- Portların hiçbiri henüz uygulanmadı; `SeyirHost` MongoDB'yi seçemez. Plan sırası: kira + fence şeritleri,
   flow/journal/kuyruk, lane/üyelik/küme ayarları, katalog, sunucu bağlaması, yük ortamı ve ölçüm.
