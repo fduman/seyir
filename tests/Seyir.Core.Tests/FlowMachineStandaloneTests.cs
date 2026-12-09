@@ -143,4 +143,83 @@ public sealed class FlowMachineStandaloneTests
         Assert.Equal(T0.AddSeconds(30), m.Steps[id].RetryAt.ToDateTimeOffset());
         Assert.Equal(T0.AddSeconds(30), m.Info.ExecutionTime.ToDateTimeOffset());
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    public void Reset_of_a_running_attempt_starts_over_from_the_first_attempt(bool timesOut, bool nonRetryable)
+    {
+        // Temporal (chasm activity, TransitionResetAttemptFailedToScheduled): deneme hangi hatayla biterse bitsin sonraki
+        // deneme 1'dir ve geri çekilme beklenmez; yeniden deneme hakkı kalmamış olsa da.
+        var m = Start(maxAttempts: 2);
+        long id = StepId(m);
+        m.RecordStepStarted(id, "p1", "w", T0, attempt: 1);
+        m.FailStep(id, Boom(), "w", T0, attempt: 1);
+        m.FireAlarm(Retry(m), T0.AddSeconds(2));
+        m.RecordStepStarted(id, "p2", "w", T0.AddSeconds(2), attempt: 2);
+        var oldTimeout = Alarm(m, a => a.StepTimeout is { TimeoutType: (int)TimeoutType.StartToClose });
+
+        Assert.Equal(FlowOpResult.Ok, m.ResetSteps(new StepSelector(All: true), false, false, TimeSpan.Zero, false, T0.AddSeconds(3)));
+        Assert.Equal(2, m.Steps[id].Attempt); // çalışan denemenin jetonu geçerli kalır
+        m.TakeChanges();
+
+        var end = T0.AddSeconds(timesOut ? 62 : 5);
+        if (timesOut)
+        {
+            Assert.Equal(FlowOpResult.Ok, m.FireAlarm(oldTimeout, end));
+        }
+        else
+        {
+            var failure = Boom();
+            failure.ApplicationFailureInfo.NonRetryable = nonRetryable;
+            Assert.Equal(FlowOpResult.Ok, m.FailStep(id, failure, "w", end, attempt: 2));
+        }
+        Assert.True(m.IsRunning);
+        Assert.Equal(1, m.Steps[id].Attempt);
+        Assert.Equal(end, m.Steps[id].RetryAt.ToDateTimeOffset());
+        Assert.False(m.Steps[id].ResetRequested);
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Retry(m), end));
+        Assert.Single(m.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Dispatch && ((DispatchRecord)t.Record).Step is { Attempt: 1 });
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(id, "p3", "w", end, attempt: 1));
+        Assert.Equal(FlowOpResult.Ok, m.FailStep(id, Boom(), "w", end, attempt: 1));
+        Assert.Equal(2, m.Steps[id].Attempt); // sıfırlama bir kez uygulanır: bundan sonrası olağan yeniden deneme
+    }
+
+    [Fact]
+    public void Reset_with_keep_paused_waits_as_the_first_attempt()
+    {
+        var m = Start();
+        long id = StepId(m);
+        m.RecordStepStarted(id, "p1", "w", T0, attempt: 1);
+        m.PauseSteps(new StepSelector(All: true), "op", "", T0);
+        m.ResetSteps(new StepSelector(All: true), false, keepPaused: true, TimeSpan.Zero, false, T0);
+        m.TakeChanges();
+        m.FailStep(id, Boom(), "w", T0.AddSeconds(1), attempt: 1);
+        m.FireAlarm(Retry(m), T0.AddSeconds(1));
+        Assert.Equal(1, m.Steps[id].Attempt);
+        Assert.DoesNotContain(m.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Dispatch);
+        m.UnpauseSteps(new StepSelector(All: true), false, false, TimeSpan.Zero, T0.AddSeconds(2));
+        Assert.Single(m.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Dispatch && ((DispatchRecord)t.Record).Step is { Attempt: 1 });
+    }
+
+    [Fact]
+    public void Cancel_request_wins_over_a_pending_reset()
+    {
+        var m = Start();
+        long id = StepId(m);
+        m.RecordStepStarted(id, "p", "w", T0, attempt: 1);
+        m.ResetSteps(new StepSelector(All: true), false, false, TimeSpan.Zero, false, T0);
+        m.RequestCancelStandalone("stop", "op", T0);
+        m.FailStep(id, Boom(), "w", T0.AddSeconds(1), attempt: 1);
+        Assert.Equal((int)WorkflowExecutionStatus.Failed, m.Info.Status);
+    }
+
+    private static Failure Boom() => new() { Message = "boom", ApplicationFailureInfo = new ApplicationFailureInfo() };
+
+    private static AlarmRecord Retry(FlowMachine m) => Alarm(m, a => a.StepRetry is not null);
+
+    private static AlarmRecord Alarm(FlowMachine m, Func<AlarmRecord, bool> match) =>
+        m.TakeChanges().Tasks.Where(t => t.Kind == CellQueueKind.Alarm).Select(t => (AlarmRecord)t.Record).Single(match);
 }

@@ -541,7 +541,7 @@ dokunulmaz** (görev jetonu denemeye bağlı), istekler deneme bitince uygulanı
 | --- | --- | --- |
 | `PauseSteps` ([:40](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L40)) | `Paused=true`, `PauseInfo`; dağıtılmaz, lane'deki görev bayatlar (`RecordStepStarted` duraklatılmış başlamamış step'i Stale sayar) | Sürer; heartbeat'te `Paused`; başarısız olursa sonraki deneme duraklatma kalkana kadar bekler (`RetryStep` dağıtmaz). ScheduleToClose işlemeye devam eder. |
 | `UnpauseSteps` ([:69](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L69)) | Jitter kadar rastgele gecikmeyle hemen (geri çekilmedeyse kendi zamanında; `resetAttempts` ise hemen) yeniden dağıtılır | `ResetAttemptRequested` / `ResetHeartbeatRequested` işaretlenir |
-| `ResetSteps` ([:108](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L108)) | Deneme 1, (keepPaused değilse) duraklatma kalkar, hemen dağıtılır; `restoreOriginal` seçenekleri geri alır | `ResetRequested` (heartbeat'te `activity_reset`), deneme başarısız/zaman aşımıyla bitince `ApplyPendingStepReset` sayacı sıfırlar |
+| `ResetSteps` ([:108](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L108)) | Deneme 1, (keepPaused değilse) duraklatma kalkar, hemen dağıtılır; `restoreOriginal` seçenekleri geri alır | `ResetRequested` (heartbeat'te `activity_reset`), deneme başarısız/zaman aşımıyla bitince `ApplyPendingStepReset` sayacı sıfırlar; sonraki deneme workflow activity'sinde 2 (Temporal'daki gibi), standalone activity'de geri çekilmesiz ve yeniden deneme hakkına bakılmadan 1 (`RetryStateAfterAttempt`; iptal istendiyse yok) |
 | `UpdateStepOptions` ([:163](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L163)) | Maske yolları uygulanır; task queue değiştiyse yeni kuyruğa yeniden dağıtılır; geri çekilmedeyken retry politikası kısaldıysa deneme öne alınır | Süren zaman aşımları yeni son tarihlerine kurulur (`RearmStepTimeouts`) |
 
 `UpdateStepOptions` önce **bütün** eşleşen step'leri doğrular, sonra uygular (geçersiz istek hiçbir step'i değiştirmez).
@@ -550,7 +550,7 @@ Maske yolları snake_case ya da camelCase (`NormalizePath`), bilinmeyen yol `Inv
 
 **Zaman aşımı alarmlarının yeniden denetimi.** Seçenek değişikliği, duraklatma ve sıfırlama aynı deneme numarasıyla son
 tarihi kaydırabilir. Bu yüzden eski alarmlar bayat sayılmak yerine ateşlendiklerinde `RecheckStepDeadline`
-([:502](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L502)) ile son tarihi güncel seçeneklerden yeniden
+([:522](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L522)) ile son tarihi güncel seçeneklerden yeniden
 hesaplar: süre kalktıysa Stale, uzadıysa yeni son tarihe ertelenir. Heartbeat alarmı kendi zamanını taşır
 (`HeartbeatTimeoutTime`); süre kaldırılınca alan temizlenip bekleyen alarm bayatlar.
 
@@ -564,7 +564,12 @@ sequenceDiagram
     W->>M: RecordStepHeartbeat
     M-->>W: StepHeartbeatSignal(Reset=true) → activity_reset
     W->>M: FailStep
-    M->>M: ApplyPendingStepReset → Attempt=1, RetryStateFor, geri çekilme
+    M->>M: RetryStateAfterAttempt → ApplyPendingStepReset (Attempt=1)
+    alt workflow activity'si
+        M->>M: RetryStateFor, geri çekilme, sonraki deneme 2
+    else standalone activity
+        M->>M: hemen, sonraki deneme 1
+    end
 ```
 
 **Durum alanları** (`StepInfo`): `paused`, `pause_info`, `reset_requested`, `reset_attempt_requested`,

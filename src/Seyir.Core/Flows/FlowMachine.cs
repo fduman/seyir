@@ -983,11 +983,11 @@ public sealed partial class FlowMachine
             step.HeartbeatDetails = lastHeartbeatDetails;
         }
         int attempt0 = step.Attempt;
-        ApplyPendingStepReset(step);
-        var retryState = RetryStateFor(step, failure, now, out var backoff);
+        // Bekleyen sıfırlama da burada uygulanır.
+        var retryState = RetryStateAfterAttempt(step, failure, now, out var backoff, out int nextAttempt);
         if (retryState == RetryState.InProgress)
         {
-            RetryStepLater(step, failure, identity, backoff, now, ActivityResult.Failed);
+            RetryStepLater(step, failure, identity, nextAttempt, backoff, now, ActivityResult.Failed);
             return FlowOpResult.Ok;
         }
         step.Attempt = attempt0; // sonuç olayı gerçek denemeyi taşır
@@ -1480,16 +1480,16 @@ public sealed partial class FlowMachine
         // Yalnızca çalışma sırasındaki zaman aşımları yeniden denenir (Temporal: StartToClose, Heartbeat).
         var backoff = TimeSpan.Zero;
         int attempt0 = step.Attempt;
+        int nextAttempt = 0;
+        var retryState = RetryState.Timeout;
         if (type is TimeoutType.StartToClose or TimeoutType.Heartbeat)
         {
-            ApplyPendingStepReset(step);
+            // Bekleyen sıfırlama da burada uygulanır.
+            retryState = RetryStateAfterAttempt(step, failure, now, out backoff, out nextAttempt);
         }
-        var retryState = type is TimeoutType.StartToClose or TimeoutType.Heartbeat
-            ? RetryStateFor(step, failure, now, out backoff)
-            : RetryState.Timeout;
         if (retryState == RetryState.InProgress)
         {
-            RetryStepLater(step, failure, step.Identity, backoff, now, ActivityResult.TimedOut, type);
+            RetryStepLater(step, failure, step.Identity, nextAttempt, backoff, now, ActivityResult.TimedOut, type);
             return FlowOpResult.Ok;
         }
         step.Attempt = attempt0; // sonuç olayı gerçek denemeyi taşır
@@ -1633,7 +1633,7 @@ public sealed partial class FlowMachine
 
     /// <param name="result">Denemenin sonucu çağıran yoldan (worker hatası Failed, zaman aşımı TimedOut): hatanın biçiminden değil.</param>
     /// <param name="timer">Zaman aşımında ateşlenen zamanlayıcı (Temporal: timeout_type etiketi).</param>
-    private void RetryStepLater(StepInfo step, Failure failure, string identity, TimeSpan backoff, DateTimeOffset now,
+    private void RetryStepLater(StepInfo step, Failure failure, string identity, int nextAttempt, TimeSpan backoff, DateTimeOffset now,
         ActivityResult result, TimeoutType timer = TimeoutType.Unspecified)
     {
         ObserveStep(FlowObservationKind.ActivityAttemptFailed, step, result, timer, now);
@@ -1647,7 +1647,7 @@ public sealed partial class FlowMachine
         }
         step.LastFailure = last;
         step.LastWorkerIdentity = identity;
-        step.Attempt++;
+        step.Attempt = nextAttempt;
         step.StartedTime = null;
         step.RequestId = "";
         step.Identity = "";

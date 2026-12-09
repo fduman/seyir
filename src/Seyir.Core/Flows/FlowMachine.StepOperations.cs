@@ -366,6 +366,26 @@ public sealed partial class FlowMachine
         step.ResetHeartbeatRequested = false;
     }
 
+    /// <summary>
+    /// Biten denemeden sonra yeniden denenir mi, hangi numarayla ve ne kadar sonra (bekleyen sıfırlama uygulanır).
+    /// Sıfırlanan workflow activity'sinin sayacı 1'e döner ve sonraki deneme 2 olur (Temporal: RetryActivity). Sıfırlanan
+    /// standalone activity yeniden deneme hakkına ve geri çekilmeye bakılmadan 1. denemeyle baştan başlar (Temporal:
+    /// TransitionResetAttemptFailedToScheduled); iptal istendiyse başlamaz.
+    /// </summary>
+    private RetryState RetryStateAfterAttempt(StepInfo step, Temporalio.Api.Failure.V1.Failure failure, DateTimeOffset now, out TimeSpan backoff, out int nextAttempt)
+    {
+        bool startOver = IsStandaloneActivity && step.ResetRequested && step.CancelRequestedEventId == 0;
+        ApplyPendingStepReset(step);
+        if (startOver)
+        {
+            nextAttempt = 1;
+            backoff = TimeSpan.Zero;
+            return RetryState.InProgress;
+        }
+        nextAttempt = step.Attempt + 1;
+        return RetryStateFor(step, failure, now, out backoff);
+    }
+
     /// <summary>İlk deneme başlangıç gecikmesinde mi (henüz hiç dağıtılmamış standalone activity).</summary>
     private static bool InStartDelay(StepInfo step) =>
         Positive(step.StartDelay) is not null && step.StartedTime is null && step.Attempt == 1 && step.LastFailure is null && step.RetryAt is not null;
