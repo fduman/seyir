@@ -1,0 +1,82 @@
+@* Bekleme bulgusunun altında worker'dan alınan ayrıntı: kodun beklediği satır (yığın izi), workflow'un kendi notu ve kabul ettiği
+   signal/update'ler. Sorgular ayrıntı sayfasında yapılır (WorkflowDetail.ProbeWaitAsync); bu bileşen yalnızca gösterir. *@
+@using Temporalio.Api.Sdk.V1
+
+@if (Probe is not { } p)
+{
+    return;
+}
+<div class="sy-wait">
+    @if (p.Busy)
+    {
+        <div class="sy-dim">Worker'a soruluyor: kodun nerede beklediği ve kabul ettiği signal'lar…</div>
+    }
+    else
+    {
+        @if (p.Point is { } point)
+        {
+            <div class="sy-wait__row"><b>Kod şurada bekliyor:</b> <span class="sy-mono" title="@point.Frame">@(point.At ?? point.Call)</span>
+                @if (point.At is not null) { <span class="sy-dim"> (@point.Call)</span> }
+            </div>
+        }
+        @if (!string.IsNullOrWhiteSpace(p.Meta?.CurrentDetails))
+        {
+            <div class="sy-wait__row"><b>Workflow'un notu:</b></div>
+            <div class="sy-query__details">@p.Meta!.CurrentDetails</div>
+        }
+        @if (Signals(p.Meta) is { Count: > 0 } signals)
+        {
+            <div class="sy-wait__row">
+                <b>Kabul ettiği signal'lar:</b>
+                @foreach (var s in signals)
+                {
+                    @if (ReadOnly)
+                    {
+                        <span class="sy-badge sy-mono" title="@s.Description">@s.Name</span>
+                    }
+                    else
+                    {
+                        <button type="button" class="sy-btn sy-btn--xs" title="@($"{s.Name} signal'ını gönder")" @onclick="() => OnSignal.InvokeAsync(s.Name)">
+                            <span class="sy-mono">@s.Name</span> gönder →
+                        </button>
+                    }
+                }
+            </div>
+        }
+        @if (Updates(p.Meta) is { Count: > 0 } updates)
+        {
+            <div class="sy-wait__row">
+                <b>Kabul ettiği update'ler:</b>
+                @foreach (var u in updates)
+                {
+                    <a class="sy-btn sy-btn--xs" href="@QueryLink" title="Sorgu sekmesindeki Update formu"><span class="sy-mono">@u.Name</span> →</a>
+                }
+            </div>
+        }
+        @if (p.Note is { } note)
+        {
+            <div class="sy-dim sy-wait__row">@note</div>
+        }
+    }
+</div>
+
+@code {
+    /// <summary>Sorgunun durumu ve sonucu; null ise (workflow beklemede değil) hiçbir şey gösterilmez.</summary>
+    [Parameter] public WaitProbe? Probe { get; set; }
+
+    /// <summary>Salt-okunur arayüzde signal düğmeleri yerine yalnızca adlar.</summary>
+    [Parameter] public bool ReadOnly { get; set; }
+
+    /// <summary>Signal adına tıklandı: işlemler menüsünün signal diyaloğu bu adla açılsın.</summary>
+    [Parameter] public EventCallback<string> OnSignal { get; set; }
+
+    [Parameter] public string QueryLink { get; set; } = "";
+
+    /// <summary>SDK'ların kendi (<c>__</c> ile başlayan) ve adsız (dinamik) handler'ları listelenmez.</summary>
+    private static List<WorkflowInteractionDefinition> Signals(WorkflowMetadata? meta) => Visible(meta?.Definition?.SignalDefinitions);
+
+    private static List<WorkflowInteractionDefinition> Updates(WorkflowMetadata? meta) => Visible(meta?.Definition?.UpdateDefinitions);
+
+    private static List<WorkflowInteractionDefinition> Visible(IEnumerable<WorkflowInteractionDefinition>? items) =>
+        [.. (items ?? []).Where(i => i.Name.Length > 0 && !i.Name.StartsWith("__", StringComparison.Ordinal))];
+}

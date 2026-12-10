@@ -31,6 +31,7 @@
                     <span class="sy-dim sy-mono" title="Bulgu kodu">@f.Code</span>
                 </div>
             }
+            @Extra?.Invoke(f)
             @if (Links(f) is { Count: > 0 } links)
             {
                 <div class="sy-finding__links">
@@ -49,6 +50,9 @@
     [Parameter] public IReadOnlyList<Finding>? Items { get; set; }
 
     [Parameter] public string Healthy { get; set; } = "Sorun bulunmadı.";
+
+    /// <summary>Bulgunun altına sayfanın eklediği içerik (ör. bekleme bulgusunda worker'dan alınan ayrıntı); null dönebilir.</summary>
+    [Parameter] public Func<Finding, RenderFragment?>? Extra { get; set; }
 
     /// <summary>Verilirse bulgunun task queue'suna bağlantı kurulur.</summary>
     [Parameter] public string? Namespace { get; set; }

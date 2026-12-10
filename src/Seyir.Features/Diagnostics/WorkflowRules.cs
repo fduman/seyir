@@ -126,13 +126,7 @@ public static class WorkflowRules
             }
             else
             {
-                var last = recentNewestFirst.Count > 0 ? recentNewestFirst[0] : null;
-                var quiet = last?.EventTime is { } lt ? now - lt.ToDateTimeOffset() : (TimeSpan?)null;
-                findings.Add(Make("workflow.waiting_external", FindingSeverity.Info, "Workflow",
-                    "Workflow dışarıdan bir olay bekliyor",
-                    $"Bekleyen activity, child ya da timer yok{(quiet is { } q ? $"; son olay {Ago(q)} önce" : "")}. Workflow kodu büyük olasılıkla bir koşulu (signal, update) bekliyor.",
-                    "Kod Workflow.WaitConditionAsync gibi bir beklemedeyse beklenen signal'ı ya da update'i gönderin. Beklenmeyen bir durumsa workflow kodunda hangi koşulun beklendiğine ve beklenen signal'ın gönderilip gönderilmediğine (geçmişte \"Signal alındı\" olayları) bakın.",
-                    evidence: quiet is { } e ? [("son olaydan beri", Ago(e), "")] : []));
+                findings.Add(WaitingExternal(recentNewestFirst, now));
             }
         }
         else if (d.PendingWorkflowTask is null && d.PendingActivities.Count == 0 && d.PendingChildren.Count > 0)
@@ -165,6 +159,47 @@ public static class WorkflowRules
                 evidence: [("kalan", Until(left), "< 10 dk")]));
         }
         return ([.. findings.OrderByDescending(f => f.Severity)], checks);
+    }
+
+    /// <summary>
+    /// Hiçbir iş yokken (workflow task, activity, child, Nexus, açık timer) workflow kendiliğinden ilerleyemez: kodu bir koşulu
+    /// bekliyordur (Python <c>workflow.wait_condition</c>, .NET <c>Workflow.WaitConditionAsync</c>…) ve onu ancak dışarıdan
+    /// gelen bir signal, update ya da iptal isteği uyandırır. Sunucu kodun neyi beklediğini bilmez; bunu yalnızca worker söyleyebilir
+    /// (arayüz yığın izini ve tanımları sorar). Kesinlik geçmişin tamamına bakılabilmesine bağlıdır: son olaylar penceresinden
+    /// eski, hâlâ açık bir timer görülemez.
+    /// </summary>
+    private static Finding WaitingExternal(IReadOnlyList<HistoryEvent> newestFirst, DateTimeOffset now)
+    {
+        var last = newestFirst.Count > 0 ? newestFirst[0] : null;
+        var quiet = last?.EventTime is { } lt ? now - lt.ToDateTimeOffset() : (TimeSpan?)null;
+        bool whole = newestFirst.Count > 0 && newestFirst[^1].EventId == 1; // geçmişin başı da pencerede
+        // Son workflow task'ı komut vermeden bitti: workflow son çalıştığında yeni bir iş istemeden beklemeye geçti.
+        bool noCommands = last?.EventType == EventType.WorkflowTaskCompleted;
+        var evidence = new List<(string, string, string)>();
+        if (quiet is { } q)
+        {
+            evidence.Add(("son olaydan beri", Ago(q), ""));
+        }
+        if (noCommands)
+        {
+            evidence.Add(("son workflow task", "komutsuz bitti", ""));
+        }
+        string quietText = quiet is { } s ? $"; son olay {Ago(s)} önce" : "";
+        const string recommendation = "Beklenen signal'ı ya da update'i gönderin; workflow'un kabul ettiği adlar Sorgu sekmesindedir. Beklenmeyen bir "
+            + "durumsa kodda beklenen koşula ve signal'ın gönderilip gönderilmediğine (geçmişte \"Signal alındı\" olayları) bakın.";
+        return whole
+            ? Make("workflow.waiting_external", FindingSeverity.Info, "Workflow",
+                "Workflow bir signal ya da update bekliyor",
+                $"Bekleyen activity, child, timer ya da workflow task yok{quietText}. Workflow kendiliğinden ilerleyemez: kodu bir koşulun "
+                + "gerçekleşmesini bekliyor ve ancak dışarıdan gelecek bir signal, update ya da iptal isteğiyle devam eder.",
+                recommendation,
+                eventId: noCommands ? last!.EventId : 0, evidence: [.. evidence])
+            : Make("workflow.waiting_external", FindingSeverity.Info, "Workflow",
+                "Workflow büyük olasılıkla bir signal ya da update bekliyor",
+                $"Bekleyen activity, child ya da workflow task yok ve son {newestFirst.Count} olayda açık timer görülmedi{quietText}. Daha eski, hâlâ açık "
+                + "bir timer yoksa workflow kodu bir koşulu bekliyor ve ancak dışarıdan gelecek bir signal, update ya da iptal isteğiyle devam eder.",
+                recommendation,
+                eventId: noCommands ? last!.EventId : 0, evidence: [.. evidence]);
     }
 
     /// <summary>Task queue'da bir sorun görülmediği halde bekleyen iş alınmadıysa genel bulgu.</summary>

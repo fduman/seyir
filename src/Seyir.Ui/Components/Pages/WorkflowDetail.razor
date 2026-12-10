@@ -38,7 +38,7 @@
         <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, status == WorkflowExecutionStatus.Running)" />
         <a class="sy-btn" href="@Links.Start(Namespace, info.Execution.WorkflowId, info.Execution.RunId)"
            title="Aynı tip, task queue, girdi ve zaman aşımlarıyla yeni bir workflow başlatma formu">Benzerini başlat</a>
-        <WorkflowActions Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
+        <WorkflowActions @ref="_actions" Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
                          Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />
         @if (status == WorkflowExecutionStatus.Running && !_truncated)
@@ -87,7 +87,7 @@
     @if (status == WorkflowExecutionStatus.Running)
     {
         @* "Neden takıldı?": kurallar sunucuda (AdminService/DiagnoseWorkflow); bulgu yoksa kısa bir "sorun yok" satırı. *@
-        <Findings Items="_findings" Namespace="@Namespace" Healthy="Teşhis: workflow ilerliyor, belirgin bir sorun yok."
+        <Findings Items="_findings" Namespace="@Namespace" Healthy="Teşhis: workflow ilerliyor, belirgin bir sorun yok." Extra="WaitExtra"
                   ActivityLink="@(id => $"{TabLink("pending")}#a-{id}")"
                   EventLink="@(id => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["tab"] = "history", ["view"] = "all", ["event"] = id }))" />
     }
@@ -415,6 +415,8 @@ else if (_error is null)
     private bool _following;
     private string? _liveError;
     private IReadOnlyList<Protocol.Admin.Finding>? _findings; // null: teşhis yok (kapanmış run, eski sunucu, okunamadı)
+    private WaitProbe? _wait; // bekleyen workflow için worker'dan alınanlar; null: beklemede değil ya da sorulmadı
+    private WorkflowActions? _actions;
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private Dictionary<long, string> _childNamespaces = [];
     private bool _truncated;
@@ -491,6 +493,7 @@ else if (_error is null)
             {
                 _ = DiagnoseAsync(describe.WorkflowExecutionInfo.Execution.RunId, generation, ct);
             }
+            _ = ProbeWaitAsync(generation, ct);
 
             // Geçmiş, ayrıntıdaki run'ınki (run verilmediyse o anki güncel run).
             string run = describe.WorkflowExecutionInfo.Execution.RunId;
@@ -732,8 +735,83 @@ else if (_error is null)
         if (generation == _generation && !ct.IsCancellationRequested)
         {
             _describe = describe;
+            _ = ProbeWaitAsync(generation, ct);
         }
     }
+
+    /// <summary>
+    /// Workflow çalışıyor ve hiçbir iş beklemiyorsa (workflow task, activity, child, Nexus) kodu bir koşulu bekliyordur. Sunucu
+    /// neyi beklediğini bilmez; worker'a iki yerleşik query sorulur: yığın izi (kodun beklediği satır) ve tanımlar (kabul edilen
+    /// signal/update'ler, workflow'un notu). Yalnızca bu sayfa açıkken ve her bekleme için bir kez (run + geçmiş uzunluğu) sorulur;
+    /// listelerde ya da arka planda sorulmaz. Worker yoksa ya da cevap vermezse sunucunun teşhisi tek başına kalır.
+    /// </summary>
+    private async Task ProbeWaitAsync(int generation, CancellationToken ct)
+    {
+        if (_describe is not { } d || !Idle(d))
+        {
+            _wait = null;
+            return;
+        }
+        var info = d.WorkflowExecutionInfo;
+        string run = info.Execution.RunId;
+        string key = $"{run}:{info.HistoryLength}";
+        if (_wait?.Key == key)
+        {
+            return;
+        }
+        _wait = new WaitProbe(key, Busy: true);
+        StateHasChanged();
+        var stackTask = Api.QueryAsync(Namespace, WorkflowId!, run, SeyirApi.StackTraceQuery, null, ct);
+        var metaTask = Api.MetadataAsync(Namespace, WorkflowId!, run, ct);
+        string? stack = null;
+        Temporalio.Api.Sdk.V1.WorkflowMetadata? meta = null;
+        RpcException? failure = null;
+        try
+        {
+            stack = (await stackTask).Text;
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            failure = e; // .NET worker'ında yığın izi kapalı olabilir; tanımlar yine gelebilir
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        try
+        {
+            meta = await metaTask;
+        }
+        catch (RpcException e) when (!ct.IsCancellationRequested)
+        {
+            failure ??= e;
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        if (generation != _generation || ct.IsCancellationRequested || _wait?.Key != key)
+        {
+            return;
+        }
+        string? note = (stack, meta, failure) switch
+        {
+            (null, null, { StatusCode: StatusCode.DeadlineExceeded }) => "Worker cevap vermedi: kodun nerede beklediği ve kabul ettiği signal'lar alınamadı (çalışan worker yok mu?).",
+            (null, null, { } e) => $"Worker'dan ayrıntı alınamadı: {InteractText.Explain(e).Title}.",
+            _ => null,
+        };
+        _wait = new WaitProbe(key, Busy: false, WaitPoint.Find(stack), meta, note);
+        StateHasChanged();
+    }
+
+    /// <summary>Çalışan run'da hiçbir iş yok: ilerlemesi bir timer'a ya da dışarıdan gelecek signal/update'e bağlı.</summary>
+    private static bool Idle(DescribeWorkflowExecutionResponse d) => d.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Running
+        && d.PendingWorkflowTask is null && d.PendingActivities.Count == 0 && d.PendingChildren.Count == 0 && d.PendingNexusOperations.Count == 0;
+
+    /// <summary>Bekleme bulgularının (dış olay, timer) altına worker'dan alınan ayrıntı.</summary>
+    private RenderFragment? WaitExtra(Protocol.Admin.Finding f) => f.Code is "workflow.waiting_external" or "workflow.waiting_timer" && _wait is { } probe
+        ? @<WaitDetails Probe="probe" ReadOnly="Options.ReadOnly" QueryLink="@TabLink("query")" OnSignal="@(name => _actions?.OpenSignal(name))" />
+        : null;
 
     private static async Task<bool> Pause(TimeSpan delay, CancellationToken ct)
     {

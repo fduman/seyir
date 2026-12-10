@@ -138,6 +138,18 @@
         _resetPoint = ResetPoints.Count > 0 ? ResetPoints[^1].EventId : 0;
     }
 
+    /// <summary>Signal diyaloğunu verilen adla açar (ör. bekleme bulgusundaki signal düğmesi).</summary>
+    public void OpenSignal(string name)
+    {
+        if (Options.ReadOnly || !Running || _busy)
+        {
+            return;
+        }
+        Open(Action.Signal);
+        _signalName = name;
+        StateHasChanged();
+    }
+
     private async Task RunAsync()
     {
         // Disabled düğme ancak tarayıcıya ulaşınca etkili olur: hızlı ikinci tık buraya da gelir.

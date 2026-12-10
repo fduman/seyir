@@ -74,7 +74,7 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [Diagnostics/ClusterDiagnostics.cs](../../src/Seyir.Features/Diagnostics/ClusterDiagnostics.cs) | 209 | Küme analizi: küme görüntüsü ve üyelerin yükü (iç porttan `DescribeLoad`), yük örneğinin wire biçimi. |
 | [Diagnostics/ClusterRules.cs](../../src/Seyir.Features/Diagnostics/ClusterRules.cs) | 354 | Küme darboğaz kuralları (saf): üyelik, cell ve düğüm yükü bulguları. |
 | [Diagnostics/WorkflowDiagnostics.cs](../../src/Seyir.Features/Diagnostics/WorkflowDiagnostics.cs) | 98 | Workflow teşhisi: ayrıntı ve son olaylar Temporal API işleyicileriyle okunur, gereken task queue'lar teşhis edilir. |
-| [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 281 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
+| [Diagnostics/WorkflowRules.cs](../../src/Seyir.Features/Diagnostics/WorkflowRules.cs) | 316 | Workflow teşhis kuralları (saf): "neden takıldı?" bulguları ve task queue'ya bakılacak yerler. |
 | [Diagnostics/TaskQueueRules.cs](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs) | 127 | Teşhis kuralları (saf): bölüm gözlemlerinden Türkçe bulgular. |
 | [NodeServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs) | 291 | `seyir.node.v1.NodeService`: `OfferTask`, `StartTask`, `Deliver`, `OfferQuery`, `ReadQueryHistory`, `DescribeNode`, `DescribeLane`, `DescribeLoad`, `RefreshMembership`. |
 | [PeerClients.cs](../../src/Seyir.Features/WorkflowApi/PeerClients.cs) | 408 | Düğüm başına paylaşılan `GrpcChannel`; SDK isteklerinin iletimi (`ForwardAsync`), iç servis istemcisi (`IPeerNodes`), iç port/iletim işaretleri. |
@@ -565,12 +565,12 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 | `workflow.activity_heartbeat_old` | bilgi | çalışan activity'nin son heartbeat'i > 5 dk önce |
 | `workflow.cancel_requested` | bilgi, > 1 dk ise uyarı | iptal istendi, run sürüyor |
 | `workflow.waiting_timer` | bilgi | bekleyen iş yok, açık timer var (son olaylarda başlayıp dolmayan/iptal edilmeyen; ilki ve dolma anı) |
-| `workflow.waiting_external` | bilgi | bekleyen iş ve açık timer yok: büyük olasılıkla signal/update bekliyor |
+| `workflow.waiting_external` | bilgi | bekleyen iş (workflow task, activity, child, Nexus) ve açık timer yok: workflow kendiliğinden ilerleyemez, ancak signal, update ya da iptal isteğiyle devam eder. Okunan olaylar geçmişin başını (olay 1) da içeriyorsa kesin dille ("bir signal ya da update bekliyor"), içermiyorsa "büyük olasılıkla" ile söylenir; son olay `WorkflowTaskCompleted` ise (son workflow task komutsuz bitti) bu olaya bağlanır ve kanıta eklenir |
 | `workflow.waiting_children` | bilgi | yalnızca child'lar sürüyor |
 | `workflow.history_large` | uyarı, ≥ 40 960 olay ya da 40 MB'de kritik | geçmiş ≥ 10 240 olay ya da 10 MB (Temporal sınırı 51 200 / 50 MB) |
 | `workflow.run_expiring` | uyarı | run zaman aşımına < 10 dk |
 
-  Açık timer'lar yalnızca okunan son 500 olaydan çıkarılır; daha eski bir timer "dışarıdan olay bekliyor" sayılabilir (doğrulanmadı: uzun geçmişli workflow'larda).
+  Açık timer'lar yalnızca okunan son 500 olaydan çıkarılır; bu yüzden 500 olaydan uzun geçmişte `workflow.waiting_external` "büyük olasılıkla" der (daha eski, hâlâ açık bir timer görülemez). Sunucu kodun *neyi* beklediğini bilmez (Temporal'da workflow kodu `wait_condition` gibi bir beklemede durduğunda worker sunucuya bir şey bildirmez); bunu arayüz worker'a sorarak gösterir ([12](12-host-gozlem-ui.md)).
 
 ### PreviewSchedule ([SchedulePreview.cs](../../src/Seyir.Features/Diagnostics/SchedulePreview.cs))
 

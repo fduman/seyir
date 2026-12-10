@@ -505,3 +505,6 @@ table.sy-mini tr:last-child td { border-bottom: 0; }
 .sy-progress { display: flex; height: 8px; border-radius: 999px; overflow: hidden; background: var(--sy-surface-2, var(--sy-border)); margin: 0 0 6px; }
 .sy-progress__ok { background: var(--sy-ok); }
 .sy-progress__fail { background: var(--sy-fail); }
+.sy-wait { margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--sy-border); display: grid; gap: 6px; }
+.sy-wait__row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.sy-wait .sy-query__details { margin-bottom: 0; }

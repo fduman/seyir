@@ -104,7 +104,25 @@ public sealed class WorkflowDiagnosticsTests
         Assert.Equal(("workflow.waiting_timer", 5L), (timer.Code, timer.EventId));
         Assert.Contains("59 dk sonra", timer.Detail, StringComparison.Ordinal);
         Assert.Equal(["workflow.waiting_external"], Codes(Running(), fired, old));
+        Assert.StartsWith("Workflow büyük olasılıkla", WorkflowRules.Evaluate(Running(), [fired, old], Now).Findings[0].Title, StringComparison.Ordinal);
         Assert.Equal(["workflow.waiting_children"], Codes(Running(x => x.PendingChildren.Add(new PendingChildExecutionInfo { WorkflowId = "c1" }))));
+    }
+
+    [Fact]
+    public void With_the_whole_history_in_view_an_idle_workflow_surely_waits_for_a_signal_or_update()
+    {
+        // Geçmişin başı da pencerede ve açık timer yok: workflow ancak dışarıdan gelecek bir şeyle ilerler.
+        var completed = E(4, EventType.WorkflowTaskCompleted, 30);
+        var started = E(3, EventType.WorkflowTaskStarted, 31);
+        var scheduled = E(2, EventType.WorkflowTaskScheduled, 31);
+        var first = E(1, EventType.WorkflowExecutionStarted, 31);
+        var finding = Assert.Single(WorkflowRules.Evaluate(Running(), [completed, started, scheduled, first], Now).Findings);
+        Assert.Equal(("workflow.waiting_external", "Workflow bir signal ya da update bekliyor", 4L), (finding.Code, finding.Title, finding.EventId));
+        Assert.Contains(finding.Evidence, e => e.Signal == "son workflow task" && e.Value == "komutsuz bitti");
+        // Son olay workflow task'ın tamamlanması değilse (ör. kayıtlı bir marker) yine kesindir ama "komutsuz" kanıtı yoktur.
+        var marker = E(5, EventType.MarkerRecorded, 29);
+        var withMarker = Assert.Single(WorkflowRules.Evaluate(Running(), [marker, completed, started, scheduled, first], Now).Findings);
+        Assert.Equal((0L, false), (withMarker.EventId, withMarker.Evidence.Any(e => e.Signal == "son workflow task")));
     }
 
     [Fact]
