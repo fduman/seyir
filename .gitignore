@@ -14,3 +14,6 @@ eng/load/results/
 .DS_Store
 # Özel planlar: yalnızca yerelde kalır
 docs/plan-*.md
+# Ajan kuralları: yalnızca yerelde kalır
+AGENTS.md
+CLAUDE.md

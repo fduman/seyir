@@ -91,8 +91,7 @@ anlatır: hangi sınıf ne yapar, istek nereden geçer, neyi değiştirince ne k
 ## Bakım: wiki kodla birlikte değişir
 
 Davranışı, yapıyı ya da sözleşmeyi değiştiren her kod değişikliği, ilgili wiki sayfalarının **aynı commit'te**
-güncellenmesini de kapsar. Kurallar kök dizindeki [AGENTS.md](../../AGENTS.md) dosyasında; Claude Code bunları
-[CLAUDE.md](../../CLAUDE.md) üzerinden okur.
+güncellenmesini de kapsar.
 
 ```
 python3 eng/check-wiki.py pages <değişen dosyalar>   # hangi sayfalar etkileniyor
