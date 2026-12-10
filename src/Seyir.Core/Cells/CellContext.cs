@@ -107,21 +107,27 @@ public sealed class CellContext : IAsyncDisposable
     public QueueKey DispatchReadLimit => new(0, Volatile.Read(ref _dispatchLimit));
 
     private readonly long[] _queuedHigh = new long[8]; // kuyruk türüne göre (CellQueueKind byte değeri)
-    private readonly long[] _queuedVersion = new long[8];
+    private long _earliestAlarm = NoAlarm; // NoteQueued ile bildirilen, henüz alınmamış en erken alarm (UTC tick)
+
+    /// <summary><see cref="TakeEarliestAlarm"/>: bildirilmiş alarm yok.</summary>
+    public const long NoAlarm = long.MaxValue;
 
     /// <summary>
     /// Bu sahiplikte yazılan task'ların türlerine göre en yüksek task ID'si. Yazı tamamlandıktan sonra (commit, belirsiz ya
     /// da reddedilmiş; fazladan bir okuma zararsızdır) ve işleyiciler uyandırılmadan önce çağrılır. İşleyiciler kendi
     /// türlerinde okuma konumlarının üstünde task yoksa okumayı atlar: her commit bütün kuyrukları okutmasın. Konumu
     /// ilerletmezler; buraya bildirilmemiş bir task (önceki sahip, unutulmuş bir yazma yolu) boşta bekleme süresi dolunca
-    /// okunur, kaybolmaz.
+    /// okunur, kaybolmaz. Alarmların en erken zamanı ayrıca tutulur (<see cref="TakeEarliestAlarm"/>).
     /// </summary>
     public void NoteQueued(IReadOnlyList<QueuedTask> tasks)
     {
         ArgumentNullException.ThrowIfNull(tasks);
         foreach (var t in tasks)
         {
-            Interlocked.Increment(ref _queuedVersion[(byte)t.Kind & 7]);
+            if (t.Kind == CellQueueKind.Alarm)
+            {
+                NoteAlarm(t.Key.FireAtTicks);
+            }
             ref long high = ref _queuedHigh[(byte)t.Kind & 7];
             long seen = Volatile.Read(ref high);
             while (t.Key.TaskId > seen)
@@ -139,12 +145,27 @@ public sealed class CellContext : IAsyncDisposable
     /// <summary><see cref="NoteQueued"/> ile bildirilen, türün en yüksek task ID'si (hiç yoksa 0).</summary>
     public long QueuedHigh(CellQueueKind kind) => Volatile.Read(ref _queuedHigh[(byte)kind & 7]);
 
+    private void NoteAlarm(long fireAtTicks)
+    {
+        long seen = Volatile.Read(ref _earliestAlarm);
+        while (fireAtTicks < seen)
+        {
+            long previous = Interlocked.CompareExchange(ref _earliestAlarm, fireAtTicks, seen);
+            if (previous == seen)
+            {
+                break;
+            }
+            seen = previous;
+        }
+    }
+
     /// <summary>
-    /// Türde <see cref="NoteQueued"/> ile bildirilen task sayacı: her yeni task'ta artar. Alarm işleyicisi bununla karar
-    /// verir; en yüksek ID yetmez, çünkü eşzamanlı yazılar ID sırasıyla tamamlanmayabilir (düşük ID'li ve erken bir alarm,
-    /// yüksek ID'li bir yazıdan sonra commit edilebilir).
+    /// Son çağrıdan beri <see cref="NoteQueued"/> ile bildirilen alarmların en erken zamanını (UTC tick) alır ve sıfırlar;
+    /// yoksa <see cref="NoAlarm"/>. Yalnızca alarm işleyicisi çağırır ve kuyruğu okumadan ÖNCE alır: bildirim commit'ten
+    /// sonra geldiği için alınmış bir alarm okumada görünür, okuma sırasında commit edilen ise bir sonraki çağrıya kalır.
+    /// Okumadan sonra almak, okumanın görmediği bir alarmın bildirimini silerdi.
     /// </summary>
-    public long QueuedVersion(CellQueueKind kind) => Volatile.Read(ref _queuedVersion[(byte)kind & 7]);
+    public long TakeEarliestAlarm() => Interlocked.Exchange(ref _earliestAlarm, NoAlarm);
 
     /// <summary>
     /// Realm bu cell'de kapatıldı mı (silinen namespace). Kapalı realm'e yazılmaz ve okunmaz. Bir yazı biletini aldıktan

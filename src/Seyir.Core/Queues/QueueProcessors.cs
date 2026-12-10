@@ -557,6 +557,9 @@ public sealed class AlarmProcessor
     private readonly PageProcessor _pages;
     private readonly WakeSignal _wake = new();
 
+    /// <summary>Zamanı gelmiş ama okunamayan (bir yazının tuttuğu) alarma yeniden bakma aralığı.</summary>
+    private static readonly TimeSpan HeldRetryDelay = TimeSpan.FromMilliseconds(10);
+
     public AlarmProcessor(CellContext cell, ICellQueueStore queue, IAlarmHandler handler, QueueProcessorOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
@@ -589,24 +592,29 @@ public sealed class AlarmProcessor
     private async Task LoopAsync(CancellationToken ct)
     {
         var from = QueueKey.Min;
-        // Planlanan uyanma ve o kararı verirken görülen alarm sayacı (CellContext.QueuedVersion). Alarm yazmayan bir
-        // yazının bildirimi (çoğu commit) kararı değiştirmez: okumadan, kalan süre kadar uyunmaya devam edilir.
-        var wakeAt = DateTimeOffset.MinValue;
-        long seen = long.MinValue;
+        // Sıradaki alarm bellekte izlenir: son yoklamanın gördüğü ya da ondan sonra bildirilen (CellContext.NoteQueued) en
+        // erken zaman. O zamana kadar hiçbir yazı kuyruğu okutmaz. Veritabanı yalnızca ilk turda (önceki sahibin
+        // alarmları), zamanı gelmiş bir sayfadan sonra, hatadan sonra ve IdleDelay'de bir (güvence) yoklanır.
+        long nextDue = CellContext.NoAlarm;
+        var peekAt = DateTimeOffset.MinValue;
         while (!ct.IsCancellationRequested && _cell.IsOwned)
         {
             try
             {
                 await _pages.FlushIfDueAsync(ct);
                 var now = _options.Time.GetUtcNow();
-                long high = _cell.QueuedVersion(CellQueueKind.Alarm);
-                if (now < wakeAt && high == seen)
+                nextDue = Math.Min(nextDue, _cell.TakeEarliestAlarm()); // okumalardan önce (bkz. TakeEarliestAlarm)
+                if (now >= peekAt)
                 {
-                    await _wake.WaitAsync(_pages.CapWait(wakeAt - now), _options.Time, ct);
+                    nextDue = await PeekAsync(from, ct);
+                    peekAt = now + _options.IdleDelay;
+                }
+                if (now.UtcTicks < nextDue)
+                {
+                    Lag.Idle();
+                    await _wake.WaitAsync(_pages.CapWait(WaitUntil(Math.Min(nextDue, peekAt.UtcTicks), now)), _options.Time, ct);
                     continue;
                 }
-                seen = high;
-                wakeAt = DateTimeOffset.MinValue;
                 if (await _cell.AdvanceAlarmReadLimitAsync(now, ct) is not { } limit)
                 {
                     break; // cell bırakıldı
@@ -627,15 +635,16 @@ public sealed class AlarmProcessor
                         if (page.NextKey is null)
                         {
                             Lag.Idle(); // zamanı gelmiş alarmlara yetişildi
+                            peekAt = DateTimeOffset.MinValue; // sıradaki alarm bilinmiyor
                         }
-                        continue;
+                        continue; // dolu sayfa: nextDue hâlâ geçmişte, devamı okunur
                     }
                     from = limit;
                 }
-                var wait = await UntilNextAlarmAsync(from, now, ct);
-                Lag.Idle();
-                wakeAt = now + wait;
-                await _wake.WaitAsync(_pages.CapWait(wait), _options.Time, ct);
+                // Zamanı gelen alarm okunamadı: commit'i bekleyen bir yazı sınırı tutuyor ya da alarm hiç yazılmadı
+                // (reddedilen yazının bildirimi). Kısa süre sonra yeniden yoklanır; yeni bir bildirim beklemeyi kısaltır.
+                nextDue = CellContext.NoAlarm;
+                peekAt = now + HeldRetryDelay;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -643,7 +652,7 @@ public sealed class AlarmProcessor
             }
             catch (Exception ex) when (ex is not OutOfMemoryException)
             {
-                wakeAt = DateTimeOffset.MinValue;
+                peekAt = DateTimeOffset.MinValue;
                 Lag.Busy();
                 _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Alarm, _pages.ConsecutiveFailures, ex);
                 if (!await QueueProcessorDelay.TryWaitAsync(QueueProcessorDelay.Backoff(_options, _pages.ConsecutiveFailures), _options.Time, ct))
@@ -681,26 +690,17 @@ public sealed class AlarmProcessor
         _ => "SeyirUnknownTimer",
     };
 
-    /// <summary>Kuyruktaki bir sonraki alarma kalan süre; en fazla <see cref="QueueProcessorOptions.IdleDelay"/>.</summary>
-    private async ValueTask<TimeSpan> UntilNextAlarmAsync(QueueKey from, DateTimeOffset now, CancellationToken ct)
+    /// <summary>Kuyruktaki ilk alarmın zamanı (UTC tick); kuyruk boşsa <see cref="CellContext.NoAlarm"/>.</summary>
+    private async ValueTask<long> PeekAsync(QueueKey from, CancellationToken ct)
     {
         var peek = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, QueueKey.Max, 1, ct);
         _cell.Counters.QueueReads.Record(CellQueueKind.Alarm, QueueReadReason.NextAlarm, peek.Tasks.Count);
-        if (peek.Tasks.Count == 0)
-        {
-            return _options.IdleDelay;
-        }
-        var due = new DateTimeOffset(peek.Tasks[0].Key.FireAtTicks, TimeSpan.Zero) - now;
-        if (due <= TimeSpan.Zero)
-        {
-            return TimeSpan.FromMilliseconds(10); // zamanı geldi ama bekleyen bir yazı tutuyor: kısa süre sonra tekrar
-        }
-        if (due < TimeSpan.FromMilliseconds(1))
-        {
-            return TimeSpan.FromMilliseconds(1); // 0'a yuvarlanıp anında dönen bekleme sıcak döngü yapmasın
-        }
-        return due < _options.IdleDelay ? due : _options.IdleDelay;
+        return peek.Tasks.Count == 0 ? CellContext.NoAlarm : peek.Tasks[0].Key.FireAtTicks;
     }
+
+    /// <summary>Verilen zamana kalan süre; en az 1 ms (0'a yuvarlanıp anında dönen bekleme sıcak döngü yapmasın).</summary>
+    private static TimeSpan WaitUntil(long ticks, DateTimeOffset now) =>
+        TimeSpan.FromTicks(Math.Max(ticks - now.UtcTicks, TimeSpan.TicksPerMillisecond));
 }
 
 /// <summary>

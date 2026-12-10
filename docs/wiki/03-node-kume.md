@@ -152,7 +152,7 @@ Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın ku
 - `EngineAsync` / `EngineIfRunning` / `RunningEpoch` / `IsRunning`: istek yolları ve yönetim görüntüsü için.
 - `StopAsync` / `DisposeAsync`: `_stop` iptal, `_run` beklenir; istisna fırlatmaz.
 
-> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L592)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
+> Not: Kod yorumları "DisposeAsync kirayı bırakır" der; `CellContext.DisposeAsync` ([CellContext.cs:570](../../src/Seyir.Core/Cells/CellContext.cs#L613)) aslında yalnızca bellekte `IsOwned = false` yapar, veritabanına bir "bırakma" yazmaz. Yeni sahip devralırken epoch'u zaten artırır. Devrin çabukluğu, kapanışta üyelik kaydının silinmesinden (`LeaveAsync`) ya da halka değişikliğinden gelir.
 
 ### `CellRing` ([CellRing.cs:24](../../src/Seyir.Cluster/Membership/CellRing.cs#L24))
 

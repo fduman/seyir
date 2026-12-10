@@ -163,7 +163,7 @@ classDiagram
 - **`CommitOutcomeUnknownException`:** Commit gönderildi ama cevabı alınamadı (zaman aşımı, bağlantı kopması, iptal).
   Asla koşul hatası olarak raporlanmaz; çağıran veritabanını yeniden okuyarak karar verir. Örn. `CellContext` kira
   güncellemesinde (epoch artırma; periyodik değil, bkz. [04-cell-kuyruklar.md](04-cell-kuyruklar.md)) bu istisnayı yakalayıp `AssertLeaseAsync(cell, next, owner)` ile "yazım işledi mi"yi sorar
-  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L454)). Bu yüzden kira kaydı **epoch + sahip jetonu**
+  ([CellContext.cs](../../src/Seyir.Core/Cells/CellContext.cs#L475)). Bu yüzden kira kaydı **epoch + sahip jetonu**
   (`owner_token`) taşır: araya giren başka bir düğümün aynı epoch'a geçişi bizimki sanılmasın
   ([StoreContracts.cs](../../src/Seyir.Core/Ports/StoreContracts.cs#L17)). Yalnızca PostgreSQL adapter'ı atar
   (`PostgresErrors`, [PostgresCellLeaseStore.cs](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L98));

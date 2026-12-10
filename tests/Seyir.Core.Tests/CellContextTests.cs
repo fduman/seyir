@@ -37,6 +37,22 @@ public sealed class CellContextTests
     }
 
     [Fact]
+    public async Task Earliest_noted_alarm_is_taken_once()
+    {
+        await using var ctx = await AcquireAsync(new InMemoryCellLeaseStore());
+        Assert.Equal(CellContext.NoAlarm, ctx.TakeEarliestAlarm());
+
+        static QueuedTask Task(CellQueueKind kind, long fireAt, long id) => new(kind, new QueueKey(fireAt, id), Empty);
+        ctx.NoteQueued([Task(CellQueueKind.Alarm, 300, 1), Task(CellQueueKind.Dispatch, 0, 2)]);
+        ctx.NoteQueued([Task(CellQueueKind.Alarm, 100, 3), Task(CellQueueKind.Alarm, 200, 4)]);
+        Assert.Equal(100, ctx.TakeEarliestAlarm());
+        Assert.Equal(CellContext.NoAlarm, ctx.TakeEarliestAlarm());
+
+        ctx.NoteQueued([Task(CellQueueKind.Alarm, 500, 5)]); // sıfırlandı: eskisinden geç olan da görülür
+        Assert.Equal(500, ctx.TakeEarliestAlarm());
+    }
+
+    [Fact]
     public async Task Ownership_assertion_detects_a_silent_takeover_and_releases_the_cell()
     {
         var store = new InMemoryCellLeaseStore();

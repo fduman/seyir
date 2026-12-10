@@ -983,10 +983,10 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Alarm_processor_rereads_only_when_an_alarm_is_noted_even_with_a_lower_task_id()
+    public async Task Alarm_processor_does_not_read_until_the_earliest_noted_alarm_is_due()
     {
-        // Eşzamanlı yazılar ID sırasıyla tamamlanmayabilir: düşük ID'li (erken) alarm, yüksek ID'li bir yazıdan sonra
-        // bildirilebilir. İşleyici en yüksek ID'ye değil, bildirim sayacına bakmalı.
+        // Sıradaki alarm bellekte izlenir: ne alarm yazmayan commit'ler ne de daha geç alarmlar kuyruğu okutur. Bildirilen
+        // erken alarm task ID'si düşük olsa da (eşzamanlı yazılar ID sırasıyla tamamlanmayabilir) hemen görülür.
         var engine = NewEngine();
         await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromHours(1) }, Ct); // uzak bir alarm
         var queue = new CountingQueueStore(_queue);
@@ -994,27 +994,107 @@ public sealed class FlowEngineTests : IAsyncLifetime
             new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2) });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
-        await WaitUntilAsync(() => queue.Reads >= 2); // ilk tur: sayfa + sonraki alarm
-        await Task.Delay(50, Ct);
-        int settled = queue.Reads;
+        await WaitUntilAsync(() => queue.Reads >= 1); // ilk tur: yoklama
+        await Task.Delay(100, Ct);
+        Assert.Equal(1, queue.Reads);
 
         alarms.Notify(); // alarm yazmayan bir commit'in bildirimi
+        engine.AfterWrite = alarms.Notify;
+        await engine.StartAsync(Request("order-2", "req-2") with { RunTimeout = TimeSpan.FromMinutes(90) }, Ct); // daha geç bir alarm
+        await engine.StartAsync(Request("order-3", "req-3") with { RunTimeout = TimeSpan.FromMinutes(30) }, Ct); // daha erken, vadesi gelmemiş
         await Task.Delay(100, Ct);
-        Assert.Equal(settled, queue.Reads);
+        Assert.Equal(1, queue.Reads);
 
         var lowId = new QueuedTask(CellQueueKind.Alarm, new QueueKey(_time.GetUtcNow().UtcTicks, 1), FlowCodec.Encode(new AlarmRecord()));
-        _cell.NoteQueued([lowId]); // en yüksek ID değişmez, sayaç değişir
+        _cell.NoteQueued([lowId]);
         alarms.Notify();
-        await WaitUntilAsync(() => queue.Reads > settled);
+        await WaitUntilAsync(() => queue.Reads >= 2);
+        await Task.Delay(100, Ct);
+        Assert.Equal(2, queue.Reads); // hiç yazılmamış alarm sıcak döngü yaratmaz: sonraki yoklama 10 ms sonra (sahte saat)
 
         await stop.CancelAsync();
         await loop;
         // Her okuma nedeniyle sayılır: vadesi gelenler ve sonraki alarm yoklaması.
         var counted = _cell.Counters.QueueReads.Read();
         Assert.All(counted, s => Assert.Equal(CellQueueKind.Alarm, s.Kind));
-        Assert.Contains(counted, s => s.Reason == QueueReadReason.NextAlarm);
-        // İptal anında yarıda kalan bir okuma depoda sayılmış ama sonucu kaydedilmemiş olabilir.
-        Assert.InRange(counted.Sum(s => s.Reads), queue.Reads - 1, queue.Reads);
+        Assert.Equal(1, counted.Single(s => s.Reason == QueueReadReason.NextAlarm).Reads);
+        Assert.Equal(1, counted.Single(s => s.Reason == QueueReadReason.Due).Reads);
+    }
+
+    [Fact]
+    public async Task A_noted_alarm_shortens_the_sleep_of_the_alarm_processor()
+    {
+        var engine = NewEngine();
+        await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromHours(1) }, Ct);
+        var queue = new CountingQueueStore(_queue);
+        var handler = new CountingAlarmHandler();
+        var alarms = new AlarmProcessor(_cell, queue, handler, new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2) });
+        engine.AfterWrite = alarms.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => queue.Reads >= 1);
+
+        await engine.StartAsync(Request("order-2", "req-2") with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct);
+        _time.Advance(TimeSpan.FromMinutes(2)); // yoklamanın gördüğü alarma daha 58 dk var
+        await WaitUntilAsync(() => handler.Count >= 1);
+
+        // Sayfadan sonra sıradaki alarm yeniden yoklanır: ilk yoklamanın gördüğü alarm da zamanında işlenir.
+        int handled = handler.Count;
+        _time.Advance(TimeSpan.FromHours(1));
+        await WaitUntilAsync(() => handler.Count > handled);
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    [Fact]
+    public async Task An_alarm_committed_while_the_queue_is_being_peeked_is_not_missed()
+    {
+        // Bildirim yoklamadan önce alınıp sıfırlanır; sonra alınsaydı yoklamanın görmediği bu alarm IdleDelay'e kadar kaçardı.
+        var engine = NewEngine();
+        var queue = new CountingQueueStore(_queue)
+        {
+            AfterFirstRead = async () => await engine.StartAsync(Request() with { RunTimeout = TimeSpan.FromMinutes(1) }, Ct),
+        };
+        var handler = new CountingAlarmHandler();
+        var alarms = new AlarmProcessor(_cell, queue, handler, new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2) });
+        engine.AfterWrite = alarms.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => queue.FirstReadDone);
+
+        _time.Advance(TimeSpan.FromMinutes(2));
+        await WaitUntilAsync(() => handler.Count >= 1);
+        await stop.CancelAsync();
+        await loop;
+    }
+
+    [Fact]
+    public async Task An_alarm_that_was_never_noted_is_found_after_the_idle_delay()
+    {
+        var engine = NewEngine();
+        var queue = new CountingQueueStore(_queue);
+        var handler = new CountingAlarmHandler();
+        var alarms = new AlarmProcessor(_cell, queue, handler, new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMinutes(1) });
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        await WaitUntilAsync(() => queue.Reads >= 1);
+
+        // Bildirimi unutulmuş bir yazı yolu: doğrudan depoya.
+        var ticket = (await _cell.BeginWriteAsync(1, _time.GetUtcNow(), Ct))!.Value;
+        var queued = new QueuedTask(CellQueueKind.Alarm, new QueueKey(ticket.AlarmMinKey!.Value.FireAtTicks, ticket.Start), FlowCodec.Encode(new AlarmRecord()));
+        Assert.Equal(FlowWriteOutcome.Committed, await _flows.EnqueueAsync(Cell, ticket.Epoch, [queued], Ct));
+        await _cell.CompleteWriteAsync(ticket, outcomeKnown: true);
+        alarms.Notify();
+        await Task.Delay(100, Ct);
+        Assert.Equal(0, handler.Count);
+
+        await WaitUntilAsync(() =>
+        {
+            _time.Advance(TimeSpan.FromSeconds(30));
+            return handler.Count == 1;
+        });
+        await stop.CancelAsync();
+        await loop;
     }
 
     private static async Task WaitUntilAsync(Func<bool> condition)
@@ -1599,12 +1679,28 @@ public sealed class FlowEngineTests : IAsyncLifetime
     {
         private int _reads;
 
+        private volatile bool _firstReadDone;
+
         public int Reads => Volatile.Read(ref _reads);
 
-        public ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct)
+        /// <summary>İlk okumanın sonucu alındıktan sonra, işleyiciye dönmeden önce çağrılır.</summary>
+        public Func<Task>? AfterFirstRead { get; init; }
+
+        public bool FirstReadDone => _firstReadDone;
+
+        public async ValueTask<QueuePage> ReadAsync(CellId cell, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, int batchSize, CancellationToken ct)
         {
-            Interlocked.Increment(ref _reads);
-            return inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct);
+            int read = Interlocked.Increment(ref _reads);
+            var page = await inner.ReadAsync(cell, kind, inclusiveMin, exclusiveMax, batchSize, ct);
+            if (read == 1)
+            {
+                if (AfterFirstRead is { } hook)
+                {
+                    await hook();
+                }
+                _firstReadDone = true;
+            }
+            return page;
         }
 
         public ValueTask<bool> RangeCompleteAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey inclusiveMin, QueueKey exclusiveMax, CancellationToken ct) =>
