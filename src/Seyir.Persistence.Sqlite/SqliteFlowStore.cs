@@ -278,7 +278,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         ArgumentNullException.ThrowIfNull(request);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.Limit, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(request.JournalNodeLimit, 1);
-        return db.WriteAsync<(FlowWriteOutcome, int)>(async (conn, tx, token) =>
+        return db.WriteAsync(async (conn, tx, token) =>
         {
             if (!await EpochMatchesAsync(conn, tx, request.Cell, request.Epoch, token))
             {

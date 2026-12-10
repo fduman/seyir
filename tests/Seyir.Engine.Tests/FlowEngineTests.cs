@@ -629,7 +629,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
     public async Task Retried_run_starts_with_the_input_of_the_failed_run()
     {
         var engine = NewEngine();
-        var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8("order-42") } } };
+        var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFromUtf8("order-42") } } };
         var request = Request() with
         {
             Input = input,
@@ -1092,7 +1092,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
             if (record.TaskQueue == deadQueue)
             {
                 Interlocked.Increment(ref DeadAttempts);
-                throw busy ? new Seyir.Core.Lanes.LaneBusyException("writer full") : new Seyir.Core.Lanes.LaneUnavailableException("owner unreachable");
+                throw busy ? new LaneBusyException("writer full") : new LaneUnavailableException("owner unreachable");
             }
             return Delivered.DispatchAsync(record, ct);
         }
@@ -1170,7 +1170,6 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var sink = new PartlyUnreachableSink("worker-1:sticky");
         var dispatch = new DispatchProcessor(_cell, _queue, sink, new QueueProcessorOptions { CompleteDelay = TimeSpan.Zero, IdleDelay = TimeSpan.FromMilliseconds(20), Time = _time },
             engine.DeferDispatchAsync);
-        var flows = new List<FlowRef>();
         foreach (var id in new[] { "s-1", "s-2" })
         {
             var run = await engine.StartAsync(Request(id, "r-" + id), Ct);
@@ -1179,7 +1178,6 @@ public sealed class FlowEngineTests : IAsyncLifetime
             Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(started,
                 new TurnCompletion([], "worker-1") { StickyQueue = "worker-1:sticky", StickyScheduleToStart = TimeSpan.FromSeconds(30) }, now), Ct)).Status);
             Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", "sig-" + id, now), Ct)).Status);
-            flows.Add(flow);
         }
         engine.AfterWrite = dispatch.Notify;
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
@@ -1232,7 +1230,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         long turn = await StartTurnAsync(engine, flow);
         var input = new Temporalio.Api.Common.V1.Payloads();
-        input.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[4096]) });
+        input.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[4096]) });
         var schedule = new Command
         {
             CommandType = CommandType.ScheduleActivityTask,
@@ -1689,9 +1687,9 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         int limit = FlowMachineLimits.Default.MaxPayloadBytes;
         var payload = new Temporalio.Api.Common.V1.Payloads();
-        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[limit - 64]) });
+        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
         var header = new Temporalio.Api.Common.V1.Header();
-        header.Fields.Add("big", new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[limit - 64]) });
+        header.Fields.Add("big", new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
 
         Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("big", payload, header, "c", "r1", now), Ct)).Status);
 
@@ -1707,7 +1705,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         long started = await StartTurnAsync(engine, flow);
         var payload = new Temporalio.Api.Common.V1.Payloads();
-        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = Google.Protobuf.ByteString.CopyFrom(new byte[150]) });
+        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[150]) });
         for (int i = 0; i < 6; i++)
         {
             Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal($"s{i}", payload, null, "c", $"r{i}", now), Ct)).Status);
@@ -1884,7 +1882,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
     {
         var engine = NewEngine();
         var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
-        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Core.Visibility.SearchAttributeRegistry(catalog, _time)),
             new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero, CatalogLinger = TimeSpan.FromSeconds(1) });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
@@ -1915,7 +1913,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
         // "zaten yazıldı" sayılmamalı (kapanmış run sonsuza dek Running görünürdü).
         var engine = NewEngine();
         var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
-        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Core.Visibility.SearchAttributeRegistry(catalog, _time)),
             new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);
@@ -1939,7 +1937,7 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
     private async Task DrainCatalogAsync(FlowEngine engine, ICatalogStore catalog, INodeEvents? events = null)
     {
-        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Seyir.Core.Visibility.SearchAttributeRegistry(catalog, _time)),
+        var processor = new CatalogProcessor(_cell, _queue, new FlowCatalogHandler(engine, catalog, new Core.Visibility.SearchAttributeRegistry(catalog, _time)),
             new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromHours(2), CompleteDelay = TimeSpan.Zero, Events = events ?? NullNodeEvents.Instance });
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         var loop = Task.Run(() => processor.RunAsync(stop.Token), Ct);

@@ -4,7 +4,6 @@ using Grpc.Net.Client;
 using Seyir.Ui.Services;
 using AdminServiceClient = protocol::Seyir.Protocol.Admin.AdminService.AdminServiceClient;
 using OperatorServiceClient = protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient;
-using Schedule = protocol::Temporalio.Api.Schedule.V1.Schedule;
 using ScheduleOverlapPolicy = protocol::Temporalio.Api.Enums.V1.ScheduleOverlapPolicy;
 using ScheduleSpec = protocol::Temporalio.Api.Schedule.V1.ScheduleSpec;
 using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;

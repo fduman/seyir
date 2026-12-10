@@ -117,7 +117,7 @@ public sealed class ActivityOperationsTests
 
     private static async Task<PendingActivityInfo> PendingAsync(WorkflowServiceClient workflows, WorkflowExecution execution,
         Func<PendingActivityInfo, bool> done) =>
-        (await TaskQueueTests.WaitAsync<PendingActivityInfo?>(async () =>
+        (await TaskQueueTests.WaitAsync(async () =>
         {
             var described = await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
             {

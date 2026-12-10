@@ -290,7 +290,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
                 reader.GetString(3),
                 reader.GetString(4),
                 TimeSpan.FromMilliseconds(reader.GetInt64(5)),
-                Seyir.Core.Realms.NamespaceData.Decode(reader.GetString(6)),
+                Core.Realms.NamespaceData.Decode(reader.GetString(6)),
                 reader.GetInt64(7),
                 reader.GetFieldValue<DateTimeOffset>(8),
                 reader.GetFieldValue<DateTimeOffset>(9),
@@ -352,7 +352,7 @@ public sealed class PostgresCatalogStore(NpgsqlDataSource db) : ICatalogStore
         p.Add(new NpgsqlParameter<string> { TypedValue = r.Description });
         p.Add(new NpgsqlParameter<string> { TypedValue = r.OwnerEmail });
         p.Add(new NpgsqlParameter<long> { TypedValue = (long)r.Retention.TotalMilliseconds });
-        p.Add(new NpgsqlParameter<string> { TypedValue = Seyir.Core.Realms.NamespaceData.Encode(r.Data) });
+        p.Add(new NpgsqlParameter<string> { TypedValue = Core.Realms.NamespaceData.Encode(r.Data) });
         p.Add(new NpgsqlParameter<long> { TypedValue = r.Version });
         p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = r.CreatedAt.ToUniversalTime() });
         p.Add(new NpgsqlParameter<DateTimeOffset> { TypedValue = r.UpdatedAt.ToUniversalTime() });

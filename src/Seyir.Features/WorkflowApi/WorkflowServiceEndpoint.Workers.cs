@@ -2,7 +2,6 @@ using System.Text;
 using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Visibility;
-using Seyir.Core.Workers;
 using Seyir.Features.Node;
 using Temporalio.Api.Worker.V1;
 using Temporalio.Api.WorkflowService.V1;

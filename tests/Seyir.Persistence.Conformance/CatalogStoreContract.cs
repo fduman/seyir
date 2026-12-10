@@ -266,7 +266,7 @@ public abstract class CatalogStoreContract : IAsyncLifetime
         Assert.Equal(["billing", "orders"], listed.Select(r => r.Name));
         var read = listed[1];
         Assert.Equal((orders.Id, "d", "o@x", TimeSpan.FromDays(3), 1L, created), (read.Id, read.Description, read.OwnerEmail, read.Retention, read.Version, read.CreatedAt));
-        Assert.Equal(orders.Data.OrderBy(d => d.Key), read.Data.OrderBy(d => d.Key));
+        Assert.Equal(orders.Data.OrderBy(d => d.Key, StringComparer.Ordinal), read.Data.OrderBy(d => d.Key, StringComparer.Ordinal));
 
         // Sürüm koruması ve ad çakışması.
         var deleted = read with

@@ -106,7 +106,7 @@
     private CancellationTokenSource? _auto;
     private Dictionary<TaskQueueType, TaskQueueKindView> _views = [];
     private IReadOnlyList<Temporalio.Api.Worker.V1.WorkerHeartbeat>? _workers;
-    private IReadOnlyList<Seyir.Protocol.Admin.Finding>? _findings; // null: sunucu teşhisi desteklemiyor ya da okunamadı
+    private IReadOnlyList<Protocol.Admin.Finding>? _findings; // null: sunucu teşhisi desteklemiyor ya da okunamadı
     private DateTimeOffset? _loadedAt;
     private string? _error;
     private bool _loading;

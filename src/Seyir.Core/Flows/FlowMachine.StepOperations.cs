@@ -1,5 +1,4 @@
 using Google.Protobuf.WellKnownTypes;
-using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Activity.V1;
 using Temporalio.Api.Common.V1;
@@ -194,7 +193,7 @@ public sealed partial class FlowMachine
                 ApplyOptionPath(next, options, NormalizePath(path));
             }
             if ((Positive(next.StartToCloseTimeout) is null && Positive(next.ScheduleToCloseTimeout) is null)
-                || string.IsNullOrEmpty(next.TaskQueue?.Name) || !Seyir.Core.Lanes.LanePartitions.IsValidName(next.TaskQueue.Name)
+                || string.IsNullOrEmpty(next.TaskQueue?.Name) || !Lanes.LanePartitions.IsValidName(next.TaskQueue.Name)
                 || InvalidRetryPolicy(next.RetryPolicy) is not null
                 || IsOutOfRange(next.ScheduleToCloseTimeout) || IsOutOfRange(next.ScheduleToStartTimeout)
                 || IsOutOfRange(next.StartToCloseTimeout) || IsOutOfRange(next.HeartbeatTimeout))

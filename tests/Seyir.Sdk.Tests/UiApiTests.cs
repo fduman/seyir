@@ -315,7 +315,7 @@ public sealed class UiApiTests
         await using var server = await TestServer.StartAsync();
         using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
         var api = new SeyirApi(new WorkflowServiceClient(channel), new OperatorServiceClient(channel));
-        var cluster = new ClusterApi(new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel));
+        var cluster = new ClusterApi(new Protocol.Admin.AdminService.AdminServiceClient(channel));
         await Within(async () =>
         {
             var ns = await api.DescribeNamespaceAsync("default", Ct);
@@ -327,7 +327,7 @@ public sealed class UiApiTests
 
             var described = await cluster.DescribeAsync(Ct);
             var self = Assert.Single(described.Members);
-            Assert.Equal(Seyir.Protocol.Admin.Reachability.Reachable, self.Reachability);
+            Assert.Equal(Protocol.Admin.Reachability.Reachable, self.Reachability);
             Assert.Equal("Çalışıyor", ClusterApi.StateOf(self));
             Assert.Equal(described.CellCount, described.Cells.Count);
             Assert.All(described.Cells, c => Assert.Equal(self.NodeId, c.RingOwner));
@@ -337,11 +337,11 @@ public sealed class UiApiTests
     [Fact]
     public void Cell_health_compares_the_holders_with_the_ring_owner()
     {
-        static Seyir.Protocol.Admin.CellInfo Cell(string owner, bool known, params string[] holders)
+        static Protocol.Admin.CellInfo Cell(string owner, bool known, params string[] holders)
         {
-            var cell = new Seyir.Protocol.Admin.CellInfo { Cell = 1, RingOwner = owner, OwnerKnown = known };
+            var cell = new Protocol.Admin.CellInfo { Cell = 1, RingOwner = owner, OwnerKnown = known };
             // "!" ile biten tutan kirayı bırakıyor.
-            cell.Holders.AddRange(holders.Select(h => new Seyir.Protocol.Admin.CellHolder { NodeId = h.TrimEnd('!'), Epoch = 3, Stopping = h.EndsWith('!') }));
+            cell.Holders.AddRange(holders.Select(h => new Protocol.Admin.CellHolder { NodeId = h.TrimEnd('!'), Epoch = 3, Stopping = h.EndsWith('!') }));
             return cell;
         }
         Assert.Equal(CellHealth.Settled, ClusterApi.HealthOf(Cell("a", true, "a")));

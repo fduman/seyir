@@ -62,7 +62,7 @@ public sealed partial class WorkflowServiceEndpoint
     }
 
 #pragma warning disable CS0612
-    private async Task<DescribeTaskQueueResponse> DescribeEnhancedAsync(DescribeTaskQueueRequest request, Seyir.Core.RealmId realm, string ns,
+    private async Task<DescribeTaskQueueResponse> DescribeEnhancedAsync(DescribeTaskQueueRequest request, Core.RealmId realm, string ns,
         string name, bool sticky, ServerCallContext context)
     {
         var types = request.TaskQueueTypes.Count > 0
@@ -113,7 +113,7 @@ public sealed partial class WorkflowServiceEndpoint
     /// Bir türün bütün bölümlerinin gözlemi (poller'lar ve istatistikler birlikte). Her bölüm sahibinde okunur: başka
     /// düğümdeki bölüm için tek türlük bir istek iletilir; iletilmiş istek yalnızca bu düğümdeki bölümü okur.
     /// </summary>
-    private async Task<DescribeTaskQueueResponse> DescribeKindAsync(Seyir.Core.RealmId realm, string ns, string name, LaneKind kind, bool sticky,
+    private async Task<DescribeTaskQueueResponse> DescribeKindAsync(Core.RealmId realm, string ns, string name, LaneKind kind, bool sticky,
         ServerCallContext context)
     {
         if (peers.IsForwarded(context))

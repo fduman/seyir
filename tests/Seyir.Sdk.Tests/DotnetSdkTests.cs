@@ -52,9 +52,9 @@ public sealed class DotnetSdkTests
         // İç servis yalnızca iç porttan: SDK portuna ulaşan biri workflow geçmişini okuyamaz, backlog'a yazamaz.
         await using var server = await TestServer.StartAsync();
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{server.Port}");
-        var client = new Seyir.Protocol.Node.NodeService.NodeServiceClient(channel);
+        var client = new Protocol.Node.NodeService.NodeServiceClient(channel);
         var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() => client.StartTaskAsync(
-            new Seyir.Protocol.Node.StartTaskRequest { Record = new Seyir.Protocol.Persistence.DispatchRecord() }, cancellationToken: Ct).ResponseAsync);
+            new Protocol.Node.StartTaskRequest { Record = new Protocol.Persistence.DispatchRecord() }, cancellationToken: Ct).ResponseAsync);
         Assert.Equal(Grpc.Core.StatusCode.PermissionDenied, error.StatusCode);
     }
 
@@ -201,11 +201,10 @@ public sealed class DotnetSdkTests
         using var worker = NewWorker(client);
 
         string? result = null;
-        string? firstRunId = null;
         await worker.ExecuteAsync(() => Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((ContinuingWorkflow wf) => wf.RunAsync(1), Options("continue"));
-            firstRunId = handle.ResultRunId;
+            string? firstRunId = handle.ResultRunId;
             result = await handle.GetResultAsync(); // istemci ContinuedAsNew'u izleyip son run'ın sonucunu bekler
             var latest = await client.GetWorkflowHandle(handle.Id).DescribeAsync();
             Assert.NotEqual(firstRunId, latest.RunId);
@@ -720,7 +719,7 @@ public sealed class TestServer : IAsyncDisposable
         StartAsync(db, port, deleteOnDispose, schemaSteps: null, extra);
 
     public static async Task<TestServer> StartAsync(string db, int port, bool deleteOnDispose,
-        IReadOnlyList<Seyir.Persistence.ISchemaStep>? schemaSteps, params string[] extra)
+        IReadOnlyList<Persistence.ISchemaStep>? schemaSteps, params string[] extra)
     {
         var app = await SeyirHost.BuildAsync([$"--Seyir:Port={port}", $"--Seyir:InternalPort={FreePort()}", "--Seyir:Bind=loopback",
             $"--Seyir:Sqlite:ConnectionString=Data Source={db}", .. extra], schemaSteps);
@@ -775,7 +774,7 @@ public sealed class TestServer : IAsyncDisposable
         {
             await _app.StopAsync(CancellationToken.None);
         }
-        catch (Seyir.Persistence.SchemaIncompatibleException)
+        catch (Persistence.SchemaIncompatibleException)
         {
             // Düğüm bilmediği bir şema biçimini görüp kendini kapattı (ClusterFormatTests): beklenen; düğüm servisi
             // kapanışta bu hatayı yeniden atabilir (izleyici ile katılım sonrası doğrulama yarışır).
@@ -1016,7 +1015,7 @@ public class ParentWorkflow
             failed = "failed: " + e.InnerException?.Message;
         }
         var waiting = await Workflow.StartChildWorkflowAsync((WaitingWorkflow wf) => wf.RunAsync(),
-            new() { Id = $"{id}-wait", ParentClosePolicy = Temporalio.Workflows.ParentClosePolicy.Abandon });
+            new() { Id = $"{id}-wait", ParentClosePolicy = ParentClosePolicy.Abandon });
         string duplicate;
         try
         {

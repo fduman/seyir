@@ -18,7 +18,7 @@ public static class CatalogEntries
     }
 
     /// <param name="spec">Schedule'ın derlenmiş tanımı (makinenin önbelleği); verilmezse derlenir.</param>
-    public static CatalogEntry Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId, long version, SearchAttributeSchema schema,
+    public static CatalogEntry Of(Protocol.Persistence.FlowInfo info, long nextEventId, long version, SearchAttributeSchema schema,
         Schedules.CompiledScheduleSpec? spec = null)
     {
         ArgumentNullException.ThrowIfNull(info);
@@ -43,8 +43,8 @@ public static class CatalogEntries
             searchAttributes = searchAttributes?.Clone() ?? new Temporalio.Api.Common.V1.SearchAttributes();
             searchAttributes.IndexedFields[VisibilityQueries.NamespaceDivisionName] = new Temporalio.Api.Common.V1.Payload
             {
-                Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
-                Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision
+                Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") },
+                Data = ByteString.CopyFromUtf8("\"" + (activity ? VisibilityQueries.ActivityDivision
                     : schedule ? VisibilityQueries.ScheduleDivision : VisibilityQueries.BatchDivision) + "\""),
             };
             if (schedule)
@@ -52,8 +52,8 @@ public static class CatalogEntries
                 // Temporal: schedule sorgularında izin verilen tek ayrılmış attribute.
                 searchAttributes.IndexedFields["TemporalSchedulePaused"] = new Temporalio.Api.Common.V1.Payload
                 {
-                    Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
-                    Data = Google.Protobuf.ByteString.CopyFromUtf8(info.Schedule?.Schedule?.State?.Paused == true ? "true" : "false"),
+                    Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") },
+                    Data = ByteString.CopyFromUtf8(info.Schedule?.Schedule?.State?.Paused == true ? "true" : "false"),
                 };
             }
         }
@@ -63,7 +63,7 @@ public static class CatalogEntries
             execution.Memo = execution.Memo?.Clone() ?? new Temporalio.Api.Common.V1.Memo();
             execution.Memo.Fields[ScheduleInfoMemoKey] = new Temporalio.Api.Common.V1.Payload
             {
-                Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("binary/protobuf") },
+                Metadata = { ["encoding"] = ByteString.CopyFromUtf8("binary/protobuf") },
                 Data = ScheduleListInfoOf(info, state, spec).ToByteString(),
             };
         }
@@ -92,7 +92,7 @@ public static class CatalogEntries
             close,
             closed ? execution.HistoryLength : null,
             closed ? execution.HistorySizeBytes : null,
-            close is { } c ? (long)Math.Max(0, (c - start).Ticks) * 100 : null,
+            close is { } c ? Math.Max(0, (c - start).Ticks) * 100 : null,
             string.IsNullOrEmpty(info.ParentFlowId) ? null : info.ParentFlowId,
             string.IsNullOrEmpty(info.ParentFlowId) ? null : info.ParentRunId,
             execution.RootExecution.WorkflowId,
@@ -107,8 +107,8 @@ public static class CatalogEntries
     /// <summary>JSON dizesi taşıyan payload (json/plain).</summary>
     private static Temporalio.Api.Common.V1.Payload JsonString(string value) => new()
     {
-        Metadata = { ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain") },
-        Data = Google.Protobuf.ByteString.CopyFromUtf8("\"" + System.Text.Json.JsonEncodedText.Encode(value).Value + "\""),
+        Metadata = { ["encoding"] = ByteString.CopyFromUtf8("json/plain") },
+        Data = ByteString.CopyFromUtf8("\"" + System.Text.Json.JsonEncodedText.Encode(value).Value + "\""),
     };
 
     /// <summary>JSON dizesi payload'ının değeri; çözülemezse null.</summary>
@@ -140,7 +140,7 @@ public static class CatalogEntries
             return null;
         }
         var list = spec.Clone();
-        list.TimezoneData = Google.Protobuf.ByteString.Empty;
+        list.TimezoneData = ByteString.Empty;
         Truncate(list.StructuredCalendar);
         Truncate(list.Interval);
         Truncate(list.ExcludeStructuredCalendar);
@@ -160,8 +160,8 @@ public static class CatalogEntries
     /// <summary>Liste kaydındaki son/gelecek çalışma sayısı (Temporal: Recent/FutureActionCountForList).</summary>
     private const int ListActionCount = 5;
 
-    private static Temporalio.Api.Schedule.V1.ScheduleListInfo ScheduleListInfoOf(Seyir.Protocol.Persistence.FlowInfo info,
-        Seyir.Protocol.Persistence.ScheduleState state, Schedules.CompiledScheduleSpec? compiled)
+    private static Temporalio.Api.Schedule.V1.ScheduleListInfo ScheduleListInfoOf(Protocol.Persistence.FlowInfo info,
+        Protocol.Persistence.ScheduleState state, Schedules.CompiledScheduleSpec? compiled)
     {
         var schedule = state.Schedule;
         var list = new Temporalio.Api.Schedule.V1.ScheduleListInfo

@@ -1,5 +1,4 @@
 using Seyir.Core;
-using Seyir.Core.Cells;
 using Seyir.Core.Ports;
 
 namespace Seyir.Benchmarks;

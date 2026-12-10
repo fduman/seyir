@@ -38,9 +38,9 @@ public sealed class RecordFormatTests
     [Fact]
     public void Every_gated_level_is_a_contract_step_in_every_store()
     {
-        foreach (var (store, steps) in new[] { ("PostgreSQL", Seyir.Persistence.Postgres.PostgresSchema.Steps), ("SQLite", Seyir.Persistence.Sqlite.SqliteSchema.Steps), ("MongoDB", Seyir.Persistence.Mongo.MongoSchema.Steps) })
+        foreach (var (store, steps) in new[] { ("PostgreSQL", Persistence.Postgres.PostgresSchema.Steps), ("SQLite", Persistence.Sqlite.SqliteSchema.Steps), ("MongoDB", Persistence.Mongo.MongoSchema.Steps) })
         {
-            var contracts = steps.Where(s => s.Phase == Seyir.Persistence.MigrationPhase.Contract).Select(s => s.Version).ToHashSet();
+            var contracts = steps.Where(s => s.Phase == Persistence.MigrationPhase.Contract).Select(s => s.Version).ToHashSet();
             foreach (int level in AllLevels().Where(l => l != RecordFormats.Ungated).Distinct())
             {
                 Assert.True(contracts.Contains(level), $"{store}: düzey {level} için contract adımı yok.");

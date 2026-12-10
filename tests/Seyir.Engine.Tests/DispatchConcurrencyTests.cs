@@ -20,7 +20,6 @@ public sealed class DispatchConcurrencyTests : IAsyncLifetime
     private static readonly CellId Cell = new(1);
     private static readonly RealmId Realm = new(Guid.Parse("2c3d4e5f-6a7b-4c8d-9e0f-1a2b3c4d5e6f"));
 
-    private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
     private SqliteDatabase _db = null!;
     private SqliteFlowStore _flows = null!;
     private SqliteCellQueueStore _queue = null!;
@@ -103,7 +102,6 @@ public sealed class DispatchConcurrencyTests : IAsyncLifetime
         private readonly Dictionary<string, int> _active = [];
         private int _concurrent;
 
-        public List<(string Flow, long Event)> Started { get; } = [];
         public List<(string Flow, long Event)> Finished { get; } = [];
         public int MaxConcurrent { get; private set; }
         public int MaxSameFlow { get; private set; }
@@ -143,7 +141,6 @@ public sealed class DispatchConcurrencyTests : IAsyncLifetime
             {
                 var key = (record.FlowId, record.Turn.ScheduledEventId);
                 attempt = _attempts[key] = _attempts.GetValueOrDefault(key) + 1;
-                Started.Add(key);
                 _concurrent++;
                 MaxConcurrent = Math.Max(MaxConcurrent, _concurrent);
                 _active[record.FlowId] = _active.GetValueOrDefault(record.FlowId) + 1;
@@ -296,7 +293,7 @@ public sealed class DispatchConcurrencyTests : IAsyncLifetime
     {
         await EnqueueAsync("a", "b", "c", "d");
         var time = new FakeTimeProvider(new DateTimeOffset(2026, 12, 8, 9, 0, 0, TimeSpan.Zero));
-        var sink = new GatedSink { Fail = (_, _) => new Seyir.Core.Lanes.LaneUnavailableException("sahip bilinmiyor") };
+        var sink = new GatedSink { Fail = (_, _) => new Core.Lanes.LaneUnavailableException("sahip bilinmiyor") };
         int deferred = 0;
         var dispatch = NewProcessor(sink, concurrency: 4, defer: (_, _) => { Interlocked.Increment(ref deferred); return ValueTask.FromResult(true); }, time: time);
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
@@ -320,7 +317,7 @@ public sealed class DispatchConcurrencyTests : IAsyncLifetime
     public async Task Losing_the_cell_waits_for_tasks_in_flight_and_stops()
     {
         await EnqueueAsync("slow", "lost", "c");
-        var sink = new GatedSink { Fail = (r, _) => r.FlowId == "lost" ? new Seyir.Core.Lanes.LaneUnavailableException("yok") : null };
+        var sink = new GatedSink { Fail = (r, _) => r.FlowId == "lost" ? new Core.Lanes.LaneUnavailableException("yok") : null };
         sink.Hold("slow");
         var dispatch = NewProcessor(sink, concurrency: 4, defer: (_, _) => ValueTask.FromResult(false)); // false: cell kaybedildi
         var loop = Task.Run(() => dispatch.RunAsync(Ct), Ct);

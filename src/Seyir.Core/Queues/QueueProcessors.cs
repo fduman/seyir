@@ -1516,7 +1516,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         {
             // Schedule: çalışan kaydı artık yok (kapanışı başlatma sonucundan önce yazıldı): bağlantı kapatılır.
             return !FlowMachine.IsScheduleLinkId(id)
-                || Recorded(await engine.UpdateAsync(source, (m, now) => m.DropScheduleLink(id), ct), record);
+                || Recorded(await engine.UpdateAsync(source, (m, _) => m.DropScheduleLink(id), ct), record);
         }
 
         var link = work.Link;

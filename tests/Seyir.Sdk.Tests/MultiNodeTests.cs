@@ -221,18 +221,18 @@ public abstract class MultiNodeTests : IAsyncLifetime
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{a.Port}") { Identity = "remote-worker" });
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
         var workflows = new protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
-        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue!).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
         await worker.ExecuteAsync(() => Within(async () =>
         {
             var described = await TaskQueueTests.WaitAsync(
-                () => TaskQueueTests.DescribeAsync(workflows, queue!, protocol::Temporalio.Api.Enums.V1.TaskQueueType.Workflow, stats: true),
+                () => TaskQueueTests.DescribeAsync(workflows, queue, Api.Enums.V1.TaskQueueType.Workflow, stats: true),
                 r => r.Pollers.Count > 0);
             Assert.Equal("remote-worker", Assert.Single(described.Pollers).Identity);
             Assert.NotNull(described.Stats);
 
             var partitions = await workflows.ListTaskQueuePartitionsAsync(new protocol::Temporalio.Api.WorkflowService.V1.ListTaskQueuePartitionsRequest
             {
-                Namespace = "default", TaskQueue = new protocol::Temporalio.Api.TaskQueue.V1.TaskQueue { Name = queue! },
+                Namespace = "default", TaskQueue = new protocol::Temporalio.Api.TaskQueue.V1.TaskQueue { Name = queue },
             }, cancellationToken: Ct);
             Assert.Equal(owner, Assert.Single(partitions.WorkflowTaskQueuePartitions).OwnerHostName);
         }), Ct);
@@ -259,17 +259,17 @@ public abstract class MultiNodeTests : IAsyncLifetime
 
         var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{a.Port}") { Identity = "remote-worker" });
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
-        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
-        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue!).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
+        var admin = new Protocol.Admin.AdminService.AdminServiceClient(channel);
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<GreetingWorkflow>().AddActivity(GreetingActivities.Greet));
         await worker.ExecuteAsync(() => Within(async () =>
         {
-            Seyir.Protocol.Admin.LanePart part;
+            Protocol.Admin.LanePart part;
             do
             {
                 await Task.Delay(100, Ct);
-                var diagnosed = await admin.DiagnoseTaskQueueAsync(new Seyir.Protocol.Admin.DiagnoseTaskQueueRequest { Namespace = "default", TaskQueue = queue! },
+                var diagnosed = await admin.DiagnoseTaskQueueAsync(new Protocol.Admin.DiagnoseTaskQueueRequest { Namespace = "default", TaskQueue = queue },
                     cancellationToken: Ct);
-                part = diagnosed.Parts.Single(p => p.Kind == Seyir.Protocol.Admin.TaskKind.Workflow);
+                part = diagnosed.Parts.Single(p => p.Kind == Protocol.Admin.TaskKind.Workflow);
             }
             while (!part.Observed || part.Stats.Pollers.Count == 0);
             Assert.Equal(owner, part.Owner); // iç porttan DescribeLane ile sahibinden okundu
@@ -283,13 +283,13 @@ public abstract class MultiNodeTests : IAsyncLifetime
         await using var a = await StartNodeAsync("node-a");
         await using var b = await StartNodeAsync("node-b");
         await SplitAsync(a, b);
-        b.Services.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>().Collect();
-        a.Services.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>().Collect();
+        b.Services.GetRequiredService<Features.Diagnostics.NodeLoadMonitor>().Collect();
+        a.Services.GetRequiredService<Features.Diagnostics.NodeLoadMonitor>().Collect();
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
-        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        var admin = new Protocol.Admin.AdminService.AdminServiceClient(channel);
         await Within(async () =>
         {
-            var analysis = await admin.AnalyzeClusterAsync(new Seyir.Protocol.Admin.AnalyzeClusterRequest { MaxSamples = 1 }, cancellationToken: Ct);
+            var analysis = await admin.AnalyzeClusterAsync(new Protocol.Admin.AnalyzeClusterRequest { MaxSamples = 1 }, cancellationToken: Ct);
             Assert.Equal(["node-a", "node-b"], analysis.Nodes.Select(n => n.NodeId).Order(StringComparer.Ordinal));
             Assert.All(analysis.Nodes, n => Assert.True(n.Observed, n.Error)); // node-b'ninki iç porttan DescribeLoad ile
             Assert.All(analysis.Nodes, n => Assert.Single(n.Samples));
@@ -308,12 +308,12 @@ public abstract class MultiNodeTests : IAsyncLifetime
 
         var client = await a.ConnectAsync(); // yalnızca node-a'ya bağlı; flow node-b'de
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
-        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        var admin = new Protocol.Admin.AdminService.AdminServiceClient(channel);
         await Within(async () =>
         {
             var handle = await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, "diagnosed-queue"));
             await handle.CancelAsync();
-            var diagnosed = await admin.DiagnoseWorkflowAsync(new Seyir.Protocol.Admin.DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = id },
+            var diagnosed = await admin.DiagnoseWorkflowAsync(new Protocol.Admin.DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = id },
                 cancellationToken: Ct);
             Assert.Equal(handle.ResultRunId, diagnosed.RunId); // ayrıntı ve geçmiş sahibinden okundu
             Assert.Contains(diagnosed.Findings, f => f.Code == "workflow.cancel_requested");
@@ -434,9 +434,9 @@ public abstract class MultiNodeTests : IAsyncLifetime
             while (true)
             {
                 var events = await HistoryAsync(parentId, parent.ResultRunId!);
-                var started = events.FirstOrDefault(e => e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.ChildWorkflowExecutionStarted);
+                var started = events.FirstOrDefault(e => e.EventType == Api.Enums.V1.EventType.ChildWorkflowExecutionStarted);
                 if (started is not null && events.FirstOrDefault(e => e.EventId > started.EventId
-                    && e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted) is { } completed)
+                    && e.EventType == Api.Enums.V1.EventType.WorkflowTaskCompleted) is { } completed)
                 {
                     point = completed.EventId;
                     break;
@@ -451,7 +451,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
             var counter = await client.StartWorkflowAsync((ResetCounterWorkflow wf) => wf.RunAsync(), new WorkflowOptions(counterId, "reset-multi"));
             Assert.Equal(3, await counter.ExecuteUpdateAsync(wf => wf.AddAsync(3), new WorkflowUpdateOptions { Id = "add-3" }));
             long first = (await HistoryAsync(counterId, counter.ResultRunId!))
-                .First(e => e.EventType == protocol::Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted).EventId;
+                .First(e => e.EventType == Api.Enums.V1.EventType.WorkflowTaskCompleted).EventId;
             var fresh = client.GetWorkflowHandle<ResetCounterWorkflow>(counterId, runId: await ResetAsync(counterId, counter.ResultRunId!, first));
             Assert.Equal(3, await fresh.GetUpdateHandle<int>("add-3").GetResultAsync());
             await fresh.SignalAsync(wf => wf.DoneAsync());
@@ -591,7 +591,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
             // Uzun sticky süresi: iş zaman aşımıyla değil devirle normal kuyruğa geçmeli.
             await api.RespondWorkflowTaskCompletedAsync(new Api.WorkflowService.V1.RespondWorkflowTaskCompletedRequest
             {
-                Namespace = "default", TaskToken = first!.TaskToken, Identity = "raw-worker",
+                Namespace = "default", TaskToken = first.TaskToken, Identity = "raw-worker",
                 StickyAttributes = new Api.TaskQueue.V1.StickyExecutionAttributes
                 {
                     WorkerTaskQueue = stickyQueue, ScheduleToStartTimeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(30)),
@@ -618,7 +618,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
             await b.DisposeAsync(); // lane sahibi düzgün kapanır: sticky backlog normal kuyruğa teslim edilir
             var moved = await PollAsync(normal, TimeSpan.FromSeconds(15)); // sticky süresi (30 sn) dolmadan
             Assert.NotNull(moved);
-            Assert.Contains(moved!.History.Events, e => e.EventType == Api.Enums.V1.EventType.WorkflowExecutionSignaled); // tam geçmiş
+            Assert.Contains(moved.History.Events, e => e.EventType == Api.Enums.V1.EventType.WorkflowExecutionSignaled); // tam geçmiş
             await api.RespondWorkflowTaskCompletedAsync(new Api.WorkflowService.V1.RespondWorkflowTaskCompletedRequest
             {
                 Namespace = "default", TaskToken = moved.TaskToken, Identity = "raw-worker",
@@ -781,13 +781,13 @@ public abstract class MultiNodeTests : IAsyncLifetime
         await using var b = await StartNodeAsync("node-b");
         var (_, nodeB) = await SplitAsync(a, b);
         using var channel = Grpc.Net.Client.GrpcChannel.ForAddress($"http://localhost:{a.Port}");
-        var admin = new Seyir.Protocol.Admin.AdminService.AdminServiceClient(channel);
+        var admin = new Protocol.Admin.AdminService.AdminServiceClient(channel);
         await Within(async () =>
         {
-            Seyir.Protocol.Admin.DescribeClusterResponse cluster;
+            Protocol.Admin.DescribeClusterResponse cluster;
             while (true)
             {
-                cluster = await admin.DescribeClusterAsync(new Seyir.Protocol.Admin.DescribeClusterRequest(), cancellationToken: Ct);
+                cluster = await admin.DescribeClusterAsync(new Protocol.Admin.DescribeClusterRequest(), cancellationToken: Ct);
                 if (cluster.Cells.All(c => c.OwnerKnown && c.Holders.Count == 1 && c.Holders[0].NodeId == c.RingOwner && !c.Holders[0].Stopping))
                 {
                     break;
@@ -798,7 +798,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
             Assert.Equal(Enumerable.Range(1, Cells), cluster.Cells.Select(c => c.Cell));
             Assert.Equal(["node-a", "node-b"], cluster.Members.Select(m => m.NodeId).Order(StringComparer.Ordinal));
             Assert.All(cluster.Members, m => Assert.True(
-                m.Reachability == Seyir.Protocol.Admin.Reachability.Reachable && m.Ready && m.MembershipFresh && m.Listed && m.CellCount == Cells,
+                m.Reachability == Protocol.Admin.Reachability.Reachable && m.Ready && m.MembershipFresh && m.Listed && m.CellCount == Cells,
                 m.UnreachableDetail));
             Assert.True(cluster.AppliedSchemaVersion > 0);
             // node-b'nin cell'leri ona sorularak öğrenildi (cevaplayan node-a).
@@ -809,9 +809,9 @@ public abstract class MultiNodeTests : IAsyncLifetime
         });
 
         // İç servis SDK portunda sunulmaz.
-        var node = new Seyir.Protocol.Node.NodeService.NodeServiceClient(channel);
+        var node = new Protocol.Node.NodeService.NodeServiceClient(channel);
         var denied = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
-            await node.DescribeNodeAsync(new Seyir.Protocol.Node.DescribeNodeRequest(), cancellationToken: Ct));
+            await node.DescribeNodeAsync(new Protocol.Node.DescribeNodeRequest(), cancellationToken: Ct));
         Assert.Equal(Grpc.Core.StatusCode.PermissionDenied, denied.StatusCode);
     }
 

@@ -122,7 +122,7 @@ public sealed class TaskQueueDiagnostics(SeyirNode node, PeerClients peers, Time
             BusyRate = lane.BusyRate,
             BusyTotal = lane.BusyTotal,
         };
-        stats.Pollers.AddRange(lane.Pollers.Select(p => new Seyir.Protocol.Admin.LanePoller { Identity = p.Identity, LastAccess = Timestamp.FromDateTimeOffset(p.LastAccess) }));
+        stats.Pollers.AddRange(lane.Pollers.Select(p => new Protocol.Admin.LanePoller { Identity = p.Identity, LastAccess = Timestamp.FromDateTimeOffset(p.LastAccess) }));
         return stats;
     }
 }

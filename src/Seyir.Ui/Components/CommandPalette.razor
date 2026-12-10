@@ -104,7 +104,7 @@
         Refresh();
     }
 
-    private void Refresh() => _items = Seyir.Ui.Services.Palette.Items(Namespace, Namespaces, _recent, _query);
+    private void Refresh() => _items = Services.Palette.Items(Namespace, Namespaces, _recent, _query);
 
     private async Task OnKeyAsync(KeyboardEventArgs e)
     {

@@ -50,5 +50,5 @@ public sealed class AdminServiceTests
         });
     }
 
-    private static readonly TimeSpan ClusterDescriberCache = Seyir.Features.WorkflowApi.ClusterDescriber.CacheFor + TimeSpan.FromMilliseconds(100);
+    private static readonly TimeSpan ClusterDescriberCache = Features.WorkflowApi.ClusterDescriber.CacheFor + TimeSpan.FromMilliseconds(100);
 }

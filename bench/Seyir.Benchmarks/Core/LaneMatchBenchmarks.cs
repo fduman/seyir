@@ -1,6 +1,5 @@
 using BenchmarkDotNet.Attributes;
 using Seyir.Core;
-using Seyir.Core.Cells;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Protocol.Persistence;

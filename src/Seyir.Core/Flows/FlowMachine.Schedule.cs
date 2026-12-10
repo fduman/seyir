@@ -142,7 +142,7 @@ public sealed partial class FlowMachine
     {
         Info.Kind = ScheduleKind;
         var stamp = Timestamp.FromDateTimeOffset(now);
-        Info.Schedule = new Seyir.Protocol.Persistence.ScheduleState
+        Info.Schedule = new Protocol.Persistence.ScheduleState
         {
             Schedule = start.Schedule,
             Info = new ScheduleInfo { CreateTime = stamp },
@@ -159,7 +159,7 @@ public sealed partial class FlowMachine
     /// <summary>Schedule'ın kimliği (jitter tohumu ve başlatılan workflow'ların TemporalScheduledById'si).</summary>
     public string ScheduleId => ScheduleIdOf(Info.FlowId);
 
-    private Seyir.Protocol.Persistence.ScheduleState ScheduleData => Info.Schedule;
+    private Protocol.Persistence.ScheduleState ScheduleData => Info.Schedule;
 
     /// <summary>Tanımın derlenmiş hâli (güncellemeye kadar önbellekte).</summary>
     public CompiledScheduleSpec CompiledSpec
@@ -252,7 +252,7 @@ public sealed partial class FlowMachine
             Buffer(next.Nominal, next.Next, policies.OverlapPolicy, manual: false);
         }
         data.LastProcessedTime = Timestamp.FromDateTimeOffset(t);
-        ProcessBackfills(now);
+        ProcessBackfills();
         ProcessBuffer(now);
         // Sonraki uyanma: takvimdeki sonraki an; fazlası ya da ilerleyebilen backfill kaldıysa hemen. Temporal gibi
         // duraklatılmışken de uyanılır (geçen anlar işlenmiş sayılır, listedeki gelecek zamanlar tazelenir).
@@ -293,7 +293,7 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>Backfill'ler (Temporal: Backfiller): aralıktaki takvim anları sınırlı adımlarla bekleyenlere eklenir.</summary>
-    private void ProcessBackfills(DateTimeOffset now)
+    private void ProcessBackfills()
     {
         var data = ScheduleData;
         int budget = ScheduleBackfillsPerWake;

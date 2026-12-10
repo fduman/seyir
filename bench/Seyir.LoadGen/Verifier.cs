@@ -27,7 +27,7 @@ public static class Verifier
         var problems = new ConcurrentBag<string>();
         var histories = new ConcurrentBag<WorkflowHistory>();
         int verified = 0, missing = 0;
-        await Parallel.ForEachAsync(Enumerable.Range(0, o.VerifyCount), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, ct) =>
+        await Parallel.ForEachAsync(Enumerable.Range(0, o.VerifyCount), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
         {
             string id = $"{o.RunId}-0-{o.Scenario}-{i}";
             var chain = await ChainAsync(client, id, problems);

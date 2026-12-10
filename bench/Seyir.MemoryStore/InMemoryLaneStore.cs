@@ -84,7 +84,7 @@ public sealed class InMemoryLaneStore : ILaneStore
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
-            return ValueTask.FromResult(_lanes.TryGetValue(lane, out var state) ? Math.Min((long)state.Tasks.Count, limit) : 0);
+            return ValueTask.FromResult(_lanes.TryGetValue(lane, out var state) ? Math.Min(state.Tasks.Count, limit) : 0);
         }
     }
 

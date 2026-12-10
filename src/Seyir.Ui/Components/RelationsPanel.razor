@@ -1,6 +1,4 @@
 @* İlişkiler sekmesi: kökün altındaki bütün child workflow'lar tek görünürlük sorgusuyla, ağaç olarak. *@
-@using Grpc.Core
-@using Temporalio.Api.Enums.V1
 @implements IDisposable
 @inject SeyirApi Api
 
@@ -43,7 +41,7 @@
             <ul class="sy-tree" aria-label="Workflow ilişki ağacı">
                 @foreach (var root in _tree.Roots)
                 {
-                    @NodeView(root, 0)
+                    @NodeView(root)
                 }
             </ul>
             @if (_tree.Orphans.Count > 0)
@@ -52,7 +50,7 @@
                 <ul class="sy-tree" aria-label="Ebeveyni listede olmayan run'lar">
                     @foreach (var orphan in _tree.Orphans)
                     {
-                        @NodeView(orphan, 0)
+                        @NodeView(orphan)
                     }
                 </ul>
             }
@@ -85,7 +83,7 @@
 
     private string Query => SeyirApi.RelationsQuery(RootWorkflowId, RootRunId);
 
-    private RenderFragment NodeView(RelationNode node, int depth) => __builder =>
+    private RenderFragment NodeView(RelationNode node) => __builder =>
     {
         var row = node.Row;
         bool current = row.WorkflowId == WorkflowId && row.RunId == RunId;
@@ -98,7 +96,7 @@
                     <ul>
                         @foreach (var child in node.Children)
                         {
-                            @NodeView(child, depth + 1)
+                            @NodeView(child)
                         }
                     </ul>
                 </details>

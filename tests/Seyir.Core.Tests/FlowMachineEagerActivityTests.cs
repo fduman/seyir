@@ -1,7 +1,5 @@
 using Google.Protobuf.WellKnownTypes;
-using Seyir.Core.Cells;
 using Seyir.Core.Flows;
-using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;

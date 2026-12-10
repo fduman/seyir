@@ -36,7 +36,7 @@ public sealed class LaneDescribeTests
         Assert.Equal(7, described.BacklogCount);
         Assert.Equal(0, described.DispatchRate);
         // Teşhis: son poll'dan beri geçen süre; iş verilmediği için son verme yok, bekleyen poll yok (süre sıfırdı).
-        Assert.Equal((0, TimeSpan.Zero, (TimeSpan?)null), (described.WaitingPollers, described.SinceLastPoll, described.SinceLastDispatch));
+        Assert.Equal((0, TimeSpan.Zero, null), (described.WaitingPollers, described.SinceLastPoll, described.SinceLastDispatch));
 
         time.Advance(TimeSpan.FromMinutes(5)); // w1'in son poll'u 5 dk 1 sn önce
         Assert.Equal(["w2"], lane.Describe(0).Pollers.Select(p => p.Identity));

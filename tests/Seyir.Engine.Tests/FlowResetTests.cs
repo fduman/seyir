@@ -235,8 +235,8 @@ public sealed class FlowResetTests : IAsyncLifetime
         var newRun = flow with { RunId = reset.RunId };
         Assert.Equal((5L, "t1"), await fresh.ReadAsync(newRun, m => (m.Steps.Keys.Single(), m.Alarms.Keys.Single()), Ct));
         var queue = new SqliteCellQueueStore(_db);
-        var dispatches = (await queue.ReadAsync(Cell, Seyir.Core.Queues.CellQueueKind.Dispatch, Seyir.Core.Queues.QueueKey.Min,
-            Seyir.Core.Queues.QueueKey.Max, 100, Ct)).Tasks.Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser)).ToList();
+        var dispatches = (await queue.ReadAsync(Cell, Core.Queues.CellQueueKind.Dispatch, Core.Queues.QueueKey.Min,
+            Core.Queues.QueueKey.Max, 100, Ct)).Tasks.Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser)).ToList();
         Assert.Contains(dispatches, d => d.RunId == reset.RunId.ToString() && d.Step?.ScheduledEventId == 5);
         Assert.Contains(dispatches, d => d.RunId == reset.RunId.ToString() && d.Turn?.ScheduledEventId == 11); // 10 Failed, 11 Scheduled
     }

@@ -188,7 +188,7 @@ public sealed class BatchTests
     {
         // Eski şema: batch biçim adımı (contract) yok, düzey 0.
         await using var server = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: true,
-            schemaSteps: [Seyir.Persistence.Sqlite.SqliteSchema.Steps[0]]);
+            schemaSteps: [Persistence.Sqlite.SqliteSchema.Steps[0]]);
         using var channel = server.OpenChannel();
         var service = new WorkflowServiceClient(channel);
         await Within(async () =>
@@ -369,9 +369,9 @@ public sealed class BatchTests
     public void Request_ids_are_deterministic_version_5_uuids()
     {
         var target = new Execution { Type = ExecutionType.Workflow, BusinessId = "wf", RunId = "r" };
-        string a = Seyir.Features.Batch.BatchRunner.RequestIdOf("job", target);
-        Assert.Equal(a, Seyir.Features.Batch.BatchRunner.RequestIdOf("job", target));
-        Assert.NotEqual(a, Seyir.Features.Batch.BatchRunner.RequestIdOf("job2", target));
+        string a = Features.Batch.BatchRunner.RequestIdOf("job", target);
+        Assert.Equal(a, Features.Batch.BatchRunner.RequestIdOf("job", target));
+        Assert.NotEqual(a, Features.Batch.BatchRunner.RequestIdOf("job2", target));
         Assert.Equal('5', a[14]); // sürüm
         Assert.Contains(a[19], "89ab");
     }

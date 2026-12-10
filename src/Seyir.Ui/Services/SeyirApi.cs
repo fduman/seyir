@@ -125,7 +125,7 @@ public sealed partial class SeyirApi(
         var deadline = Deadline;
         var events = new List<HistoryEvent>();
         var token = ByteString.Empty;
-        var last = ByteString.Empty;
+        ByteString last;
         do
         {
             last = token;

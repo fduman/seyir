@@ -66,7 +66,7 @@ public sealed class MetricsTests
                 || m.Tags.ContainsKey("taskqueue") || m.Tags.ContainsKey("workflowType") || m.Tags.ContainsKey("activityType")),
             m => Assert.True(SeyirMetrics.IsHighCardinality(m.Instrument), $"{m.Instrument} istemci değeriyle etiketleniyor ama seri sınırı düşük"));
 
-    private static SeyirMetrics NewMetrics(Seyir.Core.Queues.QueueReadCounters? queueReads = null) =>
+    private static SeyirMetrics NewMetrics(Core.Queues.QueueReadCounters? queueReads = null) =>
         new(new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>()) { QueueReads = queueReads };
 
     [Fact]
@@ -200,12 +200,12 @@ public sealed class MetricsTests
     [Fact]
     public void Queue_reads_are_observed_by_task_category_and_reason()
     {
-        var reads = new Seyir.Core.Queues.QueueReadCounters();
+        var reads = new Core.Queues.QueueReadCounters();
         using var metrics = NewMetrics(reads);
         using var recorder = new Recorder(metrics.Meter);
-        reads.Record(Seyir.Core.Queues.CellQueueKind.Alarm, Seyir.Core.Queues.QueueReadReason.NextAlarm, 1);
-        reads.Record(Seyir.Core.Queues.CellQueueKind.Alarm, Seyir.Core.Queues.QueueReadReason.NextAlarm, 0);
-        reads.Record(Seyir.Core.Queues.CellQueueKind.Dispatch, Seyir.Core.Queues.QueueReadReason.Notified, 3);
+        reads.Record(Core.Queues.CellQueueKind.Alarm, Core.Queues.QueueReadReason.NextAlarm, 1);
+        reads.Record(Core.Queues.CellQueueKind.Alarm, Core.Queues.QueueReadReason.NextAlarm, 0);
+        reads.Record(Core.Queues.CellQueueKind.Dispatch, Core.Queues.QueueReadReason.Notified, 3);
         recorder.Collect();
 
         long Value(string instrument, string category, string reason) => recorder.Measurements.Single(m => m.Instrument == instrument

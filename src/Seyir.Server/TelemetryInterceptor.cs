@@ -292,7 +292,7 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         }
         try
         {
-            return Seyir.Protocol.Rpc.Status.Parser.ParseFrom(details).Details.Any(d => d.TypeUrl.EndsWith(failureName, StringComparison.Ordinal));
+            return Protocol.Rpc.Status.Parser.ParseFrom(details).Details.Any(d => d.TypeUrl.EndsWith(failureName, StringComparison.Ordinal));
         }
         catch (InvalidProtocolBufferException)
         {

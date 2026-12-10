@@ -287,7 +287,7 @@ public sealed class LaneTests : IAsyncLifetime
     private static Temporalio.Api.Query.V1.WorkflowQueryResult Answered(string text) => new()
     {
         ResultType = QueryResultType.Answered,
-        Answer = new Payloads { Payloads_ = { new Payload { Data = Google.Protobuf.ByteString.CopyFromUtf8(text) } } },
+        Answer = new Payloads { Payloads_ = { new Payload { Data = ByteString.CopyFromUtf8(text) } } },
     };
 
     [Fact]

@@ -243,7 +243,7 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         var range = new BsonDocument
         {
-            { after is { } a ? "$gt" : "$gte", after is { } from ? MongoIds.Run(cell, from) : new BsonDocument("c", cell.Value) },
+            { after is not null ? "$gt" : "$gte", after is { } from ? MongoIds.Run(cell, from) : new BsonDocument("c", cell.Value) },
             { "$lt", new BsonDocument("c", cell.Value + 1) },
         };
         var docs = await _runs.Find(new BsonDocument("_id", range)).Sort(new BsonDocument("_id", 1)).Limit(limit)

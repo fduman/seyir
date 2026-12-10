@@ -67,7 +67,7 @@ public sealed record FlowStartRequest(
     public FlowParent? Parent { get; init; }
 
     /// <summary>Başlatmadaki özet ve ayrıntı (Temporal: user_metadata); başlangıç olayına yazılır.</summary>
-    public Temporalio.Api.Sdk.V1.UserMetadata? UserMetadata { get; init; }
+    public UserMetadata? UserMetadata { get; init; }
 
     /// <summary>Öncelik (Temporal: priority); başlangıç olayına yazılır, zincir boyunca devralınır.</summary>
     public Priority? Priority { get; init; }

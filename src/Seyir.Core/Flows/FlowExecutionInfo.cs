@@ -19,7 +19,7 @@ public static class FlowExecutionInfo
     }
 
     /// <param name="nextEventId">Sonraki olay kimliği (geçmiş uzunluğu = bu - 1).</param>
-    public static WorkflowExecutionInfo Of(Seyir.Protocol.Persistence.FlowInfo info, long nextEventId)
+    public static WorkflowExecutionInfo Of(Protocol.Persistence.FlowInfo info, long nextEventId)
     {
         ArgumentNullException.ThrowIfNull(info);
         var execution = new WorkflowExecution { WorkflowId = info.FlowId, RunId = info.RunId };

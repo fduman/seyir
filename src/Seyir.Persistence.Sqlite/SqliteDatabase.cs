@@ -16,10 +16,10 @@ public sealed class SqliteDatabase : IAsyncDisposable
     private readonly SqliteConnection? _keepAlive;
     private SqliteConnection? _writer; // yalnızca _writeGate altında
     private bool _disposed; // yalnızca _writeGate altında
-    private readonly Seyir.Core.NodeCounters _counters;
+    private readonly Core.NodeCounters _counters;
 
     /// <param name="counters">Yazar kapısında bekleme buraya sayılır (küme analizi); verilmezse kimse okumaz.</param>
-    public SqliteDatabase(string connectionString, Seyir.Core.NodeCounters? counters = null)
+    public SqliteDatabase(string connectionString, Core.NodeCounters? counters = null)
     {
         _counters = counters ?? new();
         // Yabancı anahtarlar her bağlantıda: sürücü açılışta uygular (her açılışta ayrı bir PRAGMA komutu gerekmez).

@@ -5,15 +5,15 @@ namespace Seyir.Architecture.Tests;
 /// <summary>Katman kuralları: çekirdek altyapıya bağlı değildir; bağımlılıklar yalnızca içe doğru akar.</summary>
 public sealed class LayerRulesTests
 {
-    private static readonly Assembly Core = typeof(Seyir.Core.Epoch).Assembly;
-    private static readonly Assembly Persistence = typeof(Seyir.Persistence.MigrationRunner).Assembly;
-    private static readonly Assembly Cluster = typeof(Seyir.Cluster.Membership.CellRing).Assembly;
-    private static readonly Assembly Features = typeof(Seyir.Features.Node.SeyirNode).Assembly;
-    private static readonly Assembly Observability = typeof(Seyir.Observability.SeyirMetrics).Assembly;
-    private static readonly Assembly Sqlite = typeof(Seyir.Persistence.Sqlite.SqliteDatabase).Assembly;
-    private static readonly Assembly Postgres = typeof(Seyir.Persistence.Postgres.PostgresFlowStore).Assembly;
-    private static readonly Assembly Mongo = typeof(Seyir.Persistence.Mongo.MongoContext).Assembly;
-    private static readonly Assembly Server = typeof(Seyir.Server.SeyirHost).Assembly;
+    private static readonly Assembly Core = typeof(Core.Epoch).Assembly;
+    private static readonly Assembly Persistence = typeof(Persistence.MigrationRunner).Assembly;
+    private static readonly Assembly Cluster = typeof(Cluster.Membership.CellRing).Assembly;
+    private static readonly Assembly Features = typeof(Features.Node.SeyirNode).Assembly;
+    private static readonly Assembly Observability = typeof(Observability.SeyirMetrics).Assembly;
+    private static readonly Assembly Sqlite = typeof(Persistence.Sqlite.SqliteDatabase).Assembly;
+    private static readonly Assembly Postgres = typeof(Persistence.Postgres.PostgresFlowStore).Assembly;
+    private static readonly Assembly Mongo = typeof(Persistence.Mongo.MongoContext).Assembly;
+    private static readonly Assembly Server = typeof(Server.SeyirHost).Assembly;
 
     private static readonly string[] Infrastructure =
         ["Npgsql", "Microsoft.Data.Sqlite", "MongoDB", "Microsoft.AspNetCore", "Grpc", "Microsoft.Extensions.Hosting", "Microsoft.Extensions.Logging", "OpenTelemetry"];

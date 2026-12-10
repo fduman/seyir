@@ -414,7 +414,7 @@ else if (_error is null)
     private bool _follow = true; // kullanıcı canlı izlemeyi kapatmadıysa
     private bool _following;
     private string? _liveError;
-    private IReadOnlyList<Seyir.Protocol.Admin.Finding>? _findings; // null: teşhis yok (kapanmış run, eski sunucu, okunamadı)
+    private IReadOnlyList<Protocol.Admin.Finding>? _findings; // null: teşhis yok (kapanmış run, eski sunucu, okunamadı)
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private Dictionary<long, string> _childNamespaces = [];
     private bool _truncated;

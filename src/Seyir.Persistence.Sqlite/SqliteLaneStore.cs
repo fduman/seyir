@@ -78,7 +78,7 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             }
             await using var delete = Command(conn, tx, lane,
                 "DELETE FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no = $task;");
-            var task = delete.Parameters.Add("$task", Microsoft.Data.Sqlite.SqliteType.Integer);
+            var task = delete.Parameters.Add("$task", SqliteType.Integer);
             foreach (long taskNo in taskNos)
             {
                 task.Value = taskNo;

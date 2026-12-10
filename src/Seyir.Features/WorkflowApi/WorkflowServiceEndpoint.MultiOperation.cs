@@ -50,7 +50,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         // İşlem başına kurallar (Temporal: convertToHistoryMultiOperationItem); hata o işlemin durumu olur.
         var startError = StartOperationError(request.Namespace, start);
-        RpcException? updateError = null;
+        RpcException? updateError;
         UpdateWorkflowExecutionLifecycleStage stage = UpdateWorkflowExecutionLifecycleStage.Completed;
         try
         {
@@ -229,7 +229,7 @@ public sealed partial class WorkflowServiceEndpoint
         var status = new MultiOperationExecutionFailure.Types.OperationStatus { Code = (int)error.StatusCode, Message = error.Status.Detail };
         if (error.Trailers.GetValueBytes("grpc-status-details-bin") is { } bytes)
         {
-            status.Details.AddRange(Seyir.Protocol.Rpc.Status.Parser.ParseFrom(bytes).Details);
+            status.Details.AddRange(Protocol.Rpc.Status.Parser.ParseFrom(bytes).Details);
         }
         return status;
     }

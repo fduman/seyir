@@ -14,7 +14,6 @@ using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.ErrorDetails.V1;
 using Temporalio.Api.History.V1;
-using Temporalio.Api.Namespace.V1;
 using Temporalio.Api.WorkflowService.V1;
 
 namespace Seyir.Features.WorkflowApi;
@@ -155,14 +154,14 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             // Turn başlatma yazısında bu poll'a başlatıldı; aynı poll kimliğiyle başlatma tekrarı onun task'ını kurar.
             var record = await engine.ReadAsync(flow, m => m.Info.Turn is { } turn && turn.RequestId == eager.RequestId
-                ? new Seyir.Protocol.Persistence.DispatchRecord
+                ? new Protocol.Persistence.DispatchRecord
                 {
                     RealmId = m.Info.RealmId,
                     FlowId = m.Info.FlowId,
                     RunId = m.Info.RunId,
                     TaskQueue = turn.TaskQueue,
                     NormalTaskQueue = m.Info.TaskQueue,
-                    Turn = new Seyir.Protocol.Persistence.TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+                    Turn = new Protocol.Persistence.TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
                 }
                 : null, context.CancellationToken);
             if (record is null)
@@ -503,7 +502,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             return new FlowCallResult(FlowCallStatus.NotFound); // standalone activity'nin alanı: workflow işlemleri dokunmaz
         }
         var realm = await RealmAsync(ns, context);
-        var engine = await EngineAsync(realm, execution!.WorkflowId, context);
+        var engine = await EngineAsync(realm, execution.WorkflowId, context);
         Guid? first = string.IsNullOrEmpty(firstExecutionRunId) ? null : ParseRunId(firstExecutionRunId);
         // Temporal sırası: önce kapanış, sonra zincir denetimi.
         FlowOpResult Guarded(FlowMachine m, DateTimeOffset now) =>
@@ -1065,7 +1064,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Seyir.Protocol.Node.HistoryContinuation continuation;
         try
         {
-            continuation = Seyir.Protocol.Node.HistoryContinuation.Parser.ParseFrom(request.NextPageToken.Span[TurnHistoryPrefixBytes.Length..]);
+            continuation = Protocol.Node.HistoryContinuation.Parser.ParseFrom(request.NextPageToken.Span[TurnHistoryPrefixBytes.Length..]);
         }
         catch (InvalidProtocolBufferException)
         {

@@ -84,7 +84,7 @@ public sealed class UiHistoryTests
     {
         var items = HistoryGroups.Build(Sample(), includeWorkflowTasks: true);
         var tasks = items.Where(i => i.Kind == HistoryKind.WorkflowTask).ToList();
-        Assert.Equal([("Tamamlandı", "w1"), ("Hata · nondeterminism", (string?)null)], tasks.Select(t => (t.State, t.Detail)));
+        Assert.Equal([("Tamamlandı", "w1"), ("Hata · nondeterminism", null)], tasks.Select(t => (t.State, t.Detail)));
     }
 
     [Fact]

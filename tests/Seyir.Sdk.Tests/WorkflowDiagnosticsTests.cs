@@ -90,7 +90,7 @@ public sealed class WorkflowDiagnosticsTests
         var scheduled = E(5, EventType.ActivityTaskScheduled, 20, e => e.ActivityTaskScheduledEventAttributes = new() { ActivityId = "7", TaskQueue = new() { Name = "kargo" } });
         var (findings, checks) = WorkflowRules.Evaluate(d, [scheduled], Now);
         Assert.Empty(findings);
-        Assert.Equal([("orders", TaskKind.Workflow, (string?)null), ("kargo", TaskKind.Activity, "7")], checks.Select(c => (c.TaskQueue, c.Kind, c.ActivityId)));
+        Assert.Equal([("orders", TaskKind.Workflow, null), ("kargo", TaskKind.Activity, "7")], checks.Select(c => (c.TaskQueue, c.Kind, c.ActivityId)));
         Assert.Equal("workflow.activity_not_picked", WorkflowRules.NotPickedUp(checks[1]).Code);
     }
 

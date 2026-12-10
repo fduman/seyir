@@ -1,10 +1,8 @@
 extern alias protocol;
 using Google.Protobuf;
-using Grpc.Net.Client;
 using protocol::Temporalio.Api.Common.V1;
 using protocol::Temporalio.Api.Enums.V1;
 using protocol::Temporalio.Api.ErrorDetails.V1;
-using protocol::Temporalio.Api.Sdk.V1;
 using protocol::Temporalio.Api.WorkflowService.V1;
 using Temporalio.Client;
 using Temporalio.Worker;
@@ -73,7 +71,7 @@ public sealed class StartMetadataTests
             // Çakışma hatası da zincirin ilk run'ını taşır.
             var again = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
                 await workflows.StartWorkflowExecutionAsync(Start(id), cancellationToken: Ct));
-            var status = Seyir.Protocol.Rpc.Status.Parser.ParseFrom(again.Trailers.GetValueBytes("grpc-status-details-bin"));
+            var status = Protocol.Rpc.Status.Parser.ParseFrom(again.Trailers.GetValueBytes("grpc-status-details-bin"));
             var failure = status.Details[0].Unpack<WorkflowExecutionAlreadyStartedFailure>();
             Assert.Equal(started.RunId, failure.FirstExecutionRunId);
             await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest

@@ -30,7 +30,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagn
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, "Record is required."));
         }
-        if (request.Record.WorkCase == Seyir.Protocol.Persistence.DispatchRecord.WorkOneofCase.None)
+        if (request.Record.WorkCase == Protocol.Persistence.DispatchRecord.WorkOneofCase.None)
         {
             // Daha yeni bir düğümün iş türü: gönderen Unimplemented'ı geçici sayar ve işi erteler (park etmez).
             throw new RpcException(new Status(StatusCode.Unimplemented, "Dispatch kind is not known to this node."));

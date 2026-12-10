@@ -136,13 +136,13 @@ public sealed partial class WorkflowServiceEndpoint
                     throw Unsupported("PostResetOperations");
                 }
                 var options = BatchOperationKinds.ResetOptionsOf(reset);
-                if (options.TargetCase == Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.BuildId)
+                if (options.TargetCase == ResetOptions.TargetOneofCase.BuildId)
                 {
                     throw Unsupported("Reset to a build id"); // worker versioning yok
                 }
-                Require(options.TargetCase != Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.None,
+                Require(options.TargetCase != ResetOptions.TargetOneofCase.None,
                     "Reset target (first workflow task, last workflow task or workflow task id) is required.");
-                Require(options.TargetCase != Temporalio.Api.Common.V1.ResetOptions.TargetOneofCase.WorkflowTaskId || options.WorkflowTaskId > 0,
+                Require(options.TargetCase != ResetOptions.TargetOneofCase.WorkflowTaskId || options.WorkflowTaskId > 0,
                     "WorkflowTaskId must be positive.");
                 break;
             case StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation:

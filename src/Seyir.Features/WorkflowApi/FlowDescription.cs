@@ -1,7 +1,6 @@
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Flows;
 using Seyir.Protocol.Persistence;
-using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.Workflow.V1;
 using Temporalio.Api.WorkflowService.V1;

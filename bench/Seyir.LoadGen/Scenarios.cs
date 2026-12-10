@@ -113,7 +113,7 @@ public static class Scenarios
             "timer" => async (id, m) =>
             {
                 var input = new LoadInput(payload, Interval: o.Timer);
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<TimerWorkflow>)await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
+                var h = await StartAsync(id, m, async () => await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "signal" => async (id, m) =>
@@ -205,7 +205,7 @@ public static class Scenarios
         };
     }
 
-    private static readonly Temporalio.Client.RpcOptions SdkRetry = new() { Retry = true };
+    private static readonly RpcOptions SdkRetry = new() { Retry = true };
 
     /// <summary>Geçici istemci hatalarında süre sınırlı yeniden deneme (<see cref="LoadOptions.RetryFor"/>).</summary>
     private sealed class Retrier(TimeSpan retryFor)
@@ -245,12 +245,5 @@ public static class Scenarios
         var result = await call();
         rec.Record(op, Stopwatch.GetElapsedTime(start), measured);
         return result;
-    }
-
-    private static async Task Timed(LatencyRecorder rec, string op, bool measured, Func<Task> call)
-    {
-        long start = Stopwatch.GetTimestamp();
-        await call();
-        rec.Record(op, Stopwatch.GetElapsedTime(start), measured);
     }
 }

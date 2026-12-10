@@ -1,4 +1,3 @@
-using Seyir.Server;
 using Temporalio.Client;
 using Temporalio.Worker;
 using Temporalio.Workflows;

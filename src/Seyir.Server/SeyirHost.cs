@@ -105,7 +105,7 @@ public static class SeyirHost
         }
         if (traces)
         {
-            otel.WithTracing(t => t.AddSource(Seyir.Core.SeyirTracing.Name).AddOtlpExporter());
+            otel.WithTracing(t => t.AddSource(Core.SeyirTracing.Name).AddOtlpExporter());
         }
         if (logs)
         {
@@ -193,7 +193,7 @@ public static class SeyirHost
     /// <summary>Port ayarı: verilmemişse null; geçersizse açılış durur (sessizce varsayılana düşmez).</summary>
     private static int? PortOf(ConfigurationManager config, string key) =>
         config[key] is not { } text ? null
-        : int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int port) && port is > 0 and <= 65535
+        : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int port) && port is > 0 and <= 65535
             ? port : throw new InvalidOperationException($"{key} must be a port number (1-65535), not '{text}'.");
 
     /// <param name="args">Komut satırı (yapılandırma).</param>
@@ -252,7 +252,7 @@ public static class SeyirHost
             {
                 case "sqlite":
                     builder.Services.AddSingleton(sp => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db",
-                        sp.GetRequiredService<Seyir.Core.NodeCounters>()));
+                        sp.GetRequiredService<Core.NodeCounters>()));
                     AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
                         SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                     break;
@@ -330,12 +330,12 @@ public static class SeyirHost
             Address = config["Seyir:Address"] ?? $"localhost:{internalPort}",
             // Küme kurulurken kalıcı olarak yazılır: yanlış yazılmış değer sessizce varsayılana düşmesin.
             CellCount = config["Seyir:CellCount"] is { } cellText
-                ? int.TryParse(cellText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cells) && cells > 0
+                ? int.TryParse(cellText, NumberStyles.None, CultureInfo.InvariantCulture, out int cells) && cells > 0
                     ? cells : throw new InvalidOperationException($"Seyir:CellCount must be a positive integer, not '{cellText}'.")
                 : nodeOptions.CellCount,
             // Cell başına bellekte tutulan flow sayısı (Temporal: history.cacheMaxSize); küme analizinin flow cache bulgusu bunu önerir.
             Engine = config["Seyir:Engine:MaxCachedFlows"] is { } cachedText
-                ? int.TryParse(cachedText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 100_000
+                ? int.TryParse(cachedText, NumberStyles.None, CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 100_000
                     ? nodeOptions.Engine with { MaxCachedFlows = cached }
                     : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
                 : nodeOptions.Engine,
@@ -363,7 +363,7 @@ public static class SeyirHost
             NamespaceDeleteGrace = config["Seyir:Testing:NamespaceDeleteGrace"] is { } testGrace
                 ? IntervalOf("Seyir:Testing:NamespaceDeleteGrace", testGrace, TimeSpan.FromMilliseconds(100), TimeSpan.FromHours(1))
                 : config["Seyir:Namespaces:DeleteGrace"] is { } grace
-                    ? IntervalOf("Seyir:Namespaces:DeleteGrace", grace, Seyir.Core.Realms.NamespaceRegistry.MinimumDeleteGrace, TimeSpan.FromHours(1))
+                    ? IntervalOf("Seyir:Namespaces:DeleteGrace", grace, Core.Realms.NamespaceRegistry.MinimumDeleteGrace, TimeSpan.FromHours(1))
                     : null,
             NamespacePurgeInterval = config["Seyir:Namespaces:PurgeInterval"] is { } purge
                 ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
@@ -397,14 +397,14 @@ public static class SeyirHost
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
         {
-            Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Seyir.Core.NodeCounters>() },
+            Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Core.NodeCounters>() },
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
-            BatchWakes = sp.GetRequiredService<Seyir.Features.Batch.BatchRunner>(),
+            BatchWakes = sp.GetRequiredService<Features.Batch.BatchRunner>(),
         });
         // Batch yürütücüsü hedeflere işlemi bu düğümün kendi SDK portundan uygular (Temporal: batcher frontend'i çağırır):
         // yönlendirme, doğrulama ve hata eşlemesi normal istekteki gibi.
         builder.Services.AddSingleton(_ => new BatchChannel(port));
-        builder.Services.AddSingleton(sp => new Seyir.Features.Batch.BatchRunner(
+        builder.Services.AddSingleton(sp => new Features.Batch.BatchRunner(
             () => sp.GetRequiredService<BatchChannel>().Client, nodeOptions.Batch, sp.GetRequiredService<INodeEvents>(), nodeOptions.Time));
         // Şema adımı yoksa (dışarıdan verilen depo) her sürüm bir biçim düzeyidir: bütün özellikler açık.
         var format = new ClusterFormat(steps?
@@ -416,24 +416,24 @@ public static class SeyirHost
         builder.Services.AddSingleton(sp => new SeyirMetrics(sp.GetRequiredService<System.Diagnostics.Metrics.IMeterFactory>())
         {
             BreakdownByTaskQueue = breakdownByTaskQueue,
-            QueueReads = sp.GetRequiredService<Seyir.Core.NodeCounters>().QueueReads,
-            AlarmOutcomes = sp.GetRequiredService<Seyir.Core.NodeCounters>().AlarmOutcomes,
+            QueueReads = sp.GetRequiredService<Core.NodeCounters>().QueueReads,
+            AlarmOutcomes = sp.GetRequiredService<Core.NodeCounters>().AlarmOutcomes,
         });
         builder.Services.AddSingleton<INodeEvents, LoggingNodeEvents>();
-        builder.Services.AddSingleton<Seyir.Core.NodeCounters>(); // iç sayaçlar: cell yazı bileti, flow cache, SQLite yazarı (küme analizi)
+        builder.Services.AddSingleton<Core.NodeCounters>(); // iç sayaçlar: cell yazı bileti, flow cache, SQLite yazarı (küme analizi)
         // Düğüm iç çağrılar için kanal havuzunu kullanır; havuz da düğümün canlı üye listesini (çağrı anında) okur.
         builder.Services.AddSingleton(sp => new PeerClients(nodeOptions.NodeId, internalPort, () => sp.GetRequiredService<SeyirNode>().LiveAddresses,
             new TracingClientInterceptor()));
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddSingleton<ClusterDescriber>(); // yönetim servisinin görüntüsü (kısa süre paylaşılır)
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.TaskQueueDiagnostics>(); // yönetim servisinin task queue teşhisi
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
-        builder.Services.AddHostedService(sp => sp.GetRequiredService<Seyir.Features.Diagnostics.NodeLoadMonitor>());
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.SchedulePreview>(); // yönetim servisinin schedule önizlemesi
-        builder.Services.AddSingleton<Seyir.Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
+        builder.Services.AddSingleton<Features.Diagnostics.TaskQueueDiagnostics>(); // yönetim servisinin task queue teşhisi
+        builder.Services.AddSingleton<Features.Diagnostics.WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
+        builder.Services.AddSingleton<Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<Features.Diagnostics.NodeLoadMonitor>());
+        builder.Services.AddSingleton<Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
+        builder.Services.AddSingleton<Features.Diagnostics.SchedulePreview>(); // yönetim servisinin schedule önizlemesi
+        builder.Services.AddSingleton<Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());
@@ -498,8 +498,8 @@ public static class SeyirHost
         app.MapGet("/seyir/chaos/clock", context => WriteOffsetAsync(context, clock));
         app.MapPost("/seyir/chaos/clock", context =>
         {
-            if (!long.TryParse(context.Request.Query["offsetMs"], System.Globalization.NumberStyles.AllowLeadingSign,
-                    System.Globalization.CultureInfo.InvariantCulture, out long offsetMs)
+            if (!long.TryParse(context.Request.Query["offsetMs"], NumberStyles.AllowLeadingSign,
+                    CultureInfo.InvariantCulture, out long offsetMs)
                 || TimeSpan.FromMilliseconds(offsetMs).Duration() > ChaosTimeProvider.MaxOffset)
             {
                 context.Response.StatusCode = StatusCodes.Status400BadRequest;
@@ -512,7 +512,7 @@ public static class SeyirHost
         });
 
         static Task WriteOffsetAsync(HttpContext context, ChaosTimeProvider clock) =>
-            context.Response.WriteAsync(string.Create(System.Globalization.CultureInfo.InvariantCulture,
+            context.Response.WriteAsync(string.Create(CultureInfo.InvariantCulture,
                 $"offsetMs={(long)clock.Offset.TotalMilliseconds}\n"), context.RequestAborted);
     }
 
@@ -542,15 +542,15 @@ public static class SeyirHost
     /// <summary>Pozitif tam sayı ayarı; verilmezse varsayılan. Yanlış değer açılışı durdurur.</summary>
     internal static int PositiveIntOf(IConfiguration config, string key, int fallback) =>
         config[key] is not { } text ? fallback
-        : int.TryParse(text, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int value) && value > 0 ? value
+        : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value > 0 ? value
         : throw new InvalidOperationException($"{key} must be a positive integer, not '{text}'.");
 
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)
     {
-        var interval = double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds)
+        var interval = double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds)
             ? TimeSpan.FromSeconds(seconds)
-            : TimeSpan.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed
+            : TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var parsed) ? parsed
             : throw new InvalidOperationException($"{key} must be seconds or hh:mm:ss, not '{value}'.");
         return interval < min || interval > max
             ? throw new InvalidOperationException($"{key} must be between {min} and {max}, not {interval}.")
@@ -561,8 +561,8 @@ public static class SeyirHost
     internal static TimeSpan WatchIntervalOf(string? value)
     {
         var interval = value is null ? TimeSpan.FromSeconds(30)
-            : double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out double seconds) ? TimeSpan.FromSeconds(seconds)
-            : TimeSpan.TryParse(value, System.Globalization.CultureInfo.InvariantCulture, out var parsed) ? parsed
+            : double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out double seconds) ? TimeSpan.FromSeconds(seconds)
+            : TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var parsed) ? parsed
             : throw new InvalidOperationException($"Seyir:Migration:WatchInterval must be seconds or hh:mm:ss, not '{value}'.");
         return interval < TimeSpan.FromMilliseconds(100) || interval > TimeSpan.FromHours(1)
             ? throw new InvalidOperationException($"Seyir:Migration:WatchInterval must be between 100 ms and 1 hour, not {interval}.")
@@ -601,7 +601,7 @@ public static class SeyirHost
             // Standalone sunucuda transaction yok: açılış burada açık bir hatayla durur.
             await db.VerifyTopologyAsync(app.Lifetime.ApplicationStopping);
             runner = new MigrationRunner(steps, TimeProvider.System);
-            open = ct => Task.FromResult<(IAsyncDisposable, ISchemaSession)>((NoConnection.Instance, new MongoSchemaSession(db)));
+            open = _ => Task.FromResult<(IAsyncDisposable, ISchemaSession)>((NoConnection.Instance, new MongoSchemaSession(db)));
         }
         else
         {

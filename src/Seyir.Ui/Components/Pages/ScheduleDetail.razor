@@ -45,7 +45,7 @@
     @if (info is { MissedCatchupWindow: > 0 } || info is { OverlapSkipped: > 0 } || info is { BufferDropped: > 0 })
     {
         <Banner Kind="warn" Title="Atlanan çalıştırmalar var">
-            Yakalama penceresi kaçırılan: @info!.MissedCatchupWindow · çakışma nedeniyle atlanan: @info.OverlapSkipped · tampondan düşen: @info.BufferDropped.
+            Yakalama penceresi kaçırılan: @info.MissedCatchupWindow · çakışma nedeniyle atlanan: @info.OverlapSkipped · tampondan düşen: @info.BufferDropped.
             Atlananlar normalse sorun yok; değilse çakışma politikasını ya da yakalama penceresini gözden geçirin.
         </Banner>
     }

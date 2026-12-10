@@ -69,7 +69,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         p.AddWithValue("$status", e.Status);
         p.AddWithValue("$start", Micros(e.StartTime));
         p.AddWithValue("$exec", Micros(e.ExecutionTime));
-        p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : (object)DBNull.Value);
+        p.AddWithValue("$close", e.CloseTime is { } close ? Micros(close) : DBNull.Value);
         p.AddWithValue("$hlen", (object?)e.HistoryLength ?? DBNull.Value);
         p.AddWithValue("$stc", (object?)e.StateTransitionCount ?? DBNull.Value);
         p.AddWithValue("$hsize", (object?)e.HistorySizeBytes ?? DBNull.Value);
@@ -311,7 +311,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
                 reader.GetString(3),
                 reader.GetString(4),
                 TimeSpan.FromMilliseconds(reader.GetInt64(5)),
-                Seyir.Core.Realms.NamespaceData.Decode(reader.GetString(6)),
+                Core.Realms.NamespaceData.Decode(reader.GetString(6)),
                 reader.GetInt64(7),
                 FromMicros(reader.GetInt64(8)),
                 FromMicros(reader.GetInt64(9)),
@@ -383,7 +383,7 @@ public sealed class SqliteCatalogStore(SqliteDatabase db) : ICatalogStore
         p.AddWithValue("$description", r.Description);
         p.AddWithValue("$owner", r.OwnerEmail);
         p.AddWithValue("$retention", (long)r.Retention.TotalMilliseconds);
-        p.AddWithValue("$data", Seyir.Core.Realms.NamespaceData.Encode(r.Data));
+        p.AddWithValue("$data", Core.Realms.NamespaceData.Encode(r.Data));
         p.AddWithValue("$version", r.Version);
         p.AddWithValue("$created", Micros(r.CreatedAt));
         p.AddWithValue("$updated", Micros(r.UpdatedAt));

@@ -1,5 +1,4 @@
 using Grpc.Core;
-using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Common.V1;

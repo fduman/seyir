@@ -107,13 +107,13 @@ public sealed class JournalReaderTests
     [Fact]
     public void Non_contiguous_ancestors_in_a_run_record_are_refused()
     {
-        var info = new Seyir.Protocol.Persistence.FlowInfo
+        var info = new Protocol.Persistence.FlowInfo
         {
             RunId = Guid.NewGuid().ToString(),
             JournalTreeId = Google.Protobuf.ByteString.CopyFrom(Tree.ToByteArray()),
             JournalBranchId = Google.Protobuf.ByteString.CopyFrom(Fork.ToByteArray()),
         };
-        info.JournalAncestors.Add(new Seyir.Protocol.Persistence.JournalAncestor
+        info.JournalAncestors.Add(new Protocol.Persistence.JournalAncestor
         {
             BranchId = Google.Protobuf.ByteString.CopyFrom(Base.ToByteArray()), BeginNode = 2, EndNode = 6,
         });

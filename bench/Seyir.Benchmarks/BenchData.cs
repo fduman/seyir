@@ -3,8 +3,6 @@ using Google.Protobuf.WellKnownTypes;
 using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
-using Seyir.Core.Ports;
-using Seyir.Core.Queues;
 using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;

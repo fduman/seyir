@@ -53,7 +53,7 @@ public sealed record FlowEngineOptions
     public TimeProvider Time { get; init; } = TimeProvider.System;
 
     /// <summary>Commit edilmiş işlemlerin gözlemleri (metrik); varsayılan hiçbir şey yapmaz.</summary>
-    public Ports.IFlowObserver Observer { get; init; } = Ports.NullFlowObserver.Instance;
+    public IFlowObserver Observer { get; init; } = NullFlowObserver.Instance;
 }
 
 /// <summary><see cref="FlowEngine.DeleteRunAsync"/> sonucu.</summary>

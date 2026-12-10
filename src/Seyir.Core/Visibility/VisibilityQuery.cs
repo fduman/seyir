@@ -334,7 +334,7 @@ public static partial class VisibilityQueries
                     CatalogFilter eq = Parse(values) is { } g ? new CatalogCompare(column, CatalogOperator.Equal, g) : CatalogNone.Instance;
                     return op == "=" ? eq : new CatalogNot(eq);
                 case "in" or "not in":
-                    var ids = ((IReadOnlyList<object>)values).Select(Parse).Where(g => g is not null).Select(g => (object)g!.Value).ToList();
+                    var ids = ((IReadOnlyList<object>)values).Select(Parse).Where(id => id is not null).Select(id => (object)id!.Value).ToList();
                     CatalogFilter any = ids.Count > 0 ? new CatalogIn(column, ids, false) : CatalogNone.Instance;
                     return op == "in" ? any : new CatalogNot(any);
                 default:

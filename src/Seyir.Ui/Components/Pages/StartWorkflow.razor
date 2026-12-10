@@ -1,8 +1,6 @@
 @page "/namespaces/{Namespace}/start"
 @* Workflow başlatma formu; ?like=&run= ile mevcut bir run'ın başlangıç olayından doldurulur ("benzerini başlat"). *@
-@using Grpc.Core
 @using System.Text.Json
-@using Temporalio.Api.Enums.V1
 @implements IDisposable
 @inject SeyirApi Api
 @inject UiOptions Options

@@ -19,15 +19,15 @@ public sealed class ClusterNodeTests : IAsyncLifetime
     private readonly System.Collections.Concurrent.ConcurrentQueue<string> _diagLog = new();
     private string DiagText => string.Join(" | ", _diagLog);
 
-    private sealed class Diag(string node, System.Collections.Concurrent.ConcurrentQueue<string> log) : Seyir.Core.Ports.INodeEvents
+    private sealed class Diag(string node, System.Collections.Concurrent.ConcurrentQueue<string> log) : INodeEvents
     {
         private void Add(string s) => log.Enqueue($"{DateTime.UtcNow:HH:mm:ss.fff} {node} {s}");
         public void CellAcquired(CellId cell, Epoch epoch) => Add($"acq {cell} {epoch}");
         public void CellLost(CellId cell, Epoch epoch) => Add($"lost {cell} {epoch}");
         public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error) => Add($"renewfail {cell} {epoch} {error?.GetType().Name} {error?.Message}");
         public void CellAcquireFailed(CellId cell, Exception error) => Add($"acqfail {cell} {error.GetType().Name} {error.Message}");
-        public void QueueProcessorFailed(CellId cell, Seyir.Core.Queues.CellQueueKind kind, int n, Exception error) => Add($"qfail {cell} {kind} {error.Message}");
-        public void TaskParked(CellId cell, Seyir.Core.Queues.CellQueueKind kind, Seyir.Core.Queues.QueueKey key, Exception error) => Add($"park {cell}");
+        public void QueueProcessorFailed(CellId cell, Core.Queues.CellQueueKind kind, int n, Exception error) => Add($"qfail {cell} {kind} {error.Message}");
+        public void TaskParked(CellId cell, Core.Queues.CellQueueKind kind, Core.Queues.QueueKey key, Exception error) => Add($"park {cell}");
         public void MembershipChanged(string nodeId, IReadOnlyList<string> members) => Add($"view {nodeId} [{string.Join(",", members)}]");
         public void MembershipFailed(string nodeId, Exception error) => Add($"mfail {nodeId} {error.GetType().Name} {error.Message}");
     }
@@ -146,7 +146,7 @@ public sealed class ClusterNodeTests : IAsyncLifetime
             .First(id => b.HostedCells.Contains(new Core.Cells.CellRouter(Cells).Route(Realm, id)));
         // Bölünme denetleyicinin kararıdır; kira bir an bayat görünümlü diğer düğümde olabilir (epoch fence korur, yazı
         // CellLost döner). İstemcinin yaptığı gibi yeniden denenir.
-        var run = default(FlowCallResult);
+        FlowCallResult run;
         var deadline = DateTime.UtcNow.AddSeconds(20);
         while (true)
         {

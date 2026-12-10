@@ -55,7 +55,7 @@ public sealed class ClusterDiagnosticsTests
     public void The_monitor_reads_the_nodes_internal_counters()
     {
         using var services = Metrics();
-        var counters = new Seyir.Core.NodeCounters();
+        var counters = new Core.NodeCounters();
         counters.WriteTicketWaited(TimeSpan.FromSeconds(1)); // kurulumdan önceki değer aralığa girmez
         using var monitor = new NodeLoadMonitor(services.GetRequiredService<IMeterFactory>(), counters: counters);
         var empty = monitor.Collect();

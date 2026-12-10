@@ -102,7 +102,7 @@ public sealed class ScheduleTests
                 },
             }, cancellationToken: Ct);
 
-            var execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = Seyir.Core.Flows.FlowMachine.ScheduleFlowId(id) };
+            var execution = new protocol::Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = Core.Flows.FlowMachine.ScheduleFlowId(id) };
             var calls = new Dictionary<string, Func<Task>>
             {
                 ["signal"] = async () => await service.SignalWorkflowExecutionAsync(new SignalWorkflowExecutionRequest
