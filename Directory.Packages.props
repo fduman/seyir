@@ -1,37 +1,37 @@
 <Project>
   <!-- Resmî ve kararlı sürümler (2026-11-28 itibarıyla NuGet'teki en güncel kararlı). Önizleme sürümü kullanılmaz. -->
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Data.Sqlite" Version="11.0.1" />
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <!-- MongoDB adaptörü (kullanıcı kararı, 9 Aralık 2026): MongoDB Inc.'in resmî .NET sürücüsü. -->
     <PackageVersion Include="MongoDB.Driver" Version="3.14.1" />
-    <PackageVersion Include="System.IO.Hashing" Version="11.0.0" />
+    <PackageVersion Include="System.IO.Hashing" Version="11.0.1" />
     <PackageVersion Include="Google.Protobuf" Version="3.36.2" />
     <!-- Cron ifadeleri (Temporal CronSchedule); kullanıcı kararı, 28 Kasım 2026. -->
     <PackageVersion Include="Cronos" Version="0.13.0" />
     <PackageVersion Include="Grpc.AspNetCore" Version="2.85.0" />
     <PackageVersion Include="Grpc.AspNetCore.HealthChecks" Version="2.85.0" />
     <PackageVersion Include="Grpc.Core.Api" Version="2.85.0" />
-    <PackageVersion Include="Grpc.Tools" Version="2.85.0" />
-    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.12.0" />
-    <PackageVersion Include="xunit.v3" Version="4.0.3" />
-    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
+    <PackageVersion Include="Grpc.Tools" Version="2.86.0" />
+    <PackageVersion Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
+    <PackageVersion Include="xunit.v3" Version="4.0.4" />
+    <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.2" />
     <PackageVersion Include="Testcontainers.PostgreSql" Version="4.17.0" />
     <PackageVersion Include="Testcontainers.MongoDb" Version="4.17.0" />
     <!-- Resmî Temporal .NET SDK'sı (yalnızca SDK uyum testleri). Sürüm sabahki derlemede en güncel kararlıya çekilecek. -->
-    <PackageVersion Include="Temporalio" Version="1.22.0" />
+    <PackageVersion Include="Temporalio" Version="1.23.0" />
     <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
     <!-- Yük üreticisinin ayarları (kullanıcı kararı, 1 Aralık 2026): sunucuyla aynı Anahtar=değer stili. -->
-    <PackageVersion Include="Microsoft.Extensions.Configuration.CommandLine" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.0" />
-    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.CommandLine" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.EnvironmentVariables" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.Configuration.Binder" Version="11.0.1" />
     <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
     <PackageVersion Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.21.0" />
-    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.0.1" />
+    <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="11.1.0" />
     <!-- Arayüz (Faz 4f; kullanıcı kararı, 1 Aralık 2026): ayrı Blazor uygulaması, MudBlazor bileşenleri, Seyir'e gRPC ile bağlanır. -->
     <PackageVersion Include="MudBlazor" Version="9.14.0" />
     <!-- Arayüz yenileme (kullanıcı kararı, 3 Aralık 2026): .NET'in QuickGrid'i + Seyir'in kendi CSS tasarım sistemi; MudBlazor sayfa sayfa kalkar. -->
-    <PackageVersion Include="Microsoft.AspNetCore.Components.QuickGrid" Version="11.0.0" />
+    <PackageVersion Include="Microsoft.AspNetCore.Components.QuickGrid" Version="11.0.1" />
     <PackageVersion Include="Grpc.Net.Client" Version="2.85.0" />
   </ItemGroup>
 </Project>
