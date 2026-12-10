@@ -8,7 +8,7 @@ namespace Seyir.Core.Tests.Schedules;
 /// <summary>Temporal'ın spec_test.go ve calendar_test.go vakalarının portu (aynı girdiler, aynı beklenen anlar).</summary>
 public sealed class ScheduleSpecTests
 {
-    private static readonly TimeZoneInfo Pacific = TimeZoneInfo.FindSystemTimeZoneById("US/Pacific");
+    private static readonly TimeZoneInfo Pacific = TimeZoneInfo.FindSystemTimeZoneById("America/Los_Angeles");
 
     private static DateTimeOffset Utc(int y, int mo, int d, int h, int mi, int s, int ms = 0) => new(y, mo, d, h, mi, s, ms, TimeSpan.Zero);
 
@@ -293,7 +293,7 @@ public sealed class ScheduleSpecTests
         Assert.Contains("Year is not in range", Assert.Throws<ScheduleSpecException>(() => ScheduleCalendar.ParseCron("0 1 2 3 4 1999")).Message,
             StringComparison.Ordinal);
 
-        (cal, iv, tz) = ScheduleCalendar.ParseCron("CRON_TZ=US/Pacific 55 55,57 5 2/2 * wed-thurs *  # explanation");
+        (cal, iv, tz) = ScheduleCalendar.ParseCron("CRON_TZ=America/Los_Angeles 55 55,57 5 2/2 * wed-thurs *  # explanation");
         Assert.Equal(new StructuredCalendarSpec
         {
             Second = { new Range { Start = 55 } },
@@ -305,7 +305,7 @@ public sealed class ScheduleSpecTests
             Comment = "explanation",
         }, cal);
         Assert.Null(iv);
-        Assert.Equal("US/Pacific", tz);
+        Assert.Equal("America/Los_Angeles", tz);
 
         (cal, _, _) = ScheduleCalendar.ParseCron("@monthly");
         Assert.Equal(new StructuredCalendarSpec
@@ -374,9 +374,9 @@ public sealed class ScheduleSpecTests
     [Fact]
     public void Calendar_next_across_dst()
     {
-        CheckSequence("CRON_TZ=US/Pacific 33 33 2 * * * *", InPacific(2022, 3, 11, 20, 0, 0),
+        CheckSequence("CRON_TZ=America/Los_Angeles 33 33 2 * * * *", InPacific(2022, 3, 11, 20, 0, 0),
             InPacific(2022, 3, 12, 2, 33, 33), InPacific(2022, 3, 14, 2, 33, 33)); // 13 Mart'ta 2:33:33 yok
-        CheckSequence("CRON_TZ=US/Pacific 33 33,44 1 * * * *", InPacific(2021, 11, 7, 0, 15, 15),
+        CheckSequence("CRON_TZ=America/Los_Angeles 33 33,44 1 * * * *", InPacific(2021, 11, 7, 0, 15, 15),
             InPacific(2021, 11, 7, 1, 33, 33), InPacific(2021, 11, 7, 1, 44, 33),
             InPacific(2021, 11, 7, 1, 33, 33) + 3600, InPacific(2021, 11, 7, 1, 44, 33) + 3600, // 7 Kasım'da iki 1:33:33
             InPacific(2021, 11, 8, 1, 33, 33));
@@ -467,8 +467,8 @@ public sealed class ScheduleSpecTests
     [InlineData("Australia/Lord_Howe", 2022, 4, 3, 1, 45, 1648912500L)]
     [InlineData("Europe/London", 2022, 3, 27, 1, 30, 1648344600L)]
     [InlineData("Europe/London", 2022, 10, 30, 1, 30, 1667093400L)]
-    [InlineData("US/Pacific", 2022, 3, 13, 2, 30, 1647163800L)]
-    [InlineData("US/Pacific", 2022, 11, 6, 1, 30, 1667723400L)]
+    [InlineData("America/Los_Angeles", 2022, 3, 13, 2, 30, 1647163800L)]
+    [InlineData("America/Los_Angeles", 2022, 11, 6, 1, 30, 1667723400L)]
     [InlineData("America/Sao_Paulo", 2018, 11, 4, 0, 30, 1541298600L)]
     [InlineData("America/Sao_Paulo", 2019, 2, 16, 23, 30, 1550367000L)]
     public void Skipped_and_repeated_local_times_resolve_like_go_time_date(string zone, int y, int mo, int d, int h, int mi, long expected)
