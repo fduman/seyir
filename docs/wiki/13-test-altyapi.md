@@ -384,7 +384,7 @@ flowchart TD
     E -->|schedule, workflow_dispatch| BM["benchmarks (90 dk sınır)"]
     BT --> R1[dotnet restore Seyir.slnx]
     R1 --> B1[dotnet build -c Release]
-    B1 --> T1["dotnet test Seyir.slnx -c Release --no-build --logger trx<br/>(SQLite + PostgreSQL, runner Docker'ı Testcontainers'a verir)"]
+    B1 --> T1["dotnet test --solution Seyir.slnx -c Release --no-build --report-xunit-trx<br/>(SQLite + PostgreSQL, runner Docker'ı Testcontainers'a verir)"]
     T1 --> A1[test-results artifact]
     BM --> BL["Önceki gece: gh run list/download -n benchmarks → baseline/ (son 10 gece koşusundan ilki)"]
     BL --> RB["dotnet run -c Release --project bench/Seyir.Benchmarks -- --filter '*' --exporters json"]
@@ -683,7 +683,7 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 
 - **`SeyirHost.BuildAsync` imzası testlerin kurulumudur:** `TestServer` ona komut satırı argümanı ve `schemaSteps` verir. Yeni zorunlu ayar eklersen `TestServer`'ı da güncelle; açılışta ağır iş eklersen bütün SDK testleri (her test kendi sunucusunu açar) yavaşlar.
 - **Port ayrıntısı:** `TestServer` iç portu da `FreePort()` ile seçer ve `--Seyir:Bind=loopback` verir; `Seyir:Address` vermediği için iç adres `localhost:<iç port>` olur (çok düğümlü testlerde aynı makinede geçerli).
-- **CI test komutu ile README farklı:** CI `dotnet test Seyir.slnx -c Release --no-build --logger "trx" --results-directory TestResults` (konumsal argüman, VSTest `--logger`), README `dotnet test --solution Seyir.slnx`. `global.json` MTP'yi seçtiği için .NET 10+ `dotnet test`'in MTP kipinde konumsal çözüm argümanı ve `--logger` kabul edilmeyebilir; CI'ın bu hâliyle yeşil olup olmadığı bu ortamda **doğrulanamadı**. Değiştirirken ikisini hizalayın.
+- **CI test komutu MTP sözdizimi kullanır:** `global.json` Microsoft.Testing.Platform'u seçtiği için çözüm `--solution` ile verilir ve VSTest'in `--logger`'ı çalışmaz ("Zero tests ran", çıkış 5). trx dosyasını xunit.v3'ün kendi seçeneği `--report-xunit-trx` üretir, ek paket gerekmez.
 - **Bütçe anahtarları:** benchmark sınıfını/metodunu yeniden adlandırmak ya da `[Params]` değeri eklemek bütçe anahtarını değiştirir: eski anahtar "EKSİK", yeni "BÜTÇE YOK" olur, gece CI'ı kırılır. `Tip.Metot` (parametresiz) anahtarı bütün parametre değerlerini kapsar.
 - **Karşılaştırma tabanı** artifact adına (`benchmarks`) ve klasör yapısına (`baseline/results`) bağlıdır; `BenchmarkDotNet.Artifacts` yükleme yolunu değiştirmek karşılaştırmayı sessizce "önceki sonuç yok"a düşürür.
 - **Sahte saat sızıntısı:** yeni bir bileşen `TimeProvider.System`'ı doğrudan kullanırsa motor testlerinde sahtelenemez; seçenek sınıfına `Time` ekleyip oradan okuyun (mevcut desen: `FlowEngineOptions.Time`, `QueueProcessorOptions.Time`, `LaneOptions.Time`, `MembershipOptions.Time`, `SeyirNodeOptions.Time`).

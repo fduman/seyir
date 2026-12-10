@@ -20,7 +20,7 @@ jobs:
       - run: dotnet restore Seyir.slnx
       - run: dotnet build Seyir.slnx -c Release --no-restore
       # Testcontainers ubuntu runner'daki Docker'ı kullanır: SQLite + PostgreSQL her PR'da.
-      - run: dotnet test Seyir.slnx -c Release --no-build --logger "trx" --results-directory TestResults
+      - run: dotnet test --solution Seyir.slnx -c Release --no-build --report-xunit-trx --results-directory TestResults
       - uses: actions/upload-artifact@v4
         if: always()
         with:
