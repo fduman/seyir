@@ -8,14 +8,17 @@
 #            sağlıklı olunca 40 sn bekle.
 #   kill     n2 SIGKILL, 10 sn sonra başlar; 110 sn sonra n1 SIGKILL, 10 sn sonra başlar.
 #   replace  n3 docker stop -t 30, yerine yeni NodeId'li seyir4 (n4) başlar (Kubernetes Deployment'taki yeni pod adı).
+#   pgpause  arıza yok; PostgreSQL her 60 sn'de 2 sn dondurulur (docker pause). Yanlış "öldü" kararı (üyelik değişimi,
+#            cell kaybı) olmamalı. Süre SEYIR_CHAOS_DURATION (varsayılan 5 dk; ölçüt koşusu 00:30:00).
 #
-# Kullanım: eng/load/chaos5.sh <rolling|kill|replace> [etiket]
+# Kullanım: eng/load/chaos5.sh <rolling|kill|replace|pgpause> [etiket]
 # Çıktı: BenchmarkDotNet.Artifacts/<etiket>.out, <etiket>/ (yük raporları, ham örnekler raw-*.csv, olaylar events.csv,
 # düğüm logları node-*.log, analiz analysis.txt).
 set -uo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
-mode=${1:?mod: rolling, kill ya da replace}
+mode=${1:?mod: rolling, kill, replace ya da pgpause}
+duration=${SEYIR_CHAOS_DURATION:-00:05:00}
 tag=${2:-chaos5-$mode}
 dir=BenchmarkDotNet.Artifacts/$tag
 out=BenchmarkDotNet.Artifacts/$tag.out
@@ -51,7 +54,7 @@ load() { # $1 süre
   chaos_up || exit 1
   sleep 5
   ev load-start
-  load 00:05:00
+  load $duration
   case $mode in
     rolling)
       sleep 40
@@ -61,6 +64,12 @@ load() { # $1 süre
       sleep 110; kill9 seyir; sleep 10; start seyir ;;
     replace)
       sleep 40; graceful seyir3; ev "start-begin seyir4"; "${c[@]}" --profile spare up -d --no-deps seyir4; healthy seyir4; ev "healthy seyir4" ;;
+    pgpause)
+      end=$(( $(date +%s) + $(echo "$duration" | awk -F: '{print $1*3600+$2*60+$3}') - 30 ))
+      while [ "$(date +%s)" -lt "$end" ]; do
+        sleep 58; ev "pause postgres"; docker pause $project-postgres-1 > /dev/null; sleep 2
+        docker unpause $project-postgres-1 > /dev/null; ev "unpause postgres"
+      done ;;
     *) echo "bilinmeyen mod $mode"; exit 2 ;;
   esac
   ev faults-done

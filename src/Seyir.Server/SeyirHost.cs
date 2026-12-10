@@ -368,11 +368,24 @@ public static class SeyirHost
             NamespacePurgeInterval = config["Seyir:Namespaces:PurgeInterval"] is { } purge
                 ? IntervalOf("Seyir:Namespaces:PurgeInterval", purge, TimeSpan.FromMilliseconds(100), TimeSpan.FromMinutes(10))
                 : TimeSpan.FromSeconds(5),
+            // Üyelik zamanlaması: çöken düğümün cell'leri ~TTL + heartbeat sonra devralınır. Kayıt süresi veritabanının saatiyle
+            // her düğümün kendi TTL'inden hesaplanır; farklı değerli (ör. eski sürüm) düğümler aynı kümede çalışabilir.
+            HeartbeatInterval = config["Seyir:HeartbeatInterval"] is { } beat
+                ? IntervalOf("Seyir:HeartbeatInterval", beat, TimeSpan.FromMilliseconds(100), TimeSpan.FromSeconds(30))
+                : nodeOptions.HeartbeatInterval,
+            MembershipTtl = config["Seyir:MembershipTtl"] is { } ttl
+                ? IntervalOf("Seyir:MembershipTtl", ttl, TimeSpan.FromMilliseconds(300), TimeSpan.FromMinutes(5))
+                : nodeOptions.MembershipTtl,
             // Düzgün kapanışta cell'ler bırakıldıktan sonra sunucunun açık kaldığı süre (istekler yeni sahiplere iletilir).
             ShutdownLameDuck = config["Seyir:ShutdownLameDuck"] is { } lameDuck
                 ? IntervalOf("Seyir:ShutdownLameDuck", lameDuck, TimeSpan.Zero, TimeSpan.FromSeconds(30))
                 : nodeOptions.ShutdownLameDuck,
         };
+        if (nodeOptions.MembershipTtl < nodeOptions.HeartbeatInterval * 3)
+        {
+            throw new InvalidOperationException(
+                $"Seyir:MembershipTtl ({nodeOptions.MembershipTtl}) must be at least three times Seyir:HeartbeatInterval ({nodeOptions.HeartbeatInterval}).");
+        }
         // Kapanış süresi (cell devri + topal ördek + bağlantıların boşalması). Kubernetes'in terminationGracePeriodSeconds'ından
         // (varsayılan 30 sn) kısa olmalı: süreç öldürülmeden üyelikten ayrılsın.
         var shutdownTimeout = config["Seyir:ShutdownTimeout"] is { } shutdownText

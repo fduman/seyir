@@ -54,9 +54,14 @@ public sealed record SeyirNodeOptions
     /// </summary>
     public bool EagerActivityExecution { get; init; } = true;
 
-    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
+    /// <summary>Üyelik heartbeat'i ve uzlaştırma aralığı (<c>Seyir:HeartbeatInterval</c>).</summary>
+    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
 
-    public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(10);
+    /// <summary>
+    /// Heartbeat gelmeyen düğümün canlı sayıldığı süre (<c>Seyir:MembershipTtl</c>); en az üç heartbeat. Çöken düğümün
+    /// cell'leri bu süre (+ bir heartbeat) sonra devralınır; veritabanı bundan uzun durursa düğüm cell'lerini bırakır.
+    /// </summary>
+    public TimeSpan MembershipTtl { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>
     /// Üyelik kaydı yazıldıktan sonra, ilk cell sahiplenilmeden önce şema uyumluluğunu yeniden denetler (migration

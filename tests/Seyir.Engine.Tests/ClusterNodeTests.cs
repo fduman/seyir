@@ -84,6 +84,8 @@ public sealed class ClusterNodeTests : IAsyncLifetime
         using var a = Node("node-a");
         using var b = Node("node-b", peers: peers, lameDuck: TimeSpan.FromSeconds(30));
         await a.StartAsync(Ct);
+        // b katıldığında a'nın kaydı görünür olsun: katılma haberi yalnızca o an canlı görülen düğümlere gider.
+        await WaitUntilAsync(() => a.HostedCells.Count == Cells, "a alone");
         await b.StartAsync(Ct);
         await WaitUntilAsync(() => SplitsAllCells(a, b), "cell split");
         string flowId = Enumerable.Range(0, 100).Select(i => $"order-{i}")

@@ -471,7 +471,7 @@ child geçmişi başlatma olayındaki run kimliğiyle değil ID ile okunur; time
 denetlenmez; zombinin reddedilen yazısı sayılmaz (zombi penceresinin gerçekten yazı denediği kanıtlanmaz); istemciler
 yalnızca `seyir`'e bağlıdır, giriş düğümü çökmez.
 
-Ölçülen (`chaos2c`/`chaos2d`, 2026-12-03): 10.200 workflow, 15.000 run, sorun 0. Donan düğümün cell'leri 11-12 sn'de
+Ölçülen (`chaos2c`/`chaos2d`, 2026-12-03, o zamanki heartbeat 2 sn / TTL 10 sn): 10.200 workflow, 15.000 run, sorun 0. Donan düğümün cell'leri 11-12 sn'de
 devralınır; bu pencerede SDK'nın varsayılan 10 sn yeniden denemesi bazı istemci çağrılarını düşürür (`RetryFor` olmadan
 koşuda iterasyonların yaklaşık %10'u).
 
@@ -554,7 +554,7 @@ ekleme/güncellemeler çoğunluğa ulaşmadığı için onaylanmamış yazılard
 istemci gibi yalnızca Envoy'a gider ve `--RetryFor` verilmez (SDK'nın varsayılan ~10 sn yeniden denemesi); ham örnekler
 `SEYIR_LOADGEN_RAW` ile dökülür, LoadGen hataları da `error.<tür>` satırı olarak bu dökümde yer alır
 (`LatencyRecorder.RecordEvent`). Signal senaryosunun sabit istek kimlikli ham `SignalWorkflowExecution` çağrısı SDK yeniden denemesi açık (`RpcOptions.Retry`) gider; ham servis çağrıları SDK'da varsayılan olarak yeniden denenmez ve bu, gerçek istemcide olmayan hatalar gösterirdi. Yük sırasında: `rolling` her düğümü sırayla `docker compose stop` (SIGTERM) + `start`,
-`kill` birini SIGKILL'ler, `replace` bir düğümü durdurup yerine yeni `NodeId`'li `seyir4`'ü başlatır. Sonda veri kapıları
+`kill` birini SIGKILL'ler, `replace` bir düğümü durdurup yerine yeni `NodeId`'li `seyir4`'ü başlatır. `pgpause` arıza yapmaz, PostgreSQL'i her 60 sn'de 2 sn dondurur (`docker pause`): kısa TTL'nin yanlış "öldü" kararı vermediği denetlenir (süre `SEYIR_CHAOS_DURATION`, ölçüt koşusu 30 dk). Analiz yük sırasındaki üyelik değişimi, cell kaybı ve heartbeat hatası loglarını sayar. Sonda veri kapıları
 ve geçmiş doğrulaması çalışır, `analyze-rolling.py` olay zamanlarını, 5 sn'lik hata ve gecikme kovalarını, cell devirlerini
 ve **cell başına sahipsiz kalma** sürelerini (`Cell N released` → yeni sahipte `acquired`, log 1006/1001) çıkarır; istemci
 loglarındaki `Connection refused` iletimlerini sayar.

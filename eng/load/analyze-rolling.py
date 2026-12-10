@@ -177,3 +177,17 @@ for f in glob.glob(os.path.join(d, '*.log')):
         continue
     refused += sum(1 for line in open(f, errors='replace') if 'Connection refused' in line)
 print(f'\nistemci loglarında "Connection refused" satırı: {refused}')
+
+# Yanlış "öldü" kararları (pgpause modu ve genel): yük başladıktan sonraki üyelik değişimleri, cell kayıpları ve
+# heartbeat hataları. Arızasız koşuda (pgpause) üyelik değişimi ve kayıp 0 olmalı.
+load_start = next((t for t, e in events if e == 'load-start'), None)
+if load_start is not None:
+    after = [x for x in logs if x[0] >= load_start]
+    mem_changes = sum(1 for x in after if x[2] == 'mem')
+    losses = sum(1 for x in after if x[2] == 'lost')
+    hb_fail = 0
+    for f in glob.glob(os.path.join(d, 'node-*.log')):
+        hb_fail += sum(1 for line in open(f, errors='replace') if 'LoggingNodeEvents[1202]' in line)
+    pauses = sum(1 for _, e in events if e.startswith('pause '))
+    print(f'yük sırasında: üyelik değişimi logu {mem_changes}, cell kaybı/fence {losses}, heartbeat hatası {hb_fail}'
+          + (f' (postgres duraklatması {pauses})' if pauses else ''))

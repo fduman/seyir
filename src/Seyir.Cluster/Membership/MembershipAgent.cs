@@ -14,13 +14,14 @@ public sealed record MembershipOptions
     public int SchemaVersion { get; init; }
 
     /// <summary>Heartbeat aralığı. Tek bir turun süre sınırı <see cref="Ttl"/>'nin üçte biridir.</summary>
-    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(2);
+    public TimeSpan HeartbeatInterval { get; init; } = TimeSpan.FromSeconds(1);
 
     /// <summary>
     /// Heartbeat gelmeyen kaydın canlı sayıldığı süre; en az üç heartbeat aralığı (tek kaçan heartbeat üyeliği
-    /// oynatmasın). Temporal ~20 sn kullanır; biz daha çabuk tepki veririz.
+    /// oynatmasın). Temporal ~20 sn kullanır; biz daha çabuk tepki veririz (çöken düğümün cell'leri ~5-6 sn'de devralınır).
+    /// Kısa TTL'nin bedeli: veritabanı TTL'den uzun duraklarsa düğüm üyeliğini taze saymaz ve cell'lerini bırakır.
     /// </summary>
-    public TimeSpan Ttl { get; init; } = TimeSpan.FromSeconds(10);
+    public TimeSpan Ttl { get; init; } = TimeSpan.FromSeconds(5);
 
     /// <summary>Süresi bu kadar önce dolmuş kayıtlar silinir (tablo büyümesin).</summary>
     public TimeSpan PruneAfter { get; init; } = TimeSpan.FromHours(1);

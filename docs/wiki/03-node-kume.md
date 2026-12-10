@@ -204,7 +204,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:592](../../src/Seyir.Server/SeyirHost.cs#L602)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:592](../../src/Seyir.Server/SeyirHost.cs#L615)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -275,7 +275,7 @@ Ayrıntılar:
 
 ### 4.2 Cell sahipliğinin edinilmesi ve devri (yeniden dengeleme)
 
-Yeni bir düğüm (C) katıldığında ya da biri ayrıldığında halka değişir. Her düğüm değişikliği **kendi** heartbeat'inde (en geç `HeartbeatInterval` = 2 sn sonra) görür; bu yüzden kısa bir süre görüntüler ayrışır.
+Yeni bir düğüm (C) katıldığında ya da biri ayrıldığında halka değişir. Her düğüm değişikliği **kendi** heartbeat'inde (en geç `HeartbeatInterval` = 1 sn sonra; ayrılan ya da katılan düğüm `RefreshMembership` ile haber verdiyse hemen) görür; bu yüzden kısa bir süre görüntüler ayrışır.
 
 ```mermaid
 sequenceDiagram
@@ -345,14 +345,14 @@ sequenceDiagram
 
 **Çökme** (B süreci aniden ölür, kaydını silemez):
 
-1. B'nin son heartbeat'i `expires_at = db_now + Ttl` (10 sn) yazmıştı. Kayıt bu süre dolana kadar canlı görünür.
+1. B'nin son heartbeat'i `expires_at = db_now + Ttl` (5 sn) yazmıştı. Kayıt bu süre dolana kadar canlı görünür.
 2. Bu sürede B'ye iletilen istekler bağlantı kuramaz: `ForwardAsync` → `Unavailable`; dispatch → `LaneUnavailableException` (task queue bekleme süresine, iş alarmla ertelenir); `StartAsync` → `TaskStartUnavailableException` (iş backlog'da kalır); relay → `RelayUnavailableException` (`DeferLink`). Hiçbir iş kaybolmaz; kuyruk kayıtları ancak teslim kabul edilince silinir.
-3. Kayıt süresi dolunca diğer düğümlerin bir sonraki `ListLiveAsync`'i B'yi göstermez (≤ `Ttl` + `HeartbeatInterval` ≈ 12 sn). Görüntü değişir, `Reconcile` yeni sahip düğümlerde `CellHost` başlatır; en çok 4'er eşzamanlı devralma (`AcquireConcurrency`).
+3. Kayıt süresi dolunca diğer düğümlerin bir sonraki `ListLiveAsync`'i B'yi göstermez (≤ `Ttl` + `HeartbeatInterval` ≈ 6 sn). Görüntü değişir, `Reconcile` yeni sahip düğümlerde `CellHost` başlatır; en çok 4'er eşzamanlı devralma (`AcquireConcurrency`).
 4. Yeni sahip epoch'u artırır, yeni `FlowEngine` önbelleği boş başlar, işleyiciler kuyruğu baştan okur. B'nin lane'leri halkada başka düğümlere düşer; kalıcı backlog store'dan yüklenir. Sticky kuyruklar bellekteydi: içindeki işler sticky süresi dolunca (ScheduleToStart alarmı) normal kuyruğa geçer (README).
 
 **Bölünme/donma** (B yaşıyor ama veritabanına ulaşamıyor ya da duraklamış):
 
-- B'nin heartbeat'leri başarısız olur; `IsFresh` son başarılı turun başlangıcından `Ttl` sonra `false` olur. `MembershipWatch` her 2 sn'de `Reconcile(view, fresh: false)` çağırır → `CellController` **bütün** cell'leri bırakır, `LaneController` bütün lane'leri kapatır, `RouteLane` `Unknown` döner.
+- B'nin heartbeat'leri başarısız olur; `IsFresh` son başarılı turun başlangıcından `Ttl` sonra `false` olur. `MembershipWatch` her heartbeat aralığında (1 sn) `Reconcile(view, fresh: false)` çağırır → `CellController` **bütün** cell'leri bırakır, `LaneController` bütün lane'leri kapatır, `RouteLane` `Unknown` döner.
 - `_lastSuccess` yazıdan önceki zamanı tuttuğu için B'nin kendi tazeliği genellikle veritabanındaki kaydından önce biter. Yine de saatler/duraklamalar yüzünden çakışma olursa yazıları epoch fence ayırır.
 - Kodda görülen sınır: salt okumalar (`FlowEngine.ReadAsync`) yalnızca bellekteki `IsOwned`'a bakar; B devredildiğini henüz fark etmediyse bu pencerede önbellekten bayat okuma yapabilir. Bazı olumsuz cevaplar (ör. "bayat", "kapalı") vermeden önce motor `AssertOwnedAsync` ile store'u yoklar ([FlowEngine.cs:886](../../src/Seyir.Core/Flows/FlowEngine.cs#L894)); genel okumalar için böyle bir yoklama görülmedi. Alarmlar bu yoklamayı yapmaz (`FireAlarmAsync`): olumsuz cevapla alarm silinir ve silme epoch'la korunur.
 - B yeniden ulaşınca heartbeat yazar; aynı oturum olduğu için kabul edilir, tazelik döner, `VerifySchemaAfterJoin` yeniden çalışır, cell'ler halkaya göre yeniden alınır.
@@ -386,12 +386,12 @@ sequenceDiagram
 Sıra bilinçlidir ([SeyirNode.cs:486](../../src/Seyir.Features/Node/SeyirNode.cs#L486)):
 - Önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı.
 - Bütün bunlar `IHostedLifecycleService.StoppingAsync`'te, yani host'un hiçbir `StopAsync`'i (uygulama sunucusununki dahil) çalışmadan yapılır. Eskiden önce Kestrel duruyor, açık history long poll'ları (20 sn) beklenirken düğüm cell'lerin sahibi ama ulaşılamaz kalıyordu (R0 ölçümü: kapanış başına ~20 sn kesinti, [plan](../plan-kesintisiz-deploy.md)).
-- Ayrıldıktan sonra diğer düğümlere `RefreshMembership` gönderilir; devir 2 sn'lik heartbeat'i beklemez.
+- Ayrıldıktan sonra diğer düğümlere `RefreshMembership` gönderilir; devir bir sonraki heartbeat'i beklemez.
 - Boşaltma, bu düğümün başka düğümlere *ilettiği* uzun beklemeleri de bitirir (`RoutedLongPollAsync`, [11](11-api.md)); yoksa Kestrel'in durması sahibi başka düğümde olan history beklemelerini beklerdi.
 - `ShutdownLameDuck` boyunca iki port da açıktır; bırakılmış cell'e gelen istek `CellNotOwnedException` ile halkadaki yeni sahibe iletilir, yük dengeleyici de health'in NOT_SERVING olduğunu görüp düğümü çıkarır. Bu sürede `ExecuteAsync` heartbeat döngüsünün bitmesini `MembershipSuperseded` saymaz.
 - Host'un kapanış süresi (`Seyir:ShutdownTimeout`, varsayılan 25 sn) dolarsa ya da `HandOffAsync` hiç çalışmadıysa (testler, hata) eski sıra uygulanır: önce `_stopped`, sonra aynı ayrılma adımı.
 
-`BeginDrain` `ApplicationStopping`'e bağlıdır ([SeyirHost.cs:450](../../src/Seyir.Server/SeyirHost.cs#L450)). `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+`BeginDrain` `ApplicationStopping`'e bağlıdır ([SeyirHost.cs:450](../../src/Seyir.Server/SeyirHost.cs#L463)). `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 
@@ -425,7 +425,7 @@ stateDiagram-v2
 
 | Bileşen | Port / tablo | Ne zaman yazar |
 | --- | --- | --- |
-| `MembershipAgent` | `IMembershipStore` (`cluster_member`) | Her heartbeat (2 sn), kapanışta silme, 30 turda bir budama |
+| `MembershipAgent` | `IMembershipStore` (`cluster_member`) | Her heartbeat (1 sn), kapanışta silme, 30 turda bir budama |
 | `SeyirNode` | `IClusterSettingsStore` | Açılışta `cell_count`, ilk soruda `cluster_id` |
 | `CellHost` → `CellContext` | `ICellLeaseStore` (`cell_lease`) | Devralmada epoch+1 (ayrıntı [04](04-cell-kuyruklar.md)) |
 | `CellHost` → `FlowEngine` ve işleyiciler | `IFlowStore`, `IJournalStore`, `ICellQueueStore`, `ICatalogStore` | [04](04-cell-kuyruklar.md), [05](05-flow-cekirdek.md) |
@@ -433,7 +433,7 @@ stateDiagram-v2
 | `NamespacePurger` | `ICatalogStore`, `ILaneStore`, motor üzerinden `IFlowStore` | Temizlik turlarında |
 
 Kim çağırır:
-- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:375](../../src/Seyir.Server/SeyirHost.cs#L385)).
+- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:375](../../src/Seyir.Server/SeyirHost.cs#L398)).
 - `WorkflowServiceEndpoint` (ve partial'ları) `EngineForAsync`, `RouteLaneAsync`, `LanesAsync`, `IsDraining`, `Draining`, `Namespaces`, `Workers`'ı kullanır; `AdminServiceEndpoint`/`ClusterDescriber` `Snapshot()` ve `DescribeNodeAsync`'i.
 - Mimari kural: `Node/` taşıma katmanını bilmez; gRPC'ye çeviri uç noktalardadır (`tests/Seyir.Architecture.Tests/LayerRulesTests.cs`).
 
@@ -446,8 +446,8 @@ Kim çağırır:
 | `NodeId` | makine adı | Kalıcı olmalı; halkadaki yer buna bağlı (`Seyir:NodeId`) |
 | `Address` | `localhost:7233` (sunucu `localhost:{InternalPort}` verir) | Üyelikte yayımlanan **iç port** adresi (`Seyir:Address`); çok makinede zorunlu |
 | `CellCount` | 16 | Yalnızca yeni kümede; sonra kayıtlı değer geçerli (`Seyir:CellCount`, 1–16384) |
-| `HeartbeatInterval` | 2 sn | Uzlaştırma aralığı da budur |
-| `MembershipTtl` | 10 sn | ≥ 3 × heartbeat (Temporal ~20 sn) |
+| `HeartbeatInterval` | 1 sn | Uzlaştırma aralığı da budur (`Seyir:HeartbeatInterval`) |
+| `MembershipTtl` | 5 sn | ≥ 3 × heartbeat (`Seyir:MembershipTtl`; Temporal ~20 sn). Çöken düğümün cell'leri ~TTL + heartbeat sonra devralınır. Bedeli: veritabanı TTL'den uzun durursa düğüm üyeliğini bayat sayar ve cell'lerini bırakır. Kayıt süresi her düğümün kendi TTL'iyle hesaplandığından farklı değerli düğümler (ör. eski sürüm, 10 sn) aynı kümede çalışır |
 | `LongPollTimeout` | 55 sn | SDK istemci süresinden (≈70 sn) kısa |
 | `Queues` | `IdleDelay = 10 sn`, `CatalogLinger = 150 ms` | Çekirdek varsayılanı 1 sn ve 0'dır; düğüm çok cell'de boş sorgu yükü düşük kalsın diye boşta beklemeyi uzatır, catalog okumasını kısa ömürlü run'ların başlangıç ve kapanışı tek görünürlük yazısına insin diye geciktirir |
 | `VerifySchemaAfterJoin` | null | Sunucu migration denetimini bağlar |
