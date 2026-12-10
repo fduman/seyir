@@ -561,8 +561,7 @@ loglarındaki `Connection refused` iletimlerini sayar.
 
 Envoy: gRPC health denetimi 1 sn'de bir, tek başarısızlıkta düğüm çıkar (`envoy/rolling.yaml`); `SEYIR_ENVOY_CONFIG=rolling-lag`
 eşiği 5'e çıkarır (Kubernetes endpoint güncellemesi gibi ~5 sn gecikmeli yük dengeleyici). Envoy'un varsayılan devre kesicisi
-(1024 eşzamanlı istek) yük altında taştığı için eşikler yükseltilmiştir. Sonuçlar ve kabul ölçütleri:
-[plan-kesintisiz-deploy.md](../plan-kesintisiz-deploy.md).
+(1024 eşzamanlı istek) yük altında taştığı için eşikler yükseltilmiştir.
 
 ### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
 

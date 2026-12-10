@@ -385,7 +385,7 @@ sequenceDiagram
 
 Sıra bilinçlidir ([SeyirNode.cs:486](../../src/Seyir.Features/Node/SeyirNode.cs#L486)):
 - Önce cell'ler bırakılır, **sonra** üyelikten çıkılır; aksi hâlde diğerleri boşaltma bitmeden cell'leri devralırdı.
-- Bütün bunlar `IHostedLifecycleService.StoppingAsync`'te, yani host'un hiçbir `StopAsync`'i (uygulama sunucusununki dahil) çalışmadan yapılır. Eskiden önce Kestrel duruyor, açık history long poll'ları (20 sn) beklenirken düğüm cell'lerin sahibi ama ulaşılamaz kalıyordu (R0 ölçümü: kapanış başına ~20 sn kesinti, [plan](../plan-kesintisiz-deploy.md)).
+- Bütün bunlar `IHostedLifecycleService.StoppingAsync`'te, yani host'un hiçbir `StopAsync`'i (uygulama sunucusununki dahil) çalışmadan yapılır. Eskiden önce Kestrel duruyor, açık history long poll'ları (20 sn) beklenirken düğüm cell'lerin sahibi ama ulaşılamaz kalıyordu (R0 ölçümü: kapanış başına ~20 sn kesinti).
 - Ayrıldıktan sonra diğer düğümlere `RefreshMembership` gönderilir; devir bir sonraki heartbeat'i beklemez.
 - Boşaltma, bu düğümün başka düğümlere *ilettiği* uzun beklemeleri de bitirir (`RoutedLongPollAsync`, [11](11-api.md)); yoksa Kestrel'in durması sahibi başka düğümde olan history beklemelerini beklerdi.
 - `ShutdownLameDuck` boyunca iki port da açıktır; bırakılmış cell'e gelen istek `CellNotOwnedException` ile halkadaki yeni sahibe iletilir, yük dengeleyici de health'in NOT_SERVING olduğunu görüp düğümü çıkarır. Bu sürede `ExecuteAsync` heartbeat döngüsünün bitmesini `MembershipSuperseded` saymaz.

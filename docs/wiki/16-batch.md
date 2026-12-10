@@ -6,7 +6,7 @@
 > tek bir uzun activity görünürlüğü sayfa sayfa okur ve her hedef için normal API çağrısını yapar. Temporal UI'nin toplu
 > seçim düğmeleri ve CLI'ın `--query` seçenekleri bu API'yi kullanır.
 
-Plan ve kararlar: [docs/plan-batch.md](../plan-batch.md). **Durum: B3** — API, küme biçim kapısı ve yürütücü var; 12
+**Durum: B3** — API, küme biçim kapısı ve yürütücü var; 12
 işlem türünden 11'i uygulanır (yalnızca `update_workflow_options` yok).
 
 ## Özet

@@ -16,7 +16,7 @@ namespace Seyir.Features.WorkflowApi;
 /// <summary>
 /// Batch işleri (Temporal: Start/Stop/Describe/ListBatchOperations). İş turn'süz bir flow'dur
 /// (<see cref="FlowMachine.BatchFlowId"/> alanında, görünürlükte TemporalBatcher bölümünde); hedeflere işlemi düğümdeki
-/// yürütücü uygular. Plan: docs/plan-batch.md.
+/// yürütücü uygular.
 /// </summary>
 public sealed partial class WorkflowServiceEndpoint
 {

@@ -501,7 +501,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   taşınırsa iş en geç 30 sn içinde kaldığı sayfadan sürer (yarım sayfa yeniden işlenir; iptal istekleri tekilleşir,
   zaten kapanmış hedefe sonlandırma hatalı sayılır). İşlemler: workflow sonlandırma, iptal, signal, silme, reset (ilk/son
   workflow task ya da olay kimliği; `build_id` ve `post_reset_operations` yok), workflow activity'lerinde unpause, sıfırlama ve
-  seçenek güncelleme, standalone activity iptali, sonlandırması ve silmesi (plan: `docs/plan-batch.md`).
+  seçenek güncelleme, standalone activity iptali, sonlandırması ve silmesi.
   Kümede batch'i tanımayan eski sürüm düğüm varken başlatma `FailedPrecondition` döner (küme biçim düzeyi 2).
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; workflow rule'ları;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok

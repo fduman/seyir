@@ -19,8 +19,8 @@ public sealed record BatchProgress(long Succeeded, long Failed, Google.Protobuf.
 
 /// <summary>
 /// Batch işi (Temporal: <c>temporal-sys-batch-workflow</c>): turn'süz bir flow. Hedeflere işlem uygulamak flow'un
-/// işi değildir; düğümdeki yürütücü bunu var olan API işleyicileriyle yapar ve ilerlemeyi bu flow'a yazar (bkz.
-/// docs/plan-batch.md). Journal'a başlangıç ve kapanış dışında olay yazılmaz.
+/// işi değildir; düğümdeki yürütücü bunu var olan API işleyicileriyle yapar ve ilerlemeyi bu flow'a yazar.
+/// Journal'a başlangıç ve kapanış dışında olay yazılmaz.
 /// </summary>
 public sealed partial class FlowMachine
 {

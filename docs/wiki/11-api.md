@@ -534,7 +534,7 @@ sequenceDiagram
 
 ### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L42))
 
-Task queue teşhisi (plan: [docs/plan-arayuz-teshis.md](../plan-arayuz-teshis.md), F2). Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
+Task queue teşhisi. Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
 
 - [TaskQueueDiagnostics.DiagnoseAsync](../../src/Seyir.Features/Diagnostics/TaskQueueDiagnostics.cs#L26): ad geçersizse `InvalidArgument`; namespace `mustExist: true` ile çözülür (teşhis namespace kaydetmez, kayıtsızsa `NotFound`). Workflow (`Turn`) ve activity (`Step`) türünün her bölümü için lane yönlendirilir: bu düğümdeyse `LaneRegistry.DescribeAsync` (lane açılmaz; açık değilse yalnızca store'daki backlog), başka düğümdeyse iç porttan `NodeService/DescribeLane` (3 sn). Sahibi bilinmeyen, el değiştiren (`hosted=false`) ya da ulaşılamayan bölüm `observed=false` ve `error` ile döner; teşhis başarısız olmaz, bulgu olur.
 - [TaskQueueRules.Evaluate](../../src/Seyir.Features/Diagnostics/TaskQueueRules.cs#L24): aynı türün bölümleri toplanır (backlog, hızlar, bekleyen poll toplamı; poller kimlikleri tekilleştirilir; son poll'dan beri geçen süre bölümlerin en küçüğü). Kurallar (eşikler sabit):

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Rolling deploy ölçümü (R0, docs/plan-kesintisiz-deploy.md): üç düğüm, önünde Envoy (gRPC health'e göre dağıtır),
+# Rolling deploy ölçümü (R0): üç düğüm, önünde Envoy (gRPC health'e göre dağıtır),
 # karışık yük. İstemciler SDK'nın VARSAYILAN yeniden deneme ayarıyla koşar (--RetryFor yok): kullanıcının göreceği hata
 # sayısı ölçülür. Kapı yoktur; doğruluk denetimi bilgi amaçlıdır (başarısız iterasyonlar beklenir).
 #
