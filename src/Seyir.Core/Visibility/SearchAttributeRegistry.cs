@@ -3,7 +3,7 @@ using Seyir.Core.Ports;
 
 namespace Seyir.Core.Visibility;
 
-/// <summary>Search attribute kaydı yapılamadı; <see cref="Message"/> Temporal'ın InvalidArgument mesajı.</summary>
+/// <summary>Search attribute kaydı yapılamadı; <see cref="Exception.Message"/> Temporal'ın InvalidArgument mesajı.</summary>
 public sealed class SearchAttributeRegistrationException(string message, bool unavailable = false) : Exception(message)
 {
     /// <summary>Eşzamanlı kayıtla çakışma sürdü (Temporal: errRaceConditionAddingSearchAttributes, Unavailable).</summary>

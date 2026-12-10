@@ -84,7 +84,7 @@ public sealed record LaneOptions
     public int StartAttempts { get; init; } = 2;
 
     /// <summary>
-    /// Lane'in tek bir store yazısının (toplu ekleme ya da toplu silme; <see cref="_io"/> beklemesi dahil, yazılmayı bekleyen
+    /// Lane'in tek bir store yazısının (toplu ekleme ya da toplu silme; <c>Lane._io</c> beklemesi dahil, yazılmayı bekleyen
     /// işler kuyruğundaki bekleme hariç) süre sınırı; çağıranın iptaline bağlı değildir.
     /// </summary>
     public TimeSpan StoreWriteTimeout { get; init; } = TimeSpan.FromSeconds(10);

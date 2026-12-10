@@ -70,7 +70,7 @@ public sealed class NodeLoadSample
 /// </summary>
 /// <remarks>
 /// Örnekleme kendi thread'inde çalışır: thread pool tıkandığında da örnek alınır ve tıkanma, thread pool'a konan bir
-/// sondanın (<see cref="ThreadPoolDelayMs"/>) gecikmesiyle görünür. Long poll'lar RPC süresine katılmaz.
+/// sondanın (<see cref="NodeLoadSample.ThreadPoolDelayMs"/>) gecikmesiyle görünür. Long poll'lar RPC süresine katılmaz.
 /// </remarks>
 public sealed class NodeLoadMonitor : IHostedService, IDisposable
 {

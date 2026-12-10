@@ -5,7 +5,7 @@ namespace Seyir.Server;
 
 /// <summary>
 /// Sunucunun kendi depoları (SQLite, PostgreSQL) dışında dışarıdan verilen bir depo kaydı: yük testi ve test sunucuları
-/// içindir (ör. <c>bench/Seyir.MemoryServer</c>). <see cref="SeyirHost.BuildAsync(string[], IReadOnlyList{ISchemaStep}?, StoreRegistration?)"/>'a
+/// içindir (ör. <c>bench/Seyir.MemoryServer</c>). <see cref="SeyirHost.BuildAsync(string[], IReadOnlyList{Seyir.Persistence.ISchemaStep}?, StoreRegistration?)"/>'a
 /// verildiğinde <c>Seyir:Store</c> seçimi ve şema migration'ı çalışmaz; store'lar yine ölçüm sarmalayıcılarıyla
 /// (<c>Metered*Store</c>) kaydedilir. Üretim sunucusu (<c>Program.cs</c>) bunu hiç vermez.
 /// </summary>

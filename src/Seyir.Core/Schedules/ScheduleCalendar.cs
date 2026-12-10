@@ -464,7 +464,7 @@ internal sealed class ScheduleCalendar
             if (mode == ParseMode.DayOfWeek && end == 7)
             {
                 // 7 Pazar: 0'a çevrilir; gerekiyorsa ayrı bir 0 aralığı eklenir (Temporal ile aynı kural).
-                if ((7 - start) % step == 0 && (step > 1 || (step == 1 && start > 1)))
+                if ((7 - start) % step == 0 && (step > 1 || start > 1))
                 {
                     ranges.Add(new Range { Start = 0 });
                     if (start == 7)
@@ -590,11 +590,7 @@ internal static class Zones
         if (offset != TimeSpan.Zero)
         {
             var utc = wall - offset;
-            var actual = tz.GetUtcOffset(utc);
-            if (actual != offset)
-            {
-                offset = actual;
-            }
+            offset = tz.GetUtcOffset(utc);
         }
         return (long)(wall - offset - DateTime.UnixEpoch).TotalSeconds;
     }
