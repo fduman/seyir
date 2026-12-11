@@ -12,7 +12,7 @@ public static class HoldGate
     public static RuleSubject? SubjectOf(string realmId, string flowId, HoldFacts? facts) =>
         facts is { Exempt: false } && Guid.TryParseExact(realmId, "N", out var realm)
             ? new RuleSubject(new RealmId(realm), facts.WorkflowType, flowId, facts.TaskQueue,
-                facts.ChainStartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue)
+                facts.ChainStartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue, facts.RunStartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue)
             : null;
 
     /// <summary>Dağıtım kaydı durduran bir kurala uyuyor mu.</summary>

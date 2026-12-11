@@ -514,7 +514,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   run'ınınki). Kural workflow'lara hiçbir şey yazmaz (tek bir küme ayarı yazısı), süresi zorunludur (1 sn–30 gün) ve kalkınca
   workflow'lar kaldıkları yerden sürer. Toplu sonlandırmadan önce kümeyi rahatlatmak içindir: önce durdur, sonra batch ile
   sonlandır. `DescribeWorkflowRule` kurala uyan çalışan workflow sayısını verir; metrikler `seyir_held_workflows` ve
-  `seyir_held_tasks`. Yeni başlatmaları engelleme (`BLOCK_START`) ve arayüz sayfası henüz yok.
+  `seyir_held_tasks`. İkinci eylem `BLOCK_START`: uyan yeni başlatmalar (`StartWorkflowExecution`, workflow yoksa
+  signal-with-start, update-with-start, `TerminateExisting` ile yerine başlatma) `FailedPrecondition` alır, mesajda kural
+  kimliği yazar; çalışan workflow'a signal-with-start geçer. Schedule o çalışmayı atlar (kural kalkınca telafi etmez).
+  Child, continue-as-new, cron ve retry run'ları reddedilmez, durdurulmuş doğar. Arayüz sayfası henüz yok.
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; Temporal'ın workflow rule RPC'leri;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.

@@ -7,8 +7,7 @@
 > ([16 — Batch işleri](16-batch.md)) çalıştırılır. Temporal'ın aynı adlı *workflow rule* RPC'leri farklıdır (activity
 > başlarken koşula uyanı duraklatır) ve Seyir'de yoktur.
 
-**Durum:** kural altyapısı, yönetim API'si ve `HOLD` uygulaması var. `BLOCK_START` eylemi henüz uygulanmıyor (oluşturma
-`Unimplemented` döner, sessizce etkisiz bir kural oluşmasın diye).
+**Durum:** kural altyapısı, yönetim API'si, `HOLD` ve `BLOCK_START` var. Arayüz sayfası yok.
 
 ## Özet
 
@@ -16,8 +15,12 @@ Bir kural kimlik, namespace, sorgu, eylemler, bitiş ve gerekçeden oluşur; wor
 yazılmaz. Kümenin bütün kuralları küme ayarlarında **tek bir kayıttadır** (`workflow_rules`) ve bir sürüm numarası taşır.
 Her düğüm kaydı okuyup bellekte değişmez bir görüntüye çevirir (`WorkflowRuleBook`) ve uyguladığı sürümü bildirir.
 
+İki eylem var: `HOLD` uyan çalışan workflow'ları durdurur, `BLOCK_START` uyan yeni başlatmaları reddeder ve reddedilemeyen
+yeni run'ları (child, continue-as-new, cron, retry) durdurulmuş doğurur. İkisi birlikte "önce durdur, sonra sonlandır"
+akışının kümeyi rahatlatan yarısıdır: sonlandırma sürerken aynı tipte yeni workflow gelmez.
+
 Durdurma, kuyruk kayıtlarının üstünde uygulanır: her dispatch ve (ertelenebilen) alarm kaydı workflow'un tipini, task
-queue'sunu ve zincir başlangıcını taşır (`HoldFacts`). Lane ve alarm işleyicisi kurala flow'u yüklemeden bu bilgiyle karar
+queue'sunu, zincir ve run başlangıcını taşır (`HoldFacts`). Lane ve alarm işleyicisi kurala flow'u yüklemeden bu bilgiyle karar
 verir. Kural eklemek ya da kaldırmak hiçbir run'a yazı yapmaz; 1,5 milyon workflow'u durdurmak tek bir ayar yazısıdır.
 
 ## Dosya haritası
@@ -83,8 +86,8 @@ sequenceDiagram
 ## Durdurma (HOLD) nasıl uygulanır
 
 Bir workflow **durduruluyor** demek: çalışıyor, iptali istenmemiş, workflow (standalone activity, schedule ya da batch
-değil) ve bir `HOLD` kuralına uyuyor demektir
-([`FlowMachine.HeldBy`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L33)). Ne olur:
+değil) ve bir `HOLD` kuralına ya da oluşturulmasından sonra doğmuşsa bir `BLOCK_START` kuralına uyuyor demektir
+([`FlowMachine.HeldBy`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L34)). Ne olur:
 
 | Ne | Davranış |
 | --- | --- |
@@ -101,7 +104,7 @@ değil) ve bir `HOLD` kuralına uyuyor demektir
 ### Kayıttaki bilgi
 
 `HoldFacts` ([flow.proto](../../protos/seyir/persistence/v1/flow.proto)): `workflow_type`, `task_queue` (run'ın normal
-kuyruğu), `chain_start_time`, `exempt`. Makine onu her dispatch kaydına ve yalnızca ertelenebilen alarm türlerine
+kuyruğu), `chain_start_time`, `exempt`, `run_start_time` (bu run'ın başlangıcı; `BLOCK_START` için). Makine onu her dispatch kaydına ve yalnızca ertelenebilen alarm türlerine
 ([`HoldGate.Defers`](../../src/Seyir.Core/Rules/HoldGate.cs#L28)) yazar. `exempt`, kaydın iptal istendikten sonra
 yazıldığını söyler: o kayda kural uygulanmaz. Zincir başlangıcı `FlowInfo.chain_start_time`'dadır (alan 64); ardıl run'lar
 onu `FlowContinuation.ChainStart` ile, reset run'ı base'den devralır. Alan yoksa run'ın başlangıcıdır
@@ -159,12 +162,12 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 ### Makine: signal, update, query, heartbeat
 
 - Boştaki durdurulan run'a dış olay (signal, child kapanışı vb.) gelince turn açılmaz:
-  [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L58) `FirstTurnTime`'ı şimdiye kurar ve hemen
+  [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L60) `FirstTurnTime`'ı şimdiye kurar ve hemen
   ateşlenen bir `FirstTurn` alarmı yazar. Bu başlatma gecikmesinin yoludur; alarm ertelenir, kural kalkınca turn'ü açar.
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz.
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
-  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1324)); `PlanQuery` `NotReady` döner (#L1427).
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1349)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
 - `CurrentWaitReasons`, `WaitReason.Held`'i okurken ekler; kalıcı yazılmaz.
 
@@ -172,7 +175,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 
 - **Terminate ve delete** her zamanki gibi çalışır; turn ya da alarm beklemezler.
 - **Cancel:** `RequestCancel` `CancelRequested`'ı kurar; bundan sonra `HeldBy` null'dır.
-  [`ResumeTurnAfterCancel`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L69), ertelenen işleri `exempt` bilgisiyle
+  [`ResumeTurnAfterCancel`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L71), ertelenen işleri `exempt` bilgisiyle
   yeniden kurar: bekleyen ilk turn hemen açılır, kuyruktaki ya da geri çekilmedeki turn yeniden dağıtılır, timer
   alarmları, step geri çekilmeleri ve başlamamış step dağıtımları yeniden yazılır. Eski kayıtlar kural kalkınca ateşlenir ve
   bayat bulunur.
@@ -180,21 +183,45 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 ### Kuyrukta bekleme süresinin uzaması
 
 `WorkflowRuleBook` kalkan kuralları (koşul ve yürürlük aralığı; en çok 256, 7 gün) bellekte hatırlar.
-[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L78) bir workflow'un bir aralıkta kalkmış kurallarca
+[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L118) bir workflow'un bir aralıkta kalkmış kurallarca
 durdurulduğu toplam süreyi verir. Başlamamış step'in `ScheduleToStart` ya da `ScheduleToClose` alarmı ateşlenince
-[`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L109) son tarihi bu kadar uzatır ve
+[`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L111) son tarihi bu kadar uzatır ve
 gelecekteyse alarmı yeniden kurar. Bellekte tutulduğu için düğüm yeniden başlarsa unutulur: o zaman zaman aşımı yazılır ve
 activity retry politikasına göre yeniden denenir.
 
 ### Gözlem
 
 - `seyir_held_tasks`: düğümün lane'lerinde park edilmiş task'lar.
-- `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar. İlk cell'in sahibi dakikada bir görünürlük
+- `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
+  başlamış olanlar). İlk cell'in sahibi dakikada bir görünürlük
   deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L354)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
-  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L398)).
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L401)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
+
+## Yeni başlatmayı engelleme (BLOCK_START)
+
+Karar başlatma yazısından önce, motorun başlatma kararında verilir
+([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L735)): yeni bir workflow run'ı doğacaksa (kayıt yok,
+kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
+`FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
+uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L96) ile bulunur.
+
+| Yol | Sonuç |
+| --- | --- |
+| `StartWorkflowExecution`, `ExecuteMultiOperation`'ın başlatması, workflow yoksa `SignalWithStartWorkflowExecution` | `FailedPrecondition`, mesajda kural kimliği |
+| Çalışan workflow'a signal-with-start (`UseExisting`) ya da aynı başlatma isteğinin tekrarı | Engellenmez (yeni run doğmaz) |
+| `TerminateExisting` ile çalışanın yerine başlatma | `FailedPrecondition`; çalışan sonlandırılmaz |
+| Schedule'ın başlattığı workflow | Relay `DELIVER_OUTCOME_BLOCKED` döner; schedule çalışmayı atlar, `rule_blocked_count`'u artırır ([09](09-schedule.md)). Kural kalkınca telafi edilmez |
+| Child workflow | Kabul edilir (ebeveynin komutu reddedilemez); run durdurulmuş doğar |
+| Continue-as-new, cron ve workflow retry run'ları | Başlatma yolundan geçmez; durdurulmuş doğar |
+| Schedule, batch ve standalone activity flow'ları | Engellenmez (workflow değil) |
+
+**Durdurulmuş doğma.** `BLOCK_START` kuralı, oluşturulmasından **sonra** (aynı anda değil) başlamış uyan run'ları durdurur
+(`RuleSubject.RunStart` > kuralın `CreatedAt`'i). Kuraldan önce başlamış çalışanlar durdurulmaz (onlar için `HOLD`
+gerekir); ama continue-as-new ile doğan ardılları durdurulur. Kural kalkınca bu run'lar `HOLD`'daki gibi sürer.
+Kalkmış bir `BLOCK_START` kuralının durdurduğu süre de yalnızca bu run'lar için sayılır (`HeldDuring`).
 
 ## Yönetim API'si
 
@@ -207,7 +234,6 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 | Geçersiz sorgu, süre, eylem | `InvalidArgument` |
 | Kayıtsız namespace, olmayan ya da süresi dolmuş kural | `NotFound` |
 | Var olan kimlik | `AlreadyExists` |
-| `BLOCK_START` | `Unimplemented` |
 | Eşzamanlı değişiklik yarışı bitmedi | `Unavailable` |
 
 ## Testler
@@ -218,12 +244,18 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
   worker'ıyla uçtan uca durdurma (signal bekler, update ve query `FailedPrecondition`, kural kalkınca biter).
 - [WorkflowHoldTests](../../tests/Seyir.Engine.Tests/WorkflowHoldTests.cs): kayıt bilgisi, ertelenen turn, update/query
   reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme (silinen aralık ertelenen alarmı kapsamaz), lane'de park
-  ve yeniden okuma, bilgisiz kayıtların yedek kapıları, continue-as-new zincir başlangıcı, kuyruk süresinin uzaması.
+  ve yeniden okuma, bilgisiz kayıtların yedek kapıları, continue-as-new zincir başlangıcı, kuyruk süresinin uzaması;
+  `BLOCK_START`: yeni başlatma, signal-with-start, `TerminateExisting` ve schedule başlatmasının engellenmesi, child ve
+  continue-as-new run'larının durdurulmuş doğması, kural kitabında "sonra doğmuş" ayrımı.
+- `FlowMachineScheduleTests`: engellenen zamanlanmış başlatma atlanır ve sayılır.
+- `WorkflowRuleApiTests`: SDK'yla engellenen başlatma ve signal-with-start (`FailedPrecondition`).
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.
 
 ## Değişiklik yaparken dikkat
 
 - Koşula yeni alan eklemek, o alanın görev ve alarm kayıtlarında da taşınmasını gerektirir; `RuleSubject`'e bakın.
+- Yeni bir başlatma yolu `FlowEngine`'in başlatma kararından geçmeli; geçmiyorsa `BLOCK_START` onu engellemez. Workflow
+  doğuran yeni bir istek türü (`FlowStartRequest`'e yeni alan) `BlockOf`'taki muafiyetlere bakılarak eklenmeli.
 - `WorkflowRuleBook` her görevde okunur: okuma yolu kilitsiz kalmalı, kural yokken bir alan okumasından fazla olmamalı.
 - Görüntü **önce** değişir, `Releases` sonra artar ve `Released` en son çağrılır. Ters sırada, bırakma taraması eski
   görüntüyle yeniden bekletirdi. Kalkan kuralların geçmişi görüntüden önce yazılır.
@@ -236,7 +268,8 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 
 ## Bilinen eksikler
 
-- `BLOCK_START` ve arayüz sayfası.
+- Arayüz sayfası.
+- Schedule'ın engellenen çalışma sayısı (`rule_blocked_count`) Describe'da görünmez.
 - Karışık sürümlü kümede eski sürüm düğümler durdurmaz.
 - Sticky kuyrukta park edilen turn kural kalkınca o kuyruktan verilir; worker önbelleği gitmişse sticky `ScheduleToStart`
   (ertelendi, kural kalkınca hemen ateşlenir) onu normal kuyruğa taşır.

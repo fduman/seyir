@@ -265,7 +265,7 @@ flowchart TD
 - Tanınmayan iş türü (`WorkCase == None`): sticky ve bekleme süresi denetimlerinden önce doğrudan `defer`'e verilir; motor
   kaydı flow'a dokunmadan `DispatchRetry` alarmıyla erteler (bkz. aşağıda "Tanınmayan kayıt türleri"). `defer` yoksa hata.
 - Sticky kayıt: sticky task queue bekleme süresinde değilse önce sticky teslim denenir; olmazsa kayıt "unstick" edilip normal kuyruğa verilir.
-- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1820](../../src/Seyir.Core/Flows/FlowEngine.cs#L1861)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
+- Normal teslim: task queue **bekleme süresindeyse** (yakın zamanda ulaşılamadı) hiç denemeden `defer` (motor alarmla erteler); değilse `TryOfferAsync || defer`. `defer` = `FlowEngine.DeferDispatchAsync` ([FlowEngine.cs:1820](../../src/Seyir.Core/Flows/FlowEngine.cs#L1886)) → `FlowMachine.DeferDispatch` run'a bir `DispatchRetry` alarmı yazar (geri çekilme %0-20 rastgele uzatılır; turn/step artık o dağıtımı beklemiyorsa `Stale` → kayıt düşer, [FlowMachine.DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)). Böylece ulaşılamayan bir task queue cell'in öbür task queue'lara giden işlerini bekletmez.
 - `TryOfferAsync` ([:239](../../src/Seyir.Core/Queues/QueueProcessors.cs#L249)): `LaneBusyException` → yalnızca bu iş ertelenir, task queue bekleme süresine alınmaz. `LaneUnavailableException` → `(realm, queue, step mi)` anahtarı `UnreachableCooldown` = 5 sn × 2^(hata−1), en az başarısız denemenin süresinin 2 katı, en çok 5 dk bekleme süresine alınır. Sözlük en çok 1024 girdi (dolunca süresi geçenler temizlenir). Durum yalnızca işleyici döngüsünden erişilir (tek iş parçacığı, kilit yok).
 - `defer` verilmezse (testler) sink hatası doğrudan yükselir ve aralık yeniden işlenir.
 
@@ -297,7 +297,7 @@ Bütün işleyiciler **en az bir kez** teslim eder; handler'lar tekrara dayanık
 
 ### 4.1 Bir flow yazısı (FlowEngine ↔ CellContext ↔ store ↔ işleyiciler)
 
-`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:759](../../src/Seyir.Core/Flows/FlowEngine.cs#L782)) ve güncelleme yolu ([FlowEngine.cs:1575](../../src/Seyir.Core/Flows/FlowEngine.cs#L1612)) aynı kalıbı izler:
+`FlowEngine.TryWriteNewAsync` ([FlowEngine.cs:759](../../src/Seyir.Core/Flows/FlowEngine.cs#L807)) ve güncelleme yolu ([FlowEngine.cs:1575](../../src/Seyir.Core/Flows/FlowEngine.cs#L1637)) aynı kalıbı izler:
 
 ```mermaid
 sequenceDiagram
@@ -323,10 +323,10 @@ sequenceDiagram
     end
 ```
 
-- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:790](../../src/Seyir.Core/Flows/FlowEngine.cs#L814)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
+- Store'dan dönen istisna (`StateTooLargeException` hariç) **belirsiz** sayılır (`outcomeKnown = false`): "sözleşme dışı bir hata da belirsiz sayılır, kural 1 delinmesin" ([FlowEngine.cs:790](../../src/Seyir.Core/Flows/FlowEngine.cs#L839)). SQLite adapter'ı commit sonucunu hep bilir ve `CommitOutcomeUnknownException` atmaz; yine de herhangi bir SQLite hatası bu yolda kira yenilemesi tetikler.
 - Realm kapalıysa bilet hemen `outcomeKnown: true` ile kapatılır ve `AfterWrite` çağrılır (bilet okuma sınırını tutuyordu).
 - Postgres'te flow yazıları `cell_lease` satırını `FOR SHARE` ile okur ([`AddEpochCheck`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L574)); epoch'u artıran `UPDATE` bu yazılar bitene kadar bekler. Böylece "epoch denetlendi ama arada değişti" yarışı olmaz.
-- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1867](../../src/Seyir.Core/Flows/FlowEngine.cs#L1908)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
+- Run'a bağlı olmayan task'lar için `EnqueueAlarmAsync` ([FlowEngine.cs:1867](../../src/Seyir.Core/Flows/FlowEngine.cs#L1933)) aynı bilet kalıbını `IFlowStore.EnqueueAsync` ile kullanır.
 
 ### 4.2 ID bloğu tükenince yenileme
 
@@ -418,7 +418,7 @@ sequenceDiagram
 
 Kim kimi çağırır:
 - `CellHost` ([03](03-node-kume.md)) `CellContext.AcquireAsync`'i çağırır, `FlowEngine`'i ve dört işleyiciyi kurar, `engine.AfterWrite`'ı işleyicilerin `Notify()`'ına bağlar.
-- `FlowEngine` `CellContext`'i bilet, fence ve sahiplik için kullanır: `BeginWriteAsync`/`CompleteWriteAsync`/`NoteQueued`/`MarkLostAsync`/`IsFencedByOwnRenewal`/`AssertOwnedAsync`/`IsRealmClosed`/`CloseRealmAsync`/`EpochFirstTaskId`/`OwnedEpoch` ([FlowEngine.cs:209](../../src/Seyir.Core/Flows/FlowEngine.cs#L212)). Motorun ayrıntısı [05](05-flow-cekirdek.md).
+- `FlowEngine` `CellContext`'i bilet, fence ve sahiplik için kullanır: `BeginWriteAsync`/`CompleteWriteAsync`/`NoteQueued`/`MarkLostAsync`/`IsFencedByOwnRenewal`/`AssertOwnedAsync`/`IsRealmClosed`/`CloseRealmAsync`/`EpochFirstTaskId`/`OwnedEpoch` ([FlowEngine.cs:209](../../src/Seyir.Core/Flows/FlowEngine.cs#L218)). Motorun ayrıntısı [05](05-flow-cekirdek.md).
 - `IDispatchSink`'i düğüm `RoutedDispatchSink` ile sağlar (yerel lane ya da uzak düğüm); `IRelayTransport`'u düğümün `DeliverAsync`'i ([03](03-node-kume.md)).
 - Store uygulamaları: `SqliteCellLeaseStore` (`UPDATE ... WHERE epoch = $expected`, [SqliteCellLeaseStore.cs:38](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L38)), `SqliteJournalAndQueueStores` (silme/park öncesi aynı transaction'da `EpochMatchesAsync`), Postgres karşılıkları (`WITH lease AS (... FOR SHARE)`). Ayrıntı [10](10-persistence.md).
 - `INodeEvents`: `CellAcquired` (CellHost), `LeaseRenewalFailed`, `QueueProcessorFailed`, `QueuePrepareFailed` (varsayılan arayüz uygulaması boş), `TaskParked`, `CellLost`.

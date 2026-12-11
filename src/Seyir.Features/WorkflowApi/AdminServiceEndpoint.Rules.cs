@@ -22,14 +22,9 @@ public sealed partial class AdminServiceEndpoint
             {
                 throw new WorkflowRuleRequestException("Unknown workflow rule action.");
             }
-            if (request.Actions.Contains(WorkflowRuleAction.BlockStart))
-            {
-                // Sessizce etkisiz kalan bir kural, yeni başlatmaların durduğu sanısını verirdi.
-                throw new RpcException(new Status(StatusCode.Unimplemented, "Blocking workflow starts is not supported by this version yet."));
-            }
             var realm = await RealmOfAsync(request.Namespace, ct);
             var (rule, set) = await node.RuleStore.CreateAsync(realm, request.Id, request.Query, request.Actions.Contains(WorkflowRuleAction.Hold),
-                blockStart: false, TtlOf(request.Ttl), request.Reason, request.Identity, ct);
+                request.Actions.Contains(WorkflowRuleAction.BlockStart), TtlOf(request.Ttl), request.Reason, request.Identity, ct);
             await node.RulesChangedAsync(set);
             return new CreateWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
         });

@@ -99,6 +99,19 @@ public sealed class FlowMachineScheduleTests
     }
 
     [Fact]
+    public void A_start_blocked_by_a_workflow_rule_is_skipped_and_counted()
+    {
+        var m = Start(Every(TimeSpan.FromMinutes(1)));
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Wake(m.TakeChanges()), T0.AddMinutes(1)));
+        var (id, _) = StartLink(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordScheduledStart(id, DeliverOutcome.Blocked, "", T0.AddMinutes(1), "stop-reports"));
+        Assert.Empty(m.Info.Schedule.Running);
+        Assert.Equal(0, m.Info.Schedule.Info.ActionCount);
+        Assert.Equal(1, m.Info.Schedule.RuleBlockedCount);
+        Assert.Equal("stop-reports", m.Info.Schedule.LastBlockingRule);
+    }
+
+    [Fact]
     public void Skip_overlap_counts_the_missed_time_and_close_records_the_completion_result()
     {
         var m = Start(Every(TimeSpan.FromMinutes(1)));

@@ -326,6 +326,9 @@ message ScheduleState {
   // Olaysız relay bağlantılarının kimlik sırası (bağlantı kimliği = -sıra); yalnızca artar, hiç sıfırlanmamalı.
   int64 start_sequence = 10;
   repeated ScheduleBackfill backfills = 11;
+  // Workflow kuralının engellediği (atlanan) çalışmalar ve sonuncusunun kuralı; kural kalkınca telafi edilmez.
+  int64 rule_blocked_count = 12;
+  string last_blocking_rule = 13;
 }
 
 message ScheduleBufferedStart {
@@ -559,6 +562,8 @@ message HoldFacts {
   google.protobuf.Timestamp chain_start_time = 3;
   // İptal istendi: kurallar bu run'ı durdurmaz (iptal temizliği çalışabilsin).
   bool exempt = 4;
+  // Bu run'ın başlangıcı: başlatmayı engelleyen kural, ondan sonra doğan run'ları (child, continue-as-new...) durdurur.
+  google.protobuf.Timestamp run_start_time = 5;
 }
 
 message WorkflowRule {

@@ -132,6 +132,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             },
             FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result),
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
+            FlowCallStatus.Blocked => throw Blocked(result),
             _ => throw Failure(result.Status),
         };
         if (eager && result.Started)
@@ -219,6 +220,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 "Signal rejected: the execution's signal or history limit was reached.")),
             FlowCallStatus.LimitExceeded => throw new RpcException(new Status(StatusCode.ResourceExhausted,
                 "Limit exceeded: too many pending signals, or the new run's history or state is too large.")),
+            FlowCallStatus.Blocked => throw Blocked(result),
             _ => throw Failure(result.Status),
         };
     }
@@ -1581,6 +1583,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             "unable to mark activity as canceled without activity being request canceled first")),
         _ => Failure(status),
     };
+
+    /// <summary>Yeni başlatmayı bir workflow kuralı engelledi (Seyir'e özgü; çağıran yeniden denememeli).</summary>
+    private static RpcException Blocked(FlowCallResult result) => new(new Status(StatusCode.FailedPrecondition,
+        $"Starting this workflow is blocked by workflow rule '{result.BlockedBy}'; new starts are rejected until the rule is removed."));
 
     private static RpcException Failure(FlowCallStatus status) => status switch
     {

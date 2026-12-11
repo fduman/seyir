@@ -94,6 +94,7 @@ public sealed partial class WorkflowServiceEndpoint
                 {
                     FlowCallStatus.AlreadyRunning => AlreadyStarted(start.WorkflowId, started),
                     FlowCallStatus.ReuseRejected => AlreadyStarted(start.WorkflowId, started, reuse: true),
+                    FlowCallStatus.Blocked => Blocked(started),
                     FlowCallStatus.Ok => new RpcException(new Status(StatusCode.Internal, "Update was not attempted.")),
                     _ => Failure(started.Status),
                 }, null);

@@ -245,6 +245,8 @@ message DeliverResponse {
   string run_id = 2;
   // Child doğrulama: zincir kapandıysa kapanış olayı.
   temporal.api.history.v1.HistoryEvent close_event = 3;
+  // DELIVER_OUTCOME_BLOCKED: başlatmayı engelleyen workflow kuralı.
+  string blocked_by = 4;
 }
 
 enum DeliverOutcome {
@@ -256,6 +258,8 @@ enum DeliverOutcome {
   DELIVER_OUTCOME_SIGNAL_LIMIT_EXCEEDED = 3;
   // Child başlatılamadı: aynı ID'yle çalışan ya da yeniden kullanılamayan bir workflow var.
   DELIVER_OUTCOME_ALREADY_STARTED = 4;
+  // Zamanlanmış başlatmayı bir workflow kuralı engelledi (eski düğüm bunu tanımaz, başlatılamadı sayar).
+  DELIVER_OUTCOME_BLOCKED = 5;
 }
 
 message OfferTaskRequest {

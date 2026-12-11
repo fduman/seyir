@@ -172,7 +172,7 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L818)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L843)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
@@ -193,7 +193,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L525)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L528)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -259,7 +259,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
-  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1693)): yazı başına tek commit, başarısız
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1718)): yazı başına tek commit, başarısız
   yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
   Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
   Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
@@ -583,7 +583,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 
 | Sütun | Mesaj |
 | --- | --- |
-| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için) |
+| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`) |
 | `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
@@ -629,7 +629,7 @@ Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
-  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1656)).
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1681)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
@@ -750,7 +750,7 @@ noktalı virgülle bölünür). Kaynak adında `.Schema.` geçmeli ve `.sql` ile
 **Expand/contract ve küme biçimi:** `ClusterFormat` ([ClusterFormat.cs](../../src/Seyir.Features/Node/ClusterFormat.cs))
 uygulanmış en yüksek contract adımını "biçim düzeyi" olarak tutar; yalnızca yükselir. Kalıcı verisini eski düğümlerin
 yanlış okuyacağı özellikler bu düzey gelene kadar `FailedPrecondition` ile reddedilir
-(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L535)).
+(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L537)).
 Bugün `RequireFormat`'ı çağıran yer yok (grep) ve hiçbir contract adımı yok.
 
 **Şema politikası testi** (`SchemaPolicyTests`, [MigrationRunnerTests.cs:165](../../tests/Seyir.Persistence.Conformance/MigrationRunnerTests.cs#L165)):

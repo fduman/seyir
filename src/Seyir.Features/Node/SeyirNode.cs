@@ -387,15 +387,18 @@ public sealed class SeyirNode(
     {
         var now = options.Time.GetUtcNow();
         long total = 0;
-        foreach (var rule in (await RuleStore.LoadAsync(ct)).Rules.Where(r => r.Hold && r.ExpiresAt.ToDateTimeOffset() > now))
+        foreach (var rule in (await RuleStore.LoadAsync(ct)).Rules.Where(r => (r.Hold || r.BlockStart) && r.ExpiresAt.ToDateTimeOffset() > now))
         {
-            total += await CountRunningAsync(rule, ct) ?? 0;
+            total += await CountRunningAsync(rule, ct, bornAfterRule: !rule.Hold) ?? 0;
         }
         return total;
     }
 
     /// <summary>Kurala uyan çalışan workflow sayısı (görünürlük deposundan; depo yoksa null).</summary>
-    public async ValueTask<long?> CountRunningAsync(WorkflowRule rule, CancellationToken ct)
+    /// <param name="bornAfterRule">
+    /// Yalnızca kuraldan sonra başlamış run'lar (başlatmayı engelleyen kuralın durdurdukları; görünürlükteki başlangıç run'ınki).
+    /// </param>
+    public async ValueTask<long?> CountRunningAsync(WorkflowRule rule, CancellationToken ct, bool bornAfterRule = false)
     {
         ArgumentNullException.ThrowIfNull(rule);
         if (catalog is null)
@@ -405,7 +408,10 @@ public sealed class SeyirNode(
         var realm = new RealmId(Guid.ParseExact(rule.RealmId, "N"));
         var schema = await SearchAttributes.GetAsync(realm, ct);
         // Kuralın NOW()'ı oluşturulduğu an (RuleMatcher gibi).
-        var query = VisibilityQueries.Parse($"ExecutionStatus = 'Running' AND ({rule.Query})", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
+        string born = bornAfterRule
+            ? string.Create(CultureInfo.InvariantCulture, $" AND StartTime >= '{rule.CreatedAt.ToDateTimeOffset().UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'}'")
+            : "";
+        var query = VisibilityQueries.Parse($"ExecutionStatus = 'Running' AND ({rule.Query}){born}", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
         return (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter), ct)).Count;
     }
 

@@ -260,7 +260,7 @@ ve standalone activity'ler (`__temporal_activity`) düz workflow listesinde çı
 `ParseScheduleQuery` (ek takma ad `ScheduleId`, yalnızca çalışan schedule'lar) ve `ParseActivityQuery` (ek `ActivityId`,
 `ActivityType`) kendi bölüm koşullarını ekler; bkz. [09](09-schedule.md) ve [06](06-flow-ozellikler.md). Kullanıcı
 başlatmada bu iki ayrılmış bölüm değerini veremez
-([WorkflowServiceEndpoint.cs:247](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L247)).
+([WorkflowServiceEndpoint.cs:247](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L249)).
 
 Temporal'ın paylaşılan sorgu test vakaları
 [TemporalQueryVectors.cs](../../tests/Seyir.Core.Tests/Visibility/TemporalQueryVectors.cs)'ta Seyir'in testlerinde koşar.
@@ -387,7 +387,7 @@ sequenceDiagram
   Datetime RFC 3339; NUL karakterli metin geçersiz çünkü PostgreSQL jsonb kabul etmez); değer başına 2 KB, toplam 40 KB
   (`SizeLimit`: komutta workflow sonlandırılır). Boş değer (`null`, `[]`, `binary/null`) upsert'te alanı siler.
 - **Doğrulamanın çağrıldığı yerler:** başlatma ve signal-with-start
-  ([WorkflowServiceEndpoint.cs:255](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L255)), standalone
+  ([WorkflowServiceEndpoint.cs:255](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L257)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
   [FlowMachine.cs:3047](../../src/Seyir.Core/Flows/FlowMachine.cs#L3085); başka realm'e giden child'da yalnızca boyut).
@@ -476,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.c
   ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L185)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3960) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
-- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1730) (istenmiş silme değilse)
+- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**
   kapanmış run'ları etkiler, **kısaltılması** etkilemez (alarm zaten daha geç kurulmuştu). Kapanış işleri (ebeveyne
   bildirim, child'lara kapanış politikası) bitmediyse `Busy`.

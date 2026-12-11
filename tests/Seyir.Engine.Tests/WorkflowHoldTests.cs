@@ -70,7 +70,7 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
         new(Realm, flowId, $"req-{flowId}", type, "orders", Input: null, RunTimeout: null, TurnTimeout: TimeSpan.FromSeconds(10), Identity: "client");
 
     /// <summary>Kural ekler (varsayılan: OrderFlow tipindeki bütün workflow'lar).</summary>
-    private void Hold(string query = "WorkflowType = 'OrderFlow'") => _rules.Apply(new WorkflowRuleSet
+    private void Hold(string query = "WorkflowType = 'OrderFlow'", bool hold = true, bool blockStart = false) => _rules.Apply(new WorkflowRuleSet
     {
         Version = ++_version,
         Rules =
@@ -80,7 +80,8 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
                 Id = "stop-orders",
                 RealmId = Realm.ToString(),
                 Query = query,
-                Hold = true,
+                Hold = hold,
+                BlockStart = blockStart,
                 CreatedAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow()),
                 ExpiresAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow() + TimeSpan.FromDays(1)),
             },
@@ -409,5 +410,132 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
         Assert.Equal(TimeSpan.FromMinutes(10), _rules.HeldDuring(subject, start - TimeSpan.FromMinutes(1), _time.GetUtcNow()));
         Assert.Equal(TimeSpan.FromMinutes(4), _rules.HeldDuring(subject, start + TimeSpan.FromMinutes(6), _time.GetUtcNow()));
         Assert.Equal(TimeSpan.Zero, _rules.HeldDuring(subject with { WorkflowType = "InvoiceFlow" }, start, _time.GetUtcNow()));
+    }
+
+    // ------------------------------------------------------------------ yeni başlatmayı engelleme (BlockStart)
+
+    private void Block(string query = "WorkflowType = 'OrderFlow'") => Hold(query, hold: false, blockStart: true);
+
+    [Fact]
+    public async Task A_blocking_rule_rejects_new_starts_and_lets_signals_reach_running_workflows()
+    {
+        var engine = NewEngine();
+        var running = await StartIdleAsync(engine, Request("order-1"));
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Block();
+        _time.Advance(TimeSpan.FromSeconds(1));
+
+        var blocked = await engine.StartAsync(Request("order-2"), Ct);
+        Assert.Equal(FlowCallStatus.Blocked, blocked.Status);
+        Assert.Equal("stop-orders", blocked.BlockedBy);
+        Assert.Null(await _flows.GetCurrentAsync(Cell, Realm, "order-2", Ct)); // hiçbir şey yazılmadı
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(Request("invoice-1", type: "InvoiceFlow"), Ct)).Status);
+
+        // Signal-with-start: çalışan workflow'a signal geçer, yoksa başlatma engellenir.
+        var signal = new FlowSignal("ping", null, null, "client", "sig-1");
+        var toRunning = await engine.StartAsync(Request("order-1") with
+        {
+            RequestId = "sws-1", ConflictPolicy = WorkflowIdConflictPolicy.UseExisting, InitialSignal = signal,
+        }, Ct);
+        Assert.Equal(FlowCallStatus.Ok, toRunning.Status);
+        Assert.False(toRunning.Started);
+        Assert.Equal(1, await engine.ReadAsync(running, m => m.Info.SignalCount, Ct));
+        Assert.Null(await engine.ReadAsync(running, m => m.HeldBy, Ct)); // kuraldan önce başlamış: durdurulmaz
+        Assert.Equal(FlowCallStatus.Blocked, (await engine.StartAsync(Request("order-3") with
+        {
+            ConflictPolicy = WorkflowIdConflictPolicy.UseExisting, InitialSignal = signal,
+        }, Ct)).Status);
+
+        // Çalışanı sonlandırıp yerine başlatmak da engellenir (çalışan sonlandırılmaz).
+        Assert.Equal(FlowCallStatus.Blocked, (await engine.StartAsync(Request("order-1") with
+        {
+            RequestId = "replace-1", ConflictPolicy = WorkflowIdConflictPolicy.TerminateExisting,
+        }, Ct)).Status);
+        Assert.True(await engine.ReadAsync(running, m => m.IsRunning, Ct));
+
+        // Aynı başlatma isteğinin tekrarı engellenmez (run zaten var).
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(Request("order-1"), Ct)).Status);
+
+        Release();
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(Request("order-2"), Ct)).Status);
+    }
+
+    [Fact]
+    public async Task A_scheduled_start_is_blocked_too()
+    {
+        var engine = NewEngine();
+        Block();
+        var scheduled = Request("order-2") with
+        {
+            Watcher = new CloseWatcher { RealmId = Realm.ToString(), FlowId = "schedule-1", RunId = Guid.NewGuid().ToString(), Key = "k" },
+        };
+        Assert.Equal(FlowCallStatus.Blocked, (await engine.StartAsync(scheduled, Ct)).Status);
+    }
+
+    [Fact]
+    public async Task Children_and_continue_as_new_runs_are_born_held_under_a_blocking_rule()
+    {
+        var engine = NewEngine();
+        var first = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId);
+        long started = await StartTurnAsync(engine, first);
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Block();
+        _time.Advance(TimeSpan.FromSeconds(1));
+        Assert.Null(await engine.ReadAsync(first, m => m.HeldBy, Ct));
+
+        // Child: ebeveynin komutu reddedilemez; run doğar ve durdurulur.
+        var child = await engine.StartAsync(Request("order-child") with
+        {
+            Parent = new FlowParent(Realm.ToString(), "default", "parent-1", Guid.NewGuid().ToString(), 5),
+        }, Ct);
+        Assert.Equal(FlowCallStatus.Ok, child.Status);
+        var childRef = new FlowRef(Realm, "order-child", child.RunId);
+        Assert.Equal("stop-orders", await engine.ReadAsync(childRef, m => m.HeldBy, Ct));
+        Assert.Contains(await DispatchesAsync(), d => d.RunId == child.RunId.ToString() && _rules.IsHeld(d));
+
+        // Continue-as-new: ardıl run kuraldan sonra doğar ve durdurulur; zincirin ilk run'ı durdurulmuyordu.
+        _time.Advance(TimeSpan.FromSeconds(1));
+        var command = new Command
+        {
+            CommandType = CommandType.ContinueAsNewWorkflowExecution,
+            ContinueAsNewWorkflowExecutionCommandAttributes = new ContinueAsNewWorkflowExecutionCommandAttributes(),
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(first, (m, now) => m.CompleteTurn(started, new TurnCompletion([command], "worker"), now), Ct)).Status);
+        var next = new FlowRef(Realm, "order-1", (await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct))!.RunId);
+        Assert.Equal("stop-orders", await engine.ReadAsync(next, m => m.HeldBy, Ct));
+        Assert.Contains(await DispatchesAsync(), d => d.RunId == next.RunId.ToString() && _rules.IsHeld(d));
+
+        Release();
+        Assert.Null(await engine.ReadAsync(next, m => m.HeldBy, Ct));
+        Assert.DoesNotContain(await DispatchesAsync(), _rules.IsHeld);
+    }
+
+    [Fact]
+    public void Book_holds_only_runs_born_after_a_blocking_rule()
+    {
+        var before = _time.GetUtcNow();
+        _time.Advance(TimeSpan.FromMinutes(1));
+        Block();
+        var created = _time.GetUtcNow();
+        var old = new RuleSubject(Realm, "OrderFlow", "order-1", "orders", before, before);
+        var born = old with { RunStart = created + TimeSpan.FromSeconds(1) };
+        var legacy = old with { RunStart = default }; // kayıtta run başlangıcı yok
+
+        Assert.True(_rules.HasBlocks);
+        Assert.Null(_rules.HoldOf(old));
+        Assert.Null(_rules.HoldOf(legacy));
+        Assert.Equal("stop-orders", _rules.HoldOf(born));
+        Assert.Equal("stop-orders", _rules.BlockOf(old with { StartTime = created }));
+        Assert.Null(_rules.BlockOf(old with { WorkflowType = "InvoiceFlow" }));
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        Release();
+        Assert.False(_rules.HasBlocks);
+        Assert.Equal(TimeSpan.Zero, _rules.HeldDuring(old, before, _time.GetUtcNow()));
+        Assert.Equal(TimeSpan.FromMinutes(10), _rules.HeldDuring(born, created, _time.GetUtcNow()));
+
+        // Yalnızca durduran kural yeni başlatmayı engellemez.
+        Hold();
+        Assert.Null(_rules.BlockOf(old));
     }
 }

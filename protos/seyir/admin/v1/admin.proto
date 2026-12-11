@@ -54,7 +54,8 @@ enum WorkflowRuleAction {
   WORKFLOW_RULE_ACTION_UNSPECIFIED = 0;
   // Uyan workflow'ların workflow ve activity görevleri dağıtılmaz; zamanlayıcıları bekler.
   WORKFLOW_RULE_ACTION_HOLD = 1;
-  // Uyan yeni başlatmalar reddedilir (bu sürümde henüz uygulanmıyor: oluşturma Unimplemented döner).
+  // Uyan yeni başlatmalar (StartWorkflowExecution, signal-with-start, update-with-start, schedule) FailedPrecondition ile
+  // reddedilir; reddedilmeyen yeni run'lar (child, continue-as-new, cron, retry) durdurulmuş doğar.
   WORKFLOW_RULE_ACTION_BLOCK_START = 2;
 }
 

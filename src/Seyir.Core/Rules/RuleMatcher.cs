@@ -6,7 +6,11 @@ namespace Seyir.Core.Rules;
 
 /// <summary>Bir kuralın koşuluna bakılan çalışan workflow. Yalnızca görev ve alarm kaydında taşınabilen bilgiler.</summary>
 /// <param name="StartTime">Zincirin ilk run'ının başlangıcı: continue-as-new, retry ve cron run'ları da ilk run gibi eşleşir.</param>
-public readonly record struct RuleSubject(RealmId Realm, string WorkflowType, string WorkflowId, string TaskQueue, DateTimeOffset StartTime);
+/// <param name="RunStart">
+/// Bu run'ın başlangıcı; bilinmiyorsa (eski kayıt) en küçük değer. Başlatmayı engelleyen kural, ondan sonra doğan run'ları durdurur.
+/// </param>
+public readonly record struct RuleSubject(RealmId Realm, string WorkflowType, string WorkflowId, string TaskQueue, DateTimeOffset StartTime,
+    DateTimeOffset RunStart = default);
 
 /// <summary>
 /// Kısıtlı görünürlük sorgusunu bellekteki bir koşula çevirir. Dil görünürlüğünki (<see cref="VisibilityQueries"/>), alanlar

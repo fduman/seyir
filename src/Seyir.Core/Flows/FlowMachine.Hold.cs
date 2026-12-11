@@ -24,7 +24,8 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>Kuralların koşuluna bakılan bilgiler.</summary>
-    public RuleSubject RuleSubject => new(FlowCodec.RefOf(Info).Realm, Info.WorkflowType, Info.FlowId, Info.TaskQueue, ChainStart);
+    public RuleSubject RuleSubject => new(FlowCodec.RefOf(Info).Realm, Info.WorkflowType, Info.FlowId, Info.TaskQueue, ChainStart,
+        Info.StartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue);
 
     /// <summary>
     /// Run'ı durduran kuralın kimliği; durdurulmuyorsa null. Yalnızca çalışan workflow'lar durdurulur; iptal istenmiş run
@@ -47,6 +48,7 @@ public sealed partial class FlowMachine
             TaskQueue = Info.TaskQueue,
             ChainStartTime = Info.ChainStartTime ?? Info.StartTime,
             Exempt = Info.CancelRequested,
+            RunStartTime = Info.StartTime,
         }
         : null;
 

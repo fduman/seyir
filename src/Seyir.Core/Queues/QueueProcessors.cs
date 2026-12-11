@@ -1637,7 +1637,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         var header = initiated.StartChildWorkflowExecutionInitiatedEventAttributes?.Header;
         bool recorded = Recorded(await engine.UpdateAsync(source, (m, now) => link.Kind switch
         {
-            LinkKind.ScheduledStart => m.RecordScheduledStart(id, response.Outcome, response.RunId, now),
+            LinkKind.ScheduledStart => m.RecordScheduledStart(id, response.Outcome, response.RunId, now, response.BlockedBy),
             LinkKind.Child when response.Outcome == DeliverOutcome.Delivered => m.RecordChildStarted(id, response.RunId, header, now),
             _ => m.RecordLinkOutcome(id, response.Outcome, now),
         }, ct), record);

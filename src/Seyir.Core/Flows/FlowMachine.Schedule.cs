@@ -527,8 +527,11 @@ public sealed partial class FlowMachine
         Data = ByteString.CopyFromUtf8("\"" + System.Text.Json.JsonEncodedText.Encode(value).Value + "\""),
     };
 
-    /// <summary>Relay başlatmanın sonucu: başladıysa çalışanlar ve son çalışmalar güncellenir; başlatılamadıysa çıkarılır.</summary>
-    public FlowOpResult RecordScheduledStart(long initiatedEventId, DeliverOutcome outcome, string runId, DateTimeOffset now)
+    /// <summary>
+    /// Relay başlatmanın sonucu: başladıysa çalışanlar ve son çalışmalar güncellenir; başlatılamadıysa çıkarılır. Bir workflow
+    /// kuralı engellediyse çalışma atlanır ve sayılır (kural kalkınca telafi edilmez).
+    /// </summary>
+    public FlowOpResult RecordScheduledStart(long initiatedEventId, DeliverOutcome outcome, string runId, DateTimeOffset now, string? blockedBy = null)
     {
         if (!_links.ContainsKey(initiatedEventId))
         {
@@ -560,6 +563,11 @@ public sealed partial class FlowMachine
         else
         {
             data.Running.Remove(running); // aynı kimlikle çalışan workflow var (Temporal: başlatma atlanır)
+            if (outcome == DeliverOutcome.Blocked)
+            {
+                data.RuleBlockedCount++;
+                data.LastBlockingRule = blockedBy ?? "";
+            }
         }
         ProcessBuffer(now);
         _catalogChanged = true;

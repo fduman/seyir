@@ -125,6 +125,9 @@ public enum FlowCallStatus : byte
 
     /// <summary>Kapanmış run'ın ID'si yeniden kullanım politikası gereği kullanılamaz (<see cref="FlowCallResult.RunId"/>: o run).</summary>
     ReuseRejected = 11,
+
+    /// <summary>Yeni başlatmayı bir workflow kuralı engelliyor (<see cref="FlowCallResult.BlockedBy"/>); hiçbir şey yazılmadı.</summary>
+    Blocked = 12,
 }
 
 /// <summary>
@@ -141,6 +144,9 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
 
     /// <summary>Başlatmada dönen run'ın zincirindeki ilk run (continue-as-new öncesi; Temporal: first_execution_run_id).</summary>
     public string? FirstRunId { get; init; }
+
+    /// <summary><see cref="FlowCallStatus.Blocked"/>: başlatmayı engelleyen workflow kuralının kimliği.</summary>
+    public string? BlockedBy { get; init; }
 
     /// <summary>
     /// Spekülatif turn atıldı: worker olay sayacını bu olaya geri almalı (Temporal: reset_history_event_id); yoksa 0.
@@ -652,6 +658,8 @@ public sealed partial class FlowEngine
                             break;
                         case WorkflowIdConflictPolicy.UseExisting:
                             return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false), null);
+                        case WorkflowIdConflictPolicy.TerminateExisting when BlockOf(request) is { } blocking:
+                            return (new FlowCallResult(FlowCallStatus.Blocked) { BlockedBy = blocking }, null);
                         case WorkflowIdConflictPolicy.TerminateExisting:
                             resultRun = Guid.CreateVersion7();
                             var newRun = resultRun;
@@ -692,6 +700,10 @@ public sealed partial class FlowEngine
                 previous = current.RunId;
             }
 
+            if (BlockOf(request) is { } blockedBy)
+            {
+                return (new FlowCallResult(FlowCallStatus.Blocked) { BlockedBy = blockedBy }, null);
+            }
             var created = await TryCreateAsync(request, mode, previous, update, ct);
             switch (created.Status)
             {
@@ -713,6 +725,19 @@ public sealed partial class FlowEngine
         }
         return (new FlowCallResult(FlowCallStatus.Conflict), null);
     }
+
+    /// <summary>
+    /// Yeni bir workflow run'ı doğuracak başlatmayı engelleyen kural (workflow kuralları, BlockStart); yoksa null. Child
+    /// başlatmaları engellenmez: ebeveynin komutu reddedilemez, run doğar ve kural onu durdurur. Continue-as-new, retry ve cron
+    /// run'ları bu yoldan geçmez (aynı şekilde durdurulurlar). Schedule'ın başlattığı workflow engellenir: schedule o çalışmayı
+    /// atlar. Workflow olmayan flow'lar (schedule, batch, standalone activity) engellenmez.
+    /// </summary>
+    private string? BlockOf(FlowStartRequest request) =>
+        Rules is { HasBlocks: true } rules && request.Parent is null && request.Continuation is null && request.Schedule is null
+            && request.Batch is null && request.Activity is null
+            ? rules.BlockOf(new global::Seyir.Core.Rules.RuleSubject(request.Realm, request.WorkflowType, request.FlowId, request.TaskQueue,
+                _options.Time.GetUtcNow()))
+            : null;
 
     /// <summary>Henüz yazılmamış bir run için update kaydı (update-with-start); yazı commit olmazsa <see cref="Forget(FlowUpdate?)"/>.</summary>
     private FlowUpdate PreRegister(FlowRef run, Temporalio.Api.Update.V1.Request update)

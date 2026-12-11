@@ -208,6 +208,7 @@ public static class RelayTarget
         {
             FlowCallStatus.Ok => new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = result.RunId.ToString() },
             FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected => new DeliverResponse { Outcome = DeliverOutcome.AlreadyStarted },
+            FlowCallStatus.Blocked => new DeliverResponse { Outcome = DeliverOutcome.Blocked, BlockedBy = result.BlockedBy ?? "" },
             FlowCallStatus.LimitExceeded or FlowCallStatus.CellLost or FlowCallStatus.Conflict =>
                 throw new RelayUnavailableException($"Scheduled workflow {a.WorkflowId} cannot be started yet: {result.Status}."),
             // Kalıcı hata (geçersiz istek, ad alanı yok): başlatma atlanır, schedule'ın çalışanlar listesi tıkanmaz.

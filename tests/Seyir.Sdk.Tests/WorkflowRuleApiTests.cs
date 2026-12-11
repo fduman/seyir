@@ -75,9 +75,6 @@ public sealed class WorkflowRuleApiTests
         var noAction = Request();
         noAction.Actions.Clear();
         await Fails(StatusCode.InvalidArgument, () => admin.CreateWorkflowRuleAsync(noAction, cancellationToken: Ct).ResponseAsync);
-        var block = Request();
-        block.Actions.Add(WorkflowRuleAction.BlockStart); // henüz uygulanmıyor: sessizce etkisiz kural oluşmasın
-        await Fails(StatusCode.Unimplemented, () => admin.CreateWorkflowRuleAsync(block, cancellationToken: Ct).ResponseAsync);
         var otherNamespace = Request();
         otherNamespace.Namespace = "missing";
         await Fails(StatusCode.NotFound, () => admin.CreateWorkflowRuleAsync(otherNamespace, cancellationToken: Ct).ResponseAsync);
@@ -157,5 +154,31 @@ public sealed class WorkflowRuleApiTests
                 Assert.Equal(1, await handle.GetResultAsync()); // kural kalkınca signal'la birlikte işlendi
             });
         });
+    }
+
+    [Fact]
+    public async Task A_blocking_rule_rejects_new_starts_of_matching_workflows()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        var client = await server.ConnectAsync();
+        string queue = $"blocked-{Guid.NewGuid():N}";
+        var request = Request("stop-new", "WorkflowType = 'HeldWorkflow'");
+        request.Actions.Clear();
+        request.Actions.Add(WorkflowRuleAction.BlockStart);
+        var rule = (await admin.CreateWorkflowRuleAsync(request, cancellationToken: Ct)).Rule;
+        Assert.Equal([WorkflowRuleAction.BlockStart], rule.Actions);
+
+        var start = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() => client.StartWorkflowAsync((HeldWorkflow wf) => wf.RunAsync(),
+            new WorkflowOptions($"blocked-{Guid.NewGuid():N}", queue)));
+        Assert.Equal(Temporalio.Exceptions.RpcException.StatusCode.FailedPrecondition, start.Code);
+        Assert.Contains("stop-new", start.Message, StringComparison.Ordinal);
+        var signalWithStart = await Assert.ThrowsAsync<Temporalio.Exceptions.RpcException>(() => client.StartWorkflowAsync((HeldWorkflow wf) => wf.RunAsync(),
+            new WorkflowOptions($"blocked-{Guid.NewGuid():N}", queue) { StartSignal = "Go" }));
+        Assert.Equal(Temporalio.Exceptions.RpcException.StatusCode.FailedPrecondition, signalWithStart.Code);
+
+        await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = rule.Id }, cancellationToken: Ct);
+        await client.StartWorkflowAsync((HeldWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"blocked-{Guid.NewGuid():N}", queue));
     }
 }
