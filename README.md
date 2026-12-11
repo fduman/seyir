@@ -124,7 +124,8 @@ kalıcılık çağrıları `namespace="_unknown_"`; boş namespace uç noktalard
 
 Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
 `seyir_cluster_live_members`, `seyir_speculative_workflow_task_lost` (spekülatif turn yazılamadan kayboldu; bekleyen
-update ve query'ler yeniden denenir). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
+update ve query'ler yeniden denenir), `seyir_held_workflows` (çalışan ve bir durdurma kuralına uyan workflow'lar; ilk
+cell'in sahibi dakikada bir sayar), `seyir_held_tasks` (düğümün lane'lerinde durdurulmuş task'lar). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
 belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
@@ -503,7 +504,18 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   workflow task ya da olay kimliği; `build_id` ve `post_reset_operations` yok), workflow activity'lerinde unpause, sıfırlama ve
   seçenek güncelleme, standalone activity iptali, sonlandırması ve silmesi.
   Kümede batch'i tanımayan eski sürüm düğüm varken başlatma `FailedPrecondition` döner (küme biçim düzeyi 2).
-- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; workflow rule'ları;
+- **Workflow kuralları (durdurma):** Seyir'e özgü `seyir.admin.v1.AdminService` RPC'leri (`CreateWorkflowRule`,
+  `ListWorkflowRules`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ExtendWorkflowRule`; SDK portunda). Bir kural, kısıtlı
+  bir görünürlük sorgusuna (`WorkflowType`, `WorkflowId`, `StartTime`, `TaskQueue`, `ExecutionStatus`) uyan çalışan
+  workflow'ları **durdurur** (`HOLD`): workflow ve activity task'ları worker'lara verilmez, timer'lar, yeniden denemeler ve
+  kuyrukta bekleme süreleri bekler; signal'lar geçmişe yazılır ama işlenmez; update ve query `FailedPrecondition` alır;
+  çalışan activity'nin heartbeat'i `activity_paused` döner. Terminate, cancel ve delete kuralı deler; run süresi
+  (`WorkflowRunTimeout`) işlemeye devam eder. Continue-as-new, retry ve cron ardılları da durur (`StartTime` zincirin ilk
+  run'ınınki). Kural workflow'lara hiçbir şey yazmaz (tek bir küme ayarı yazısı), süresi zorunludur (1 sn–30 gün) ve kalkınca
+  workflow'lar kaldıkları yerden sürer. Toplu sonlandırmadan önce kümeyi rahatlatmak içindir: önce durdur, sonra batch ile
+  sonlandır. `DescribeWorkflowRule` kurala uyan çalışan workflow sayısını verir; metrikler `seyir_held_workflows` ve
+  `seyir_held_tasks`. Yeni başlatmaları engelleme (`BLOCK_START`) ve arayüz sayfası henüz yok.
+- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; Temporal'ın workflow rule RPC'leri;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya

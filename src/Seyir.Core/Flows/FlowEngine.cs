@@ -476,6 +476,12 @@ public sealed partial class FlowEngine
     /// <summary>Düğüm sayaçları (yapılandırmadan).</summary>
     internal NodeCounters Counters => _options.Counters;
 
+    /// <summary>Düğümde workflow durduran bir kural var mı (yoksa işler kurala bakılmadan başlatılır).</summary>
+    public bool HasHolds => _options.MachineLimits.Rules?.HasHolds == true;
+
+    /// <summary>Düğümün workflow kuralları (yoksa null).</summary>
+    public Rules.WorkflowRuleBook? Rules => _options.MachineLimits.Rules;
+
     /// <summary>Flow'un durumu şu an nereden okunur (yalnızca gözlem için: cevap hemen eskiyebilir).</summary>
     internal Queues.AlarmSource SourceOf(FlowRef flow)
     {
@@ -1315,6 +1321,10 @@ public sealed partial class FlowEngine
         {
             return new UpdateAdmission(UpdateAdmissionKind.Closed);
         }
+        if (m.HeldBy is { } rule)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.Held) { HeldBy = rule }; // turn açılmayacak: update beklemesin
+        }
         if (m.TurnAttempt >= 3)
         {
             return new UpdateAdmission(UpdateAdmissionKind.NotReady);
@@ -1413,6 +1423,11 @@ public sealed partial class FlowEngine
         if (!running && (reject == QueryRejectCondition.NotOpen || (reject == QueryRejectCondition.NotCompletedCleanly && status != WorkflowExecutionStatus.Completed)))
         {
             return new QueryPlan(QueryPlanKind.Rejected, Status: status);
+        }
+        if (m.HeldBy is { } rule)
+        {
+            // Durdurulan workflow'un işi worker'a verilmez: query de verilmez (Temporal'ın duraklatılmış workflow'u gibi).
+            return new QueryPlan(QueryPlanKind.NotReady, Message: $"Workflow is held by workflow rule '{rule}'; queries are rejected until the rule is removed.");
         }
         bool completedAnyTurn = info.LastCompletedTurnStartedId > 0;
         if (!running && !completedAnyTurn)

@@ -250,7 +250,9 @@ yazılır (`$` ile başlayan metin alan yolu sanılmasın). Canlılık ve temizl
 milisaniye hassasiyetindedir.
 
 [MongoClusterSettingsStore](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs#L72): `$setOnInsert` upsert'i, dönen
-belgenin değeri; eşzamanlı ilk yazımda yinelenen anahtar hatası gelirse kayıtlı değer okunur.
+belgenin değeri; eşzamanlı ilk yazımda yinelenen anahtar hatası gelirse kayıtlı değer okunur. `CompareAndSetAsync` (workflow kuralları,
+[18](18-workflow-kurallari.md)): beklenen değer varsa `{_id, v: beklenen}` koşullu `$set` (eşleşme yoksa false), yoksa
+`InsertOne` (yinelenen anahtar false).
 
 ### 3.12 Katalog (görünürlük)
 

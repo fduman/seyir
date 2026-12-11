@@ -70,9 +70,11 @@ replay'inde ortaya çıkar.
 
 1. `flow.proto` içinde `AlarmRecord` oneof'una yeni dal ekle.
 2. `FlowMachine.FireAlarm` switch'i ve bayatlık denetimi (deneme / olay ID / `FireTime`).
-3. `QueueProcessors.TaskTypeOf` eşlemesi. Eklenmezse span adı `SeyirUnknownTimer` olur ([12](12-host-gozlem-ui.md)).
+3. Alarm workflow'u ilerletiyor ya da kuyrukta beklemeyi ölçüyorsa `HoldGate.Defers`'e ekle (workflow kuralı onu ertelesin;
+   çalışan işin süresini ölçenler ertelenmez, [18](18-workflow-kurallari.md)). Kaydı `AddAlarmTask`'tan geçir.
+4. `QueueProcessors.TaskTypeOf` eşlemesi. Eklenmezse span adı `SeyirUnknownTimer` olur ([12](12-host-gozlem-ui.md)).
    Not: `ScheduleWake` bugün bu eşlemede yok.
-4. `RecordFormats.Alarms`'a ekle (eklenmezse `RecordFormatTests` düşer). Karışık sürümlü kümede eski düğüm yeni alarmı
+5. `RecordFormats.Alarms`'a ekle (eklenmezse `RecordFormatTests` düşer). Karışık sürümlü kümede eski düğüm yeni alarmı
    tanımaz; içeriğiyle yaklaşık 1 dk erteler (kuyruk tıkanmaz, park edilmez, [04](04-cell-kuyruklar.md)). Yani alarm,
    cell yeni sürümlü düğüme geçene kadar ateşlenmez. Zamanlaması ya da anlamı önemliyse kapıla: her store'a (Postgres ve
    SQLite, **aynı sürüm numarasıyla**) yalnızca yorum ya da `SELECT 1;` içeren bir `NNNN_contract_format_<ad>.sql` adımı ekle
@@ -161,6 +163,9 @@ Karışık sürümde eski düğüm `Unimplemented` döner; bunu ele al ([03](03-
 - İş flow'da başladıktan sonra yanıt yolunu çağıranın iptaline bağlama (`FlowTaskStarter` kendi süresini kullanır).
 - Bölüm sayısını artırmak (`LanePartitions.Count = 1`) için yapılması gerekenler [07](07-lanes-workers.md) sayfasında.
 - Kendini sahip saymayan düğüm `LaneRegistry.Get` çağırmamalı; çağırırsa lane'in epoch'unu çalar.
+- Workflow kuralıyla park edilen iş bellekte tutulmaz; okuma konumunu geri alan her yol `_releases`'i artırmalı (süren
+  okuma park bilgisini ezmesin). Yeni dispatch kaydı yolları `AddDispatchTask`'tan geçmeli (`HoldFacts` orada yazılır;
+  [18](18-workflow-kurallari.md)).
 
 ### Schedule ya da takvim motoru
 

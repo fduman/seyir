@@ -122,7 +122,8 @@ public sealed record FlowContinuation(
     ContinueAsNewInitiator Initiator,
     int Attempt = 1,
     Failure? ContinuedFailure = null,
-    Payloads? LastCompletionResult = null);
+    Payloads? LastCompletionResult = null,
+    DateTimeOffset? ChainStart = null);
 
 /// <summary>
 /// Kapanan run'ın aynı yazıda doğacak ardılı (continue-as-new, retry, cron). <paramref name="CopyStartPayloads"/>:
@@ -246,6 +247,12 @@ public enum FlowOpResult : byte
 public sealed record FlowMachineLimits
 {
     public static readonly FlowMachineLimits Default = new();
+
+    /// <summary>
+    /// Düğümde yürürlükteki workflow kuralları (Hold): uyan run'ın turn'ü açılmaz ya da dağıtılmaz, update ve query
+    /// reddedilir (bkz. <see cref="FlowMachine.HeldBy"/>). Yoksa kural uygulanmaz.
+    /// </summary>
+    public Rules.WorkflowRuleBook? Rules { get; init; }
 
     public int MaxPendingSteps { get; init; } = 2_000;
     public int MaxPendingTimers { get; init; } = 2_000;
@@ -534,12 +541,15 @@ public sealed partial class FlowMachine
             RootRunId = request.Parent?.RootRunId ?? request.Parent?.RunId ?? "",
             ParentOriginalRunId = request.Parent?.OriginalRunId ?? "",
             OriginalRunId = runId.ToString(),
+            ChainStartTime = continuation?.ChainStart is { } chainStart ? Timestamp.FromDateTimeOffset(chainStart) : null,
             UserMetadata = request.UserMetadata,
             Priority = request.Priority,
             CloseWatcher = request.Watcher,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
+        // Durdurulan workflow'un ilk turn'ü başlatmayla birlikte başlatılmaz: kuyruğa gider ve orada bekler.
+        var eagerTurn = machine.HeldBy is null ? request.EagerTurn : null;
         var started = machine.NewEvent(EventType.WorkflowExecutionStarted, now);
         started.WorkflowExecutionStartedEventAttributes = new WorkflowExecutionStartedEventAttributes
         {
@@ -566,7 +576,7 @@ public sealed partial class FlowMachine
             RetryPolicy = info.RetryPolicy,
             CronSchedule = cronSchedule,
             Priority = request.Priority,
-            EagerExecutionAccepted = request.EagerTurn is not null && delay == TimeSpan.Zero,
+            EagerExecutionAccepted = eagerTurn is not null && delay == TimeSpan.Zero,
         };
         started.UserMetadata = request.UserMetadata;
         if (request.Parent is { } parent)
@@ -622,8 +632,8 @@ public sealed partial class FlowMachine
         {
             // Eager başlatma: turn aynı yazıda başlatılır (Temporal gibi), kuyruğa dağıtılmaz; worker almazsa StartToClose
             // zaman aşımıyla sonraki deneme normal yoldan dağıtılır.
-            machine.ScheduleTurn(now, attempt: 1, dispatch: request.EagerTurn is null);
-            if (request.EagerTurn is { } eager && machine.Info.Turn is { } first)
+            machine.ScheduleTurn(now, attempt: 1, dispatch: eagerTurn is null);
+            if (eagerTurn is { } eager && machine.Info.Turn is { } first)
             {
                 machine.RecordTurnStarted(first.ScheduledEventId, eager.RequestId, eager.Identity, now);
             }
@@ -821,7 +831,9 @@ public sealed partial class FlowMachine
         SetSticky(completion.StickyQueue, completion.StickyScheduleToStart); // sonraki turn bu worker'a
 
         _turnNeededAfterCommands = false;
-        _eagerTurn = completion.EagerActivities;
+        // Durdurulan run: eager activity ve aynı yazıda başlatılan turn yok (işleri kuyrukta bekler).
+        bool held = HeldBy is not null;
+        _eagerTurn = completion.EagerActivities && !held;
         var messages = new MessageQueue(completion.Messages);
         foreach (var command in commands)
         {
@@ -847,8 +859,9 @@ public sealed partial class FlowMachine
         if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))
         {
             // Heartbeat zinciri sürüyorsa ilk zamanı taşınır.
-            ScheduleTurn(now, attempt: 1, heartbeat ? turn.OriginalScheduledTime?.ToDateTimeOffset() : null, dispatch: !completion.ReturnNewTurn);
-            if (completion.ReturnNewTurn)
+            bool inline = completion.ReturnNewTurn && !held;
+            ScheduleTurn(now, attempt: 1, heartbeat ? turn.OriginalScheduledTime?.ToDateTimeOffset() : null, dispatch: !inline);
+            if (inline)
             {
                 StartTurnInline(completion.Identity, now);
             }
@@ -1023,7 +1036,8 @@ public sealed partial class FlowMachine
         step.LastHeartbeatTime = Timestamp.FromDateTimeOffset(now);
         step.HeartbeatDetails = details;
         Pending.UpsertSteps.Add(scheduledEventId);
-        signal = new StepHeartbeatSignal(step.CancelRequestedEventId != 0, step.Paused, step.ResetRequested);
+        // Durdurulan run'ın çalışan activity'sine duraklatıldı denir (Temporal: activity_paused): SDK denemeyi bırakır.
+        signal = new StepHeartbeatSignal(step.CancelRequestedEventId != 0, step.Paused || HeldBy is not null, step.ResetRequested);
         return FlowOpResult.Ok;
     }
 
@@ -1149,7 +1163,7 @@ public sealed partial class FlowMachine
         ArgumentNullException.ThrowIfNull(signal);
         var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now);
         bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
-        if (result == FlowOpResult.Ok && IsRunning && startDelay) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
+        if (result == FlowOpResult.Ok && IsRunning && startDelay && HeldBy is null) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
             Info.ExecutionTime = Timestamp.FromDateTimeOffset(now); // run fiilen şimdi başlıyor
             _catalogChanged = true;
@@ -1210,6 +1224,7 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
+        bool wasHeld = HeldBy is not null;
         Info.CancelRequested = true;
         var requested = NewEvent(EventType.WorkflowExecutionCancelRequested, now);
         requested.WorkflowExecutionCancelRequestedEventAttributes = new WorkflowExecutionCancelRequestedEventAttributes
@@ -1220,6 +1235,10 @@ public sealed partial class FlowMachine
             ExternalWorkflowExecution = external,
         };
         AddExternal(now, requested);
+        if (wasHeld)
+        {
+            ResumeTurnAfterCancel(now);
+        }
         return FlowOpResult.Ok;
     }
 
@@ -1444,6 +1463,10 @@ public sealed partial class FlowMachine
         if (RecheckStepDeadline(step, type, now) is { } recheck)
         {
             return recheck; // seçenekler değişti: süre kalktı ya da uzadı
+        }
+        if (ExtendStepTimeoutForHold(step, type, now) is { } extended)
+        {
+            return extended; // kuyrukta bekleme süresi, durdurulduğu süre kadar uzadı
         }
         bool started = step.StartedTime is not null;
         // Temporal zaman aşımlarını önce son tarihe, eşitse türe göre sıralar (timerSequence: ScheduleToStart
@@ -1796,7 +1819,7 @@ public sealed partial class FlowMachine
             Watcher = Info.CloseWatcher,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
-                Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult),
+                Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult, ChainStart),
         };
         return new FlowSuccessor(request, Guid.CreateVersion7(), CopyStartPayloads: true, copyLastCompletion);
     }
@@ -2453,7 +2476,14 @@ public sealed partial class FlowMachine
             // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır. Standalone activity'de turn yok.
             if (!TurnPending && Info.FirstTurnTime is null && HasTurns)
             {
-                ScheduleTurn(now, attempt: 1);
+                if (HeldBy is not null)
+                {
+                    DeferTurnWhileHeld(now);
+                }
+                else
+                {
+                    ScheduleTurn(now, attempt: 1);
+                }
             }
         }
         UpdateWaitReasons(now);
@@ -3409,7 +3439,7 @@ public sealed partial class FlowMachine
             Watcher = Info.CloseWatcher,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
-                Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult),
+                Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult, ChainStart),
         }, nextRunId);
     }
 
@@ -3961,7 +3991,18 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    private void AddDispatchTask(DateTimeOffset now, DispatchRecord record) => Pending.Tasks.Add(new PendingTask(CellQueueKind.Dispatch, now, record));
+    private void AddDispatchTask(DateTimeOffset now, DispatchRecord record)
+    {
+        record.Facts = HoldFacts(); // her yazıda güncel: iptal istendiyse kurallar uygulanmaz
+        Pending.Tasks.Add(new PendingTask(CellQueueKind.Dispatch, now, record));
+    }
 
-    private void AddAlarmTask(DateTimeOffset fireAt, AlarmRecord record) => Pending.Tasks.Add(new PendingTask(CellQueueKind.Alarm, fireAt, record));
+    private void AddAlarmTask(DateTimeOffset fireAt, AlarmRecord record)
+    {
+        if (Rules.HoldGate.Defers(record))
+        {
+            record.Facts = HoldFacts(); // yalnızca ertelenebilen türlerde (kayıt büyümesin)
+        }
+        Pending.Tasks.Add(new PendingTask(CellQueueKind.Alarm, fireAt, record));
+    }
 }

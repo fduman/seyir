@@ -145,6 +145,9 @@ message FlowInfo {
   string previous_run_id = 62;
   // Batch işinin durumu (kind = 3).
   BatchState batch = 63;
+  // Zincirin ilk run'ının başlangıcı (continue-as-new, retry, cron ve reset run'larında; workflow kuralları bununla
+  // eşleşir). Yoksa start_time.
+  google.protobuf.Timestamp chain_start_time = 64;
 }
 
 message JournalAncestor {
@@ -399,6 +402,8 @@ message DispatchRecord {
   string normal_task_queue = 6;
   // Task queue'nun sahibine ulaşılamadığı için kaçıncı kez ertelendi (geri çekilme için; 0: hiç).
   int32 defer_attempt = 7;
+  // Workflow kurallarının koşulu için (yalnızca workflow'larda; eski kayıtlarda yok).
+  HoldFacts facts = 8;
   oneof work {
     TurnDispatch turn = 10;
     StepDispatch step = 11;
@@ -421,6 +426,8 @@ message AlarmRecord {
   string realm_id = 1;
   string flow_id = 2;
   string run_id = 3;
+  // Workflow kurallarının koşulu için (yalnızca workflow'larda; eski kayıtlarda yok).
+  HoldFacts facts = 4;
   oneof work {
     UserTimer timer = 10;
     TurnTimeout turn_timeout = 11;
@@ -544,6 +551,16 @@ message WorkflowRuleSet {
 }
 
 // Bir workflow kuralı: koşula uyan çalışan workflow'lara uygulanan eylemler, süresi dolana ya da silinene kadar.
+// Kuyruk kaydının workflow'u: durduran bir kural ona uyuyor mu, flow yüklenmeden anlaşılsın (Seyir.Core.Rules).
+message HoldFacts {
+  string workflow_type = 1;
+  // Run'ın normal task queue'su (activity'ninki değil).
+  string task_queue = 2;
+  google.protobuf.Timestamp chain_start_time = 3;
+  // İptal istendi: kurallar bu run'ı durdurmaz (iptal temizliği çalışabilsin).
+  bool exempt = 4;
+}
+
 message WorkflowRule {
   string id = 1;
   string realm_id = 2;

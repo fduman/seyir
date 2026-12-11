@@ -59,7 +59,13 @@ public sealed partial class AdminServiceEndpoint
         return RunAsync(context, async ct =>
         {
             StoredRules set = await node.RuleStore.LoadAsync(ct);
-            return new DescribeWorkflowRuleResponse { Rule = await ToWireAsync(WorkflowRuleStore.Find(set, request.Id), ct) };
+            var rule = WorkflowRuleStore.Find(set, request.Id);
+            var response = new DescribeWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
+            if (await node.CountRunningAsync(rule, ct) is { } running)
+            {
+                response.RunningWorkflows = running;
+            }
+            return response;
         });
     }
 

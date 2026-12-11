@@ -1,6 +1,7 @@
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Rules;
 using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
@@ -40,6 +41,15 @@ public interface IAlarmHandler
 {
     /// <summary>false: cell kaybedildi, işleyici durmalı.</summary>
     ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct);
+
+    /// <summary>
+    /// Alarm bir workflow kuralıyla ertelenir mi (kayıttaki bilgiden, flow yüklenmeden): ertelenen alarm işlenmez ve
+    /// silinmez, kuyrukta kalır; kural kalkınca (<see cref="HoldReleases"/> değişince) yeniden okunur.
+    /// </summary>
+    bool IsHeld(AlarmRecord record) => false;
+
+    /// <summary>Kural kalkışlarının sayacı: değişince ertelenen alarmlar yeniden okunur.</summary>
+    int HoldReleases => 0;
 }
 
 public sealed record QueueProcessorOptions
@@ -560,15 +570,39 @@ public sealed class AlarmProcessor
     /// <summary>Zamanı gelmiş ama okunamayan (bir yazının tuttuğu) alarma yeniden bakma aralığı.</summary>
     private static readonly TimeSpan HeldRetryDelay = TimeSpan.FromMilliseconds(10);
 
+    // Workflow kuralıyla ertelenen (atlanan, silinmeyen) en küçük alarm ve görülen kural kalkışı sayacı.
+    private QueueKey? _heldMin;
+    private int _releases;
+    private readonly Func<QueuedTask, bool> _keep;
+
     public AlarmProcessor(CellContext cell, ICellQueueStore queue, IAlarmHandler handler, QueueProcessorOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
+        ArgumentNullException.ThrowIfNull(handler);
         _cell = cell;
         _queue = queue;
         _handler = handler;
         _options = options ?? new QueueProcessorOptions();
         _pages = new PageProcessor(cell, queue, CellQueueKind.Alarm, _options);
         Lag = new QueueLag(_options.Time);
+        _releases = handler.HoldReleases;
+        _keep = Keep;
+    }
+
+    /// <summary>Gözlem: ertelenen alarm var mı (kural kalkınca yeniden okunacak).</summary>
+    public bool HasHeldAlarms => _heldMin is not null;
+
+    private bool Keep(QueuedTask task)
+    {
+        if (!_handler.IsHeld(FlowCodec.Decode(task.Payload, AlarmRecord.Parser)))
+        {
+            return false;
+        }
+        if (_heldMin is not { } min || task.Key < min)
+        {
+            _heldMin = task.Key;
+        }
+        return true;
     }
 
     /// <summary>İşleyici ne kadar geride: zamanı gelmiş alarmları işlemeye başladığından ya da ilk alarmın zamanından beri.</summary>
@@ -602,6 +636,21 @@ public sealed class AlarmProcessor
             try
             {
                 await _pages.FlushIfDueAsync(ct);
+                if (_handler.HoldReleases != _releases)
+                {
+                    // Bir workflow kuralı kalktı: ertelenen alarmlar en küçüğünden yeniden okunur (hâlâ durdurulanlar yine
+                    // atlanır). Biriken silme önce yazılır: aralık konumun gerisine uzatılamaz.
+                    int releases = _handler.HoldReleases;
+                    if (_heldMin is { } heldMin)
+                    {
+                        await _pages.FlushPendingAsync(ct);
+                        from = heldMin < from ? heldMin : from;
+                        _heldMin = null;
+                        nextDue = CellContext.NoAlarm;
+                        peekAt = DateTimeOffset.MinValue;
+                    }
+                    _releases = releases;
+                }
                 var now = _options.Time.GetUtcNow();
                 nextDue = Math.Min(nextDue, _cell.TakeEarliestAlarm()); // okumalardan önce (bkz. TakeEarliestAlarm)
                 if (now >= peekAt)
@@ -627,7 +676,7 @@ public sealed class AlarmProcessor
                     {
                         Lag.Busy(page.Tasks[0].Key.FireAtTicks);
                         (from, bool keepGoing) = await _pages.ProcessAsync(page.Tasks, from,
-                            task => HandleAsync(task, ct), ct);
+                            task => HandleAsync(task, ct), ct, _keep);
                         if (!keepGoing)
                         {
                             return; // cell kaybedildi
@@ -786,6 +835,9 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
         }
     }
 
+    /// <summary>Biriken silmeyi hemen yazar (okuma konumu geri alınmadan önce).</summary>
+    public ValueTask FlushPendingAsync(CancellationToken ct) => FlushAsync(ct);
+
     private async ValueTask FlushAsync(CancellationToken ct)
     {
         if (_pendingFrom is { } pendingFrom)
@@ -797,14 +849,18 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     }
 
     /// <returns>Yeni başlangıç ve devam edilip edilmeyeceği (false: işleyici cell'i kaybettiğini bildirdi).</returns>
+    /// <param name="keep">
+    /// Yalnızca sıralı yolda: true dönen task işlenmez ve silinmez (kuyrukta kalır; konum onu geçer). Biriken silme o
+    /// task'ın önünde yazılır ve arkasından yeniden başlar: silinen aralıklar hiçbir zaman ertelenen bir task'ı kapsamaz.
+    /// </param>
     public ValueTask<(QueueKey Next, bool KeepGoing)> ProcessAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
-        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct) =>
+        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct, Func<QueuedTask, bool>? keep = null) =>
         Concurrency > 1 && OrderKey is not null
             ? ProcessWindowedAsync(tasks, from, handle, OrderKey, ct)
-            : ProcessSequentialAsync(tasks, from, handle, ct);
+            : ProcessSequentialAsync(tasks, from, handle, ct, keep);
 
     private async ValueTask<(QueueKey Next, bool KeepGoing)> ProcessSequentialAsync(IReadOnlyList<QueuedTask> tasks, QueueKey from,
-        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct)
+        Func<QueuedTask, ValueTask<bool>> handle, CancellationToken ct, Func<QueuedTask, bool>? keep = null)
     {
         // Biriken aralık yoksa from'dan başlar; varsa değişmez gereği from'a kadar bitişiktir ve uzatılır.
         if (_pendingFrom is null)
@@ -818,6 +874,20 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
         for (int i = 0; i < tasks.Count; i++)
         {
             var task = tasks[i];
+            if (keep is not null && keep(task))
+            {
+                // Ertelenen task: önündeki işlenmiş aralık yazılır, aralık arkasından yeniden başlar.
+                if (_pendingCount > 0)
+                {
+                    await FlushAsync(ct);
+                }
+                done = After(task.Key);
+                _pendingFrom = done;
+                _pendingTo = done;
+                _pendingCount = 0;
+                _pendingSince = options.Time.GetTimestamp();
+                continue;
+            }
             bool keepGoing;
             try
             {
@@ -834,6 +904,10 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
                 bool othersWork = false;
                 for (int j = i + 1; j < tasks.Count; j++)
                 {
+                    if (keep is not null && keep(tasks[j]))
+                    {
+                        continue; // ertelenen: denenmez, silinmez
+                    }
                     try
                     {
                         if (!await handle(tasks[j]))
@@ -1339,6 +1413,13 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
 
     private ValueTask<bool> PostponeUnknownAsync(AlarmRecord record, CancellationToken ct) => PostponeAsync(engine, record, ct);
 
+    /// <inheritdoc/>
+    public bool IsHeld(AlarmRecord record) =>
+        engine.Rules is { HasHolds: true } rules && HoldGate.Defers(record) && HoldGate.IsHeldByFacts(rules, record) == true;
+
+    /// <inheritdoc/>
+    public int HoldReleases => engine.Rules?.Releases ?? 0;
+
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -1379,6 +1460,15 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
             return (await PostponeUnknownAsync(record, ct), AlarmOutcome.Other);
         }
         var flow = FlowOf(record);
+        if (record.Facts is null && engine.HasHolds && HoldGate.Defers(record)
+            && await engine.ReadAsync(flow, m => m.HeldBy is not null ? m.CurrentHoldFacts : null, ct) is { } facts)
+        {
+            // Bilgisi olmayan (eski sürümün yazdığı) alarm durdurulan bir run'ın: bilgiyle yeniden yazılır, işleyici onu
+            // kural kalkana kadar atlar. Bu kopya silinir.
+            var copy = record.Clone();
+            copy.Facts = facts;
+            return (await engine.EnqueueAlarmAsync(copy, ct), AlarmOutcome.Other);
+        }
         switch (record.WorkCase)
         {
             case AlarmRecord.WorkOneofCase.DispatchRetry when record.DispatchRetry.Record is null or { WorkCase: DispatchRecord.WorkOneofCase.None }:

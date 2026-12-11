@@ -194,6 +194,20 @@ public sealed class CellHost : IAsyncDisposable
                 relay.Notify();
                 catalog.Notify();
             };
+            // Workflow kuralı kalkınca ertelenen alarmlar beklemeden yeniden okunsun.
+            var rules = _services.Engine.MachineLimits.Rules;
+            Action wakeAlarms = alarms.Notify;
+            if (rules is not null)
+            {
+                rules.Released += wakeAlarms;
+            }
+            using var unwatch = new CallbackDisposable(() =>
+            {
+                if (rules is not null)
+                {
+                    rules.Released -= wakeAlarms;
+                }
+            });
 
             _context = cell;
             _engine = engine;
@@ -280,4 +294,10 @@ public sealed class CellHost : IAsyncDisposable
         await StopAsync();
         _stop.Dispose();
     }
+}
+
+/// <summary>Çıkışta çalışan geri çağrı (<c>using</c> ile).</summary>
+internal sealed class CallbackDisposable(Action dispose) : IDisposable
+{
+    public void Dispose() => dispose();
 }

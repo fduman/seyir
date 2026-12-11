@@ -89,6 +89,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `DispatchConcurrencyTests.cs`, `RelayConcurrencyTests.cs` | 372 / 213 | Pencereli kuyruk işleme: aynı flow'un task'ları sırayla, farklı flow'larınki eşzamanlı; yalnızca önek silinir; zehirli task'ın park edilmesi (kanıtla) ve sistemik hatada park edilmemesi; ulaşılamayan task queue sayacı; cell kaybında uçuştaki işin beklenmesi. |
 | `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
 | `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
+| `WorkflowRuleTests.cs` | 311 | Workflow kurallarının koşul dili, düğümdeki görüntü ve bitiş, saklama ve yarış, düğümlere yayılma ([18](18-workflow-kurallari.md)). |
+| `WorkflowHoldTests.cs` | 413 | Durdurma uçtan uca: kayıt bilgisi, ertelenen turn, update/query reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme, lane'de park ve yeniden okuma, bilgisiz kayıtlar, zincir başlangıcı, kuyruk süresinin uzaması. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
 | `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 94 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, Describe üretimi. |
 | `CellRingTests.cs`, `SqliteDatabaseTests.cs` | 45 / 52 | Halka; SQLite yazı bağlantısının hata sonrası yeniden açılması. |
@@ -129,6 +131,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `BatchOperationsTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
+| `WorkflowRuleApiTests.cs` | 161 | Workflow kuralı RPC'leri ve hataları; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
 
 ### 2.7 `bench/` ve `eng/`
 

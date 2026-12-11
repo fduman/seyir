@@ -22,4 +22,10 @@ public enum WaitReason : ushort
 
     /// <summary>Başka bir workflow'a gönderilen signal ya da iptal isteğinin teslimi bekleniyor.</summary>
     ExternalCall = 1 << 8,
+
+    /// <summary>
+    /// Bir workflow kuralı run'ı durduruyor (Hold). Kalıcı yazılmaz (kural eklenip kalkınca run'lara yazı yapılmaz):
+    /// yalnızca okurken eklenir (<see cref="FlowMachine.CurrentWaitReasons"/>).
+    /// </summary>
+    Held = 1 << 9,
 }

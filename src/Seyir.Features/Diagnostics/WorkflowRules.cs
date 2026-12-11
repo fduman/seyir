@@ -31,6 +31,20 @@ public static class WorkflowRules
     public const long HistoryWarnBytes = 10L * 1024 * 1024;
     public const long HistoryCriticalBytes = 40L * 1024 * 1024;
 
+    /// <summary>Workflow bir Hold kuralıyla durduruluyor.</summary>
+    public static Finding Held(Protocol.Persistence.WorkflowRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        return Make("workflow.held", FindingSeverity.Warning, "Workflow",
+            "Workflow bir kuralla durduruldu",
+            $"\"{rule.Id}\" kuralı bu workflow'un işlerini durduruyor: workflow ve activity görevleri worker'lara verilmez, timer ve yeniden "
+            + "denemeler bekler; update ve query reddedilir. Signal'lar geçmişe yazılır, kural kalkınca işlenir."
+            + (rule.Reason.Length > 0 ? $" Neden: {rule.Reason}." : ""),
+            "Kural kalkınca ya da süresi dolunca workflow kaldığı yerden devam eder. Workflow'u sonlandırmak (terminate) ya da iptal "
+            + "etmek kuralı deler.",
+            evidence: [("kural", rule.Id, ""), ("sorgu", rule.Query, "")]);
+    }
+
     public static (IReadOnlyList<Finding> Findings, IReadOnlyList<TaskQueueCheck> Checks) Evaluate(DescribeWorkflowExecutionResponse d,
         IReadOnlyList<HistoryEvent> recentNewestFirst, DateTimeOffset now)
     {

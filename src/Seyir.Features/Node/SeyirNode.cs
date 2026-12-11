@@ -189,6 +189,7 @@ public sealed class SeyirNode(
         MachineLimits = options.Engine.MachineLimits with
         {
             Retention = options.Engine.MachineLimits.Retention ?? (realm => Namespaces.RetentionOf(realm)),
+            Rules = options.Engine.MachineLimits.Rules ?? Rules,
         },
     };
 
@@ -333,6 +334,79 @@ public sealed class SeyirNode(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
         }
+    }
+
+    /// <summary>Durdurulan workflow sayısının yenilenme aralığı (görünürlük deposunda bir sayım).</summary>
+    public static readonly TimeSpan HeldCountInterval = TimeSpan.FromMinutes(1);
+
+    private long _heldWorkflows = -1;
+
+    /// <summary>
+    /// Çalışan ve bir Hold kuralına uyan workflow sayısı (görünürlük deposundan, dakikada bir; yaklaşık: kurallar
+    /// örtüşürse iki kez sayılır, continue-as-new run'ları zincirin değil kendi başlangıcıyla eşleşir). Bu düğüm saymıyorsa
+    /// (ilk cell'in sahibi değil, depo yok) null.
+    /// </summary>
+    public long? HeldWorkflows => Volatile.Read(ref _heldWorkflows) is var n && n >= 0 ? n : null;
+
+    /// <summary>Bu düğümün lane'lerinde workflow kuralıyla park edilmiş iş sayısı.</summary>
+    public long ParkedTasks => _runtime?.Lanes.ParkedCount ?? 0;
+
+    private async Task CountHeldWorkflowsAsync(Func<bool> counts, CancellationToken ct)
+    {
+        if (catalog is null)
+        {
+            return;
+        }
+        try
+        {
+            while (true)
+            {
+                long n = -1;
+                if (counts())
+                {
+                    try
+                    {
+                        n = Rules.HasHolds ? await CountHeldAsync(ct) : 0;
+                    }
+                    catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
+                    {
+                        _events.WorkflowRulesFailed(options.NodeId, ex);
+                        n = Volatile.Read(ref _heldWorkflows); // son bilinen
+                    }
+                }
+                Volatile.Write(ref _heldWorkflows, n);
+                await Task.Delay(HeldCountInterval, options.Time, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private async Task<long> CountHeldAsync(CancellationToken ct)
+    {
+        var now = options.Time.GetUtcNow();
+        long total = 0;
+        foreach (var rule in (await RuleStore.LoadAsync(ct)).Rules.Where(r => r.Hold && r.ExpiresAt.ToDateTimeOffset() > now))
+        {
+            total += await CountRunningAsync(rule, ct) ?? 0;
+        }
+        return total;
+    }
+
+    /// <summary>Kurala uyan çalışan workflow sayısı (görünürlük deposundan; depo yoksa null).</summary>
+    public async ValueTask<long?> CountRunningAsync(WorkflowRule rule, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        if (catalog is null)
+        {
+            return null;
+        }
+        var realm = new RealmId(Guid.ParseExact(rule.RealmId, "N"));
+        var schema = await SearchAttributes.GetAsync(realm, ct);
+        // Kuralın NOW()'ı oluşturulduğu an (RuleMatcher gibi).
+        var query = VisibilityQueries.Parse($"ExecutionStatus = 'Running' AND ({rule.Query})", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
+        return (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter), ct)).Count;
     }
 
     private static readonly TimeSpan RuleReadTimeout = TimeSpan.FromSeconds(5);
@@ -527,7 +601,7 @@ public sealed class SeyirNode(
             }
             using var lanes = new LaneRegistry(laneStore,
                 new FlowTaskStarter(flow => controller.Value?.HostOf(router.Route(flow.Realm, flow.FlowId))?.EngineIfRunning, StartRemoteAsync),
-                options.Lanes with { Time = options.Time });
+                options.Lanes with { Time = options.Time, Rules = options.Lanes.Rules ?? Rules });
             LaneRoute Route(LaneKey lane) => RouteLane(agent, lane);
             var laneController = new LaneController(lanes, Route, LaneRecheckInterval, options.Time);
             var dispatchSink = new RoutedDispatchSink(lanes, Route, peers);
@@ -569,6 +643,8 @@ public sealed class SeyirNode(
             var scavenge = options.JournalScavengeInterval > TimeSpan.Zero
                 ? ScavengeJournalsAsync(OwnedEngines, options.JournalScavengeInterval, purgeStop.Token)
                 : Task.CompletedTask;
+            // Durdurulan workflow sayısını tek bir düğüm sayar: ilk cell'in sahibi (her düğüm sorgulamasın).
+            var heldCount = CountHeldWorkflowsAsync(() => cells.HostOf(new CellId(1))?.IsRunning == true, purgeStop.Token);
             // Heartbeat, denetim ve şema denetimi: biri hatayla biterse temizlikten önce diğerleri durdurulur (heartbeat
             // üyelikten çıktıktan sonra kaydı yeniden yazmasın, denetim kapatılan denetleyicileri çağırmasın).
             using var runStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
@@ -592,6 +668,7 @@ public sealed class SeyirNode(
                 await purgeStop.CancelAsync(); // temizlik lane'ler ve cell'ler kapanmadan durur
                 await purge;
                 await scavenge;
+                await heldCount;
                 await _closingLanes; // BeginDrain başlattıysa sticky teslimi bitsin
                 await lanes.DrainStickyAsync(); // BeginDrain çağrılmadan durduysa: sticky işler normal kuyruğa
                 await cells.DisposeAsync(); // önce cell'ler bırakılır...

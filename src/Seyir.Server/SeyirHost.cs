@@ -462,7 +462,10 @@ public static class SeyirHost
         var node = app.Services.GetRequiredService<SeyirNode>();
         app.Lifetime.ApplicationStopping.Register(node.BeginDrain);
         // Metriklerde yalnızca kayıtlı namespace'ler etiket olur (istemcinin uydurduğu adlar etiket sınırını doldurmasın).
-        app.Services.GetRequiredService<SeyirMetrics>().NamespaceKnown = node.Namespaces.IsKnown;
+        var metrics = app.Services.GetRequiredService<SeyirMetrics>();
+        metrics.NamespaceKnown = node.Namespaces.IsKnown;
+        metrics.HeldWorkflows = () => node.HeldWorkflows;
+        metrics.HeldTasks = () => node.ParkedTasks;
         try
         {
             await node.Namespaces.EnsureDefaultAsync(CancellationToken.None); // Temporal: "default" hazır

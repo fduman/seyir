@@ -1,5 +1,6 @@
 using Seyir.Core.Flows;
 using Seyir.Core.Ports;
+using Seyir.Core.Rules;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Query.V1;
@@ -79,6 +80,12 @@ public sealed record LaneOptions
 
     /// <summary>Store'dan tek seferde okunan backlog işi.</summary>
     public int BacklogReadBatch { get; init; } = 100;
+
+    /// <summary>
+    /// Workflow kuralları (Hold): uyan workflow'ların işleri poller'lara verilmez, lane'de park edilir (store'da kalır,
+    /// bellekte tutulmaz, her poll'da yeniden taranmaz) ve kural kalkınca yeniden okunur. Yoksa kural uygulanmaz.
+    /// </summary>
+    public WorkflowRuleBook? Rules { get; init; }
 
     /// <summary>Başlatma belirsiz sonuçla hata verirse aynı poll kimliğiyle yeniden deneme sayısı.</summary>
     public int StartAttempts { get; init; } = 2;
@@ -274,6 +281,11 @@ public sealed class Lane : IDisposable
     private long _loadedUpTo;
     // Türü tanınmayan, süre dolana kadar bekletilen işler ve backlog'a dönecekleri an (_lock altında; bellekte, store'da kalır).
     private readonly List<(LaneTask Task, long Until)> _held = [];
+    // Workflow kuralıyla park edilen işler (store'da kalır, bellekte tutulmaz; _lock altında): kural kalkınca en küçüğünden
+    // yeniden okunur. _releases her kural kalkışında artar: o sırada süren bir okuma park bilgisini ezmesin diye atılır.
+    private long _parkedMin = long.MaxValue;
+    private long _parkedCount;
+    private int _releases;
     private Epoch? _epoch; // yazılar _io ve _lock altında; okumalar ikisinden biri altında
     private long _nextSeq;
     private bool _disposed;
@@ -449,12 +461,24 @@ public sealed class Lane : IDisposable
     {
         ArgumentNullException.ThrowIfNull(record);
         ThrowIfClosed();
+        if (_options.Rules.IsHeld(record))
+        {
+            await AppendToBacklogAsync(record, ct); // durdurulan workflow'un işi: kimseye verilmez, park edilir
+            return;
+        }
         if (TakeWaiter() is { } waiter)
         {
             StartedTask? started;
             try
             {
                 started = await StartAsync(record, waiter.Request, ct);
+            }
+            catch (TaskHeldException)
+            {
+                // Run'ın sahibi onu durdurulmuş buldu (kayıtta bilgi yok ya da kurallar burada geride): backlog'a yazılır.
+                waiter.Complete(null);
+                await AppendToBacklogAsync(record, ct);
+                return;
             }
             catch
             {
@@ -760,14 +784,25 @@ public sealed class Lane : IDisposable
                 }
                 if (reload)
                 {
+                    if (time.GetTimestamp() >= deadline)
+                    {
+                        return (null, null); // park edilen işlerle dolu store taranıyor: poll süresi doldu
+                    }
                     continue; // bellek boş ama store'da iş olabilir: önce yükle
                 }
 
                 if (task is { } t)
                 {
-                    if (IsUnknownKind(t))
+                    var record = FlowCodec.Decode(t.Payload, DispatchRecord.Parser);
+                    if (record.WorkCase == DispatchRecord.WorkOneofCase.None)
                     {
                         Hold(t); // poll'a verilmez, sayaca girmez, kimseyi uyandırmaz
+                        continue;
+                    }
+                    int releases = ReleaseCount();
+                    if (_options.Rules.IsHeld(record))
+                    {
+                        Park(t, releases); // backlog'a girdikten sonra kural eklendi
                         continue;
                     }
                     if (poll.Remaining is { } left && left <= TimeSpan.Zero)
@@ -779,7 +814,12 @@ public sealed class Lane : IDisposable
                     StartedTask? delivered;
                     try
                     {
-                        delivered = await TryDeliverFromBacklogAsync(t, poll, ct);
+                        delivered = await TryDeliverFromBacklogAsync(t, record, poll, ct);
+                    }
+                    catch (TaskHeldException)
+                    {
+                        Park(t, releases); // run'ın sahibi onu durdurulmuş buldu: sayaca girmez
+                        continue;
                     }
                     catch (TaskStartUnavailableException) when (++unavailable < MaxUnavailableSkips)
                     {
@@ -834,12 +874,16 @@ public sealed class Lane : IDisposable
     }
 
     /// <summary>Backlog işini başlatır; başarılı ya da bayatsa siler. Başlatma hata verirse iş backlog'un başına döner.</summary>
-    private async ValueTask<StartedTask?> TryDeliverFromBacklogAsync(LaneTask task, PollRequest poll, CancellationToken ct)
+    private async ValueTask<StartedTask?> TryDeliverFromBacklogAsync(LaneTask task, DispatchRecord record, PollRequest poll, CancellationToken ct)
     {
         StartedTask? started;
         try
         {
-            started = await StartAsync(FlowCodec.Decode(task.Payload, DispatchRecord.Parser), poll, ct);
+            started = await StartAsync(record, poll, ct);
+        }
+        catch (TaskHeldException)
+        {
+            throw; // çağıran park eder
         }
         catch (TaskStartUnavailableException)
         {
@@ -967,9 +1011,10 @@ public sealed class Lane : IDisposable
                         throw new LaneLostException($"Lane {_key} was taken over by another owner.");
                     }
                     // _io altında: arada bir yükleme aynı işleri store'dan okumuş olmasın
-                    foreach (var task in tasks)
+                    var rules = _options.Rules;
+                    for (int i = 0; i < tasks.Count; i++)
                     {
-                        if (AddAppended(task) is { } w)
+                        if (AddAppended(tasks[i], rules.IsHeld(batch[i].Record)) is { } w)
                         {
                             kicked.Add(w);
                         }
@@ -1021,7 +1066,7 @@ public sealed class Lane : IDisposable
             {
                 return;
             }
-            var (after, generation) = LoadPosition();
+            var (after, generation, releases) = LoadPosition();
             lock (_lock)
             {
                 _loading = true;
@@ -1029,7 +1074,7 @@ public sealed class Lane : IDisposable
             try
             {
                 var loaded = await _store.ReadAsync(_key, after, _options.BacklogReadBatch, ct);
-                AddLoaded(loaded, generation);
+                AddLoaded(loaded, generation, releases, HeldOf(loaded));
             }
             finally
             {
@@ -1199,26 +1244,56 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private (long After, int Generation) LoadPosition()
+    private (long After, int Generation, int Releases) LoadPosition()
     {
         lock (_lock)
         {
-            return (_loadedUpTo, _reloadWanted);
+            return (_loadedUpTo, _reloadWanted, _releases);
         }
     }
 
+    /// <summary>Okunan işlerden durdurulan workflow'larınkiler (kilit dışında çözülür; kural yoksa null).</summary>
+    private bool[]? HeldOf(IReadOnlyList<LaneTask> loaded)
+    {
+        if (_options.Rules is not { HasHolds: true } rules || loaded.Count == 0)
+        {
+            return null;
+        }
+        var held = new bool[loaded.Count];
+        for (int i = 0; i < loaded.Count; i++)
+        {
+            held[i] = rules.IsHeld(FlowCodec.Decode(loaded[i].Payload, DispatchRecord.Parser));
+        }
+        return held;
+    }
+
     /// <summary>Okunan işleri belleğe alır ve iş başına bir bekleyeni (okuyan poller dışında) dürter.</summary>
-    private void AddLoaded(IReadOnlyList<LaneTask> loaded, int generation)
+    private void AddLoaded(IReadOnlyList<LaneTask> loaded, int generation, int releases, bool[]? held)
     {
         List<Waiter> kicked = [];
         lock (_lock)
         {
-            foreach (var task in loaded)
+            if (releases != _releases)
             {
+                // Okuma sürerken bir kural kalktı ve park edilenler yeniden okunacak: bu okuma (eski kurallarla
+                // değerlendirildi) atılır, konum ilerlemez.
+                _storeMayHaveMore = true;
+                return;
+            }
+            for (int i = 0; i < loaded.Count; i++)
+            {
+                var task = loaded[i];
                 // teslim edilmiş: silinmeyi bekliyor ya da okuma sürerken silindi
                 if (!_pendingDeletes.Contains(task.TaskNo) && !_deletedDuringLoad.Contains(task.TaskNo))
                 {
-                    _backlog.AddLast(task);
+                    if (held is not null && held[i])
+                    {
+                        ParkLocked(task.TaskNo);
+                    }
+                    else
+                    {
+                        _backlog.AddLast(task);
+                    }
                 }
                 _loadedUpTo = task.TaskNo;
             }
@@ -1249,17 +1324,28 @@ public sealed class Lane : IDisposable
     private const int MaxAcceptedStamps = 100_000;
 
     /// <summary>Yeni yazılan işi belleğe alır (yer varsa) ve dürtülecek bir poller döner.</summary>
-    private Waiter? AddAppended(LaneTask task)
+    private Waiter? AddAppended(LaneTask task, bool held)
     {
         lock (_lock)
         {
-            if (_acceptedAt.Count < MaxAcceptedStamps)
+            if (_acceptedAt.Count < MaxAcceptedStamps && !held)
             {
                 _acceptedAt.TryAdd(task.TaskNo, _options.Time.GetTimestamp());
             }
             if (task.TaskNo <= _loadedUpTo)
             {
                 // store'dan zaten okundu (yazı ile belleğe alma arasında bir yükleme); ikinci kez eklenmez
+            }
+            else if (held && !_storeMayHaveMore)
+            {
+                // Durdurulan workflow'un işi: kimse uyandırılmaz. Okunacak bir şey yoksa konum ilerler (iş yeniden taranmaz).
+                ParkLocked(task.TaskNo);
+                _loadedUpTo = task.TaskNo;
+                return null;
+            }
+            else if (held)
+            {
+                return null; // sırası gelince store'dan okunur ve orada park edilir
             }
             else if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
             {
@@ -1294,9 +1380,6 @@ public sealed class Lane : IDisposable
 
     /// <summary>Backlog'dan bir iş alır; yoksa (ve yüklenecek bir şey yoksa) poller'ı bekleyenlere ekler.</summary>
     /// <remarks>Query kuyruğu aynı kilit altında bakılır: poller bekleyenlere eklenirken gelen query kaçmaz.</remarks>
-    private static bool IsUnknownKind(LaneTask task) =>
-        FlowCodec.Decode(task.Payload, DispatchRecord.Parser).WorkCase == DispatchRecord.WorkOneofCase.None;
-
     private void Hold(LaneTask task)
     {
         long until = _options.Time.GetTimestamp() + (long)(UnknownKindHold.TotalSeconds * _options.Time.TimestampFrequency);
@@ -1380,6 +1463,93 @@ public sealed class Lane : IDisposable
         }
     }
 
+    private int ReleaseCount()
+    {
+        lock (_lock)
+        {
+            return _releases;
+        }
+    }
+
+    /// <summary>
+    /// Poll'un aldığı işi park eder. Arada bir kural kalktıysa (park edilenler yeniden okunacak; bu iş o okumaya girmeyebilir)
+    /// iş backlog'un başına döner, sıradaki poll yeniden bakar.
+    /// </summary>
+    private void Park(LaneTask task, int releases)
+    {
+        lock (_lock)
+        {
+            if (releases != _releases)
+            {
+                _backlog.AddFirst(task);
+                return;
+            }
+            ParkLocked(task.TaskNo);
+        }
+    }
+
+    private void ParkLocked(long taskNo)
+    {
+        _parkedCount++;
+        if (taskNo < _parkedMin)
+        {
+            _parkedMin = taskNo;
+        }
+        _acceptedAt.Remove(taskNo);
+    }
+
+    /// <summary>Gözlem: workflow kuralıyla park edilmiş iş sayısı (bu lane'in son taramasında; kural kalkınca sıfırlanır).</summary>
+    public long ParkedCount
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _parkedCount;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Bir workflow kuralı kalktı: park edilen işler (ve bellekteki backlog) en küçüğünden store'dan yeniden okunur; hâlâ
+    /// durdurulanlar yeniden park edilir. Bekleyen poller'lar uyandırılır.
+    /// </summary>
+    public void ReleaseParked()
+    {
+        List<Waiter> kicked = [];
+        lock (_lock)
+        {
+            _releases++;
+            if (_parkedCount == 0)
+            {
+                return;
+            }
+            long from = _parkedMin;
+            foreach (var t in _backlog)
+            {
+                from = Math.Min(from, t.TaskNo);
+            }
+            foreach (var (t, _) in _held)
+            {
+                from = Math.Min(from, t.TaskNo);
+            }
+            _backlog.Clear();
+            _held.Clear();
+            _loadedUpTo = Math.Min(_loadedUpTo, from - 1);
+            _parkedMin = long.MaxValue;
+            _parkedCount = 0;
+            _storeMayHaveMore = true;
+            while (TakeWaiterLocked() is { } w)
+            {
+                kicked.Add(w);
+            }
+        }
+        foreach (var w in kicked)
+        {
+            w.Kick();
+        }
+    }
+
     /// <summary>Sahiplik kaybında: bellekteki backlog atılır ve bekleyenler dürtülür (store'dan yeniden yüklenir).</summary>
     private void ResetIo()
     {
@@ -1389,6 +1559,9 @@ public sealed class Lane : IDisposable
             _epoch = null;
             _backlog.Clear();
             _held.Clear(); // store'dan yeniden yüklenecekler
+            _parkedMin = long.MaxValue;
+            _parkedCount = 0;
+            _releases++; // süren okuma atılsın
             _storeMayHaveMore = true;
             _loadedUpTo = 0;
             while (TakeWaiterLocked() is { } w)

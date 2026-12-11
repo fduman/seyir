@@ -34,6 +34,27 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     private readonly Lock _lock = new();
     private bool _closed;
 
+    private Action? _released;
+
+    /// <summary>Workflow kuralı kalkınca lane'lerde park edilen işler yeniden okunur (<see cref="Lane.ReleaseParked"/>).</summary>
+    private void WatchRules()
+    {
+        if (options?.Rules is { } rules)
+        {
+            _released = () =>
+            {
+                foreach (var lane in Snapshot())
+                {
+                    lane.ReleaseParked();
+                }
+            };
+            rules.Released += _released;
+        }
+    }
+
+    /// <summary>Bu düğümün lane'lerinde workflow kuralıyla park edilmiş işler (gözlem).</summary>
+    public long ParkedCount => Snapshot().Sum(l => l.ParkedCount);
+
     public Lane Get(LaneKey key)
     {
         lock (_lock)
@@ -47,6 +68,10 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             }
             if (!_lanes.TryGetValue(key, out var lane))
             {
+                if (_released is null)
+                {
+                    WatchRules(); // ilk lane'le (birincil kurucuda this'e erişilemez)
+                }
                 lane = new Lane(key, key.Kind == LaneKind.StickyTurn ? _sticky : store, starter, options);
                 _lanes[key] = lane;
             }
@@ -245,6 +270,10 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
 
     public void Dispose()
     {
+        if (_released is not null && options?.Rules is { } rules)
+        {
+            rules.Released -= _released;
+        }
         lock (_lock)
         {
             foreach (var lane in _lanes.Values)

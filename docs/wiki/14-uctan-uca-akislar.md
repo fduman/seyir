@@ -61,11 +61,11 @@ sequenceDiagram
 | --- | --- |
 | Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L209) |
 | Store seçimi | [SeyirHost.cs:240](../../src/Seyir.Server/SeyirHost.cs#L240) (`Seyir:Store`: `sqlite` / `postgres` / `mongodb`; ya da dışarıdan `StoreRegistration`) |
-| Migration | [SeyirHost.cs:433](../../src/Seyir.Server/SeyirHost.cs#L456) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L576), iki geçiş: [SeyirHost.cs:573–608](../../src/Seyir.Server/SeyirHost.cs#L663) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L488) (şema doğrulama temsilcisi [SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L616)) |
+| Migration | [SeyirHost.cs:433](../../src/Seyir.Server/SeyirHost.cs#L456) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L579), iki geçiş: [SeyirHost.cs:573–608](../../src/Seyir.Server/SeyirHost.cs#L666) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L562) (şema doğrulama temsilcisi [SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L619)) |
 | Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:436](../../src/Seyir.Server/SeyirHost.cs#L459)) |
-| Default namespace | [SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.cs#L467) |
-| Servis eşlemeleri | [SeyirHost.cs:400–389](../../src/Seyir.Server/SeyirHost.cs#L476) |
+| Default namespace | [SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.cs#L470) |
+| Servis eşlemeleri | [SeyirHost.cs:400–389](../../src/Seyir.Server/SeyirHost.cs#L479) |
 
 Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:224](../../src/Seyir.Server/SeyirHost.cs#L224), [L425](../../src/Seyir.Server/SeyirHost.cs#L450)).
 
@@ -102,7 +102,7 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | Telemetri girişi | [`TelemetryInterceptor.UnaryServerHandler`](../../src/Seyir.Server/TelemetryInterceptor.cs#L30) |
-| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1458) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L451) |
+| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1458) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L525) |
 | Yerel ya da ilet | [`RoutedAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1483) → [`PeerClients.ForwardAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L153) |
 | Döngü koruması | [`PeerClients.IsForwarded`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L85): iletilmiş istek bir daha iletilmez |
 | İstemci tarafı span | [`TracingClientInterceptor`](../../src/Seyir.Server/TracingClientInterceptor.cs#L16) |
@@ -136,9 +136,9 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L94) |
-| Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L534) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
-| Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L477) |
-| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L776) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L242) → `IFlowStore.CreateAsync` ([FlowEngine.cs:790](../../src/Seyir.Core/Flows/FlowEngine.cs#L804)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L312) |
+| Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L540) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
+| Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L484) |
+| Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L782) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L242) → `IFlowStore.CreateAsync` ([FlowEngine.cs:790](../../src/Seyir.Core/Flows/FlowEngine.cs#L810)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L312) |
 
 Önemli noktalar:
 
@@ -181,10 +181,10 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| İşleyici | [`DispatchProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L145) (`DispatchAsync` L167) |
+| İşleyici | [`DispatchProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L155) (`DispatchAsync` L167) |
 | Yönlendirme | [`RoutedDispatchSink.DispatchAsync`](../../src/Seyir.Features/Node/LaneRouting.cs#L61) |
 | Uzak teklif | [`PeerClients.OfferAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L202) → [`NodeServiceEndpoint.OfferTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L24) |
-| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L448), backlog yazısı [Lane.cs:957](../../src/Seyir.Core/Lanes/Lane.cs#L957) |
+| Lane | [`Lane.OfferAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L460), backlog yazısı [Lane.cs:957](../../src/Seyir.Core/Lanes/Lane.cs#L1001) |
 
 Lane sahibine ulaşılamazsa iş, run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle yeniden dağıtılır
 (`FlowMachine.DeferDispatch`, [06](06-flow-ozellikler.md)). Böylece cell'in diğer task queue'lara giden işleri
@@ -220,11 +220,11 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | RPC | [`PollWorkflowTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L546) → `PollLaneAsync` (L1237) → `PollAsync` (L1270) |
-| Lane sahibi | [`SeyirNode.RouteLane`](../../src/Seyir.Features/Node/SeyirNode.cs#L385) |
-| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L661) |
+| Lane sahibi | [`SeyirNode.RouteLane`](../../src/Seyir.Features/Node/SeyirNode.cs#L459) |
+| Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L685) |
 | Başlatıcı | [`FlowTaskStarter.TryStartAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L63) → `StartTurnAsync` (L98) |
-| Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L226) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L68) |
-| Makine | [`FlowMachine.RecordTurnStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L673) |
+| Uzak flow | [`PeerClients.StartAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L229) → [`NodeServiceEndpoint.StartTask`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L68) |
+| Makine | [`FlowMachine.RecordTurnStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L683) |
 | History | `ReadHistoryPageAsync` ([FlowEngine.cs:254](../../src/Seyir.Core/Flows/FlowEngine.cs#L264)) |
 
 **Neden iş kaybolmaz, neden iki kez verilmez?** Lane işi **en az bir kez** yazar ve teslim eder. Flow ise turn'ü
@@ -242,9 +242,9 @@ Ayrıntı: [05 §4.3–4.5](05-flow-cekirdek.md), [06](06-flow-ozellikler.md).
 | Adım | Kod |
 | --- | --- |
 | RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L662): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
-| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1195) |
-| Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L741): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
-| Yazı | `WriteAsync` ([FlowEngine.cs:1562](../../src/Seyir.Core/Flows/FlowEngine.cs#L1584)) |
+| Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1201) |
+| Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L751): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
+| Yazı | `WriteAsync` ([FlowEngine.cs:1562](../../src/Seyir.Core/Flows/FlowEngine.cs#L1599)) |
 
 `CompleteTurn` bir transaction'ın içinde şunları üretir:
 
@@ -294,10 +294,10 @@ yeniden denemeler her zaman normal kuyruktan gider.
 
 | Adım | Kod |
 | --- | --- |
-| Başlatma | `FlowTaskStarter.StartStepAsync` → [`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L888) |
+| Başlatma | `FlowTaskStarter.StartStepAsync` → [`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L901) |
 | Poll RPC | [`PollActivityTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L751) |
-| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L802) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L927) |
-| Hata | [`FailStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L970) |
+| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L802) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L940) |
+| Hata | [`FailStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L983) |
 
 `ActivityTaskStarted` olayı sonuç olayıyla birlikte yazılır. Ara denemeler history'ye girmez (Temporal ile aynı).
 Heartbeat, step'in input'unu yeniden yazmaz; input ayrı bir parçada tutulur ([05](05-flow-cekirdek.md),
@@ -309,10 +309,10 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3699) → `TimerStarted` + Alarm görevi (`fire_at`) |
-| İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L551): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
-| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1342) → `engine.UpdateAsync(machine.FireAlarm)` |
-| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1246) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
+| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3729) → `TimerStarted` + Alarm görevi (`fire_at`) |
+| İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L561): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
+| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1423) → `engine.UpdateAsync(machine.FireAlarm)` |
+| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1265) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
 
 İptal edilen timer'ın alarmı kuyruktan silinmez. Ateşlendiğinde kendini bayat bulur (olay kimliği/zaman karşılaştırması)
 ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow-cekirdek.md)).
@@ -322,8 +322,8 @@ ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow
 | Adım | Kod |
 | --- | --- |
 | RPC | [`SignalWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L331) → `RoutedAsync` (bölüm 2) |
-| Makine | [`FlowMachine.Signal`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1060): `RequestId` ile tekilleştirme, sınırlar |
-| Olay | Turn çalışmıyorsa `WorkflowExecutionSignaled` hemen yazılır ve turn zamanlanır. Çalışıyorsa olay gelen kutusuna (inbox) girer ve turn bitince yazılır. |
+| Makine | [`FlowMachine.Signal`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1074): `RequestId` ile tekilleştirme, sınırlar |
+| Olay | Turn çalışmıyorsa `WorkflowExecutionSignaled` hemen yazılır ve turn zamanlanır. Çalışıyorsa olay gelen kutusuna (inbox) girer ve turn bitince yazılır. Run bir workflow kuralıyla durduruluyorsa olay yazılır ama turn kural kalkana kadar ertelenir ([18](18-workflow-kurallari.md)). |
 
 ## 10. Sonucu bekleme (history long-poll)
 
@@ -342,9 +342,9 @@ Bekleme bellektedir. Cell başka düğüme geçerse istemci yeniden dener ve yen
 Ayrıntı: [08](08-gorunurluk-namespace.md), [10](10-persistence.md).
 
 1. Görünürlüğü etkileyen her değişiklikte (başlama, kapanma, search attribute ya da memo değişimi) makine
-   `_catalogChanged` işaretini koyar ([FlowMachine.cs:625](../../src/Seyir.Core/Flows/FlowMachine.cs#L632)).
-2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1305](../../src/Seyir.Core/Flows/FlowMachine.cs#L1313)).
-3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L357) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1928)
+   `_catalogChanged` işaretini koyar ([FlowMachine.cs:625](../../src/Seyir.Core/Flows/FlowMachine.cs#L642)).
+2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1305](../../src/Seyir.Core/Flows/FlowMachine.cs#L1332)).
+3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L367) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2018)
    run'ın **o anki** durumunu okur, `CatalogEntries.Of` ile kayıt üretir ve sürüm korumalı yazar. Sayfanın farklı run'ları
    önce `PrepareAsync`'te tek commit'te yazılır (`ICatalogStore.UpsertManyAsync`); task başına yol yalnızca yazılmamış
    sürümü `UpsertAsync` ile yazar. Okuma bildirimden sonra 150 ms bekler (`CatalogLinger`). Geç işlenen eski bir görev
@@ -359,9 +359,9 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3356) |
-| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:870–823](../../src/Seyir.Core/Flows/FlowEngine.cs#L892)) |
-| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1596–1561](../../src/Seyir.Core/Flows/FlowEngine.cs#L1620)): kapanan run ve ardılı aynı transaction'da |
+| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3386) |
+| Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:870–823](../../src/Seyir.Core/Flows/FlowEngine.cs#L898)) |
+| Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1596–1561](../../src/Seyir.Core/Flows/FlowEngine.cs#L1635)): kapanan run ve ardılı aynı transaction'da |
 
 Retry ve cron ardılları da aynı yolu kullanır. Sıkı continue-as-new döngüsüne karşı ardılın ilk turn'ü, ömrü 1 sn'den
 kısaysa bekletilir ([05 §4.10](05-flow-cekirdek.md)).
@@ -386,11 +386,11 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| Komut | `SignalExternal` ([FlowMachine.cs:1817](../../src/Seyir.Core/Flows/FlowMachine.cs#L1825)) → `AddLink` (L1953) |
-| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1480) |
-| Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L532) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L105) |
+| Komut | `SignalExternal` ([FlowMachine.cs:1817](../../src/Seyir.Core/Flows/FlowMachine.cs#L1848)) → `AddLink` (L1953) |
+| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1570) |
+| Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L606) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L110) |
 | Hedef | [`RelayTarget.ApplyAsync`](../../src/Seyir.Core/Flows/FlowRelay.cs#L38) |
-| Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1861](../../src/Seyir.Core/Flows/FlowMachine.cs#L1869)) |
+| Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1861](../../src/Seyir.Core/Flows/FlowMachine.cs#L1892)) |
 
 Child zinciri kapanınca `AddCloseLink` bir kapanış bağlantısı ekler. Relay bunu ebeveyne iletir ve ebeveyne
 `ChildWorkflowExecutionCompleted` vb. yazılır. Ebeveyn kapanırsa child'lara `ParentClosePolicy` uygulanır
@@ -401,11 +401,11 @@ Child zinciri kapanınca `AddCloseLink` bir kapanış bağlantısı ekler. Relay
 Ayrıntı: [06](06-flow-ozellikler.md) (Update, Speculative).
 
 1. [`UpdateWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L23) →
-   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1252): update **bellekte** `FlowUpdates`'e kabul edilir.
+   [`FlowEngine.AdmitUpdateAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1258): update **bellekte** `FlowUpdates`'e kabul edilir.
 2. Bekleyen turn yoksa `RequestTurnForUpdate` ([FlowMachine.Updates.cs:66](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L66))
    → `OpenSpeculative` ([FlowMachine.Speculative.cs:112](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L112)):
    yalnızca bellekte duran, olayları yazılmayan bir turn açılır.
-3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:1014](../../src/Seyir.Core/Flows/FlowEngine.cs#L1036)).
+3. Spekülatif turn doğrudan lane'e gönderilir (`ScheduleSpeculative`/`DirectDispatch`, [FlowEngine.cs:1014](../../src/Seyir.Core/Flows/FlowEngine.cs#L1042)).
 4. Worker turn'ü alır. `FlowTaskStarter` sentezlenmiş `Scheduled`/`Started` olaylarını ve update mesajlarını ekler.
 5. `CompleteTurnAsync`: worker yalnızca reddettiyse turn atılır (`TryDiscardSpeculative`) ve history'de iz kalmaz.
    Kabul, komut ya da araya giren olay varsa turn `Materialize` edilip normal turn olarak yazılır. Sonuçlar
@@ -442,8 +442,8 @@ Ayrıntı: [06](06-flow-ozellikler.md) (Reset, Rebuild).
 Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
-   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3922)).
-2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1715) kapanış işlerine
+   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3952)).
+2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1730) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.
 3. Journal ağacı sınırlı transaction'larla ayrıca silinir. Büyük ağacın kalanı için yeni bir alarm kurulur, böylece
@@ -476,7 +476,7 @@ sequenceDiagram
 | Değişim izleme | `MembershipWatch` ([LaneRouting.cs:148](../../src/Seyir.Features/Node/LaneRouting.cs#L154)) |
 | Uzlaştırma | [`CellController.Reconcile`](../../src/Seyir.Features/Node/CellController.cs#L55) → `CellHost.RunAsync`/`AcquireAsync` ([CellHost.cs:89, 139](../../src/Seyir.Features/Node/CellHost.cs#L95)) |
 | Kira | [`CellContext.AcquireAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L219) |
-| Kuyrukları baştan okuma | `CellHost.RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L172)) → `ImmediateQueueLoop.RunAsync` ([QueueProcessors.cs:427](../../src/Seyir.Core/Queues/QueueProcessors.cs#L445)) |
+| Kuyrukları baştan okuma | `CellHost.RunOwnedAsync` ([CellHost.cs:164](../../src/Seyir.Features/Node/CellHost.cs#L172)) → `ImmediateQueueLoop.RunAsync` ([QueueProcessors.cs:427](../../src/Seyir.Core/Queues/QueueProcessors.cs#L455)) |
 
 Önemli:
 

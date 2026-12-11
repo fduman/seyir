@@ -7,14 +7,18 @@
 > ([16 — Batch işleri](16-batch.md)) çalıştırılır. Temporal'ın aynı adlı *workflow rule* RPC'leri farklıdır (activity
 > başlarken koşula uyanı duraklatır) ve Seyir'de yoktur.
 
-**Durum:** kural altyapısı ve yönetim API'si var; `BLOCK_START` eylemi henüz uygulanmıyor (oluşturma `Unimplemented`
-döner, sessizce etkisiz bir kural oluşmasın diye).
+**Durum:** kural altyapısı, yönetim API'si ve `HOLD` uygulaması var. `BLOCK_START` eylemi henüz uygulanmıyor (oluşturma
+`Unimplemented` döner, sessizce etkisiz bir kural oluşmasın diye).
 
 ## Özet
 
 Bir kural kimlik, namespace, sorgu, eylemler, bitiş ve gerekçeden oluşur; workflow'lara hiçbir şey
 yazılmaz. Kümenin bütün kuralları küme ayarlarında **tek bir kayıttadır** (`workflow_rules`) ve bir sürüm numarası taşır.
 Her düğüm kaydı okuyup bellekte değişmez bir görüntüye çevirir (`WorkflowRuleBook`) ve uyguladığı sürümü bildirir.
+
+Durdurma, kuyruk kayıtlarının üstünde uygulanır: her dispatch ve (ertelenebilen) alarm kaydı workflow'un tipini, task
+queue'sunu ve zincir başlangıcını taşır (`HoldFacts`). Lane ve alarm işleyicisi kurala flow'u yüklemeden bu bilgiyle karar
+verir. Kural eklemek ya da kaldırmak hiçbir run'a yazı yapmaz; 1,5 milyon workflow'u durdurmak tek bir ayar yazısıdır.
 
 ## Dosya haritası
 
@@ -25,6 +29,11 @@ Her düğüm kaydı okuyup bellekte değişmez bir görüntüye çevirir (`Workf
 | [WorkflowRuleStore.cs](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs) | Saklama ve doğrulama: oluştur, uzat, sil (karşılaştır-ve-yaz) |
 | [SeyirNode.cs](../../src/Seyir.Features/Node/SeyirNode.cs) | `WatchRulesAsync` (okuma döngüsü), `RulesChangedAsync` (yayma) |
 | [AdminServiceEndpoint.Rules.cs](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.Rules.cs) | Yönetim RPC'leri |
+| [HoldGate.cs](../../src/Seyir.Core/Rules/HoldGate.cs) | Kayıttaki `HoldFacts`'ten karar: dağıtım durduruluyor mu, alarm türü ertelenir mi |
+| [FlowMachine.Hold.cs](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs) | Makinenin payı: `HeldBy`, kayıtlara bilgi, signal'da ertelenen turn, iptalin delmesi, kuyruk süresinin uzaması |
+| [Lane.cs](../../src/Seyir.Core/Lanes/Lane.cs) | Park etme (`ParkLocked`) ve kural kalkınca yeniden okuma (`ReleaseParked`) |
+| [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs) | Alarm işleyicisinin ertelediği alarmları atlaması (`keep`) ve yeniden okuması |
+| [FlowTaskStarter.cs](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs) | Kesin kapı: bilgisi olmayan kayıtta flow'a bakar (`TaskHeldException`) |
 
 ## Koşul dili
 
@@ -71,6 +80,122 @@ sequenceDiagram
 - Hangi düğümün hangi sürümü uyguladığı `DescribeCluster`'da: `MemberInfo.rules_version`.
 - Eski sürüm düğümler kuralları tanımaz: karışık sürümlü kümede onların sahiplendiği workflow'lar durmaz.
 
+## Durdurma (HOLD) nasıl uygulanır
+
+Bir workflow **durduruluyor** demek: çalışıyor, iptali istenmemiş, workflow (standalone activity, schedule ya da batch
+değil) ve bir `HOLD` kuralına uyuyor demektir
+([`FlowMachine.HeldBy`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L33)). Ne olur:
+
+| Ne | Davranış |
+| --- | --- |
+| Workflow ve activity task'ları | Dağıtılmaz: lane'de park edilir, store'da kalır |
+| Timer, activity ve turn yeniden denemeleri, ilk turn, ertelenmiş dağıtım | Alarm ertelenir: kuyrukta kalır, kural kalkınca ateşlenir |
+| Activity'nin kuyrukta bekleme süreleri (`ScheduleToStart`, başlamamış step'in `ScheduleToClose`'u) | Ertelenir; kural kalkınca durdurulduğu süre kadar uzar |
+| Run ve execution süresi (`RunTimeout`), çalışan işin `StartToClose` ve `Heartbeat` süreleri | Normal ateşlenir. Yeniden deneme doğarsa o ertelenir |
+| Çalışan activity | Tamamlanması ve heartbeat kabul edilir; heartbeat yanıtı `activity_paused = true` taşır |
+| Signal | Geçmişe yazılır, turn açılmaz |
+| Update ve query | `FailedPrecondition` (`WorkflowNotReady` ayrıntısı, mesajda kural kimliği) |
+| Terminate, cancel, delete | Kuralı deler (aşağıda) |
+| Continue-as-new, retry, cron ve reset ardılları | Durdurulur: `StartTime` zincirin ilk run'ınınkidir |
+
+### Kayıttaki bilgi
+
+`HoldFacts` ([flow.proto](../../protos/seyir/persistence/v1/flow.proto)): `workflow_type`, `task_queue` (run'ın normal
+kuyruğu), `chain_start_time`, `exempt`. Makine onu her dispatch kaydına ve yalnızca ertelenebilen alarm türlerine
+([`HoldGate.Defers`](../../src/Seyir.Core/Rules/HoldGate.cs#L28)) yazar. `exempt`, kaydın iptal istendikten sonra
+yazıldığını söyler: o kayda kural uygulanmaz. Zincir başlangıcı `FlowInfo.chain_start_time`'dadır (alan 64); ardıl run'lar
+onu `FlowContinuation.ChainStart` ile, reset run'ı base'den devralır. Alan yoksa run'ın başlangıcıdır
+([`ChainStartOf`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L20)).
+
+Eski sürümün yazdığı, bilgisi olmayan kayıtlar lane ve alarm kapısında durdurulmaz. İki yedek kapı onları yakalar:
+başlatıcı flow'a bakar (`TaskHeldException`), alarm işleyicisi ertelenebilen bir alarmı bilgiyle yeniden yazar.
+
+### Lane: park etme
+
+```mermaid
+flowchart LR
+    D[DispatchProcessor] --> O["Lane.OfferAsync"]
+    O -->|"kayıt durduruluyor"| A["backlog'a yaz, poller uyandırma"]
+    O -->|değil| M[senkron eşleşme ya da backlog]
+    A --> L["okuma: AddLoaded"]
+    M --> L
+    L -->|durduruluyor| P["ParkLocked: say, en küçüğünü tut"]
+    L -->|değil| B[bellekteki backlog]
+    B --> Q["poll: kural sonradan eklendiyse park"]
+    R["Released"] --> X["ReleaseParked: en küçük park edilenden yeniden oku"]
+```
+
+- Park edilen iş bellekte tutulmaz: yalnızca sayısı (`ParkedCount`) ve en küçük numarası. Okuma konumu (`_loadedUpTo`)
+  onu geçer, bu yüzden her poll'da yeniden taranmaz ve arkasındaki işleri tıkamaz. Durdurulan 1,5 milyon iş bir kez taranır
+  (sayfa sayfa; poll süresi dolarsa poll boş döner, sonraki devam eder).
+- Karar kilit altında, önceden çözülmüş kayıtla verilir ([`AddLoaded`](../../src/Seyir.Core/Lanes/Lane.cs#L1271),
+  [`AddAppended`](../../src/Seyir.Core/Lanes/Lane.cs#L1327)). Kural poll'un aldığı işe sonradan uyarsa poll onu park eder.
+- [`ReleaseParked`](../../src/Seyir.Core/Lanes/Lane.cs#L1517): bir kural kalkınca (`WorkflowRuleBook.Released`,
+  `LaneRegistry` bütün lane'lere iletir) bellekteki backlog atılır, konum en küçük park edilene geri alınır ve store
+  yeniden okunur; hâlâ durdurulanlar yeniden park edilir. `_releases` sayacı, o sırada süren bir okumanın park bilgisini
+  ezmesini önler: eski kurallarla değerlendirilmiş okuma atılır.
+- Sahiplik kaybında (`ResetIo`) park bilgisi de sıfırlanır; store'dan yeniden okunur.
+
+### Başlatıcı: kesin kapı
+
+Lane'in kararı kayıttaki bilgiye ve kendi düğümünün kurallarına dayanır; bilgi eski kayıtlarda yoktur ve lane'in düğümü
+kuralları birkaç saniye geriden görebilir. Düğümde bir `HOLD` kuralı varsa
+[`FlowTaskStarter.ThrowIfHeldAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L108) flow'u okur; durduruluyorsa
+`TaskHeldException` atar (aynı poll'a zaten başlatılmış turn ya da step yeniden verilir). Lane işi park eder; uzak
+başlatmada sahip `Unavailable` ile `seyir-held` trailer'ını döner, `PeerClients` onu yeniden `TaskHeldException`'a çevirir.
+Kural yokken bu okuma yapılmaz.
+
+### Alarmlar: erteleme
+
+`AlarmProcessor`, `IAlarmHandler.IsHeld` doğru dönen alarmı işlemez ve silmez
+([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L595)). `PageProcessor` biriken silme aralığını ertelenen alarmın
+önünde yazar ve arkasından yeniden başlatır: silinen aralık ertelenen alarmı hiçbir zaman kapsamaz. İşleyici ertelenen en
+küçük anahtarı hatırlar. `HoldReleases` değişince biriken silmeyi yazar, okuma konumunu oraya geri alır ve yeniden okur.
+`CellHost`, `Released` olayında işleyiciyi dürter. Cell el değiştirirse yeni sahip kuyruğu baştan okur.
+
+Bilgisi olmayan ertelenebilir alarm, düğümde kural varken işlenirken flow okunur; durduruluyorsa alarm bilgiyle yeniden
+yazılır ve bu kopya silinir (alarm başına bir kez).
+
+### Makine: signal, update, query, heartbeat
+
+- Boştaki durdurulan run'a dış olay (signal, child kapanışı vb.) gelince turn açılmaz:
+  [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L58) `FirstTurnTime`'ı şimdiye kurar ve hemen
+  ateşlenen bir `FirstTurn` alarmı yazar. Bu başlatma gecikmesinin yoludur; alarm ertelenir, kural kalkınca turn'ü açar.
+  Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz.
+- Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
+- `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1324)); `PlanQuery` `NotReady` döner (#L1427).
+- `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
+- `CurrentWaitReasons`, `WaitReason.Held`'i okurken ekler; kalıcı yazılmaz.
+
+### Delenler
+
+- **Terminate ve delete** her zamanki gibi çalışır; turn ya da alarm beklemezler.
+- **Cancel:** `RequestCancel` `CancelRequested`'ı kurar; bundan sonra `HeldBy` null'dır.
+  [`ResumeTurnAfterCancel`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L69), ertelenen işleri `exempt` bilgisiyle
+  yeniden kurar: bekleyen ilk turn hemen açılır, kuyruktaki ya da geri çekilmedeki turn yeniden dağıtılır, timer
+  alarmları, step geri çekilmeleri ve başlamamış step dağıtımları yeniden yazılır. Eski kayıtlar kural kalkınca ateşlenir ve
+  bayat bulunur.
+
+### Kuyrukta bekleme süresinin uzaması
+
+`WorkflowRuleBook` kalkan kuralları (koşul ve yürürlük aralığı; en çok 256, 7 gün) bellekte hatırlar.
+[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L78) bir workflow'un bir aralıkta kalkmış kurallarca
+durdurulduğu toplam süreyi verir. Başlamamış step'in `ScheduleToStart` ya da `ScheduleToClose` alarmı ateşlenince
+[`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L109) son tarihi bu kadar uzatır ve
+gelecekteyse alarmı yeniden kurar. Bellekte tutulduğu için düğüm yeniden başlarsa unutulur: o zaman zaman aşımı yazılır ve
+activity retry politikasına göre yeniden denenir.
+
+### Gözlem
+
+- `seyir_held_tasks`: düğümün lane'lerinde park edilmiş task'lar.
+- `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar. İlk cell'in sahibi dakikada bir görünürlük
+  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L354)); diğer düğümler yazmaz.
+  Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
+- `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L398)).
+- Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
+
 ## Yönetim API'si
 
 `seyir.admin.v1.AdminService`: `CreateWorkflowRule`, `ListWorkflowRules`, `DescribeWorkflowRule`, `DeleteWorkflowRule`,
@@ -89,7 +214,11 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 
 - [WorkflowRuleTests](../../tests/Seyir.Engine.Tests/WorkflowRuleTests.cs): koşul dili, görüntü ve bitiş, saklama ve
   yarış, düğümlere yayılma, yeniden başlama, kural okunmadan cell sahiplenmeme.
-- [WorkflowRuleApiTests](../../tests/Seyir.Sdk.Tests/WorkflowRuleApiTests.cs): RPC'ler ve hata durumları.
+- [WorkflowRuleApiTests](../../tests/Seyir.Sdk.Tests/WorkflowRuleApiTests.cs): RPC'ler ve hata durumları; SDK
+  worker'ıyla uçtan uca durdurma (signal bekler, update ve query `FailedPrecondition`, kural kalkınca biter).
+- [WorkflowHoldTests](../../tests/Seyir.Engine.Tests/WorkflowHoldTests.cs): kayıt bilgisi, ertelenen turn, update/query
+  reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme (silinen aralık ertelenen alarmı kapsamaz), lane'de park
+  ve yeniden okuma, bilgisiz kayıtların yedek kapıları, continue-as-new zincir başlangıcı, kuyruk süresinin uzaması.
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.
 
 ## Değişiklik yaparken dikkat
@@ -97,8 +226,21 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 - Koşula yeni alan eklemek, o alanın görev ve alarm kayıtlarında da taşınmasını gerektirir; `RuleSubject`'e bakın.
 - `WorkflowRuleBook` her görevde okunur: okuma yolu kilitsiz kalmalı, kural yokken bir alan okumasından fazla olmamalı.
 - Görüntü **önce** değişir, `Releases` sonra artar ve `Released` en son çağrılır. Ters sırada, bırakma taraması eski
-  görüntüyle yeniden bekletirdi.
+  görüntüyle yeniden bekletirdi. Kalkan kuralların geçmişi görüntüden önce yazılır.
+- Yeni bir dispatch ya da ertelenebilir alarm kaydı yolu `AddDispatchTask`/`AddAlarmTask`'tan geçmeli (bilgi orada
+  yazılır). Doğrudan `Pending.Tasks`'a eklenen kayıt durdurulmaz.
+- Yeni bir alarm türü workflow'u ilerletiyorsa `HoldGate.Defers`'e eklenmeli; çalışan işin süresini ölçüyorsa eklenmemeli.
+- Lane'de park edilen iş için ayrı bir kayıt tutulmamalı: yeniden okuma store'dan yapılır. Konumu geri alan her yol
+  (`ReleaseParked`, `ResetIo`) `_releases`'i artırmalı.
+- Alarm işleyicisinin okuma konumu yalnızca biriken silme yazıldıktan sonra geri alınabilir (silme aralığı bitişik olmalı).
 
 ## Bilinen eksikler
 
 - `BLOCK_START` ve arayüz sayfası.
+- Karışık sürümlü kümede eski sürüm düğümler durdurmaz.
+- Sticky kuyrukta park edilen turn kural kalkınca o kuyruktan verilir; worker önbelleği gitmişse sticky `ScheduleToStart`
+  (ertelendi, kural kalkınca hemen ateşlenir) onu normal kuyruğa taşır.
+- Kuyrukta bekleme süresinin uzaması düğüm yeniden başlarsa unutulur.
+- Kural iptalden önce yazılmış alarmları ertelemeye devam eder; iptal onları yeniden yazar (yukarıda), eskiler kural
+  kalkınca bayat bulunur.
+- `seyir_held_workflows` yaklaşıktır (yukarıda).

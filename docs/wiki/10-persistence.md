@@ -172,7 +172,7 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L812)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L818)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
@@ -193,7 +193,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L518)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L525)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -259,7 +259,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
-  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1678)): yazı başına tek commit, başarısız
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1693)): yazı başına tek commit, başarısız
   yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
   Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
   Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
@@ -304,7 +304,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `AppendAsync`/`CompleteAsync(lane, epoch, ...)`: epoch tutmazsa hiçbir şey yazmaz, `false`. İkisi de idempotent
   (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız).
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L952)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L996)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp
@@ -334,7 +334,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1752](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1808)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1752](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1898)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -517,7 +517,7 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `flow_part` | `(cell_no, realm_id, flow_id, run_id, part_kind, part_key)` | — | `IFlowStore` | `part_kind`: 1 Step, 2 Alarm, 3 Link ("subflow"), 4 StepInput. **Şema yorumu yalnızca 1–3'ü anar** ([0001_baseline.sql:80](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql#L80)); 4 koddadır ([FlowParts.cs:11](../../src/Seyir.Core/Ports/FlowParts.cs#L11)) |
 | `flow_inbox` | `(cell_no, realm_id, flow_id, run_id, seq)` | — | `IFlowStore` | Temporal `buffered_events`; `seq = MAX(seq)+1` ile eklenir; yalnızca eklenir ya da toptan silinir |
 | `lane_state` | `(realm_id, lane_name, lane_kind)` | — | `ILaneStore` | `epoch` |
-| `lane_task` | `(realm_id, lane_name, lane_kind, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` |
+| `lane_task` | `(realm_id, lane_name, lane_kind, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` (workflow'larınki `HoldFacts` taşır, [18](18-workflow-kurallari.md)) |
 | `cluster_member` | `node_id` | — | `IMembershipStore` | Zamanlar: SQLite UTC tick (INTEGER), Postgres `timestamptz` |
 | `cluster_setting` | `name` | — | `IClusterSettingsStore` | Bir kez yazılır; `workflow_rules` karşılaştır-ve-yaz ile değişir |
 | `executions_visibility` | Postgres: PK `(realm_id, run_id)`; SQLite: `id INTEGER PRIMARY KEY` + `UNIQUE (realm_id, run_id)` | `vis_default` ve her sorgulanabilir sütun için `(realm_id, <sütun>, COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC)`; Postgres'te KeywordList/predefined liste sütunları için GIN `jsonb_path_ops`, Text için GIN tsvector | `ICatalogStore` | Ayrıntı §5.3 |
@@ -583,7 +583,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 
 | Sütun | Mesaj |
 | --- | --- |
-| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları |
+| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için) |
 | `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
@@ -629,7 +629,7 @@ Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
-  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1641)).
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1656)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
@@ -706,11 +706,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L576), iki geçişli `MigrateAsync`
-[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L663), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L722),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L795). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L579), iki geçişli `MigrateAsync`
+[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L666), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L725),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L798). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L616)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L619)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1017,7 +1017,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L591)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L594)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

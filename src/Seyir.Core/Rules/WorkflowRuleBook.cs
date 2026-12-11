@@ -11,7 +11,16 @@ namespace Seyir.Core.Rules;
 /// </summary>
 public sealed class WorkflowRuleBook(TimeProvider? time = null)
 {
-    private sealed record HoldRule(string Id, RealmId Realm, string Query, DateTimeOffset ExpiresAt, Func<RuleSubject, bool> Matches);
+    private sealed record HoldRule(string Id, RealmId Realm, string Query, DateTimeOffset CreatedAt, DateTimeOffset ExpiresAt,
+        Func<RuleSubject, bool> Matches);
+
+    /// <summary>Kalkmış bir kuralın yürürlükte kaldığı aralık (<see cref="HeldDuring"/> için).</summary>
+    private sealed record EndedHold(RealmId Realm, DateTimeOffset From, DateTimeOffset To, Func<RuleSubject, bool> Matches);
+
+    /// <summary>Hatırlanan en çok kalkmış kural ve en uzun süre (bellekte; yeniden başlatmada unutulur).</summary>
+    private const int MaxEndedHolds = 256;
+
+    private static readonly TimeSpan EndedHoldMemory = TimeSpan.FromDays(7);
 
     private sealed record Snapshot(long Version, HoldRule[] Holds);
 
@@ -19,6 +28,7 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
     private readonly Lock _lock = new(); // yalnızca yazanlar
     private volatile Snapshot? _snapshot;
     private int _releases;
+    private EndedHold[] _ended = []; // yalnızca _lock altında değişir; okuyan görüntüyü alır
 
     /// <summary>Kurallar en az bir kez okundu. Okunmadan düğüm cell sahiplenmez (durdurulmuş iş kaçmasın).</summary>
     public bool IsLoaded => _snapshot is not null;
@@ -60,6 +70,50 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
         return null;
     }
 
+    /// <summary>
+    /// Workflow'un [<paramref name="from"/>, <paramref name="to"/>] içinde, artık kalkmış kurallarca durdurulduğu toplam süre
+    /// (örtüşen kurallar bir kez sayılır). Kuyrukta bekleme süresi (ScheduleToStart) bu kadar uzatılır: durdurulan iş,
+    /// kural kalkınca hemen zaman aşımına düşmesin. Bellekte tutulur: düğüm yeniden başlarsa unutulur.
+    /// </summary>
+    public TimeSpan HeldDuring(in RuleSubject subject, DateTimeOffset from, DateTimeOffset to)
+    {
+        var ended = Volatile.Read(ref _ended);
+        if (ended.Length == 0 || to <= from)
+        {
+            return TimeSpan.Zero;
+        }
+        var spans = new List<(DateTimeOffset From, DateTimeOffset To)>();
+        foreach (var e in ended)
+        {
+            var start = e.From > from ? e.From : from;
+            var end = e.To < to ? e.To : to;
+            if (end > start && e.Realm == subject.Realm && e.Matches(subject))
+            {
+                spans.Add((start, end));
+            }
+        }
+        if (spans.Count == 0)
+        {
+            return TimeSpan.Zero;
+        }
+        spans.Sort((a, b) => a.From.CompareTo(b.From));
+        var total = TimeSpan.Zero;
+        var (cs, ce) = spans[0];
+        foreach (var (s, e) in spans.Skip(1))
+        {
+            if (s > ce)
+            {
+                total += ce - cs;
+                (cs, ce) = (s, e);
+            }
+            else if (e > ce)
+            {
+                ce = e;
+            }
+        }
+        return total + (ce - cs);
+    }
+
     /// <summary>Okunan kuralları yürürlüğe koyar; daha yeni bir sürüm uygulanmışsa (geç dönen okuma) yok sayar.</summary>
     /// <returns>Değerlendirilemeyen (bu sürümün tanımadığı) kurallar: hiçbir workflow'a uymazlar.</returns>
     public IReadOnlyList<string> Apply(WorkflowRuleSet set)
@@ -77,8 +131,8 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
         {
             try
             {
-                holds.Add(new HoldRule(rule.Id, new RealmId(Guid.ParseExact(rule.RealmId, "N")), rule.Query, rule.ExpiresAt.ToDateTimeOffset(),
-                    RuleMatcher.Compile(rule.Query, rule.CreatedAt.ToDateTimeOffset())));
+                holds.Add(new HoldRule(rule.Id, new RealmId(Guid.ParseExact(rule.RealmId, "N")), rule.Query, rule.CreatedAt.ToDateTimeOffset(),
+                    rule.ExpiresAt.ToDateTimeOffset(), RuleMatcher.Compile(rule.Query, rule.CreatedAt.ToDateTimeOffset())));
             }
             catch (Exception ex) when (ex is VisibilityQueryException or FormatException)
             {
@@ -108,8 +162,16 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
             {
                 return;
             }
+            var gone = current is null ? [] : current.Holds.Where(h => !next.Holds.Any(n => n.Id == h.Id && n.Realm == h.Realm && n.Query == h.Query)).ToList();
+            released = gone.Count > 0;
+            if (released)
+            {
+                // Görüntüden önce: kuralın kalktığını gören bir alarm, durdurulduğu süreyi de bulsun.
+                var now = _time.GetUtcNow();
+                Volatile.Write(ref _ended, [.. _ended.Where(e => e.To > now - EndedHoldMemory).TakeLast(MaxEndedHolds - Math.Min(gone.Count, MaxEndedHolds)),
+                    .. gone.TakeLast(MaxEndedHolds).Select(h => new EndedHold(h.Realm, h.CreatedAt, h.ExpiresAt < now ? h.ExpiresAt : now, h.Matches))]);
+            }
             _snapshot = next;
-            released = current is not null && current.Holds.Any(h => !next.Holds.Any(n => n.Id == h.Id && n.Realm == h.Realm && n.Query == h.Query));
             if (released)
             {
                 Interlocked.Increment(ref _releases);

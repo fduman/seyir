@@ -53,6 +53,12 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
         var now = _time.GetUtcNow();
         var (findings, checks) = WorkflowRules.Evaluate(described, recent.History.Events, now);
         var all = new List<Finding>(findings);
+        if (await HeldByAsync(request.Namespace, described, context.CancellationToken) is { } rule)
+        {
+            // Durdurulan workflow'un işleri bilerek verilmiyor: "alınmadı" teşhisleri yanıltır.
+            all.Insert(0, WorkflowRules.Held(rule));
+            checks = [];
+        }
         // Task queue'lar paralel ve en çok MaxTaskQueues tanesi teşhis edilir (uzak bölüm başına 3 sn sınırı sırayla birikmesin).
         var groups = checks.GroupBy(c => c.TaskQueue).Take(MaxTaskQueues).ToList();
         var queues = await Task.WhenAll(groups.Select(async Task<DiagnoseTaskQueueResponse?> (g) =>
@@ -94,5 +100,27 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
         var response = new DiagnoseWorkflowResponse { AnsweredBy = node.Options.NodeId, Time = Timestamp.FromDateTimeOffset(now), RunId = runId };
         response.Findings.AddRange(all.OrderByDescending(f => f.Severity));
         return response;
+    }
+
+    /// <summary>
+    /// Run'ı bu düğümün kurallarına göre durduran kural (yoksa null). Zincir başlangıcı yerine run'ın başlangıcı kullanılır:
+    /// continue-as-new run'ında yaklaşıktır.
+    /// </summary>
+    private async ValueTask<Protocol.Persistence.WorkflowRule?> HeldByAsync(string ns, DescribeWorkflowExecutionResponse described, CancellationToken ct)
+    {
+        var info = described.WorkflowExecutionInfo;
+        if (!node.Rules.HasHolds || info is null || info.Status != Temporalio.Api.Enums.V1.WorkflowExecutionStatus.Running
+            || described.WorkflowExtendedInfo?.CancelRequested == true
+            || await node.Namespaces.FindAsync(ns.Length > 0 ? ns : "default", ct) is not { } realm)
+        {
+            return null;
+        }
+        var subject = new Core.Rules.RuleSubject(realm.Id, info.Type?.Name ?? "", info.Execution.WorkflowId, info.TaskQueue,
+            info.StartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue);
+        if (node.Rules.HoldOf(subject) is not { } id)
+        {
+            return null;
+        }
+        return (await node.RuleStore.LoadAsync(ct)).Rules.FirstOrDefault(r => r.Id == id) ?? new Protocol.Persistence.WorkflowRule { Id = id };
     }
 }

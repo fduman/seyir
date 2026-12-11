@@ -223,6 +223,9 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         }
     }
 
+    /// <summary>StartTask yanıtında: iş bir workflow kuralıyla durdurulan run'ın (<see cref="TaskHeldException"/>).</summary>
+    public const string HeldTrailer = "seyir-held";
+
     public async ValueTask<StartedTask?> StartAsync(string address, DispatchRecord record, PollRequest poll, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(record);
@@ -246,6 +249,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
             // gelmeden poller gitmişse iş, yerel yoldaki gibi zaman aşımıyla yeniden denenir.
             response = await PeerOf(address).Node.StartTaskAsync(
                 new StartTaskRequest { Record = record, Identity = poll.Identity, RequestId = poll.RequestId }, InternalCall(timeout, CancellationToken.None));
+        }
+        catch (RpcException ex) when (ex.Trailers.GetValue(HeldTrailer) is not null)
+        {
+            throw new TaskHeldException(flow, ex); // run'ın sahibi bir workflow kuralının onu durdurduğunu söyledi
         }
         catch (Exception ex) when (IsUnreachable(ex, CancellationToken.None))
         {

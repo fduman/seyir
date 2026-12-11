@@ -87,6 +87,10 @@ public sealed class FlowTaskStarter(
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(poll);
         var flow = FlowOf(record);
+        if (engine.HasHolds && record.WorkCase != DispatchRecord.WorkOneofCase.None)
+        {
+            await ThrowIfHeldAsync(engine, flow, record, poll, ct);
+        }
         return record.WorkCase switch
         {
             DispatchRecord.WorkOneofCase.Turn => await StartTurnAsync(engine, flow, record, poll, ct),
@@ -96,6 +100,31 @@ public sealed class FlowTaskStarter(
             _ => throw new TaskStartUnavailableException(flow),
         };
     }
+
+    /// <summary>
+    /// Kesin kapı: lane kayıttaki bilgiye bakar, ama bilgi eski kayıtlarda yoktur ve lane'in düğümü kuralları birkaç saniye
+    /// geriden görebilir. Run'ı bir kural durduruyorsa iş başlatılmaz (aynı poll'a zaten başlatılmışsa yeniden verilir).
+    /// </summary>
+    private static async ValueTask ThrowIfHeldAsync(FlowEngine engine, FlowRef flow, DispatchRecord record, PollRequest poll, CancellationToken ct)
+    {
+        bool held;
+        try
+        {
+            held = await engine.ReadAsync(flow, m => m.HeldBy is not null && !StartedFor(m, record, poll), ct);
+        }
+        catch (CellLostException ex)
+        {
+            throw new TaskStartUnavailableException(flow, ex);
+        }
+        if (held)
+        {
+            throw new TaskHeldException(flow);
+        }
+    }
+
+    private static bool StartedFor(FlowMachine m, DispatchRecord record, PollRequest poll) => record.WorkCase == DispatchRecord.WorkOneofCase.Turn
+        ? m.Info.Turn is { StartedEventId: > 0 } turn && turn.RequestId == poll.RequestId
+        : m.Steps.TryGetValue(record.Step.ScheduledEventId, out var step) && step.StartedTime is not null && step.RequestId == poll.RequestId;
 
     private static async ValueTask<StartedTask?> StartTurnAsync(FlowEngine engine, FlowRef flow, DispatchRecord record, PollRequest poll, CancellationToken ct)
     {
@@ -253,8 +282,15 @@ public sealed class FlowTaskStarter(
 }
 
 /// <summary>İş şu an başlatılamıyor (flow'un sahibi bilinmiyor ya da ulaşılamıyor); geçicidir, iş backlog'da kalır.</summary>
-public sealed class TaskStartUnavailableException(FlowRef flow, Exception? inner = null)
-    : Exception($"The owner of flow {flow.FlowId} is not reachable; its task stays in the backlog.", inner)
+public class TaskStartUnavailableException(FlowRef flow, Exception? inner = null, string? message = null)
+    : Exception(message ?? $"The owner of flow {flow.FlowId} is not reachable; its task stays in the backlog.", inner)
 {
     public FlowRef Flow { get; } = flow;
 }
+
+/// <summary>
+/// Run bir workflow kuralıyla durduruldu (kayıtta bilgi yoktu ya da lane'in kuralları geride): iş başlatılmaz, lane'de
+/// bekletilir ve kural kalkınca verilir.
+/// </summary>
+public sealed class TaskHeldException(FlowRef flow, Exception? inner = null)
+    : TaskStartUnavailableException(flow, inner, $"Workflow {flow.FlowId} is held by a workflow rule; its task waits in the backlog.");

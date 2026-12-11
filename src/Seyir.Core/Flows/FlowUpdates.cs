@@ -64,11 +64,18 @@ public enum UpdateAdmissionKind : byte
 
     /// <summary>Update'in kaydı var: tamamlanmış ya da run kapanmış (<see cref="UpdateAdmission.Record"/>).</summary>
     Recorded,
+
+    /// <summary>Run bir workflow kuralıyla durduruldu (<see cref="UpdateAdmission.HeldBy"/>): yeni update kabul edilmez.</summary>
+    Held,
 }
 
 /// <summary>Update isteğinin ya da aramasının sonucu.</summary>
 public sealed record UpdateAdmission(UpdateAdmissionKind Kind, FlowUpdate? Update = null, Protocol.Persistence.UpdateRecord? Record = null,
-    bool RunClosed = false, bool NeedsTurn = false);
+    bool RunClosed = false, bool NeedsTurn = false)
+{
+    /// <summary>Run'ı durduran kural (<see cref="UpdateAdmissionKind.Held"/>).</summary>
+    public string? HeldBy { get; init; }
+}
 
 /// <summary>Update'in beklenmeden bitmesi; <see cref="FlowUpdate.Accepted"/> ve <see cref="FlowUpdate.Outcome"/> bununla biter.</summary>
 public sealed class FlowUpdateAbortedException(FlowUpdateAbort reason) : Exception($"Workflow update was aborted: {reason}.")

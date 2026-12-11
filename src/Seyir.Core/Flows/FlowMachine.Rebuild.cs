@@ -56,6 +56,7 @@ public sealed partial class FlowMachine
         info.CreateRequestId = requestId;
         info.Status = (int)WorkflowExecutionStatus.Running;
         info.CloseTime = null;
+        info.ChainStartTime = Timestamp.FromDateTimeOffset(ChainStartOf(baseInfo)); // zincir başlangıcı korunur (kurallar)
         info.StartTime = Timestamp.FromDateTimeOffset(now);
         info.ExecutionTime = Timestamp.FromDateTimeOffset(now);
         info.FirstTurnTime = null;

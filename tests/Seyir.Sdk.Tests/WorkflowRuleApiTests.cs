@@ -1,6 +1,15 @@
+extern alias protocol;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
+using Grpc.Net.Client;
 using Seyir.Protocol.Admin;
+using Temporalio.Client;
+using Temporalio.Worker;
+using Temporalio.Workflows;
+using QueryWorkflowRequest = protocol::Temporalio.Api.WorkflowService.V1.QueryWorkflowRequest;
+using UpdateWorkflowExecutionRequest = protocol::Temporalio.Api.WorkflowService.V1.UpdateWorkflowExecutionRequest;
+using WorkflowExecution = protocol::Temporalio.Api.Common.V1.WorkflowExecution;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 
 namespace Seyir.Sdk.Tests;
 
@@ -75,5 +84,78 @@ public sealed class WorkflowRuleApiTests
         await Fails(StatusCode.NotFound, () => admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = "x" }, cancellationToken: Ct).ResponseAsync);
         await admin.CreateWorkflowRuleAsync(Request("x"), cancellationToken: Ct);
         await Fails(StatusCode.AlreadyExists, () => admin.CreateWorkflowRuleAsync(Request("x"), cancellationToken: Ct).ResponseAsync);
+    }
+
+    [Workflow("HeldWorkflow")]
+    public sealed class HeldWorkflow
+    {
+        private int _signals;
+
+        [WorkflowRun]
+        public async Task<int> RunAsync()
+        {
+            await Workflow.WaitConditionAsync(() => _signals > 0);
+            return _signals;
+        }
+
+        [WorkflowSignal]
+        public Task GoAsync()
+        {
+            _signals++;
+            return Task.CompletedTask;
+        }
+
+        [WorkflowQuery]
+        public int Signals => _signals;
+
+        [WorkflowUpdate]
+        public Task<int> BumpAsync() => Task.FromResult(++_signals);
+    }
+
+    [Fact]
+    public async Task A_held_workflow_waits_with_its_signals_rejects_updates_and_queries_and_resumes_when_the_rule_goes()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        using var raw = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var service = new WorkflowServiceClient(raw);
+        var client = await server.ConnectAsync();
+        string queue = $"held-{Guid.NewGuid():N}";
+        string id = $"held-{Guid.NewGuid():N}";
+        var rule = (await admin.CreateWorkflowRuleAsync(Request("stop-held", "WorkflowType = 'HeldWorkflow'"), cancellationToken: Ct)).Rule;
+
+        await Within(async () =>
+        {
+            using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<HeldWorkflow>());
+            await worker.ExecuteAsync(async () =>
+            {
+                var handle = await client.StartWorkflowAsync((HeldWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, queue));
+                await handle.SignalAsync(wf => wf.GoAsync()); // kabul edilir, geçmişe yazılır
+                await Task.Delay(TimeSpan.FromSeconds(1), Ct);
+                var described = await handle.DescribeAsync();
+                Assert.Equal(protocol::Temporalio.Api.Enums.V1.WorkflowExecutionStatus.Running, (protocol::Temporalio.Api.Enums.V1.WorkflowExecutionStatus)(int)described.Status); // worker'a verilmedi
+
+                var execution = new WorkflowExecution { WorkflowId = id };
+                var query = await Assert.ThrowsAsync<RpcException>(async () => await service.QueryWorkflowAsync(new QueryWorkflowRequest
+                {
+                    Namespace = "default", Execution = execution, Query = new() { QueryType = "Signals" },
+                }, cancellationToken: Ct));
+                Assert.Equal(StatusCode.FailedPrecondition, query.StatusCode);
+                var update = await Assert.ThrowsAsync<RpcException>(async () => await service.UpdateWorkflowExecutionAsync(new UpdateWorkflowExecutionRequest
+                {
+                    Namespace = "default", WorkflowExecution = execution,
+                    Request = new() { Meta = new() { UpdateId = "u1" }, Input = new() { Name = "Bump" } },
+                }, cancellationToken: Ct));
+                Assert.Equal(StatusCode.FailedPrecondition, update.StatusCode);
+                Assert.Contains("stop-held", update.Status.Detail, StringComparison.Ordinal);
+
+                var count = await admin.DescribeWorkflowRuleAsync(new DescribeWorkflowRuleRequest { Id = rule.Id }, cancellationToken: Ct);
+                Assert.True(count.HasRunningWorkflows);
+
+                await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = rule.Id }, cancellationToken: Ct);
+                Assert.Equal(1, await handle.GetResultAsync()); // kural kalkınca signal'la birlikte işlendi
+            });
+        });
     }
 }

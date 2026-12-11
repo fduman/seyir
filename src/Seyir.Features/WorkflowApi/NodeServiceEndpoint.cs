@@ -96,6 +96,11 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagn
                 _ => new StartTaskResponse(), // bayat
             };
         }
+        catch (TaskHeldException ex)
+        {
+            // Bir workflow kuralı run'ı durduruyor: lane işi bekletir (yeniden denemez); eski düğüm bunu Unavailable sayar.
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message), new Metadata { { PeerClients.HeldTrailer, "1" } });
+        }
         catch (Exception ex) when (IsTransient(ex))
         {
             throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));

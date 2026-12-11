@@ -106,6 +106,9 @@ message DescribeWorkflowRuleRequest {
 
 message DescribeWorkflowRuleResponse {
   WorkflowRuleInfo rule = 1;
+  // Kurala uyan çalışan workflow sayısı (görünürlük deposundan, kuralın NOW()'ı oluşturulma anı; continue-as-new run'ları
+  // zincirin değil kendi başlangıcıyla eşleşir). Depo yoksa yok.
+  optional int64 running_workflows = 2;
 }
 
 message DeleteWorkflowRuleRequest {

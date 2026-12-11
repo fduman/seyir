@@ -158,6 +158,10 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _membershipChanged = _meter.CreateCounter<long>("membership_changed_count", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
         _membershipFailures = _meter.CreateCounter<long>("seyir_membership_heartbeat_failures", description: "Başarısız üyelik heartbeat'leri.");
         _meter.CreateObservableGauge("seyir_cluster_live_members", () => _liveMembers, description: "Bu düğümün gördüğü canlı üye sayısı.");
+        _meter.CreateObservableGauge("seyir_held_workflows", ObserveHeldWorkflows,
+            description: "Çalışan ve bir Hold kuralına uyan workflow'lar (görünürlük deposundan, dakikada bir; yalnızca sayan düğüm yazar).");
+        _meter.CreateObservableGauge("seyir_held_tasks", () => HeldTasks?.Invoke() ?? 0,
+            description: "Bu düğümün lane'lerinde workflow kuralıyla park edilmiş task'lar.");
         _meter.CreateObservableCounter("seyir_queue_reads", () => ObserveQueueReads(s => s.Reads),
             description: "Cell kuyruğu okumaları (task_category, reason: notified, forced, due, next_alarm).");
         _meter.CreateObservableCounter("seyir_queue_reads_empty", () => ObserveQueueReads(s => s.EmptyReads),
@@ -199,6 +203,20 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// kabul edilir (testler, gömülü kullanım).
     /// </summary>
     public Func<string, bool>? NamespaceKnown { get; set; }
+
+    /// <summary>Durdurulan workflow sayısı (<c>SeyirNode.HeldWorkflows</c>); null: bu düğüm saymıyor.</summary>
+    public Func<long?>? HeldWorkflows { get; set; }
+
+    /// <summary>Park edilmiş task sayısı (<c>SeyirNode.ParkedTasks</c>).</summary>
+    public Func<long>? HeldTasks { get; set; }
+
+    private IEnumerable<Measurement<long>> ObserveHeldWorkflows()
+    {
+        if (HeldWorkflows?.Invoke() is { } n)
+        {
+            yield return new Measurement<long>(n);
+        }
+    }
 
     /// <summary>
     /// Etiket olarak yazılacak namespace: boşsa, kayıtlı değilse (ya da silindiyse) veya ayrı ad sınırı aşıldıysa
