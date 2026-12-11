@@ -238,6 +238,56 @@ public sealed class PostgresStoreSetTests(PostgresFixture fixture) : StoreSetCon
         return new StoreSet(new PostgresCellLeaseStore(_db), new PostgresFlowStore(_db), new PostgresJournalStore(_db), new PostgresCellQueueStore(_db));
     }
 
+    [Fact]
+    public async Task Run_parts_are_never_found_by_scanning_the_table()
+    {
+        // Planlayıcının taramayı ucuz bulduğu durum: istatistikleri güncel, birkaç satırlık tablo.
+        var flow = new FlowRef(Realm, "parts", Guid.NewGuid());
+        var one = new Blob(new byte[] { 1 }, new BlobFormat(BlobFormat.Protobuf, 1));
+        var snapshot = new FlowSnapshot(flow, "req", FlowRunStatus.Running, 1, DateTimeOffset.UnixEpoch, 1, 3, 0, one,
+            new Dictionary<long, Blob> { [1] = one, [2] = one }, new Dictionary<string, Blob>(), new Dictionary<long, Blob>(), []);
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snapshot), Ct)).Outcome);
+        await ExecuteAsync("VACUUM ANALYZE flow_part");
+        var before = await ScansAsync();
+
+        var mutation = new FlowMutation(flow, 1, FlowRunStatus.Running, 1, 10, 0, one, new Dictionary<long, Blob>(), [1],
+            new Dictionary<string, Blob>(), [], new Dictionary<long, Blob>(), [], one, false, []);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, mutation), Ct));
+        Assert.Equal([2L], (await Stores.Flows.GetAsync(Cell, flow, Ct))!.Snapshot.Steps.Keys);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.DeleteRunAsync(new(Cell, Epoch, flow, 2, []), Ct));
+
+        var after = await ScansAsync();
+        Assert.Equal(before.Table, after.Table);
+        Assert.True(after.Index >= before.Index + 3); // parça silme, yükleme, run silme
+
+        // Ayar transaction'la biter: havuzdaki bağlantıda kalmaz.
+        await using var show = _db!.CreateCommand("SHOW enable_seqscan");
+        Assert.Equal("on", await show.ExecuteScalarAsync(Ct));
+
+        async Task ExecuteAsync(string sql)
+        {
+            await using var command = _db!.CreateCommand(sql);
+            await command.ExecuteNonQueryAsync(Ct);
+        }
+
+        async Task<(long Table, long Index)> ScansAsync()
+        {
+            _db!.Clear(); // kapanan bağlantılar istatistiklerini yazar
+            (long, long)? last = null;
+            for (int stable = 0; stable < 5;)
+            {
+                await Task.Delay(100, Ct);
+                await using var select = _db.CreateCommand("SELECT seq_scan, COALESCE(idx_scan, 0) FROM pg_stat_user_tables WHERE relname = 'flow_part'");
+                await using var r = await select.ExecuteReaderAsync(Ct);
+                Assert.True(await r.ReadAsync(Ct));
+                var now = (r.GetInt64(0), r.GetInt64(1));
+                stable = now == last ? stable + 1 : 0;
+                last = now;
+            }
+            return last!.Value;
+        }
+    }
+
     public override async ValueTask DisposeAsync()
     {
         if (_db is not null)

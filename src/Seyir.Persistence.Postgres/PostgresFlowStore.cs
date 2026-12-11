@@ -212,7 +212,12 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         var m = request.Mutation;
         var f = m.Flow;
 
-        foreach (var (kind, key) in FlowParts.Deletes(m))
+        var partDeletes = FlowParts.Deletes(m).ToArray();
+        if (partDeletes.Length > 0 || m.ClearInbox || m.AppendInbox is not null)
+        {
+            AddIndexOnly(batch);
+        }
+        foreach (var (kind, key) in partDeletes)
         {
             var delete = Add(batch, "DELETE FROM flow_part WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 AND part_kind = $5 AND part_key = $6");
             AddRunKey(delete.Parameters, request.Cell, f);
@@ -269,6 +274,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         // REPEATABLE READ: üç sorgu aynı anlık görüntüyü görür; run, parçalar ve gelen kutusu aynı sürümden gelir.
         await using var tx = await conn.BeginTransactionAsync(System.Data.IsolationLevel.RepeatableRead, ct);
         await using var batch = new NpgsqlBatch(conn, tx);
+        AddIndexOnly(batch);
         var run = Add(batch,
             "SELECT create_request_id, status, exec_status, start_time, state_version, next_entry_id, last_write_version, info, info_codec, info_ver " +
             "FROM flow_run WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4");
@@ -404,6 +410,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             return (FlowWriteOutcome.Committed, nodes);
         }
         await using var batch = new NpgsqlBatch(conn, tx);
+        AddIndexOnly(batch);
         foreach (string sql in DeleteRunsSql)
         {
             var delete = Add(batch, sql);
@@ -468,6 +475,7 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             return FlowWriteOutcome.ConditionFailed;
         }
         await using var batch = new NpgsqlBatch(conn, tx);
+        AddIndexOnly(batch);
         foreach (string sql in DeleteRunSql)
         {
             AddRunKey(Add(batch, sql).Parameters, request.Cell, request.Flow);
@@ -530,6 +538,14 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
     }
 
     // ---------------------------------------------------------------- okuma yardımcıları
+
+    /// <summary>
+    /// Bu transaction'ın kalan ifadeleri tablo taramasına düşmesin (ayar transaction'la biter). <c>flow_part</c> ve
+    /// <c>flow_inbox</c>'ta az canlı satır, çok yazma ve silme vardır: satır sayısı tahmini sıfıra yakınken ölü kayıtlarla
+    /// şişmiş indeks planlayıcıya pahalı görünür, o da birincil anahtarla silmek için bütün tabloyu (ölü satırlarla
+    /// birlikte) tarar; plan bağlantıda önbellekte kaldığından tablo büyüdükçe her silme yavaşlar.
+    /// </summary>
+    private static void AddIndexOnly(NpgsqlBatch batch) => Add(batch, "SET LOCAL enable_seqscan = off");
 
     private static void AddEpochCheck(NpgsqlBatch batch, CellId cell)
     {

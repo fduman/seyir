@@ -227,6 +227,14 @@ Veri tipleri:
 | `EnqueueAsync(cell, epoch, tasks)` | epoch | Run'a bağlı olmayan task'lar (ör. büyük ağaç silmenin devamı) |
 | `ScanOrphanJournalTreesAsync(cell, after, writtenBeforeTxn, limit)` | — | Temporal history scavenger karşılığı: hiçbir run'ın kullanmadığı ve bütün düğümleri `writtenBeforeTxn`'den önceki txn'lerle yazılmış (artık commit edilemeyecek) ağaçlar. Gevşek indeks taraması (birincil anahtar önekiyle sıradaki ağaca atlama). |
 
+**PostgreSQL: tablo taraması yasağı.** `flow_part` ve `flow_inbox`'a dokunan transaction'lar (`GetAsync`, parça ya da
+gelen kutusu yazan `UpdateAsync`, `DeleteRunAsync`, `DeleteRealmRunsAsync`) batch'lerine `SET LOCAL enable_seqscan = off`
+koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L548)). Bu tablolarda az canlı satır, çok
+yazma ve silme vardır: satır sayısı tahmini sıfıra yakınken ölü kayıtlarla şişmiş indeks planlayıcıya pahalı görünür ve tam
+anahtarla yapılan silme bütün tabloyu tarar (yükte onlarca saniyelik tıkanma). Ayar transaction'la biter, havuzdaki
+bağlantıda kalmaz (test: `Run_parts_are_never_found_by_scanning_the_table`). Bu tabloların birine yeni bir sorgu ekleyen
+değişiklik de onu kullanmalı.
+
 `UpdateFlowRequest.Validate()` adapter'lar yazmadan önce çağırır: `NewRun` yalnızca `UpdateCurrent` ile, eski run
 `Closed` olmalı, yeni run aynı realm/flow ID'yi ve farklı run ID'yi taşımalı
 ([FlowStore.cs:173](../../src/Seyir.Core/Ports/FlowStore.cs#L173)). `CreateFlowRequest.Validate()` ve
