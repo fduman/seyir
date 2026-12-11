@@ -87,6 +87,8 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void BatchRunnerFailed(string realmId, string jobId, Exception error) => LogBatchRunnerFailed(error, realmId, jobId);
 
+    public void WorkflowRulesFailed(string nodeId, Exception error) => LogWorkflowRulesFailed(error, nodeId);
+
     public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
 
     public void CellReleased(CellId cell, Epoch epoch) => LogCellReleased(cell.Value, epoch.Value);
@@ -139,6 +141,9 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1006, Level = LogLevel.Information, Message = "Cell {Cell} released (epoch {Epoch}).")]
     private partial void LogCellReleased(int cell, long epoch);
+
+    [LoggerMessage(EventId = 1305, Level = LogLevel.Warning, Message = "Node {NodeId} could not load workflow rules; the last known rules stay in effect.")]
+    private partial void LogWorkflowRulesFailed(Exception error, string nodeId);
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);

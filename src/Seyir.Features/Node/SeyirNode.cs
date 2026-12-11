@@ -9,6 +9,7 @@ using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Core.Realms;
+using Seyir.Core.Rules;
 using Seyir.Core.Visibility;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
@@ -123,6 +124,12 @@ public sealed record SeyirNodeOptions
     /// </summary>
     public TimeSpan ShutdownLameDuck { get; init; } = TimeSpan.FromSeconds(2);
 
+    /// <summary>
+    /// Workflow kurallarının küme ayarlarından yeniden okunma aralığı. Değişiklik diğer düğümlere hemen de bildirilir; bu
+    /// aralık kaçan bildirime karşıdır.
+    /// </summary>
+    public TimeSpan RulePollInterval { get; init; } = TimeSpan.FromSeconds(5);
+
     /// <summary>Yetim journal ağaçlarının taranma aralığı (Temporal: history scavenger); sıfır ya da negatif: kapalı.</summary>
     public TimeSpan JournalScavengeInterval { get; init; } = TimeSpan.FromHours(6);
 }
@@ -193,6 +200,12 @@ public sealed class SeyirNode(
     /// <summary>Bir namespace silindi: temizlik turu beklemeden başlasın.</summary>
     public void WakeNamespacePurger() => _purger?.Wake();
 
+    /// <summary>Bu düğümde yürürlükteki workflow kuralları (<see cref="WatchRulesAsync"/> yeniler).</summary>
+    public WorkflowRuleBook Rules { get; } = new(options.Time);
+
+    /// <summary>Kümenin kayıtlı workflow kuralları (yönetim servisi değiştirir, sonra <see cref="RulesChangedAsync"/>).</summary>
+    public WorkflowRuleStore RuleStore { get; } = new(settings, options.Time);
+
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
 
@@ -250,7 +263,81 @@ public sealed class SeyirNode(
     private volatile bool _released;
 
     /// <summary>Kapanan bir düğüm ayrıldı (iç RPC): üyelik bir sonraki heartbeat beklenmeden okunur.</summary>
-    public void RefreshMembership() => _runtime?.Membership.Nudge();
+    public void RefreshMembership()
+    {
+        _runtime?.Membership.Nudge();
+        Volatile.Read(ref _rulesWake).TrySetResult(); // aynı haber kural değişince de verilir (ayrı bir RPC eski düğümlerde olmazdı)
+    }
+
+    /// <summary>
+    /// Kurallar bu düğümde değiştirildi: burada hemen yürürlüğe girer, diğer düğümlere yeniden okumaları söylenir (ulaşılamayan
+    /// düğüm en geç <see cref="SeyirNodeOptions.RulePollInterval"/> sonra okur).
+    /// </summary>
+    public async ValueTask RulesChangedAsync(WorkflowRuleSet set)
+    {
+        Apply(set);
+        Volatile.Read(ref _rulesWake).TrySetResult(); // yeni kuralın bitiş anı beklenmeye başlasın
+        if (_runtime is { } runtime)
+        {
+            await NotifyPeersAsync(runtime.Membership.View);
+        }
+    }
+
+    private TaskCompletionSource _rulesWake = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+    private void Apply(WorkflowRuleSet set)
+    {
+        foreach (string invalid in Rules.Apply(set))
+        {
+            _events.WorkflowRulesFailed(options.NodeId, new FormatException($"Workflow rule cannot be evaluated: {invalid}"));
+        }
+    }
+
+    /// <summary>Kuralları düzenli ve dürtüldükçe okur, süresi dolanları düşürür. Hatada son okunanlar yürürlükte kalır.</summary>
+    private async Task WatchRulesAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                var wait = options.RulePollInterval;
+                var wake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Volatile.Write(ref _rulesWake, wake); // okumadan önce: okuma sürerken gelen dürtü kaçmasın
+                try
+                {
+                    using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    limit.CancelAfter(RuleReadTimeout);
+                    Apply(await RuleStore.LoadAsync(limit.Token));
+                }
+                catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
+                {
+                    _events.WorkflowRulesFailed(options.NodeId, ex);
+                    wait = wait < RuleRetryDelay ? wait : RuleRetryDelay;
+                }
+                Rules.Expire();
+                if (Rules.NextExpiry is { } expiry && expiry - options.Time.GetUtcNow() is var left && left < wait)
+                {
+                    wait = left > TimeSpan.Zero ? left : TimeSpan.FromMilliseconds(1);
+                }
+                try
+                {
+                    await wake.Task.WaitAsync(wait, options.Time, ct);
+                }
+                catch (TimeoutException)
+                {
+                }
+                await Task.Delay(RuleReadGap, options.Time, ct); // dürtü fırtınası veritabanını istek hızında okutmasın
+                Rules.Expire();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+        }
+    }
+
+    private static readonly TimeSpan RuleReadTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RuleRetryDelay = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan RuleReadGap = TimeSpan.FromMilliseconds(50);
 
     /// <summary>
     /// Düzgün kapanış (uygulama sunucusu kapanmadan önce, <see cref="StoppingAsync"/>): poll'lar boş döner, cell'ler
@@ -334,12 +421,13 @@ public sealed class SeyirNode(
             // Hazırlanıyor ya da kapanıyor: kapanırken oturum ve hâlâ bırakılan cell'ler gösterilir ("başka süreç" sanılmasın).
             return _lastRuntime is { } last
                 ? new NodeSnapshot(options.NodeId, last.Membership.SessionId, Ready: false, Draining: true, MembershipFresh: false,
-                    last.Router.CellCount, [.. last.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, Stopping: true))], Ring: null)
+                    last.Router.CellCount, [.. last.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, Stopping: true))], Ring: null,
+                    Rules.Version)
                 : new NodeSnapshot(options.NodeId, Guid.Empty, Ready: false, IsDraining, MembershipFresh: false, CellCount: 0, [], Ring: null);
         }
         var cells = runtime.Cells.Hosts().Select(h => new HostedCellState(h.Host.Cell, h.Host.RunningEpoch, h.Stopping)).ToList();
         return new NodeSnapshot(options.NodeId, runtime.Membership.SessionId, Ready: true, IsDraining, runtime.Membership.IsFresh,
-            runtime.Router.CellCount, cells, runtime.Membership.View.Ring);
+            runtime.Router.CellCount, cells, runtime.Membership.View.Ring, Rules.Version);
     }
 
     /// <summary>Kuyruk işleyicileri arasında en geride olanı (küme analizi); hiçbiri geride değilse null.</summary>
@@ -421,7 +509,7 @@ public sealed class SeyirNode(
             });
             var schemaVerified = new StrongBox<bool>(options.VerifySchemaAfterJoin is null);
             bool ShouldOwn(CellId cell) =>
-                Volatile.Read(ref schemaVerified.Value) && agent.IsFresh && agent.View.SelfLive
+                Volatile.Read(ref schemaVerified.Value) && Rules.IsLoaded && agent.IsFresh && agent.View.SelfLive
                 && agent.View.Ring.OwnerOf(cell)?.NodeId == options.NodeId;
 
             // Lane'ler cell host'larından önce kurulur (host'lar dispatch'i lane'lere teslim eder); işi başlatırken
@@ -484,7 +572,8 @@ public sealed class SeyirNode(
             // Heartbeat, denetim ve şema denetimi: biri hatayla biterse temizlikten önce diğerleri durdurulur (heartbeat
             // üyelikten çıktıktan sonra kaydı yeniden yazmasın, denetim kapatılan denetleyicileri çağırmasın).
             using var runStop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
-            Task heartbeat = Task.CompletedTask, control = Task.CompletedTask, verify = Task.CompletedTask, announce = Task.CompletedTask;
+            Task heartbeat = Task.CompletedTask, control = Task.CompletedTask, verify = Task.CompletedTask, announce = Task.CompletedTask,
+                rules = Task.CompletedTask;
             // Ayrılma: önce heartbeat ve denetim (üyelikten çıktıktan sonra kaydı yeniden yazmasın, bırakılan cell'leri
             // yeniden kurmasın), temizlik, sticky teslim, cell'ler, sonra üyelik; en son diğerlerine haber. İstek yolları
             // (_runtime) açık kalır: bırakılmış cell'e gelen istek halkadaki yeni sahibe iletilir.
@@ -494,7 +583,7 @@ public sealed class SeyirNode(
                 await runStop.CancelAsync();
                 try
                 {
-                    await Task.WhenAll(heartbeat, control, verify, announce);
+                    await Task.WhenAll(heartbeat, control, verify, announce, rules);
                 }
                 catch (Exception ex) when (ex is not OutOfMemoryException)
                 {
@@ -523,6 +612,7 @@ public sealed class SeyirNode(
                     ? VerifySchemaAfterJoinAsync(agent, check, schemaVerified, runStop.Token)
                     : Task.CompletedTask;
                 announce = AnnounceJoinAsync(agent, runStop.Token);
+                rules = WatchRulesAsync(runStop.Token);
                 var first = await Task.WhenAny(heartbeat, control, FailureOf(verify, runStop.Token));
                 await first; // istisnayı yüzeye çıkar
                 if (_released && !stoppingToken.IsCancellationRequested)
@@ -542,7 +632,7 @@ public sealed class SeyirNode(
                     // şey sunmadan cell sahiplenmesin diye host durdurulur (BackgroundService hatası uygulamayı durdurur).
                     throw new MembershipSupersededException(options.NodeId);
                 }
-                await Task.WhenAll(heartbeat, control, verify, announce);
+                await Task.WhenAll(heartbeat, control, verify, announce, rules);
             }
             finally
             {
@@ -737,7 +827,7 @@ public readonly record struct HostedCellState(CellId Cell, Epoch? Epoch, bool St
 /// </summary>
 public sealed record NodeSnapshot(
     string NodeId, Guid SessionId, bool Ready, bool Draining, bool MembershipFresh, int CellCount, IReadOnlyList<HostedCellState> Cells,
-    CellRing? Ring);
+    CellRing? Ring, long? RulesVersion = null);
 
 /// <summary>Küme yapılandırması geçersiz (ör. cell sayısı); yeniden denemek düzeltmez, düğüm başlamaz.</summary>
 public sealed class ClusterConfigurationException(string message) : Exception(message);

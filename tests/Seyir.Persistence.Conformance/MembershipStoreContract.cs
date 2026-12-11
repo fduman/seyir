@@ -142,4 +142,38 @@ public abstract class ClusterSettingsStoreContract : IAsyncLifetime
         var values = await Task.WhenAll(Enumerable.Range(1, 8).Select(i => Store.GetOrInitAsync("cell_count", $"{i}", Ct).AsTask()));
         Assert.Single(values.Distinct());
     }
+
+    [Fact]
+    public async Task Missing_setting_reads_null()
+    {
+        Assert.Null(await Store.GetAsync("rules", Ct));
+        await Store.GetOrInitAsync("rules", "x", Ct);
+        Assert.Equal("x", await Store.GetAsync("rules", Ct));
+    }
+
+    [Fact]
+    public async Task Compare_and_set_writes_only_over_the_expected_value()
+    {
+        Assert.False(await Store.CompareAndSetAsync("rules", "a", "b", Ct)); // kayıt yok
+        Assert.Null(await Store.GetAsync("rules", Ct));
+        Assert.True(await Store.CompareAndSetAsync("rules", null, "a", Ct));
+        Assert.False(await Store.CompareAndSetAsync("rules", null, "b", Ct));
+        Assert.False(await Store.CompareAndSetAsync("rules", "x", "b", Ct));
+        Assert.True(await Store.CompareAndSetAsync("rules", "a", "b", Ct));
+        Assert.True(await Store.CompareAndSetAsync("rules", "b", "b", Ct)); // aynı değer de bir yazıdır
+        Assert.Equal("b", await Store.GetAsync("rules", Ct));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("start")]
+    public async Task Concurrent_compare_and_set_has_one_winner(string? start)
+    {
+        if (start is not null)
+        {
+            await Store.GetOrInitAsync("rules", start, Ct);
+        }
+        var wins = await Task.WhenAll(Enumerable.Range(1, 8).Select(i => Store.CompareAndSetAsync("rules", start, $"{i}", Ct).AsTask()));
+        Assert.Single(wins, w => w);
+    }
 }

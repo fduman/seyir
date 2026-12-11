@@ -191,7 +191,7 @@ Sarmalayıcılar ve işlem adları (Temporal'ın persistence işlem adları; kar
 | `MeteredCellQueueStore` (`ICellQueueStore`) | ExecutionStore | history | `Get{Transfer,Timer,Outbound,Visibility}Tasks`, `RangeComplete{…}Tasks`, `EnqueueMessageToDLQ` (park) |
 | `MeteredLaneStore` (`ILaneStore`) | TaskStore | **matching** | `UpdateTaskQueue` (acquire), `CreateTasks`, `GetTasks`, `CompleteTasksLessThan`, `SeyirCountTasks`, `SeyirDeleteRealmTaskQueues` |
 | `MeteredMembershipStore` (`IMembershipStore`) | ClusterMetadataStore | history | `UpsertClusterMembership`, `GetClusterMembers`, `SeyirLeaveClusterMembership`, `PruneClusterMembership` |
-| `MeteredClusterSettingsStore` | ClusterMetadataStore | history | `SeyirGetOrInitClusterSetting` |
+| `MeteredClusterSettingsStore` | ClusterMetadataStore | history | `SeyirGetOrInitClusterSetting`, `SeyirGetClusterSetting`, `SeyirCompareAndSetClusterSetting` |
 | `MeteredCellLeaseStore` (`ICellLeaseStore`) | ShardStore | history | `GetOrCreateShard`, `UpdateShard`, `AssertShardOwnership` |
 | `MeteredCatalogStore` (`ICatalogStore`) | VisibilityStore / MetadataStore | frontend (liste, sayım, namespace ve search attribute kaydı) / history (upsert, silme, temizlik) | Görünürlük (`visibility_persistence_*`): `UpsertWorkflowExecution`, `SeyirUpsertWorkflowExecutions` (toplu yazı, tek çağrı), `DeleteWorkflowExecution`, `ListWorkflowExecutions`, `CountWorkflowExecutions`, `SeyirDeleteRealmWorkflowExecutions`. Diğerleri `persistence_*`: `SeyirListSearchAttributes`, `SeyirAddSearchAttributes`, `SeyirRemoveSearchAttributes`, `SeyirListSearchAttributeScrubs`, `SeyirScrubSearchAttributeColumn`, `ListNamespaces`, `CreateNamespace`, `UpdateNamespace`, `SeyirMarkNamespaceCellPurged`, `SeyirCountNamespaceCellsPurged` |
 
@@ -433,11 +433,11 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `Seyir:Port` | `7233` | 1–65535, yoksa açılış durur | [L259](../../src/Seyir.Server/SeyirHost.cs#L259) |
 | `Seyir:InternalPort` | `Port + 1` | 1–65535, `Port`'tan farklı olmalı | [L261](../../src/Seyir.Server/SeyirHost.cs#L261) |
 | `Seyir:Bind` | `Seyir:Address` yoksa `loopback`, varsa `any` | `loopback` / `any` (büyük-küçük harf duyarsız) | [L276](../../src/Seyir.Server/SeyirHost.cs#L276) |
-| `Seyir:NodeId` | makine adı | yeniden başlatmada aynı kalmalı | [L308](../../src/Seyir.Server/SeyirHost.cs#L308), [SeyirNode.cs:21](../../src/Seyir.Features/Node/SeyirNode.cs#L21) |
+| `Seyir:NodeId` | makine adı | yeniden başlatmada aynı kalmalı | [L308](../../src/Seyir.Server/SeyirHost.cs#L308), [SeyirNode.cs:21](../../src/Seyir.Features/Node/SeyirNode.cs#L22) |
 | `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L309](../../src/Seyir.Server/SeyirHost.cs#L309) |
 | `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L312](../../src/Seyir.Server/SeyirHost.cs#L312) |
 | `Seyir:Engine:MaxCachedFlows` | `2000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı; flow başına ≈ 4 KB) | [L337](../../src/Seyir.Server/SeyirHost.cs#L337) |
-| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L314), [SeyirNode.cs:553](../../src/Seyir.Features/Node/SeyirNode.cs#L697) |
+| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L314), [SeyirNode.cs:553](../../src/Seyir.Features/Node/SeyirNode.cs#L787) |
 | `Seyir:StickyExecution` | `true` | bool | [L352](../../src/Seyir.Server/SeyirHost.cs#L352) |
 | `Seyir:EagerActivityExecution` | `true` | bool | [L355](../../src/Seyir.Server/SeyirHost.cs#L355) |
 | `Seyir:PollerScaling:Enabled` | `true` | bool: poll yanıtlarına poller ölçekleme önerisi ([07 §4.4](07-lanes-workers.md)) | [L343](../../src/Seyir.Server/SeyirHost.cs#L343) |
@@ -462,7 +462,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `OTEL_TRACES_SAMPLER(_ARG)`, `OTEL_EXPORTER_OTLP_PROTOCOL`, `..._HEADERS` | OTel varsayılanı (her trace örneklenir) | Seyir kodu okumaz, OTel SDK'sı okur | — |
 | `Logging:LogLevel:Default` / `:Microsoft.AspNetCore` | `Information` / `Warning` | istek başına "Request starting/finished" satırları yükte konsol kuyruğunu doldurmasın | [L196](../../src/Seyir.Server/SeyirHost.cs#L196) |
 
-Yapılandırmayla **değiştirilemeyen**, kodda sabit değerler: Kestrel HTTP/2 `MaxStreamsPerConnection = 10 000` (bir worker bütün long poll'larını tek bağlantıdan açar; 100'lük varsayılan yanıtları poll'ların arkasına düşürürdü), `KeepAlivePingDelay = 30 sn`, `KeepAlivePingTimeout = 20 sn` (yarı açık bağlantıdaki poll iş alıp kimseye veremesin) ([L187–L238](../../src/Seyir.Server/SeyirHost.cs#L283)); her iki port **yalnızca HTTP/2** (h2c, TLS yok): HTTP/1.1 istemcisi bağlanamaz. `SeyirNodeOptions`'taki `LongPollTimeout` (55 sn), `HeartbeatInterval` (2 sn), `MembershipTtl` (10 sn), `JournalScavengeInterval` (6 sa) ve `Engine`/`Queues`/`Lanes` seçenekleri yalnızca kodla (testler) değişir ([SeyirNode.cs:18–95](../../src/Seyir.Features/Node/SeyirNode.cs#L18)).
+Yapılandırmayla **değiştirilemeyen**, kodda sabit değerler: Kestrel HTTP/2 `MaxStreamsPerConnection = 10 000` (bir worker bütün long poll'larını tek bağlantıdan açar; 100'lük varsayılan yanıtları poll'ların arkasına düşürürdü), `KeepAlivePingDelay = 30 sn`, `KeepAlivePingTimeout = 20 sn` (yarı açık bağlantıdaki poll iş alıp kimseye veremesin) ([L187–L238](../../src/Seyir.Server/SeyirHost.cs#L283)); her iki port **yalnızca HTTP/2** (h2c, TLS yok): HTTP/1.1 istemcisi bağlanamaz. `SeyirNodeOptions`'taki `LongPollTimeout` (55 sn), `HeartbeatInterval` (2 sn), `MembershipTtl` (10 sn), `JournalScavengeInterval` (6 sa) ve `Engine`/`Queues`/`Lanes` seçenekleri yalnızca kodla (testler) değişir ([SeyirNode.cs:18–95](../../src/Seyir.Features/Node/SeyirNode.cs#L19)).
 
 ### 7.2 Metrikler (bütün enstrümanlar)
 

@@ -319,7 +319,7 @@ bağımlılık yok), sayfa bunları trend kutucuklarıyla ve "thread pool tıkan
 geride", "SQLite yazarı darboğaz", "flow önbelleği yetmiyor", "düğüme ulaşılamıyor" gibi bulgularla gösterir; veritabanı yanıt
 vermezken de cevap verir. Kurallar `eng/load/diagnose/run.sh` ile hata oluşturularak doğrulanır. Ayrıca
 Seyir yönetim servisini
-(`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda, yalnızca okur) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
+(`seyir.admin.v1.AdminService/DescribeCluster`, SDK portunda) kullanır: canlı üyeler (iç adres, bildiği şema sürümü, heartbeat, durum), her cell'in halkadaki sahibi ve kirayı
 tutan düğüm(ler) ile epoch'u (devirde kirayı bırakmakta olan eski sahip de görünür), uygulanmış şema sürümü ve küme biçim
 düzeyi. Cevaplayan düğüm diğer üyelere iç porttan sorar (`NodeService/DescribeNode`, 3 sn, aynı anda en çok 16 üye); cevap
 vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir süreç (aynı adla yeniden başlamış ya da adres

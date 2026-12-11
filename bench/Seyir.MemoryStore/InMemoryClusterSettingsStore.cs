@@ -15,4 +15,19 @@ public sealed class InMemoryClusterSettingsStore : IClusterSettingsStore
         ct.ThrowIfCancellationRequested();
         return ValueTask.FromResult(_settings.GetOrAdd(name, proposed));
     }
+
+    public ValueTask<string?> GetAsync(string name, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(_settings.GetValueOrDefault(name));
+    }
+
+    public ValueTask<bool> CompareAndSetAsync(string name, string? expected, string value, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(value);
+        ct.ThrowIfCancellationRequested();
+        return ValueTask.FromResult(expected is null ? _settings.TryAdd(name, value) : _settings.TryUpdate(name, value, expected));
+    }
 }

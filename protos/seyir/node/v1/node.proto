@@ -92,6 +92,8 @@ message DescribeNodeResponse {
   bool membership_fresh = 5;
   int32 cell_count = 6;
   repeated NodeCell cells = 7;
+  // Uyguladığı workflow kuralları sürümü; kurallar henüz okunmadıysa (ya da düğüm eski sürümse) boş.
+  optional int64 rules_version = 8;
 }
 
 message NodeCell {

@@ -60,6 +60,11 @@ public interface INodeEvents
     {
     }
 
+    /// <summary>Workflow kuralları okunamadı (son okunanlar yürürlükte kalır) ya da bir kural değerlendirilemiyor (hiçbir workflow'a uymaz).</summary>
+    void WorkflowRulesFailed(string nodeId, Exception error)
+    {
+    }
+
     /// <summary>Silinen namespace'in bütün kayıtları temizlendi.</summary>
     void NamespacePurged(string name)
     {

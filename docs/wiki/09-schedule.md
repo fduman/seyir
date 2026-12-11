@@ -69,7 +69,7 @@ başlatılır; başlatılan zincir kapanınca kapanış "close watcher" mekanizm
 | İlgili: [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs) | 157 | Görünürlük kaydı: `TemporalScheduler` bölümü, `TemporalSchedulePaused`, `__temporal_schedule_info` memo'su. |
 | İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L103) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
 | İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L308) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
-| İlgili: [node.proto](../../protos/seyir/node/v1/node.proto#L141) | 279 | `DeliverScheduledStart`, `DeliverWatchedClosed`. |
+| İlgili: [node.proto](../../protos/seyir/node/v1/node.proto#L143) | 279 | `DeliverScheduledStart`, `DeliverWatchedClosed`. |
 | Ayrı motor: [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` (Cronos üzerinde) — schedule'larla kod paylaşmaz. |
 
 ## Temel tipler ve sorumlulukları

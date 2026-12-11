@@ -1,5 +1,5 @@
 // Seyir yönetim servisi: kümenin durumu (Temporal: adminservice DescribeCluster / ListClusterMembers). SDK portunda
-// sunulur ve yalnızca okur; arayüz ve operatör araçları kullanır. Kural: alan numaraları asla yeniden kullanılmaz;
+// sunulur; workflow kuralları dışında yalnızca okur; arayüz ve operatör araçları kullanır. Kural: alan numaraları asla yeniden kullanılmaz;
 // kaldırılan alan "reserved" olur.
 syntax = "proto3";
 
@@ -37,6 +37,93 @@ service AdminService {
   // normalleştirilir ve aynı jitter tohumuyla (namespace kimliği + schedule ID) hesaplanır; hiçbir şey kaydedilmez.
   // Geçersiz spec InvalidArgument (doğrulama mesajıyla), kayıtsız namespace NotFound.
   rpc PreviewSchedule(PreviewScheduleRequest) returns (PreviewScheduleResponse);
+
+  // Workflow kuralları: bir namespace'te koşula uyan çalışan workflow'ları durdurur (hold). Toplu sonlandırmadan önce
+  // kümeyi rahatlatmak içindir. Kurallar küme ayarlarında saklanır, düğümlere birkaç saniye içinde yayılır (hangi düğümün
+  // hangi sürümü uyguladığı DescribeCluster'da: MemberInfo.rules_version). Her kuralın süresi vardır.
+  // Geçersiz istek InvalidArgument, kayıtsız namespace ya da kural NotFound, var olan kimlik AlreadyExists.
+  rpc CreateWorkflowRule(CreateWorkflowRuleRequest) returns (CreateWorkflowRuleResponse);
+  rpc ListWorkflowRules(ListWorkflowRulesRequest) returns (ListWorkflowRulesResponse);
+  rpc DescribeWorkflowRule(DescribeWorkflowRuleRequest) returns (DescribeWorkflowRuleResponse);
+  rpc DeleteWorkflowRule(DeleteWorkflowRuleRequest) returns (DeleteWorkflowRuleResponse);
+  // Kuralın bitişini şimdiden itibaren ttl'e alır (uzatır ya da kısaltır).
+  rpc ExtendWorkflowRule(ExtendWorkflowRuleRequest) returns (ExtendWorkflowRuleResponse);
+}
+
+enum WorkflowRuleAction {
+  WORKFLOW_RULE_ACTION_UNSPECIFIED = 0;
+  // Uyan workflow'ların workflow ve activity görevleri dağıtılmaz; zamanlayıcıları bekler.
+  WORKFLOW_RULE_ACTION_HOLD = 1;
+  // Uyan yeni başlatmalar reddedilir (bu sürümde henüz uygulanmıyor: oluşturma Unimplemented döner).
+  WORKFLOW_RULE_ACTION_BLOCK_START = 2;
+}
+
+message WorkflowRuleInfo {
+  string id = 1;
+  string namespace = 2;
+  string query = 3;
+  repeated WorkflowRuleAction actions = 4;
+  google.protobuf.Timestamp created_at = 5;
+  string created_by = 6;
+  google.protobuf.Timestamp expires_at = 7;
+  string reason = 8;
+  // Kuralın son değiştiği küme sürümü: düğümün rules_version'ı buna ulaşınca kural o düğümde etkindir.
+  int64 version = 9;
+}
+
+message CreateWorkflowRuleRequest {
+  string namespace = 1;
+  // Boşsa üretilir. Verilirse aynı isteğin yinelenmesi ikinci kural yaratmaz (AlreadyExists).
+  string id = 2;
+  // Kısıtlı görünürlük sorgusu; boş olamaz. Alanlar: WorkflowType, WorkflowId, StartTime, TaskQueue, ExecutionStatus.
+  string query = 3;
+  repeated WorkflowRuleAction actions = 4;
+  // Zorunlu: 1 saniye - 30 gün.
+  google.protobuf.Duration ttl = 5;
+  string reason = 6;
+  // Kuralı koyan (created_by).
+  string identity = 7;
+}
+
+message CreateWorkflowRuleResponse {
+  WorkflowRuleInfo rule = 1;
+}
+
+message ListWorkflowRulesRequest {
+  // Boşsa bütün namespace'ler.
+  string namespace = 1;
+}
+
+message ListWorkflowRulesResponse {
+  repeated WorkflowRuleInfo rules = 1;
+  // Kuralların küme sürümü.
+  int64 version = 2;
+}
+
+message DescribeWorkflowRuleRequest {
+  string id = 1;
+}
+
+message DescribeWorkflowRuleResponse {
+  WorkflowRuleInfo rule = 1;
+}
+
+message DeleteWorkflowRuleRequest {
+  string id = 1;
+}
+
+message DeleteWorkflowRuleResponse {
+  // Silmeden sonraki küme sürümü.
+  int64 version = 1;
+}
+
+message ExtendWorkflowRuleRequest {
+  string id = 1;
+  google.protobuf.Duration ttl = 2;
+}
+
+message ExtendWorkflowRuleResponse {
+  WorkflowRuleInfo rule = 1;
 }
 
 message PreviewScheduleRequest {
@@ -298,6 +385,9 @@ message MemberInfo {
   bool listed = 13;
   // Düğümün bildiği cell sayısı (kümeninkinden farklıysa yapılandırma hatası).
   int32 cell_count = 14;
+  // Düğümün uyguladığı workflow kuralları sürümü (WorkflowRule.version ile karşılaştırılır); kurallar henüz okunmadıysa ya
+  // da düğüm kuralları tanımıyorsa (eski sürüm) boş.
+  optional int64 rules_version = 15;
 }
 
 message HostedCell {

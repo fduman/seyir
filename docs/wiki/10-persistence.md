@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L314)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L322)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -323,6 +323,8 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `SchemaVersion`: düğümün bildiği en yüksek şema sürümü; migration'ın contract kapısı buradan hesaplanır (§7.3).
 - `LeaveAsync(node, session)`: yalnızca oturum hâlâ aynıysa siler. `PruneAsync(expiredFor)`.
 - `IClusterSettingsStore.GetOrInitAsync(name, proposed)`: yarışta ilk yazan kazanır (ör. `Seyir:CellCount`).
+  `CompareAndSetAsync(name, expected, value)`: kayıtlı değer `expected` ise (null: kayıt yok) yazar; çalışırken değişen
+  ayarlar (`workflow_rules`, [18](18-workflow-kurallari.md)) yalnızca böyle yazılır. `GetAsync`: kayıt yoksa null.
 - Üyelik tavsiyedir; asıl güvenlik cell epoch fence'idir.
 
 ### 4.8 `ICatalogStore` (Temporal: VisibilityStore + MetadataStore'un namespace kısmı)
@@ -517,7 +519,7 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `lane_state` | `(realm_id, lane_name, lane_kind)` | — | `ILaneStore` | `epoch` |
 | `lane_task` | `(realm_id, lane_name, lane_kind, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` |
 | `cluster_member` | `node_id` | — | `IMembershipStore` | Zamanlar: SQLite UTC tick (INTEGER), Postgres `timestamptz` |
-| `cluster_setting` | `name` | — | `IClusterSettingsStore` | Bir kez yazılır |
+| `cluster_setting` | `name` | — | `IClusterSettingsStore` | Bir kez yazılır; `workflow_rules` karşılaştır-ve-yaz ile değişir |
 | `executions_visibility` | Postgres: PK `(realm_id, run_id)`; SQLite: `id INTEGER PRIMARY KEY` + `UNIQUE (realm_id, run_id)` | `vis_default` ve her sorgulanabilir sütun için `(realm_id, <sütun>, COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC)`; Postgres'te KeywordList/predefined liste sütunları için GIN `jsonb_path_ops`, Text için GIN tsvector | `ICatalogStore` | Ayrıntı §5.3 |
 | `executions_visibility_fts_text` (yalnızca SQLite) | FTS5 sanal tablo, `content='executions_visibility'`, `content_rowid='id'` | — | `ICatalogStore` | Tetikleyicilerle eşitlenir (insert/delete/update; yalnızca Text değeri değişince) |
 | `search_attributes` | `(realm_id, name)`, `UNIQUE (realm_id, column_name)` | — | `ICatalogStore` | `value_type` = `CatalogValueType` (kalıcı enum) |
@@ -877,7 +879,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | `ICellLeaseStore` | `CellContext` (kira, belirsiz commit çözümü) |
 | `ILaneStore` | `Lane`, `LaneRegistry`, `NamespacePurger` ([07-lanes-workers.md](07-lanes-workers.md)) |
 | `IMembershipStore` | `MembershipAgent`, `AdminServiceEndpoint`, `SeyirHost` (migration kapısı) |
-| `IClusterSettingsStore` | `SeyirNode` (cell sayısı) |
+| `IClusterSettingsStore` | `SeyirNode` (cell sayısı), `WorkflowRuleStore` (workflow kuralları) |
 | `ICatalogStore` | `QueueProcessors` (catalog kuyruğu), `NamespaceRegistry`, `SearchAttributeRegistry`, `NamespacePurger`, `WorkflowServiceEndpoint` |
 
 **Bağlama:** `SeyirHost.AddStores<...>` her somut store'u kendi tipiyle kaydeder, arayüzleri `Metered*Store`

@@ -494,9 +494,9 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 
 ## AdminService (Seyir'e özgü)
 
-`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L70)) —
-SDK portunda, kimlik doğrulamasız, **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
-küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L86)):
+`seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L71)) —
+SDK portunda, kimlik doğrulamasız; servis workflow kuralı RPC'leri ([18](18-workflow-kurallari.md)) dışında **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
+küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L87)):
 
 ```mermaid
 sequenceDiagram
@@ -522,7 +522,7 @@ sequenceDiagram
 
 - Yanıt alanları [admin.proto](../../protos/seyir/admin/v1/admin.proto)'da: `answered_by`, `cell_count`, `applied_schema_version`,
   `format_level`, `members` (adres, şema sürümü, oturum/heartbeat/süre sonu, `reachability`, `ready`, `draining`, `membership_fresh`,
-  `hosted_cells`), `cells` (`ring_owner`, `holders`, `owner_known`), `time`.
+  `hosted_cells`, `rules_version`), `cells` (`ring_owner`, `holders`, `owner_known`), `time`.
 - Bir üyenin hatası çağrıyı başarısız kılmaz; yalnızca bu düğüm hazır değilse ya da üyelik okunamazsa `Unavailable`. Üretim zaman aşımına
   uğrar ve çağıran iptal etmemişse `Unavailable "Cluster view timed out"`.
 - Kayıt "bu süreç mi" kararı ad + oturum kimliğiyle verilir (aynı adla yeniden başlamış süreç başkadır).
@@ -532,7 +532,7 @@ sequenceDiagram
 
 `DiagnoseTaskQueue`, `DiagnoseWorkflow` ve `AnalyzeCluster` kimlik doğrulamasız SDK portunda sunulur ve her biri veritabanı okuması ya da düğümler arası çağrı yapar. Bu yüzden ([DiagnosticsLimits.cs](../../src/Seyir.Features/Diagnostics/DiagnosticsLimits.cs)): aynı sorunun (namespace + task queue; namespace + workflow + run; küme) cevabı **2 sn paylaşılır** (süren iş de paylaşılır; başarısız iş paylaşılmaz), aynı anda en çok **8** teşhis çalışır ve fazlası beklemeden `ResourceExhausted` alır. Task queue ve küme işleri çağıranların iptalinden bağımsız, 20 sn sınırlı kendi belirteçleriyle; workflow teşhisi iletim için ilk çağıranın bağlamıyla çalışır (o vazgeçerse bekleyen diğerleri de hata alır). Küme analizi üyelere en çok 16'sı aynı anda sorar; `max_samples` paylaşılan cevabın kopyasında kırpılır. Teşhis namespace kaydetmez ve bilinmeyen adla kayıt tablosunu ad başına sınırlı sıklıkta okutur (`FindAsync`). Bölüm gözlemindeki her hata (kapanan düğüm, yerel sayımda veritabanı hatası) o bölümün gözlenemediği bulgusu olur; workflow teşhisi task queue okunamasa da kendi bulgularıyla döner. Arayüz canlı izlemede workflow teşhisini en çok 10 sn'de bir ve tek çağrı olarak ister.
 
-### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L42))
+### DiagnoseTaskQueue ([AdminServiceEndpoint.cs:24](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L43))
 
 Task queue teşhisi. Kurallar **sunucuda tek yerde** çalışır; arayüz kural taşımaz, bulguları gösterir.
 
@@ -550,7 +550,7 @@ Task queue teşhisi. Kurallar **sunucuda tek yerde** çalışır; arayüz kural 
 
   Bulgular önem sırasına göre döner; metinler Türkçedir, `code` kararlıdır, `evidence` sinyal/değer/eşik taşır; `task_queue`, `activity_id`, `event_id` arayüzün bağlantı kurduğu yerlerdir. Sticky ıskası ve slot bilgisi (worker heartbeat'i) bu turda kullanılmaz (.NET SDK 1.22 heartbeat göndermez).
 
-### DiagnoseWorkflow ([AdminServiceEndpoint.cs:21](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L29))
+### DiagnoseWorkflow ([AdminServiceEndpoint.cs:21](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L30))
 
 Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu yoktur (kapanış nedeni zaten görünür).
 
@@ -576,7 +576,7 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 
 Arayüzün schedule formundaki önizleme (plan H2). Temporal'ın `ListScheduleMatchingTimes`'ı yalnızca kayıtlı schedule'ı hesaplar; bu RPC kaydedilmemiş bir `ScheduleSpec` alır. Spec, `CreateSchedule`'daki `FlowMachine.NormalizeSchedule` ile (eylem yerine yer tutucu verilerek) normalleştirilir ve doğrulanır, sonraki anlar `CompiledScheduleSpec.GetNextTime` ile `FlowMachine.ScheduleTimes`'taki yürüyüşle hesaplanır. Jitter tohumu kayıtlı schedule'ınkiyle aynıdır (`JitterSeedOf(namespace kimliği, ScheduleFlowId(schedule_id))`): aynı ID'yle kaydedilince Describe'ın gelecek anları önizlemeyle birebir aynıdır (testle sınanır). İstek: `namespace`, `schedule_id`, `spec`, `start_time` (boşsa şimdi), `count` (1..100; 0: 10). Cevap: anlar ve normalleştirilmiş spec (`canonical`; cron'un yapılandırılmış hali; arayüzün cron'a geri çevirisi bununla sınanır). Geçersiz spec `InvalidArgument` (doğrulama mesajı), kayıtsız namespace `NotFound` (kaydetmez). Hiçbir şey yazmaz; teşhislerle aynı eşzamanlılık sınırında (`DiagnosticsLimits.RunAsync`) çalışır, paylaşılmaz.
 
-### AnalyzeCluster ([AdminServiceEndpoint.cs:22](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L22))
+### AnalyzeCluster ([AdminServiceEndpoint.cs:22](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L23))
 
 Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına döndürülecek en yeni örnek; 0 hepsi; kurallar her zaman bütün örneklere bakar).
 
@@ -670,7 +670,7 @@ sayılıp yükselir (park kararına girer).
 
 | Sabit / ayar | Değer | Yer |
 | --- | --- | --- |
-| `SeyirNodeOptions.LongPollTimeout` | 55 sn | [SeyirNode.cs:42](../../src/Seyir.Features/Node/SeyirNode.cs#L42) |
+| `SeyirNodeOptions.LongPollTimeout` | 55 sn | [SeyirNode.cs:42](../../src/Seyir.Features/Node/SeyirNode.cs#L43) |
 | `HistoryLongPoll` / `HistoryRecheck` | 20 sn / 1 sn | [WorkflowServiceEndpoint.cs:32–35](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L32) |
 | `NotOwnedPollWait` | 1 sn | [:41](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L41) |
 | `MaxHistoryPageSize` | 1000 | [:1116](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1127) |

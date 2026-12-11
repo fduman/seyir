@@ -473,7 +473,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.c
   gitmez, çünkü run kapanırken yazı yolunda çağrılır). Liste henüz yüklenmediyse ya da realm bilinmiyorsa `null` döner:
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
-  ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L178)).
+  ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L185)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3930) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1715) (istenmiş silme değilse)

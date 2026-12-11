@@ -534,3 +534,30 @@ message ScheduleWake {
 message BatchWake {
   int64 progress_version = 1;
 }
+
+// Kümenin workflow kuralları (küme ayarı "workflow_rules"; base64). Hepsi tek kayıttadır: sürüm ve kurallar birlikte,
+// karşılaştır-ve-yaz ile değişir.
+message WorkflowRuleSet {
+  // Her değişiklikte bir artar; düğümler uyguladıkları sürümü bildirir.
+  int64 version = 1;
+  repeated WorkflowRule rules = 2;
+}
+
+// Bir workflow kuralı: koşula uyan çalışan workflow'lara uygulanan eylemler, süresi dolana ya da silinene kadar.
+message WorkflowRule {
+  string id = 1;
+  string realm_id = 2;
+  // Kısıtlı görünürlük sorgusu (WorkflowType, WorkflowId, StartTime, TaskQueue, ExecutionStatus). NOW() created_at'tir.
+  string query = 3;
+  // Uyan workflow'ların işleri dağıtılmaz.
+  bool hold = 4;
+  // Uyan yeni başlatmalar reddedilir.
+  bool block_start = 5;
+  google.protobuf.Timestamp created_at = 6;
+  string created_by = 7;
+  // Zorunlu: süresi dolan kural etkisizdir (unutulan kural kümeyi sonsuza dek durdurmasın).
+  google.protobuf.Timestamp expires_at = 8;
+  string reason = 9;
+  // Kuralın son değiştiği küme sürümü (WorkflowRuleSet.version).
+  int64 version = 10;
+}

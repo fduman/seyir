@@ -270,9 +270,17 @@ public sealed class MeteredMembershipStore(IMembershipStore inner, SeyirMetrics 
 public sealed class MeteredClusterSettingsStore(IClusterSettingsStore inner, SeyirMetrics metrics) : IClusterSettingsStore
 {
     private static readonly StoreOp SeyirGetOrInitClusterSetting = new("ClusterMetadataStore", "SeyirGetOrInitClusterSetting");
+    private static readonly StoreOp SeyirGetClusterSetting = new("ClusterMetadataStore", "SeyirGetClusterSetting");
+    private static readonly StoreOp SeyirCompareAndSetClusterSetting = new("ClusterMetadataStore", "SeyirCompareAndSetClusterSetting");
 
     public ValueTask<string> GetOrInitAsync(string name, string proposed, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetOrInitClusterSetting.Begin(), inner.GetOrInitAsync(name, proposed, ct));
+
+    public ValueTask<string?> GetAsync(string name, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirGetClusterSetting.Begin(), inner.GetAsync(name, ct));
+
+    public ValueTask<bool> CompareAndSetAsync(string name, string? expected, string value, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, SeyirCompareAndSetClusterSetting.Begin(), inner.CompareAndSetAsync(name, expected, value, ct));
 }
 
 public sealed class MeteredCellLeaseStore(ICellLeaseStore inner, SeyirMetrics metrics) : ICellLeaseStore

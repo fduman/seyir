@@ -90,4 +90,32 @@ public sealed class MongoClusterSettingsStore(MongoContext db) : IClusterSetting
             return doc?["v"].AsString ?? throw new InvalidOperationException($"Cluster setting '{name}' could not be read.");
         }
     }
+
+    public async ValueTask<string?> GetAsync(string name, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        var doc = await _settings.Find(new BsonDocument("_id", name)).FirstOrDefaultAsync(ct);
+        return doc?["v"].AsString;
+    }
+
+    public async ValueTask<bool> CompareAndSetAsync(string name, string? expected, string value, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(name);
+        ArgumentNullException.ThrowIfNull(value);
+        if (expected is not null)
+        {
+            var updated = await _settings.UpdateOneAsync(new BsonDocument { { "_id", name }, { "v", expected } },
+                new BsonDocument("$set", new BsonDocument("v", value)), cancellationToken: ct);
+            return updated.MatchedCount == 1;
+        }
+        try
+        {
+            await _settings.InsertOneAsync(new BsonDocument { { "_id", name }, { "v", value } }, cancellationToken: ct);
+            return true;
+        }
+        catch (Exception ex) when (MongoErrors.IsDuplicateKey(ex))
+        {
+            return false;
+        }
+    }
 }

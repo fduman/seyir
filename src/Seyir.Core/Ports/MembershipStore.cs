@@ -41,11 +41,21 @@ public interface IMembershipStore
 }
 
 /// <summary>
-/// Küme kurulurken bir kez yazılan, sonra değişmeyen ayarlar (Temporal: cluster_metadata; ör. cell sayısı:
-/// değişirse flow'lar başka cell'lere yönlenir ve mevcut kayıtlar bulunamaz).
+/// Küme ayarları (Temporal: cluster_metadata). Çoğu küme kurulurken bir kez yazılır, sonra değişmez (ör. cell sayısı:
+/// değişirse flow'lar başka cell'lere yönlenir ve mevcut kayıtlar bulunamaz). Çalışırken değişenler (workflow kuralları)
+/// yalnızca <see cref="CompareAndSetAsync"/> ile yazılır.
 /// </summary>
 public interface IClusterSettingsStore
 {
     /// <summary>Ayar kayıtlıysa kayıtlı değeri, değilse <paramref name="proposed"/>'ı yazıp onu döner (yarışta ilk yazan kazanır).</summary>
     ValueTask<string> GetOrInitAsync(string name, string proposed, CancellationToken ct);
+
+    /// <summary>Kayıtlı değer; ayar yoksa null.</summary>
+    ValueTask<string?> GetAsync(string name, CancellationToken ct);
+
+    /// <summary>
+    /// Kayıtlı değer <paramref name="expected"/> ise (null: ayar yok) <paramref name="value"/>'yu yazar ve true döner; değilse
+    /// hiçbir şey yazmaz.
+    /// </summary>
+    ValueTask<bool> CompareAndSetAsync(string name, string? expected, string value, CancellationToken ct);
 }

@@ -10,14 +10,15 @@ using Seyir.Protocol.Node;
 namespace Seyir.Features.WorkflowApi;
 
 /// <summary>
-/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Yalnızca okur; küme görüntüsünü <see cref="ClusterDescriber"/>
+/// Seyir yönetim servisi (Temporal: adminservice DescribeCluster). Workflow kuralları dışında yalnızca okur; küme görüntüsünü <see cref="ClusterDescriber"/>
 /// (cevabı kısa süre paylaşır), task queue teşhisini <see cref="Diagnostics.TaskQueueDiagnostics"/>, workflow teşhisini
 /// <see cref="Diagnostics.WorkflowDiagnostics"/>, küme darboğaz analizini <see cref="Diagnostics.ClusterDiagnostics"/>, schedule
 /// önizlemesini <see cref="Diagnostics.SchedulePreview"/> yapar.
 /// </summary>
-/// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi); yazma işlemi yoktur.</remarks>
-public sealed class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows,
-    Diagnostics.ClusterDiagnostics cluster, Diagnostics.DiagnosticsLimits limits, Diagnostics.SchedulePreview schedules)
+/// <remarks>SDK portunda kimlik doğrulamasız sunulur (Temporal'ın frontend'deki küme bilgisi gibi). Workflow kurallarını yazmak da aynı
+/// porttaki sonlandırma ve silme RPC'lerinden fazla yetki vermez.</remarks>
+public sealed partial class AdminServiceEndpoint(ClusterDescriber describer, Diagnostics.TaskQueueDiagnostics taskQueues, Diagnostics.WorkflowDiagnostics workflows,
+    Diagnostics.ClusterDiagnostics cluster, Diagnostics.DiagnosticsLimits limits, Diagnostics.SchedulePreview schedules, SeyirNode node)
     : AdminService.AdminServiceBase
 {
     // Teşhis RPC'leri sınır içinde çalışır ve aynı sorunun cevabı birkaç saniye paylaşılır (DiagnosticsLimits): kimlik
@@ -218,6 +219,10 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
             MembershipFresh = snapshot.MembershipFresh,
             CellCount = snapshot.CellCount,
         };
+        if (snapshot.RulesVersion is { } rules)
+        {
+            response.RulesVersion = rules;
+        }
         foreach (var c in snapshot.Cells)
         {
             var cell = new NodeCell { Cell = c.Cell.Value, Stopping = c.Stopping };
@@ -244,6 +249,10 @@ public sealed class ClusterDescriber(SeyirNode node, PeerClients peers, IMembers
             MembershipFresh = node.MembershipFresh,
             CellCount = node.CellCount,
         };
+        if (node.HasRulesVersion)
+        {
+            member.RulesVersion = node.RulesVersion;
+        }
         foreach (var c in node.Cells)
         {
             var cell = new HostedCell { Cell = c.Cell, Stopping = c.Stopping };
