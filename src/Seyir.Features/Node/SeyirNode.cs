@@ -91,6 +91,12 @@ public sealed record SeyirNodeOptions
     /// <summary>Batch işlerinin sınırları.</summary>
     public BatchOptions Batch { get; init; } = new();
 
+    /// <summary>
+    /// Workflow kuralı kalkınca ertelenen alarmların bu düğümde salınma hızı (saniyede; bkz.
+    /// <see cref="WorkflowRuleBook.ReleasesPerSecond"/>).
+    /// </summary>
+    public int RuleReleasesPerSecond { get; init; } = WorkflowRuleBook.DefaultReleasesPerSecond;
+
     /// <summary>Batch işlerinin yürütücüsü (host kurar); yoksa batch işleri ilerlemez.</summary>
     public IBatchWakes? BatchWakes { get; init; }
 
@@ -202,7 +208,7 @@ public sealed class SeyirNode(
     public void WakeNamespacePurger() => _purger?.Wake();
 
     /// <summary>Bu düğümde yürürlükteki workflow kuralları (<see cref="WatchRulesAsync"/> yeniler).</summary>
-    public WorkflowRuleBook Rules { get; } = new(options.Time);
+    public WorkflowRuleBook Rules { get; } = new(options.Time) { ReleasesPerSecond = options.RuleReleasesPerSecond };
 
     /// <summary>Kümenin kayıtlı workflow kuralları (yönetim servisi değiştirir, sonra <see cref="RulesChangedAsync"/>).</summary>
     public WorkflowRuleStore RuleStore { get; } = new(settings, options.Time);

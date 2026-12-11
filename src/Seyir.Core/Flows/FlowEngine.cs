@@ -1786,7 +1786,7 @@ public sealed partial class FlowEngine
                     {
                         // Kapanışta süre bilinmiyor olabilirdi (liste yüklenmemişti): şimdi bilinenle denetle.
                         var due = retentionOf(flow.Realm) is { } retention
-                            ? (machine.Info.CloseTime?.ToDateTimeOffset() ?? now) + retention
+                            ? (machine.Info.CloseTime?.ToDateTimeOffset() ?? now) + retention + FlowMachine.RetentionJitterOf(machine.Info.RunId, retention)
                             : now + FlowMachine.UnknownRetentionRecheck;
                         if (due > now)
                         {

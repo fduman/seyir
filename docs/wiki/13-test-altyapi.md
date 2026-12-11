@@ -232,7 +232,7 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | Enjeksiyon noktası | Ne sahtelenir | Örnek |
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
-| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:824](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L848): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
+| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:824](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L862): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
 | `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:474–506](../../tests/Seyir.Engine.Tests/LaneTests.cs#L474): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |

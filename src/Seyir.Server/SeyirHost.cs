@@ -349,6 +349,8 @@ public static class SeyirHost
                 MaxOperationsPerSecond = PositiveIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
                 MaxConcurrentOperations = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentOperations", nodeOptions.Batch.MaxConcurrentOperations),
             },
+            // Kural kalkınca ertelenen işlerin salınma hızı (düğüm başına, saniyede).
+            RuleReleasesPerSecond = PositiveIntOf(config, "Seyir:Rules:ReleasesPerSecond", nodeOptions.RuleReleasesPerSecond),
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)
                 ? sticky : throw new InvalidOperationException($"Seyir:StickyExecution must be true or false, not '{stickyValue}'.")),

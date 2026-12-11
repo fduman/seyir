@@ -285,7 +285,9 @@ içinde) step'leri ilk yazıda ayrı parçaya taşınmak üzere işaretler (`sto
 birikmiş her şeyi tek `FlowChanges`'e toplar ve sıfırlar. Toplamadan önce sırayla:
 1. bekleyen değişiklik varsa spekülatif turn'ü kalıcı turn'e çevirir (`Materialize`),
 2. geçmiş sınırını denetler (`EnforceHistoryLimit` — aşılırsa run'ı burada sonlandırır),
-3. run bu işlemde kapandıysa kapanış link'ini (`AddCloseLink`) ve saklama alarmını (`AddRetentionAlarm`) ekler,
+3. run bu işlemde kapandıysa kapanış link'ini (`AddCloseLink`) ve saklama alarmını (`AddRetentionAlarm`) ekler. Saklama
+   alarmı kapanış + saklama süresi + pay (`RetentionJitterOf`: run kimliğinden, en çok 30 dk ve sürenin onda biri;
+   Temporal: `history.retentionTimerJitterDuration`) anına kurulur: toplu sonlandırılan run'ların silmeleri yayılır,
 4. görünürlüğü etkileyen değişiklik varsa bir `Catalog` task'ı ekler,
 5. boş değilse `StateTransitionCount`'u bir artırır.
 
@@ -769,7 +771,7 @@ Sonucu belirsiz yazının gözlemleri **bildirilmez** (eksik sayılır, iki kez 
 
 **Bakım işleri motor içinde:**
 - `DeleteRunAsync` ([1637-1760](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755)): çalışan run silinmez (`Running`),
-  kapanış link'i ya da türü tanınmayan (daha yeni bir düğümün) bekleyen link varsa `Busy`, saklama süresi yeniden hesaplanır (`NotDue`); silme ile aynı transaction'da
+  kapanış link'i ya da türü tanınmayan (daha yeni bir düğümün) bekleyen link varsa `Busy`, saklama süresi (payıyla, alarmınki gibi) yeniden hesaplanır (`NotDue`); silme ile aynı transaction'da
   görünürlük silme task'ı (`Catalog{Deleted}`) ve hemen ateşlenen `JournalCleanup` alarmı yazılır. Journal ağacı
   ayrıca, alarm başına sınırlı transaction'larla silinir; reset run'ları ağacı paylaşırsa silinmez.
 - `EnqueueAlarmAsync(record, ct, delay)`: run'a bağlı olmayan bir alarmı şimdiye ya da `delay` sonraya, flow yazısı
@@ -856,6 +858,8 @@ kullanılabilir; bu ortamda `dotnet` olmadığından komutlar çalıştırılara
 
 ## 9. Değişiklik yaparken dikkat
 
+- Saklama payı (`RetentionJitterOf`) alarmı kuran ve silmeyi denetleyen iki yerde aynı hesaplanmalı; ikisi ayrışırsa silme
+  ya erken yapılır ya da alarm her ateşlendiğinde yeniden ertelenir.
 - **Geçici değişiklikler `Pending` ile yazılır.** `PendingView` yalnızca okumak içindir (nesne yoksa paylaşılan boş örnek
   döner); yeni bir geçici koleksiyon `PendingChanges`'e eklenir ve `HasChanges`, `IsEmpty`, `TooLarge`'a da girer
   (bkz. 3.2 sonu). Makinede her flow'un taşıdığı yeni bir alan, önbellekteki bütün flow'larla çarpılır.

@@ -50,6 +50,16 @@ public interface IAlarmHandler
 
     /// <summary>Kural kalkışlarının sayacı: değişince ertelenen alarmlar yeniden okunur.</summary>
     int HoldReleases => 0;
+
+    /// <summary>
+    /// Kural kalkınca ertelenmiş bir alarmın işlenmesi için hız sınırından jeton alır (bkz.
+    /// <see cref="Rules.WorkflowRuleBook.TryRelease"/>); false: <paramref name="retryIn"/> sonra yeniden denenir.
+    /// </summary>
+    bool TryRelease(out TimeSpan retryIn)
+    {
+        retryIn = TimeSpan.Zero;
+        return true;
+    }
 }
 
 public sealed record QueueProcessorOptions
@@ -575,6 +585,13 @@ public sealed class AlarmProcessor
     private int _releases;
     private readonly Func<QueuedTask, bool> _keep;
 
+    // Salıverme geçişi: kural kalkınca ertelenen alarmların bölgesi [_releaseFrom, _releaseTo) ana konumdan ayrı, hız
+    // sınırıyla (IAlarmHandler.TryRelease) okunur; ana konum geri alınmaz, yeni alarmlar beklemez. Kendi silme aralığı var.
+    private readonly PageProcessor _releasePages;
+    private QueueKey? _releaseFrom;
+    private QueueKey _releaseTo;
+    private DateTimeOffset _releaseAt = DateTimeOffset.MinValue;
+
     public AlarmProcessor(CellContext cell, ICellQueueStore queue, IAlarmHandler handler, QueueProcessorOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(cell);
@@ -584,6 +601,7 @@ public sealed class AlarmProcessor
         _handler = handler;
         _options = options ?? new QueueProcessorOptions();
         _pages = new PageProcessor(cell, queue, CellQueueKind.Alarm, _options);
+        _releasePages = new PageProcessor(cell, queue, CellQueueKind.Alarm, _options);
         Lag = new QueueLag(_options.Time);
         _releases = handler.HoldReleases;
         _keep = Keep;
@@ -591,6 +609,9 @@ public sealed class AlarmProcessor
 
     /// <summary>Gözlem: ertelenen alarm var mı (kural kalkınca yeniden okunacak).</summary>
     public bool HasHeldAlarms => _heldMin is not null;
+
+    /// <summary>Gözlem: kalkan kuralın ertelediği alarmlar hâlâ salınıyor mu.</summary>
+    public bool IsReleasing => _releaseFrom is not null;
 
     private bool Keep(QueuedTask task)
     {
@@ -636,22 +657,26 @@ public sealed class AlarmProcessor
             try
             {
                 await _pages.FlushIfDueAsync(ct);
+                await _releasePages.FlushIfDueAsync(ct);
                 if (_handler.HoldReleases != _releases)
                 {
-                    // Bir workflow kuralı kalktı: ertelenen alarmlar en küçüğünden yeniden okunur (hâlâ durdurulanlar yine
-                    // atlanır). Biriken silme önce yazılır: aralık konumun gerisine uzatılamaz.
+                    // Bir workflow kuralı kalktı: ertelenen alarmların bölgesi (en küçüğünden ana konuma kadar) salıverme
+                    // geçişine verilir; ana konum geri alınmaz. Süren bir geçiş varsa bölgeyle birleşir.
                     int releases = _handler.HoldReleases;
                     if (_heldMin is { } heldMin)
                     {
-                        await _pages.FlushPendingAsync(ct);
-                        from = heldMin < from ? heldMin : from;
+                        _releaseFrom = _releaseFrom is { } running && running < heldMin ? running : heldMin;
+                        _releaseTo = from;
+                        _releaseAt = DateTimeOffset.MinValue;
                         _heldMin = null;
-                        nextDue = CellContext.NoAlarm;
-                        peekAt = DateTimeOffset.MinValue;
                     }
                     _releases = releases;
                 }
                 var now = _options.Time.GetUtcNow();
+                if (_releaseFrom is not null && now >= _releaseAt)
+                {
+                    await ReleaseAsync(now, ct); // sonra ana konum da ilerler: yeni alarmlar salıvermeyi beklemez
+                }
                 nextDue = Math.Min(nextDue, _cell.TakeEarliestAlarm()); // okumalardan önce (bkz. TakeEarliestAlarm)
                 if (now >= peekAt)
                 {
@@ -661,7 +686,13 @@ public sealed class AlarmProcessor
                 if (now.UtcTicks < nextDue)
                 {
                     Lag.Idle();
-                    await _wake.WaitAsync(_pages.CapWait(WaitUntil(Math.Min(nextDue, peekAt.UtcTicks), now)), _options.Time, ct);
+                    long until = Math.Min(nextDue, peekAt.UtcTicks);
+                    if (_releaseFrom is not null)
+                    {
+                        until = Math.Min(until, _releaseAt.UtcTicks);
+                    }
+                    var wait = _pages.CapWait(_releasePages.CapWait(WaitUntil(until, now)));
+                    await _wake.WaitAsync(wait, _options.Time, ct);
                     continue;
                 }
                 if (await _cell.AdvanceAlarmReadLimitAsync(now, ct) is not { } limit)
@@ -711,6 +742,69 @@ public sealed class AlarmProcessor
             }
         }
         await _pages.FlushOnExitAsync();
+        await _releasePages.FlushOnExitAsync();
+    }
+
+    /// <summary>
+    /// Salıverme geçişinin bir adımı: bölgeden bir sayfa okur. Hâlâ durdurulan alarm atlanır (yine ertelenir); diğerleri
+    /// hız sınırından jeton alarak işlenir. Jeton biterse sayfa orada kesilir ve geçiş bir sonraki jetonda kaldığı yerden
+    /// sürer. Bölge biterse geçiş kapanır.
+    /// </summary>
+    private async ValueTask ReleaseAsync(DateTimeOffset now, CancellationToken ct)
+    {
+        var from = _releaseFrom!.Value;
+        if (from >= _releaseTo)
+        {
+            await _releasePages.FlushPendingAsync(ct);
+            _releaseFrom = null;
+            return;
+        }
+        var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, _releaseTo, _options.BatchSize, ct);
+        _cell.Counters.QueueReads.Record(CellQueueKind.Alarm, QueueReadReason.Due, page.Tasks.Count);
+        var take = new List<QueuedTask>(page.Tasks.Count);
+        var held = new HashSet<QueueKey>();
+        bool cut = false;
+        foreach (var task in page.Tasks)
+        {
+            if (_handler.IsHeld(FlowCodec.Decode(task.Payload, AlarmRecord.Parser)))
+            {
+                held.Add(task.Key);
+            }
+            else if (!_handler.TryRelease(out var retryIn))
+            {
+                _releaseAt = now + (retryIn < HeldRetryDelay ? HeldRetryDelay : retryIn);
+                cut = true;
+                break;
+            }
+            take.Add(task);
+        }
+        if (take.Count > 0)
+        {
+            (var next, bool keepGoing) = await _releasePages.ProcessAsync(take, from, task => HandleAsync(task, ct), ct,
+                task => held.Contains(task.Key) && KeepHeld(task.Key));
+            if (!keepGoing)
+            {
+                _releaseFrom = null;
+                return;
+            }
+            from = next;
+        }
+        if (!cut && page.NextKey is null)
+        {
+            await _releasePages.FlushPendingAsync(ct);
+            _releaseFrom = null; // bölge bitti
+            return;
+        }
+        _releaseFrom = from;
+    }
+
+    private bool KeepHeld(QueueKey key)
+    {
+        if (_heldMin is not { } min || key < min)
+        {
+            _heldMin = key;
+        }
+        return true;
     }
 
     private ValueTask<bool> HandleAsync(QueuedTask task, CancellationToken ct)
@@ -1419,6 +1513,17 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
 
     /// <inheritdoc/>
     public int HoldReleases => engine.Rules?.Releases ?? 0;
+
+    /// <inheritdoc/>
+    public bool TryRelease(out TimeSpan retryIn)
+    {
+        if (engine.Rules is { } rules)
+        {
+            return rules.TryRelease(out retryIn);
+        }
+        retryIn = TimeSpan.Zero;
+        return true;
+    }
 
     public async ValueTask<bool> HandleAsync(AlarmRecord record, CancellationToken ct)
     {

@@ -359,9 +359,11 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Terminate("bitti", null, "test", now), Ct)).Status);
         var alarm = (await AlarmsAsync()).Single(a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention);
-        Assert.Equal((_time.GetUtcNow() + TimeSpan.FromHours(1)).UtcTicks, alarm.Key.FireAtTicks);
+        var jitter = FlowMachine.RetentionJitterOf(started.RunId.ToString(), TimeSpan.FromHours(1));
+        Assert.InRange(jitter, TimeSpan.Zero, TimeSpan.FromMinutes(6)); // saklama süresinin onda biri
+        Assert.Equal((_time.GetUtcNow() + TimeSpan.FromHours(1) + jitter).UtcTicks, alarm.Key.FireAtTicks);
 
-        _time.Advance(TimeSpan.FromHours(1));
+        _time.Advance(TimeSpan.FromHours(1) + jitter);
         Assert.True(await handler.HandleAsync(alarm.Record, Ct));
         Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
         Assert.Null(await _flows.GetCurrentAsync(Cell, Realm, "order-1", Ct));
@@ -527,12 +529,24 @@ public sealed class FlowEngineTests : IAsyncLifetime
         _time.Advance(FlowMachine.UnknownRetentionRecheck);
         Assert.True(await handler.HandleAsync(check.Record, Ct));
         Assert.NotNull(await _flows.GetAsync(Cell, flow, Ct));
-        Assert.Contains(await AlarmsAsync(), a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention
-            && a.Key.FireAtTicks == (closed + TimeSpan.FromDays(30)).UtcTicks);
+        var due = closed + TimeSpan.FromDays(30) + FlowMachine.RetentionJitterOf(started.RunId.ToString(), TimeSpan.FromDays(30));
+        Assert.Contains(await AlarmsAsync(), a => a.Record.WorkCase == AlarmRecord.WorkOneofCase.Retention && a.Key.FireAtTicks == due.UtcTicks);
 
-        _time.Advance(TimeSpan.FromDays(30));
+        _time.Advance(due - _time.GetUtcNow());
         Assert.True(await handler.HandleAsync(check.Record, Ct));
         Assert.Null(await _flows.GetAsync(Cell, flow, Ct));
+    }
+
+    [Fact]
+    public void Retention_jitter_spreads_deletions_and_is_the_same_on_every_computation()
+    {
+        var retention = TimeSpan.FromDays(7);
+        var jitters = Enumerable.Range(0, 1000).Select(_ => FlowMachine.RetentionJitterOf(Guid.NewGuid().ToString(), retention)).ToList();
+        Assert.All(jitters, j => Assert.InRange(j, TimeSpan.Zero, FlowMachine.MaxRetentionJitter));
+        Assert.True(jitters.Distinct().Count() > 900); // aynı anda kapananlar yayılır
+        Assert.True(jitters.Max() > TimeSpan.FromMinutes(25) && jitters.Min() < TimeSpan.FromMinutes(5));
+        Assert.Equal(FlowMachine.RetentionJitterOf("run-1", retention), FlowMachine.RetentionJitterOf("run-1", retention));
+        Assert.InRange(FlowMachine.RetentionJitterOf("run-1", TimeSpan.FromSeconds(10)), TimeSpan.Zero, TimeSpan.FromSeconds(1)); // kısa saklamada onda biri
     }
 
     private async Task<List<(QueueKey Key, AlarmRecord Record)>> AlarmsAsync() =>

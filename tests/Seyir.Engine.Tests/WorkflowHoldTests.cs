@@ -26,7 +26,7 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
     private static readonly RealmId Realm = new(Guid.Parse("7c3e9a1b-5d2f-4a6e-8b0c-1d2e3f4a5b6c"));
 
     private readonly FakeTimeProvider _time = new(new DateTimeOffset(2026, 12, 11, 9, 0, 0, TimeSpan.Zero));
-    private readonly WorkflowRuleBook _rules;
+    private WorkflowRuleBook _rules;
     private long _version;
     private SqliteDatabase _db = null!;
     private SqliteFlowStore _flows = null!;
@@ -284,6 +284,94 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
             await loop;
             _rules.Released -= alarms.Notify;
         }
+    }
+
+    [Fact]
+    public async Task Released_alarms_fire_at_the_release_rate_while_new_alarms_do_not_wait()
+    {
+        // Saniyede 2: en çok bir jeton birikir. Sahte saat ilerlemedikçe yeni jeton gelmez.
+        _rules = new WorkflowRuleBook(_time) { ReleasesPerSecond = 2 };
+        _rules.Apply(new WorkflowRuleSet { Version = ++_version });
+        var engine = NewEngine();
+        var held = new List<FlowRef>();
+        for (int i = 0; i < 4; i++)
+        {
+            held.Add(await StartIdleAsync(engine, Request($"order-{i}"), Timer(TimeSpan.FromMinutes(1))));
+        }
+        Hold();
+        var handler = new FlowAlarmHandler(engine);
+        var alarms = new AlarmProcessor(_cell, _queue, handler, new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMilliseconds(50), CompleteDelay = TimeSpan.Zero });
+        engine.AfterWrite = alarms.Notify;
+        _rules.Released += alarms.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        async Task<int> TurnsAsync()
+        {
+            int n = 0;
+            foreach (var flow in held)
+            {
+                n += await engine.ReadAsync(flow, m => m.Info.Turn is not null ? 1 : 0, Ct);
+            }
+            return n;
+        }
+        try
+        {
+            _time.Advance(TimeSpan.FromMinutes(2));
+            await WaitUntilAsync(() => Task.FromResult(alarms.HasHeldAlarms));
+            Assert.Equal(0, await TurnsAsync());
+
+            Release();
+            await WaitUntilAsync(async () => await TurnsAsync() == 1); // biriken tek jeton
+            await Task.Delay(200, Ct);
+            Assert.Equal(1, await TurnsAsync());
+            Assert.True(alarms.IsReleasing);
+
+            // Salıverme sürerken kurulan yeni alarm sırasını beklemez.
+            var free = await StartIdleAsync(engine, Request("invoice-0", "InvoiceFlow"), Timer(TimeSpan.FromMilliseconds(400)));
+            _time.Advance(TimeSpan.FromMilliseconds(500));
+            await WaitUntilAsync(async () => await engine.ReadAsync(free, m => m.Info.Turn is not null, Ct));
+            await WaitUntilAsync(async () => await TurnsAsync() == 2);
+
+            for (int i = 0; i < 4 && await TurnsAsync() < 4; i++)
+            {
+                int before = await TurnsAsync();
+                _time.Advance(TimeSpan.FromMilliseconds(500));
+                await WaitUntilAsync(async () => await TurnsAsync() == before + 1);
+            }
+            Assert.Equal(4, await TurnsAsync());
+            await WaitUntilAsync(() => Task.FromResult(!alarms.IsReleasing));
+            await WaitUntilAsync(async () => !(await AlarmsAsync()).Any(a => a.FlowId.StartsWith("order-", StringComparison.Ordinal)
+                && a.WorkCase == AlarmRecord.WorkOneofCase.Timer)); // salınanlar silindi
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+            _rules.Released -= alarms.Notify;
+        }
+    }
+
+    [Fact]
+    public void Book_paces_releases_with_a_token_bucket()
+    {
+        var book = new WorkflowRuleBook(_time) { ReleasesPerSecond = 100 };
+        int granted = 0;
+        while (book.TryRelease(out _))
+        {
+            granted++;
+        }
+        Assert.Equal(10, granted); // 100 ms'lik birikim
+        Assert.False(book.TryRelease(out var retryIn));
+        Assert.Equal(TimeSpan.FromMilliseconds(10), retryIn);
+        _time.Advance(TimeSpan.FromMilliseconds(50));
+        granted = 0;
+        while (book.TryRelease(out _))
+        {
+            granted++;
+        }
+        Assert.Equal(5, granted);
+        var unlimited = new WorkflowRuleBook(_time) { ReleasesPerSecond = 0 };
+        Assert.All(Enumerable.Range(0, 10_000), i => Assert.True(unlimited.TryRelease(out _)));
     }
 
     [Fact]

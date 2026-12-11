@@ -3965,8 +3965,34 @@ public sealed partial class FlowMachine
         {
             return;
         }
-        var at = closed.ToDateTimeOffset() + (retentionOf(FlowCodec.RefOf(Info).Realm) ?? UnknownRetentionRecheck);
+        var at = retentionOf(FlowCodec.RefOf(Info).Realm) is { } retention
+            ? closed.ToDateTimeOffset() + retention + RetentionJitterOf(Info.RunId, retention)
+            : closed.ToDateTimeOffset() + UnknownRetentionRecheck;
         AddAlarmTask(at, NewAlarmRecord(r => r.Retention = new RetentionExpiry()));
+    }
+
+    /// <summary>Saklama silmesinin dağıtıldığı en uzun süre (Temporal: history.retentionTimerJitterDuration).</summary>
+    public static readonly TimeSpan MaxRetentionJitter = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// Run'ın saklama silmesine eklenen pay: aynı anda kapanan çok sayıda run'ın (ör. toplu sonlandırma) silmeleri aynı ana
+    /// yığılmasın. Run kimliğinden türetilir (her hesapta aynı); en çok <see cref="MaxRetentionJitter"/> ve saklama süresinin
+    /// onda biri.
+    /// </summary>
+    public static TimeSpan RetentionJitterOf(string runId, TimeSpan retention)
+    {
+        ArgumentNullException.ThrowIfNull(runId);
+        long max = Math.Min(MaxRetentionJitter.Ticks, retention.Ticks / 10);
+        if (max <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+        uint hash = 2166136261; // FNV-1a: süreçten bağımsız
+        foreach (char c in runId)
+        {
+            hash = (hash ^ c) * 16777619;
+        }
+        return TimeSpan.FromTicks((long)(hash / (double)uint.MaxValue * max));
     }
 
     /// <summary>

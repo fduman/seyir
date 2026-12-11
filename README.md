@@ -93,6 +93,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Batch:MaxConcurrentPerNamespace` | Namespace başına aynı anda çalışan en çok batch işi (varsayılan 1, Temporal gibi). |
 | `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem; istekteki değer bununla tavanlanır (varsayılan 50, Temporal: `worker.BatcherRPS`). Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. Çok sayıda workflow'u hızlı sonlandırmak için yükseltin. |
 | `Seyir:Batch:MaxConcurrentOperations` | Batch başına aynı anda süren en çok işlem (varsayılan 32; 1: sırayla). Gerçek eşzamanlılık bunun altında gecikmeye göre uyarlanır: işlemler yavaşlarsa (canlı trafik ağırlaşırsa) azalır. |
+| `Seyir:Rules:ReleasesPerSecond` | Bir workflow kuralı (Hold) kalkınca ertelenen işlerin (timer, signal'la açılacak turn, yeniden denemeler) düğüm başına saniyede salınma hızı (varsayılan 500). Hepsi aynı anda salınırsa canlı trafik yavaşlar. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
 | `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |

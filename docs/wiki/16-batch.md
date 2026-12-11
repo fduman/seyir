@@ -117,7 +117,7 @@ sequenceDiagram
 - **Başlatma:** [StartBatch](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L49) hemen ateşlenecek bir `BatchWake{0}` kurar.
 - **Uyanma** ([FireBatchWake](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L66)): iş çalışıyor ve alarmın sürümü işin
   `progress_version`'ına eşitse bir sonraki uyanmayı `BatchLease` (30 sn) sonrasına kurar ve `Ok` döner; değilse bayat
-  (arada checkpoint yazıldı, o kendi uyanmasını kurdu). `Ok` üzerine [FlowAlarmHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1392)
+  (arada checkpoint yazıldı, o kendi uyanmasını kurdu). `Ok` üzerine [FlowAlarmHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1486)
   düğüme haber verir (`batchWake` geri çağrısı → `IBatchWakes.Wake`). Böylece yürütücü çalışırken de her 30 sn'de bir uyanma
   olur; yürütücü zaten çalışıyorsa bir şey yapılmaz. Düğüm çökerse ya da cell taşınırsa yeni sahipte en geç 30 sn sonra
   bir uyanma yürütücüyü başlatır (Temporal: activity heartbeat zaman aşımı).

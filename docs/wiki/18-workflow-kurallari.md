@@ -151,10 +151,32 @@ Kural yokken bu okuma yapılmaz.
 ### Alarmlar: erteleme
 
 `AlarmProcessor`, `IAlarmHandler.IsHeld` doğru dönen alarmı işlemez ve silmez
-([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L595)). `PageProcessor` biriken silme aralığını ertelenen alarmın
+([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L616)). `PageProcessor` biriken silme aralığını ertelenen alarmın
 önünde yazar ve arkasından yeniden başlatır: silinen aralık ertelenen alarmı hiçbir zaman kapsamaz. İşleyici ertelenen en
-küçük anahtarı hatırlar. `HoldReleases` değişince biriken silmeyi yazar, okuma konumunu oraya geri alır ve yeniden okur.
-`CellHost`, `Released` olayında işleyiciyi dürter. Cell el değiştirirse yeni sahip kuyruğu baştan okur.
+küçük anahtarı hatırlar. `CellHost`, `Released` olayında işleyiciyi dürter. Cell el değiştirirse yeni sahip kuyruğu
+baştan okur.
+
+### Kademeli salıverme
+
+Kalkan bir kural yüz binlerce workflow'u durdurmuş olabilir. Ertelenen alarmların hepsi aynı anda ateşlenirse (her biri bir
+turn açar, worker'lara gider) canlı trafik yavaşlar: 100K durdurulmuş ve askıdayken signal almış workflow, kural kalkınca
+196 sn'de işlendi ve canlı workflow p99'u 40 ms'den 135 ms'ye çıktı. Bu yüzden salıverme hız sınırlıdır:
+
+- `HoldReleases` değişince `AlarmProcessor` okuma konumunu geri almaz. Ertelenen alarmların bölgesi (en küçük ertelenenden
+  o anki konuma kadar) ayrı bir **salıverme geçişine** verilir
+  ([`ReleaseAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L753)). Geçişin kendi konumu (`_releaseFrom`) ve kendi
+  silme aralığı (`_releasePages`) vardır. Ana konum yeni alarmları okumaya devam eder: salıverme sürerken kurulan timer
+  sırasını beklemez.
+- Geçiş bölgeden sayfa okur. Hâlâ durdurulan alarm yine atlanır (`_heldMin`'e girer). Diğerleri için
+  [`WorkflowRuleBook.TryRelease`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L89) jeton ister: jeton varsa alarm
+  işlenir; yoksa sayfa orada kesilir, geçiş bir sonraki jetona kadar bekler (`_releaseAt`) ve kaldığı yerden sürer. Bölge
+  bitince geçiş kapanır (`IsReleasing`).
+- Jeton kovası düğüm başınadır, bütün cell'ler paylaşır: saniyede `ReleasesPerSecond` (`Seyir:Rules:ReleasesPerSecond`,
+  varsayılan 500), en çok 100 ms'lik birikim. Sıfır ya da eksi değer sınırı kaldırır (eski davranış).
+- Salıverme sürerken başka bir kural kalkarsa yeni bölge sürenle birleşir (en küçük başlangıç, yeni konum).
+- Lane'de park edilen işler hız sınırına girmez: kural kalkınca store'dan yeniden okunurlar ama yalnızca poll geldikçe
+  (sayfa sayfa) worker'lara verilirler. Bunlar kural konduğunda kuyrukta bekleyen işlerdir; durdurulan workflow'ların
+  sonraki işleri (signal'la açılan turn, timer) ertelenen alarm olarak bekler ve hız sınırından geçer.
 
 Bilgisi olmayan ertelenebilir alarm, düğümde kural varken işlenirken flow okunur; durduruluyorsa alarm bilgiyle yeniden
 yazılır ve bu kopya silinir (alarm başına bir kez).
@@ -183,7 +205,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 ### Kuyrukta bekleme süresinin uzaması
 
 `WorkflowRuleBook` kalkan kuralları (koşul ve yürürlük aralığı; en çok 256, 7 gün) bellekte hatırlar.
-[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L118) bir workflow'un bir aralıkta kalkmış kurallarca
+[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L160) bir workflow'un bir aralıkta kalkmış kurallarca
 durdurulduğu toplam süreyi verir. Başlamamış step'in `ScheduleToStart` ya da `ScheduleToClose` alarmı ateşlenince
 [`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L111) son tarihi bu kadar uzatır ve
 gelecekteyse alarmı yeniden kurar. Bellekte tutulduğu için düğüm yeniden başlarsa unutulur: o zaman zaman aşımı yazılır ve
@@ -194,10 +216,10 @@ activity retry politikasına göre yeniden denenir.
 - `seyir_held_tasks`: düğümün lane'lerinde park edilmiş task'lar.
 - `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
   başlamış olanlar). İlk cell'in sahibi dakikada bir görünürlük
-  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L354)); diğer düğümler yazmaz.
+  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L360)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
-  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L401)).
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L407)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
 
 ## Yeni başlatmayı engelleme (BLOCK_START)
@@ -206,7 +228,7 @@ Karar başlatma yazısından önce, motorun başlatma kararında verilir
 ([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L735)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
-uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L96) ile bulunur.
+uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L138) ile bulunur.
 
 | Yol | Sonuç |
 | --- | --- |
@@ -261,7 +283,8 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
   reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme (silinen aralık ertelenen alarmı kapsamaz), lane'de park
   ve yeniden okuma, bilgisiz kayıtların yedek kapıları, continue-as-new zincir başlangıcı, kuyruk süresinin uzaması;
   `BLOCK_START`: yeni başlatma, signal-with-start, `TerminateExisting` ve schedule başlatmasının engellenmesi, child ve
-  continue-as-new run'larının durdurulmuş doğması, kural kitabında "sonra doğmuş" ayrımı.
+  continue-as-new run'larının durdurulmuş doğması, kural kitabında "sonra doğmuş" ayrımı; kademeli salıverme (jeton
+  hızında ateşleme, salıverme sürerken yeni timer'ın beklememesi, salınanların silinmesi) ve jeton kovası.
 - `FlowMachineScheduleTests`: engellenen zamanlanmış başlatma atlanır ve sayılır.
 - `WorkflowRuleApiTests`: SDK'yla engellenen başlatma ve signal-with-start (`FailedPrecondition`).
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.
@@ -282,6 +305,10 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
 - Lane'de park edilen iş için ayrı bir kayıt tutulmamalı: yeniden okuma store'dan yapılır. Konumu geri alan her yol
   (`ReleaseParked`, `ResetIo`) `_releases`'i artırmalı.
 - Alarm işleyicisinin okuma konumu yalnızca biriken silme yazıldıktan sonra geri alınabilir (silme aralığı bitişik olmalı).
+  Salıverme geçişi ana konumu geri almaz; kendi `PageProcessor`'ı (`_releasePages`) yalnızca kendi bölgesindeki
+  aralıkları siler. Bölge ana konumun gerisindedir, oraya yeni alarm yazılmaz (okuma sınırı, kural 2).
+- Salıverme geçişinde sayfa jeton bitince kesilir; kesilen yerden sonraki alarmlar taranmaz. Ertelenen bölgenin her
+  jeton beklemesinde baştan taranması (eski geri alma yolu gibi) 100K alarmda milyonlarca okuma ederdi.
 
 ## Bilinen eksikler
 
@@ -293,3 +320,7 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
 - Kural iptalden önce yazılmış alarmları ertelemeye devam eder; iptal onları yeniden yazar (yukarıda), eskiler kural
   kalkınca bayat bulunur.
 - `seyir_held_workflows` yaklaşıktır (yukarıda).
+- Salıverme hızı düğüm başınadır, canlı trafiğe göre uyarlanmaz (sabit tavan). Çok düğümlü kümede toplam hız düğüm
+  sayısıyla çarpılır. Lane'de park edilen işler hız sınırına girmez (yukarıda).
+- Salıverme geçişi bellektedir: cell el değiştirirse yeni sahip kuyruğu baştan okur ve kalan ertelenmiş alarmları hız
+  sınırı olmadan işler (kural artık yok).

@@ -53,8 +53,8 @@ sayfada ayrıca işaretlenmiştir; kalıcılık sınırının nerede olduğu bu 
 | [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` ifadesinin (robfig kuralları) Cronos üzerinde ayrıştırılması ve sonraki zamanın hesabı |
 
 Bu sayfayı anlamak için gereken ama başka sayfalarda ayrıntılanan yerler: relay'in **gönderen** tarafı
-`FlowRelayHandler` ([QueueProcessors.cs:1327](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1550)) ve dispatch
-işleyicisi `DispatchProcessor` ([QueueProcessors.cs:145](../../src/Seyir.Core/Queues/QueueProcessors.cs#L155)) →
+`FlowRelayHandler` ([QueueProcessors.cs:1327](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1655)) ve dispatch
+işleyicisi `DispatchProcessor` ([QueueProcessors.cs:145](../../src/Seyir.Core/Queues/QueueProcessors.cs#L165)) →
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md); turn'ü worker'a veren `FlowTaskStarter` → [07-lanes-workers.md](07-lanes-workers.md);
 API uçları (`WorkflowServiceEndpoint.Update/ActivityOperations/StandaloneActivity`) → [11-api.md](11-api.md);
 `FlowMachine.Schedule.cs` → [09-schedule.md](09-schedule.md).
@@ -371,7 +371,7 @@ sequenceDiagram
 [07-lanes-workers.md](07-lanes-workers.md)). Kapanmış run'da `IsSticky` false döner. Rebuild sticky'yi her zaman kapatır.
 
 **Kenar durumları.** Sticky kuyruk sahibine ulaşılamazsa `DispatchProcessor` işi normal kuyruğa düşürür
-(`LaneRegistry.Unstick`, [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L232)). Kısmi geçmiş yalnızca
+(`LaneRegistry.Unstick`, [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L242)). Kısmi geçmiş yalnızca
 sticky lane'den alınmış ve son tamamlanan turn'ü olan turn'de gönderilir ([FlowTaskStarter.cs](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L150)).
 Turn heartbeat süresi aşılınca (`TimeOutHeartbeat`) sticky kapanır.
 
@@ -650,12 +650,12 @@ döner (`ExternalWorkflowExecutionSignaled`, `ChildWorkflowExecutionStarted`, �
   ([FlowMachine.cs:1967](../../src/Seyir.Core/Flows/FlowMachine.cs#L1998)) bir `LinkInfo` (flow parçası) ve relay kuyruğuna
   bir `RelayRecord` ekler — ikisi aynı yazıda. Run kapanınca `AddCloseLink` ([FlowMachine.cs:2278](../../src/Seyir.Core/Flows/FlowMachine.cs#L2309))
   `LinkKind.Close` kaydı ekler (ebeveyne bildirim, close watcher'a bildirim, child'lara kapanış politikası).
-- **İşleyici:** `FlowRelayHandler.HandleAsync` ([QueueProcessors.cs:1327](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1550))
+- **İşleyici:** `FlowRelayHandler.HandleAsync` ([QueueProcessors.cs:1327](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1655))
   kaynak run'dan kilit altında anlık görüntü (`Work`) alır; kaynak kapandıysa Close dışındaki işleri atar; başlatan olayı
   journal'dan okur (aynı yazının diğer işleri için önbellek); `Delivery` kurup `IRelayTransport.DeliverAsync` ile gönderir;
   sonucu kaynak run'a yazar (`RecordLinkOutcome`, `RecordChildStarted`).
 - **Taşıma:** `SeyirNode` hedef cell bu düğümdeyse yerel motorla, değilse sahibine iç RPC (`NodeService/Deliver`) ile
-  `RelayTarget.ApplyAsync`'i çalıştırır ([SeyirNode.cs:363](../../src/Seyir.Features/Node/SeyirNode.cs#L612)).
+  `RelayTarget.ApplyAsync`'i çalıştırır ([SeyirNode.cs:363](../../src/Seyir.Features/Node/SeyirNode.cs#L618)).
   Devralınmakta olan ya da sahibi bilinmeyen cell → `RelayUnavailableException`.
 - **Hedef:** `RelayTarget.ApplyAsync` ([FlowRelay.cs:38](../../src/Seyir.Core/Flows/FlowRelay.cs#L38)) teslimi hedef flow'a
   `history-service` kimliğiyle uygular: `Signal`, `Cancel`, `Terminate`, `ChildClosed`, `WatchedClosed`, `Start`
@@ -700,7 +700,7 @@ child için `started_run_id`, `started_event_id`, `parent_close_policy`; close i
   teslim edilmiş signal'ın tekrarı hedef kapandıktan sonra da `Delivered` döner, "bulunamadı"ya dönmez
   ([FlowMachine.cs:1053](../../src/Seyir.Core/Flows/FlowMachine.cs#L1074)).
 - **Kimlik silinmez:** Temporal teslim yazıldıktan sonra hedefteki kimliği siler (`RemoveSignalMutableState`). Seyir
-  silmez ([QueueProcessors.cs:1444](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1644)): kira kaybını geç fark eden eski
+  silmez ([QueueProcessors.cs:1444](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1749)): kira kaybını geç fark eden eski
   sahip kaydı bayat önbellekten okuyup sonradan teslim edebilir; kimlik silinmiş olsaydı signal ikinci kez yazılırdı. Eski
   sürüm göndericilerin `ForgetSignal` isteği yok sayılır. Kimlikler run başına signal sınırıyla (10 000) sınırlıdır.
 - **İptal:** hedefte `CancelRequested` zaten doğruysa ikinci istek olay yazmaz; kapanmış hedefe iptal/sonlandırma
@@ -741,7 +741,7 @@ Tarama yalnızca `Signal` türünde ve `SourceEventTime` taşıyan teslimlerde y
   başlatılmışsa, kapanış aynı soydan güncel run'a yönlendirilir ([FlowRelay.cs:127](../../src/Seyir.Core/Flows/FlowRelay.cs#L127)).
 - **Reset run'ının devraldığı başlamış child:** `VerifyChild` teslimi zincirin durumunu sorar, kapandıysa kapanış olayını
   döner ve yeni run'a yazılır (`VerifyChildAsync`, [FlowRelay.cs:334](../../src/Seyir.Core/Flows/FlowRelay.cs#L337) ve
-  [QueueProcessors.cs:1454](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1654)).
+  [QueueProcessors.cs:1454](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1759)).
 - **Sonuç eşlemesi:** hedefte `Invalid` signal için `SignalLimitExceeded` (Temporal: `SignalCountLimitExceeded`),
   diğerleri için `NotFound`; `LimitExceeded`/`CellLost`/`Conflict` geçici → `RelayUnavailableException` → `DeferLink`
   (1 sn → 1 dk, `RelayBackoff`, [FlowMachine.cs:2362](../../src/Seyir.Core/Flows/FlowMachine.cs#L2393)). Kaynak run'a

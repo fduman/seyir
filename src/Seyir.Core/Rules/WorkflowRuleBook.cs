@@ -68,6 +68,48 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
     /// <summary>Durduran bir kural kalktı: bekletilen işler yeniden dağıtılmalı. Görüntü değiştikten sonra çağrılır.</summary>
     public event Action? Released;
 
+    /// <summary>
+    /// Kural kalkınca ertelenmiş işlerin (ertelenen alarmlar) düğümde salınma hızı (saniyede); 0 ya da eksi: sınırsız. Kalkan
+    /// kural yüz binlerce workflow'u durdurmuş olabilir; hepsi aynı anda salınırsa canlı trafik yavaşlar.
+    /// </summary>
+    public int ReleasesPerSecond { get; init; } = DefaultReleasesPerSecond;
+
+    /// <summary>Varsayılan salıverme hızı (düğüm başına, saniyede).</summary>
+    public const int DefaultReleasesPerSecond = 500;
+
+    // Salıverme jeton kovası (_paceLock altında): en çok 100 ms'lik jeton birikir.
+    private readonly Lock _paceLock = new();
+    private double _tokens;
+    private long _tokensAt;
+
+    /// <summary>
+    /// Ertelenmiş bir işin salınması için jeton alır; hız sınırı doluysa false ve <paramref name="retryIn"/> (bir sonraki
+    /// jetona kalan süre). Sınırsızken her zaman true.
+    /// </summary>
+    public bool TryRelease(out TimeSpan retryIn)
+    {
+        retryIn = TimeSpan.Zero;
+        int rate = ReleasesPerSecond;
+        if (rate <= 0)
+        {
+            return true;
+        }
+        lock (_paceLock)
+        {
+            long now = _time.GetTimestamp();
+            double burst = Math.Max(1, rate / 10.0);
+            _tokens = _tokensAt == 0 ? burst : Math.Min(burst, _tokens + _time.GetElapsedTime(_tokensAt, now).TotalSeconds * rate);
+            _tokensAt = now;
+            if (_tokens >= 1)
+            {
+                _tokens -= 1;
+                return true;
+            }
+            retryIn = TimeSpan.FromSeconds((1 - _tokens) / rate);
+            return false;
+        }
+    }
+
     /// <summary>Süresi dolacak ilk kuralın anı; yoksa null.</summary>
     public DateTimeOffset? NextExpiry =>
         _snapshot is { Rules: { Length: > 0 } rules } ? rules.Min(h => h.ExpiresAt) : null;
