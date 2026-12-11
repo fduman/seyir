@@ -295,7 +295,8 @@ public static class RelayTarget
             UserMetadata = delivery.Start.UserMetadata,
             Priority = a.Priority,
         };
-        if (await engine.GetCurrentAsync(realm, a.WorkflowId, ct) is { } existing
+        var existing = await engine.GetCurrentAsync(realm, a.WorkflowId, ct);
+        if (existing is not null
             && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, existing.RunId), m =>
                 m.IsChildOf(delivery.Source, delivery.Start.Reconnect ? delivery.SourceOriginalRunId : null)
                 && m.Info.ParentInitiatedEventId == delivery.SourceInitiatedEventId ? m.FirstRunId : null, ct) is { } reconnected)
@@ -307,7 +308,8 @@ public static class RelayTarget
             //   ayrıca ulaşır.
             return new DeliverResponse { Outcome = DeliverOutcome.Delivered, RunId = reconnected };
         }
-        var result = await engine.StartAsync(request, ct);
+        // Yokluğu az önce okunduysa yeniden sorulmaz (child başlatmanın olağan yolu).
+        var result = existing is null ? await engine.StartAbsentAsync(request, ct) : await engine.StartAsync(request, ct);
         if (result.Status is FlowCallStatus.AlreadyRunning or FlowCallStatus.ReuseRejected
             && await engine.ReadAsync(new FlowRef(realm, a.WorkflowId, result.RunId), m =>
                 m.IsChildOf(delivery.Source, delivery.Start.Reconnect ? delivery.SourceOriginalRunId : null)

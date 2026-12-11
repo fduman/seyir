@@ -228,6 +228,28 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         return new FlowRecord(snapshot, inbox);
     }
 
+    public async ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(flows);
+        var stored = new List<FlowRef>(flows.Count);
+        if (flows.Count == 0)
+        {
+            return stored;
+        }
+        await using var conn = await db.OpenAsync(ct);
+        foreach (var flow in flows)
+        {
+            await using var select = Command(conn, null,
+                "SELECT 1 FROM flow_run WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;");
+            AddRunKey(select, cell, flow);
+            if (await select.ExecuteScalarAsync(ct) is not null)
+            {
+                stored.Add(flow);
+            }
+        }
+        return stored;
+    }
+
     public async ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

@@ -27,6 +27,9 @@ internal sealed class NoopFlowStore : IFlowStore
 
     public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => ValueTask.FromResult<FlowRecord?>(null);
 
+    public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+        ValueTask.FromResult<IReadOnlyList<FlowRef>>([]);
+
     public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
         ValueTask.FromResult<CurrentRun?>(null);
 

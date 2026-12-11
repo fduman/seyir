@@ -23,6 +23,12 @@ public interface IFlowStore
 
     ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct);
 
+    /// <summary>
+    /// Verilen run'lardan kaydı duranlar (sırasız); yalnızca varlık sorulur, durum yüklenmez. Çağrıdan önce commit edilmiş
+    /// bir silme görülür.
+    /// </summary>
+    ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct);
+
     ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct);
 
     /// <summary>

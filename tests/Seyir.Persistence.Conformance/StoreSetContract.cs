@@ -285,6 +285,26 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Stored_runs_are_found_by_their_full_key()
+    {
+        var first = Snapshot("find-1");
+        var second = Snapshot("find-2");
+        foreach (var run in new[] { first, second })
+        {
+            await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, run), Ct);
+        }
+        FlowRef[] ask = [first.Flow, second.Flow, first.Flow with { RunId = Guid.NewGuid() }, first.Flow with { FlowId = "find-2" },
+            first.Flow with { Realm = new RealmId(Guid.NewGuid()) }];
+
+        Assert.Equal(new HashSet<FlowRef> { first.Flow, second.Flow }, (await Stores.Flows.FindStoredAsync(Cell, ask, Ct)).ToHashSet());
+        Assert.Empty(await Stores.Flows.FindStoredAsync(new CellId(Cell.Value + 1), ask, Ct));
+        Assert.Empty(await Stores.Flows.FindStoredAsync(Cell, [], Ct));
+
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.DeleteRunAsync(new DeleteRunRequest(Cell, Epoch, first.Flow, 1, []), Ct));
+        Assert.Equal([second.Flow], await Stores.Flows.FindStoredAsync(Cell, ask, Ct));
+    }
+
+    [Fact]
     public async Task A_deleted_run_leaves_its_journal_tree_until_no_run_uses_it()
     {
         var tree = Guid.NewGuid();

@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L310)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L314)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -124,6 +124,7 @@ classDiagram
       CreateAsync(CreateFlowRequest) CreateFlowResult
       UpdateAsync(UpdateFlowRequest) FlowWriteOutcome
       GetAsync / GetCurrentAsync / ListRunsAsync
+      FindStoredAsync(cell, flows)
       DeleteRunAsync / DeleteRealmRunsAsync
       DeleteJournalTreeAsync / ScanOrphanJournalTreesAsync
       EnqueueAsync(cell, epoch, tasks)
@@ -171,14 +172,14 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L798)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L812)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
   (Temporal: `ConditionFailedError`). Flow yazısıyla gelen düğümde (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`)
   bütün yazı geri alınır; sonuç kesindir (motor bunu belirsiz saymaz).
 - **Blob'lar** `ReadOnlyMemory<byte>` olarak geçer; adapter mümkünse kopyalamadan sürücüye verir (Postgres:
-  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L580)).
+  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L602)).
 - Hiçbir port `IClock` almaz; zaman ya veritabanı saatinden ya da çağırandan gelir (istisnalar §5.4'te).
 
 ### 4.2 `ICellLeaseStore` — cell kirası (Temporal: ShardStore)
@@ -208,7 +209,7 @@ Veri tipleri:
   `StepInputs` haritaları; `Tasks` (aynı transaction'da kuyruğa yazılacak `QueuedTask`'lar); `JournalTreeId`.
 - `FlowMutation` (Temporal: WorkflowMutation): delta. Haritalar *upsert + delete* kümeleri; `AppendInbox` bir
   **eklemedir, değiştirme değil**; `ClearInbox` eklemeden önce uygulanır (yorum: "Mongo plugin'indeki buffered events
-  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L224)). Koşul: kayıttaki `state_version ==
+  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L230)). Koşul: kayıttaki `state_version ==
   ExpectedStateVersion`; yazıdan sonra sürüm `+1`.
 - `CurrentRun` (Temporal: `current_executions`): run kimliği, `CreateRequestId` (aynı start isteğinin tekrarını tanımak),
   `Status` (Running/Closed), `ExecutionStatus` (Temporal enum değeri), `StartTime`, `LastWriteVersion`. ID yeniden kullanım
@@ -220,6 +221,7 @@ Veri tipleri:
 | `CreateAsync(CreateFlowRequest)` | epoch; `BrandNew`: current yok; `ReplaceClosed`: current `PreviousRunId`'yi göstermeli ve `Closed` olmalı | `journal_node` (`Journal`: yeni run'ın ilk olayları), `flow_current` (ekle ya da taşı), `flow_run`, bütün `flow_part`'lar, `cell_queue` task'ları. Koşul hatasında `CreateFlowResult.Existing` gerçek current'ı taşır (dedup/politika için). |
 | `UpdateAsync(UpdateFlowRequest)` | epoch; `state_version`; `UpdateCurrent` ise run current olmalı, `BypassCurrent` ise olmamalı (ör. continue-as-new sonrası eski run'a geç gelen yazı); `NewRunBase` verilmişse taban run hâlâ var olmalı | `journal_node` (`Journal`: run'ın yeni olayları, ardıl run'ınkiler dahil), `flow_run` güncelleme, parça silme/upsert, inbox temizleme/ekleme, task'lar; `UpdateCurrent` + `NewRun` (continue-as-new / reset): yeni run eklenir ve current ona taşınır; aksi halde current'ın durum alanları güncellenir |
 | `GetAsync` | — | Tek anlık görüntüden okuma (SQLite: deferred okuma transaction'ı + WAL; Postgres: `REPEATABLE READ`) |
+| `FindStoredAsync(cell, flows)` | — | Verilen run'lardan kaydı duranlar; yalnızca varlık, durum yüklenmez (Postgres ve MongoDB: tek sorgu; SQLite: tek bağlantıda run başına bir arama) |
 | `GetCurrentAsync`, `ListRunsAsync(cell, after, limit)` | — | `(realm, flow, run)` sırasıyla cell taraması |
 | `DeleteRunAsync(DeleteRunRequest)` | epoch; sürüm | run'ın durumu, parçaları, inbox'ı, run'ı gösteriyorsa current; `Tasks` (görünürlük ve journal temizliği) aynı transaction'da. Journal'a dokunmaz. |
 | `DeleteRealmRunsAsync(DeleteRealmRunsRequest)` | epoch | Namespace silme: en çok `Limit` run seçilir, önce ağaçlarından en çok `JournalNodeLimit` (varsayılan 1000) düğüm silinir; sınır dolarsa run'lar sonraki çağrıya kalır. **Run satırı ağacından sonra silinir**: yarıda kalan iş tekrarlanabilir. Dönüş: silinen run + düğüm sayısı (0 = bitti). |
@@ -229,7 +231,7 @@ Veri tipleri:
 
 **PostgreSQL: tablo taraması yasağı.** `flow_part` ve `flow_inbox`'a dokunan transaction'lar (`GetAsync`, parça ya da
 gelen kutusu yazan `UpdateAsync`, `DeleteRunAsync`, `DeleteRealmRunsAsync`) batch'lerine `SET LOCAL enable_seqscan = off`
-koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L548)). Bu tablolarda az canlı satır, çok
+koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L572)). Bu tablolarda az canlı satır, çok
 yazma ve silme vardır: satır sayısı tahmini sıfıra yakınken ölü kayıtlarla şişmiş indeks planlayıcıya pahalı görünür ve tam
 anahtarla yapılan silme bütün tabloyu tarar (yükte onlarca saniyelik tıkanma). Ayar transaction'la biter, havuzdaki
 bağlantıda kalmaz (test: `Run_parts_are_never_found_by_scanning_the_table`). Bu tabloların birine yeni bir sorgu ekleyen
@@ -237,7 +239,7 @@ değişiklik de onu kullanmalı.
 
 `UpdateFlowRequest.Validate()` adapter'lar yazmadan önce çağırır: `NewRun` yalnızca `UpdateCurrent` ile, eski run
 `Closed` olmalı, yeni run aynı realm/flow ID'yi ve farklı run ID'yi taşımalı
-([FlowStore.cs:173](../../src/Seyir.Core/Ports/FlowStore.cs#L173)). `CreateFlowRequest.Validate()` ve
+([FlowStore.cs:173](../../src/Seyir.Core/Ports/FlowStore.cs#L179)). `CreateFlowRequest.Validate()` ve
 `UpdateFlowRequest.Validate()` journal düğümlerinin yazının cell'inde olduğunu da denetler (`JournalAppend.ValidateCell`).
 
 Journal düğümleri koşullardan sonra, aynı transaction'da yazılır; koşul tutmazsa (`LeaseLost`, `ConditionFailed`) ya da
@@ -257,7 +259,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
-  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1664)): yazı başına tek commit, başarısız
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1678)): yazı başına tek commit, başarısız
   yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
   Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
   Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
@@ -625,7 +627,7 @@ Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
-  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1627)).
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1627](../../src/Seyir.Core/Flows/FlowEngine.cs#L1641)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
@@ -650,7 +652,7 @@ Ayrıntılar:
   yazı commit edildiyse, yeni sahip ondan sonra devralır ([PostgresCellLeaseStore.cs:11](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L11)).
 - Current işaretçisi asla koşulsuz yazılmaz: taşıma `UPDATE ... WHERE run_id = önceki`. SQLite'ta taşıma 1 satırı
   değiştirmezse `InvalidOperationException` ("Current run changed inside a write transaction") atılır; tek yazar kilidi
-  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L454)).
+  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L476)).
 - SQLite'ın tek yazar kapısında beklenen süre ([SqliteDatabase.cs:62](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L62)) düğümün `NodeCounters`'ına yazılır (composition root verir); küme analizi bundan `node.sqlite_writer_busy` bulgusunu üretir.
 - SQLite'ta her yazı `SqliteDatabase.WriteAsync` içinde `BEGIN IMMEDIATE` transaction'ıdır; koşullar tek tek okunur ama
   tek yazar olduğundan transaction boyunca değişmez ([SqliteFlowStore.cs:7](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L7)).

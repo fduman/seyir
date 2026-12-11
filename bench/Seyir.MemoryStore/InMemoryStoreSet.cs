@@ -170,6 +170,16 @@ public sealed class InMemoryStoreSet : ICellLeaseStore, IFlowStore, IJournalStor
         }
     }
 
+    public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(flows);
+        lock (_gate)
+        {
+            ct.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<IReadOnlyList<FlowRef>>(flows.Where(f => _runs.ContainsKey((cell, f))).ToArray());
+        }
+    }
+
     public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct)
     {
         lock (_gate)

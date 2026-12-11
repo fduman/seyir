@@ -125,6 +125,8 @@ public sealed class NamespacePurgerTests : IAsyncLifetime
 
         public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => inner.GetAsync(cell, flow, ct);
 
+        public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+            inner.FindStoredAsync(cell, flows, ct);
         public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
             inner.GetCurrentAsync(cell, realm, flowId, ct);
 

@@ -128,6 +128,7 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
     private static readonly StoreOp UpdateWorkflowExecution = new("ExecutionStore", "UpdateWorkflowExecution");
     private static readonly StoreOp GetWorkflowExecution = new("ExecutionStore", "GetWorkflowExecution");
     private static readonly StoreOp GetCurrentExecution = new("ExecutionStore", "GetCurrentExecution");
+    private static readonly StoreOp FindStoredExecutions = new("ExecutionStore", "SeyirFindStoredExecutions");
     private static readonly StoreOp ListConcreteExecutions = new("ExecutionStore", "ListConcreteExecutions");
     private static readonly StoreOp DeleteWorkflowExecution = new("ExecutionStore", "DeleteWorkflowExecution");
     private static readonly StoreOp DeleteRealmExecutions = new("ExecutionStore", "SeyirDeleteRealmExecutions");
@@ -143,6 +144,9 @@ public sealed class MeteredFlowStore(IFlowStore inner, SeyirMetrics metrics) : I
 
     public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, GetWorkflowExecution.Begin(), inner.GetAsync(cell, flow, ct));
+
+    public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.History, FindStoredExecutions.Begin(), inner.FindStoredAsync(cell, flows, ct));
 
     public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.History, GetCurrentExecution.Begin(), inner.GetCurrentAsync(cell, realm, flowId, ct));

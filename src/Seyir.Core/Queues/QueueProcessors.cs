@@ -1823,7 +1823,8 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
     internal const int WrittenCapacity = 4096;
 
     // Cell başına tek işleyici döngüsü çağırır: kilit gerekmez.
-    private readonly Dictionary<(RealmId Realm, Guid Run), long> _written = [];
+    // Verified: bu yazıdan sonra run'ın hâlâ durduğu görüldü (yeniden yazılana kadar yeniden sormak gerekmez).
+    private readonly Dictionary<(RealmId Realm, Guid Run), (long Version, bool Verified)> _written = [];
     private readonly Dictionary<(RealmId Realm, Guid Run), Prepared> _prepared = [];
 
     /// <summary>Sayfa hazırlığında okunan satır: okunmadan önceki epoch, tam mı, toplu yazıda yazıldı mı.</summary>
@@ -1833,13 +1834,17 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         public Epoch? Epoch { get; } = epoch;
         public bool Complete { get; } = complete;
         public bool Written { get; set; }
+
+        /// <summary>Satırın son yazısından sonra run'ın hâlâ durduğu görüldü.</summary>
+        public bool Verified { get; set; }
     }
 
     /// <summary>
     /// Sayfadaki farklı run'ların satırlarını okur ve henüz yazılmamış sürümleri tek commit'te yazar
     /// (<see cref="ICatalogStore.UpsertManyAsync"/>). Okunan satır, run'ın sayfadaki ilk task'ı işlenirken bir kez
-    /// <see cref="HandleAsync"/>'e verilir (tek kullanımlık: hazırlık yarıda kalsa da eski bir satır kullanılmaz); silme
-    /// denetimleri orada, task başına yapılır. Sayfada silme kaydı olan run'lara dokunulmaz.
+    /// <see cref="HandleAsync"/>'e verilir (tek kullanımlık: hazırlık yarıda kalsa da eski bir satır kullanılmaz). Kapanmış
+    /// run'ların hâlâ durduğu yazıdan sonra tek sorguyla denetlenir; bulunamayanlar (ve denetim yapılamadıysa hepsi) orada
+    /// tek tek sorulur ve satırları silinir. Sayfada silme kaydı olan run'lara dokunulmaz.
     /// </summary>
     public async ValueTask PrepareAsync(IReadOnlyList<CatalogRecord> records, CancellationToken ct)
     {
@@ -1892,6 +1897,32 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
                 }
             }
         }
+        await VerifyStoredAsync(flows, ct); // bütün yazılardan sonra: geç yazı silinmiş bir run'ın satırını geri getirmiş olabilir
+    }
+
+    private async ValueTask VerifyStoredAsync(List<FlowRef> flows, CancellationToken ct)
+    {
+        var ask = new List<FlowRef>();
+        foreach (var flow in flows)
+        {
+            var key = (flow.Realm, flow.RunId);
+            if (_prepared.TryGetValue(key, out var row) && row.Entry is { CloseTime: not null } entry
+                && (row.Written || IsWritten(key, entry.Version)) && !IsVerified(key, entry.Version))
+            {
+                ask.Add(flow);
+            }
+        }
+        if (ask.Count == 0)
+        {
+            return;
+        }
+        foreach (var flow in await engine.FindStoredAsync(ask, ct))
+        {
+            var key = (flow.Realm, flow.RunId);
+            var row = _prepared[key];
+            row.Verified = true;
+            MarkVerified(key, row.Entry!.Version);
+        }
     }
 
     public async ValueTask<bool> HandleAsync(CatalogRecord record, CancellationToken ct)
@@ -1916,11 +1947,11 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         CatalogEntry? entry;
         Epoch? epoch;
         bool complete;
-        bool written = false;
+        bool written = false, verified = false;
         if (_prepared.Remove(key, out var prepared))
         {
             // Sayfa hazırlığında okundu (ve toplu yazı başarılıysa yazıldı).
-            (entry, epoch, complete, written) = (prepared.Entry, prepared.Epoch, prepared.Complete, prepared.Written);
+            (entry, epoch, complete, written, verified) = (prepared.Entry, prepared.Epoch, prepared.Complete, prepared.Written, prepared.Verified);
         }
         else
         {
@@ -1939,10 +1970,19 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
             }
             // Kapanmış run'lar silinebilir (saklama süresi, DeleteWorkflowExecution): sahipliğin değiştiğini bu düğüm henüz
             // fark etmemiş olsa da (kira veritabanında devralınmış) geç yazı satırı geri getirmesin diye her zaman sorulur.
-            if ((epoch is null || engine.OwnedEpoch != epoch || entry.CloseTime is not null) && !await engine.IsStoredAsync(flow, ct))
+            // Son yazıdan sonra bir kez görülmüşse yetmiş demektir: sonraki silmenin kendi görünürlük görevi satırı siler.
+            verified = (verified || IsVerified(key, entry.Version)) && !engine.IsRealmClosed(flow.Realm);
+            if ((epoch is null || engine.OwnedEpoch != epoch || entry.CloseTime is not null) && !verified)
             {
-                await catalog.DeleteExecutionAsync(flow.Realm, flow.RunId, ct);
-                _written.Remove(key);
+                if (await engine.IsStoredAsync(flow, ct))
+                {
+                    MarkVerified(key, entry.Version);
+                }
+                else
+                {
+                    await catalog.DeleteExecutionAsync(flow.Realm, flow.RunId, ct);
+                    _written.Remove(key);
+                }
             }
         }
         return true;
@@ -1986,7 +2026,17 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         return (entry, true);
     }
 
-    private bool IsWritten((RealmId, Guid) key, long version) => _written.TryGetValue(key, out long written) && written == version;
+    private bool IsWritten((RealmId, Guid) key, long version) => _written.TryGetValue(key, out var written) && written.Version == version;
+
+    private bool IsVerified((RealmId, Guid) key, long version) => _written.TryGetValue(key, out var written) && written == (version, true);
+
+    private void MarkVerified((RealmId, Guid) key, long version)
+    {
+        if (IsWritten(key, version))
+        {
+            _written[key] = (version, true);
+        }
+    }
 
     private void Remember((RealmId, Guid) key, long version)
     {
@@ -1994,7 +2044,7 @@ public sealed class FlowCatalogHandler(FlowEngine engine, ICatalogStore catalog,
         {
             _written.Clear();
         }
-        _written[key] = version;
+        _written[key] = (version, false);
     }
 }
 

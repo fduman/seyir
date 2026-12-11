@@ -169,14 +169,14 @@ Bulk'ın başında denetimler, koşullu yazılar olarak durur:
 | --- | --- | --- | --- | --- |
 | [CreateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L30) | fence | current: BrandNew'de `$setOnInsert` upsert (eklendi mi?), ReplaceClosed'da `{run: önceki, st: Closed}` koşullu taşıma | — | — |
 | [UpdateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L73) | fence | run: `{_id, ver: beklenen}` koşullu güncelleme | current: `{run: bu run}` koşulu | reset tabanı: `$inc pin` |
-| [DeleteRunAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L294) | fence | run: `{_id, ver}` koşullu silme | — | — |
+| [DeleteRunAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L311) | fence | run: `{_id, ver}` koşullu silme | — | — |
 
 Ardından journal düğümleri (`$setOnInsert` upsert), run yazıları, input'lar ve görevler gelir.
 
-- **Karar** ([Decide](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L513)): eşleşmeyen koşul hata vermez, eşleşme
+- **Karar** ([Decide](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L530)): eşleşmeyen koşul hata vermez, eşleşme
   sayısı 0 olur. Fence tutmazsa `LeaseLost`, başka bir denetim tutmazsa `ConditionFailed`; transaction iptal edilir. Sıralı
   bulk bir yazı hatasında durur ve kısmi sonuç önceki modellerin sonuçlarını taşır
-  ([ExecuteAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L495)); böylece sonucu belirsiz bir yazının
+  ([ExecuteAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L512)); böylece sonucu belirsiz bir yazının
   tekrarında (run ya da görev zaten var, yinelenen anahtar hatası) karar yine denetimlere göre verilir. Denetimler tuttuğu
   halde bir yazı hata verdiyse hata gerçektir ve yayılır. Hata bir denetim modelindeyse sonuçları eksiktir, hata yayılır.
 - **Gelen kutusu:** ekleme `$push`'tur (yerine geçmez); temizle + ekle tek `$set inbox: [yeni]` olur (aynı alana `$set`

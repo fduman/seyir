@@ -319,6 +319,7 @@ sequenceDiagram
     P->>H: PrepareAsync(sayfanın kayıtları)
     H->>E: run başına ReadAsync (silme kaydı olanlar hariç)
     H->>C: UpsertManyAsync(henüz yazılmamış sürümler) (tek commit)
+    H->>E: FindStoredAsync(kapanmış run'lar) (yazıdan sonra, tek sorgu)
     P->>H: HandleAsync(record) (task başına)
     H->>R: GetAsync(realm) (şema)
     H->>E: ReadAsync(flow, (m, version) => CatalogEntries.Of(m, version, schema))
@@ -326,7 +327,7 @@ sequenceDiagram
         H->>R: RefreshAsync(realm) ve gerekirse yeniden oku
     end
     H->>C: UpsertAsync(entry) yalnızca hazırlıkta yazılmadıysa (eski sürüm yazmaz)
-    opt epoch değişti ya da run kapalı
+    opt (epoch değişti ya da run kapalı) ve son yazıdan sonra durduğu görülmedi
         H->>E: IsStoredAsync(flow)?
         H->>C: run yoksa DeleteExecutionAsync
     end
@@ -349,8 +350,11 @@ sequenceDiagram
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
 - **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1817)): kapanmış
-  bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur;
-  yoksa satır silinir. Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
+  bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur
+  (`IFlowStore.FindStoredAsync`: yalnızca varlık, durum yüklenmez); yoksa satır silinir. Sayfadaki kapanmış run'lar toplu
+  yazıdan sonra tek sorguda sorulur; bu sorgu başarısız olursa görev başına sorulur. Sorunun yazıdan **sonra** olması
+  zorunludur. Son yazıdan sonra durduğu bir kez görülen run, satırı yeniden yazılana kadar yeniden sorulmaz (sonraki bir
+  silmenin kendi `Deleted` görevi satırı siler). Run silmede (`DeleteRunAsync`) aynı yazıda `Deleted = true` taşıyan bir catalog görevi kuyruğa girer;
   işleyici run hâlâ okunabiliyorsa dokunmaz.
 - Görünürlük deposu olmayan kurulumda `DiscardCatalogHandler` görevleri işlemeden siler.
 - Catalog kuyruğu dispatch ile aynı okuma sınırını kullanır ama ayrı döngüdedir: görünürlük deposu yavaşsa worker'lara iş
@@ -472,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.c
   ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L178)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3930) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
-- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1701) (istenmiş silme değilse)
+- Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1715) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**
   kapanmış run'ları etkiler, **kısaltılması** etkilemez (alarm zaten daha geç kurulmuştu). Kapanış işleri (ebeveyne
   bildirim, child'lara kapanış politikası) bitmediyse `Busy`.

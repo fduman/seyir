@@ -319,6 +319,30 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         return new FlowRecord(snapshot, inbox);
     }
 
+    public async ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(flows);
+        if (flows.Count == 0)
+        {
+            return [];
+        }
+        // LATERAL ... LIMIT 1: istatistik ne derse desin run başına bir birincil anahtar araması (tablo taraması seçilemez).
+        await using var select = db.CreateCommand(
+            "SELECT k.realm_id, k.flow_id, k.run_id FROM unnest($2, $3, $4) AS k(realm_id, flow_id, run_id) CROSS JOIN LATERAL " +
+            "(SELECT 1 FROM flow_run r WHERE r.cell_no = $1 AND r.realm_id = k.realm_id AND r.flow_id = k.flow_id AND r.run_id = k.run_id LIMIT 1) f");
+        select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = cell.Value });
+        select.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. flows.Select(f => f.Realm.Value)] });
+        select.Parameters.Add(new NpgsqlParameter<string[]> { TypedValue = [.. flows.Select(f => f.FlowId)] });
+        select.Parameters.Add(new NpgsqlParameter<Guid[]> { TypedValue = [.. flows.Select(f => f.RunId)] });
+        var stored = new List<FlowRef>(flows.Count);
+        await using var r = await select.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            stored.Add(new FlowRef(new RealmId(r.GetGuid(0)), r.GetString(1), r.GetGuid(2)));
+        }
+        return stored;
+    }
+
     public async ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

@@ -218,6 +218,15 @@ public sealed class FlowEngineTests : IAsyncLifetime
 
         public int Loads(FlowRef flow) => _loads.GetValueOrDefault(flow);
 
+        public int TotalLoads => _loads.Values.Sum();
+
+        /// <summary>Varlık sorguları (her biri kaç run sordu).</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<int> Finds { get; } = new();
+
+        public int CurrentReads;
+
+        public Func<Task>? BeforeFind { get; set; }
+
         public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) => inner.CreateAsync(request, ct);
 
         public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct) => inner.UpdateAsync(request, ct);
@@ -228,8 +237,21 @@ public sealed class FlowEngineTests : IAsyncLifetime
             return inner.GetAsync(cell, flow, ct);
         }
 
-        public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) =>
-            inner.GetCurrentAsync(cell, realm, flowId, ct);
+        public async ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct)
+        {
+            Finds.Enqueue(flows.Count);
+            if (BeforeFind is { } before)
+            {
+                await before();
+            }
+            return await inner.FindStoredAsync(cell, flows, ct);
+        }
+
+        public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct)
+        {
+            Interlocked.Increment(ref CurrentReads);
+            return inner.GetCurrentAsync(cell, realm, flowId, ct);
+        }
 
         public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) =>
             inner.ListRunsAsync(cell, after, limit, ct);
@@ -424,6 +446,8 @@ public sealed class FlowEngineTests : IAsyncLifetime
         public ValueTask<CreateFlowResult> CreateAsync(CreateFlowRequest request, CancellationToken ct) => inner.CreateAsync(request, ct);
         public ValueTask<FlowWriteOutcome> UpdateAsync(UpdateFlowRequest request, CancellationToken ct) => inner.UpdateAsync(request, ct);
         public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => inner.GetAsync(cell, flow, ct);
+        public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+            inner.FindStoredAsync(cell, flows, ct);
         public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) => inner.GetCurrentAsync(cell, realm, flowId, ct);
         public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) => inner.ListRunsAsync(cell, after, limit, ct);
         public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) => inner.DeleteRealmRunsAsync(request, ct);
@@ -1290,6 +1314,8 @@ public sealed class FlowEngineTests : IAsyncLifetime
             return inner.UpdateAsync(request, ct);
         }
         public ValueTask<FlowRecord?> GetAsync(CellId cell, FlowRef flow, CancellationToken ct) => inner.GetAsync(cell, flow, ct);
+        public ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+            inner.FindStoredAsync(cell, flows, ct);
         public ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct) => inner.GetCurrentAsync(cell, realm, flowId, ct);
         public ValueTask<IReadOnlyList<FlowRunSummary>> ListRunsAsync(CellId cell, FlowRef? after, int limit, CancellationToken ct) => inner.ListRunsAsync(cell, after, limit, ct);
         public ValueTask<(FlowWriteOutcome Outcome, int Deleted)> DeleteRealmRunsAsync(DeleteRealmRunsRequest request, CancellationToken ct) => inner.DeleteRealmRunsAsync(request, ct);
@@ -1953,6 +1979,94 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(3, catalog.BatchedRows); // run başına bir satır (başlangıç ve kapanış birleşti)
         Assert.Equal(0, catalog.Singles); // task başına yol tekrar yazmadı
         Assert.Equal(3, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Catalog_checks_the_closed_runs_of_a_page_with_one_query()
+    {
+        var store = new CountingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        for (int i = 0; i < 3; i++)
+        {
+            var run = await engine.StartAsync(Request($"order-{i}", $"r{i}"), Ct);
+            if (i < 2)
+            {
+                await engine.UpdateAsync(new FlowRef(Realm, $"order-{i}", run.RunId), (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+            }
+        }
+
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        await DrainCatalogAsync(engine, catalog);
+
+        Assert.Equal([2], store.Finds); // kapanmış iki run tek sorguda, görev başına yeniden sorulmadan; çalışan run sorulmaz
+        Assert.Equal(0, store.TotalLoads);
+        Assert.Equal(3, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Catalog_deletes_the_row_of_a_run_deleted_before_the_check()
+    {
+        var store = new CountingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        foreach (string id in new[] { "order-1", "order-2" })
+        {
+            var run = await engine.StartAsync(Request(id, id), Ct);
+            await engine.UpdateAsync(new FlowRef(Realm, id, run.RunId), (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+        }
+        // Bu düğüm fark etmeden run silinir (kirayı devralan sahip): yazılmış satır geri gelmemeli.
+        bool deleted = false;
+        store.BeforeFind = async () =>
+        {
+            if (!deleted)
+            {
+                deleted = true;
+                await using var conn = await _db.OpenAsync(Ct);
+                await using var delete = conn.CreateCommand();
+                delete.CommandText = "DELETE FROM flow_run WHERE flow_id = 'order-1'";
+                await delete.ExecuteNonQueryAsync(Ct);
+            }
+        };
+
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        await DrainCatalogAsync(engine, catalog);
+
+        Assert.True(deleted);
+        Assert.Equal(1, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Catalog_checks_runs_one_by_one_when_the_page_check_fails()
+    {
+        var store = new CountingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        foreach (string id in new[] { "order-1", "order-2" })
+        {
+            var run = await engine.StartAsync(Request(id, id), Ct);
+            await engine.UpdateAsync(new FlowRef(Realm, id, run.RunId), (m, now) => m.Terminate("bitti", null, "test", now), Ct);
+        }
+        int calls = 0;
+        store.BeforeFind = () => calls++ == 0 ? Task.FromException(new IOException("denetim başarısız")) : Task.CompletedTask;
+
+        var catalog = new CountingCatalogStore(new SqliteCatalogStore(_db));
+        await DrainCatalogAsync(engine, catalog);
+
+        Assert.Equal([2, 1, 1], store.Finds);
+        Assert.Equal(2, (await catalog.CountAsync(new CatalogCountRequest(Realm), Ct)).Count);
+    }
+
+    [Fact]
+    public async Task Starting_a_run_known_to_be_absent_still_notices_one_that_appeared()
+    {
+        var store = new CountingFlowStore(_flows);
+        var engine = new FlowEngine(_cell, store, _journal, new FlowEngineOptions { Time = _time });
+        var first = await engine.StartAbsentAsync(Request("order-1", "r1"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, first.Status);
+        Assert.Equal(0, store.CurrentReads);
+
+        var repeat = await engine.StartAbsentAsync(Request("order-1", "r1"), Ct); // aynı istek
+        Assert.Equal((FlowCallStatus.Ok, first.RunId), (repeat.Status, repeat.RunId));
+        var other = await engine.StartAbsentAsync(Request("order-1", "r2"), Ct);
+        Assert.Equal((FlowCallStatus.AlreadyRunning, first.RunId), (other.Status, other.RunId));
     }
 
     [Fact]

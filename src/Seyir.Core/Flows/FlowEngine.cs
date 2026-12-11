@@ -216,7 +216,14 @@ public sealed partial class FlowEngine
     /// silinmiş bir run'ı geri getirip getirmediğini anlamak için.
     /// </summary>
     public async ValueTask<bool> IsStoredAsync(FlowRef flow, CancellationToken ct) =>
-        !_cell.IsRealmClosed(flow.Realm) && await _flows.GetAsync(_cell.Cell, flow, ct) is not null;
+        !_cell.IsRealmClosed(flow.Realm) && (await _flows.FindStoredAsync(_cell.Cell, [flow], ct)).Count > 0;
+
+    /// <summary>Verilen run'lardan depoda duranlar (bkz. <see cref="IsStoredAsync"/>); tek sorgu.</summary>
+    internal ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(IReadOnlyCollection<FlowRef> flows, CancellationToken ct) =>
+        _flows.FindStoredAsync(_cell.Cell, flows, ct);
+
+    /// <summary>Realm silindi: run'ları artık yok sayılır.</summary>
+    internal bool IsRealmClosed(RealmId realm) => _cell.IsRealmClosed(realm);
 
     /// <summary>
     /// Spekülatif turn'ü kalıcı dispatch kaydı olmadan doğrudan lane'e verir (Temporal: matching'e doğrudan ekleme).
@@ -525,7 +532,14 @@ public sealed partial class FlowEngine
     /// çakışma journal'da sahipsiz ağaç bırakmaz.
     /// </summary>
     public async ValueTask<FlowCallResult> StartAsync(FlowStartRequest request, CancellationToken ct) =>
-        (await StartCoreAsync(request, update: null, ct)).Start;
+        (await StartCoreAsync(request, update: null, knownAbsent: false, ct)).Start;
+
+    /// <summary>
+    /// Çağıran bu kimlikte run olmadığını az önce okuduysa <see cref="StartAsync"/> (aynı okuma tekrarlanmaz). Okumadan sonra
+    /// doğmuş bir run'ı yazının koşulu yakalar (current işaretçisi koşulsuz yazılmaz) ve karar ona göre yeniden verilir.
+    /// </summary>
+    public async ValueTask<FlowCallResult> StartAbsentAsync(FlowStartRequest request, CancellationToken ct) =>
+        (await StartCoreAsync(request, update: null, knownAbsent: true, ct)).Start;
 
     /// <summary>
     /// Update-with-start (Temporal: ExecuteMultiOperation [StartWorkflow, UpdateWorkflow]). Yeni bir run doğarsa update,
@@ -540,13 +554,13 @@ public sealed partial class FlowEngine
         Temporalio.Api.Update.V1.Request update, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(update);
-        return StartCoreAsync(request, update, ct);
+        return StartCoreAsync(request, update, knownAbsent: false, ct);
     }
 
     private async ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> StartCoreAsync(FlowStartRequest request,
-        Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
+        Temporalio.Api.Update.V1.Request? update, bool knownAbsent, CancellationToken ct)
     {
-        var (start, admission) = await DecideStartAsync(request, update, ct);
+        var (start, admission) = await DecideStartAsync(request, update, knownAbsent, ct);
         if (start.Status == FlowCallStatus.Ok && start.Started)
         {
             start = start with { FirstRunId = start.RunId.ToString() }; // bu istek zinciri başlattı (ya da onun tekrarı)
@@ -568,14 +582,14 @@ public sealed partial class FlowEngine
     }
 
     private async ValueTask<(FlowCallResult Start, UpdateAdmission? Update)> DecideStartAsync(FlowStartRequest request,
-        Temporalio.Api.Update.V1.Request? update, CancellationToken ct)
+        Temporalio.Api.Update.V1.Request? update, bool knownAbsent, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(request);
         if (_cell.IsRealmClosed(request.Realm))
         {
             return (new FlowCallResult(FlowCallStatus.NotFound), null); // silinen namespace
         }
-        var current = await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
+        var current = knownAbsent ? null : await _flows.GetCurrentAsync(_cell.Cell, request.Realm, request.FlowId, ct);
         string? updateId = update?.Meta.UpdateId;
 
         for (int attempt = 0; attempt <= _options.MaxConditionRetries; attempt++)

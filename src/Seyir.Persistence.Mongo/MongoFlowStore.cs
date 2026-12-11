@@ -229,6 +229,23 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         return new FlowRecord(snapshot, inbox);
     }
 
+    public async ValueTask<IReadOnlyList<FlowRef>> FindStoredAsync(CellId cell, IReadOnlyCollection<FlowRef> flows, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(flows);
+        if (flows.Count == 0)
+        {
+            return [];
+        }
+        var ids = new Dictionary<BsonValue, FlowRef>(flows.Count);
+        foreach (var flow in flows)
+        {
+            ids[MongoIds.Run(cell, flow)] = flow;
+        }
+        var found = await _runs.Find(new BsonDocument("_id", new BsonDocument("$in", new BsonArray(ids.Keys))))
+            .Project(new BsonDocument("_id", 1)).ToListAsync(ct);
+        return found.ConvertAll(doc => ids[doc["_id"]]);
+    }
+
     public async ValueTask<CurrentRun?> GetCurrentAsync(CellId cell, RealmId realm, string flowId, CancellationToken ct)
     {
         var doc = await _current.Find(new BsonDocument("_id", MongoIds.Flow(cell, realm, flowId))).FirstOrDefaultAsync(ct);
