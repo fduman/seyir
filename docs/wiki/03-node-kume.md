@@ -206,7 +206,7 @@ Temporal'daki matching `AddTask` ve history `RecordTaskStarted`'ın karşılığ
 
 ### `ClusterFormat` ([ClusterFormat.cs:12](../../src/Seyir.Features/Node/ClusterFormat.cs#L12))
 
-Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L532)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:592](../../src/Seyir.Server/SeyirHost.cs#L618)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
+Veritabanına uygulanmış en yüksek şema adımını (`AppliedVersion`) ve bundan türeyen **biçim düzeyini** (`Level` = uygulanmış en yüksek *contract* adımı) tutar. `Observe` yalnızca yükseltir (CAS döngüsü). `Supports(level)`: kalıcı verisini eski düğümlerin yanlış okuyacağı özellikler düzey gelene kadar `WorkflowServiceEndpoint.RequireFormat` ile `FailedPrecondition` döner (Temporal'daki "bütün host'lar yükseltilince açın" bayraklarının kendiliğinden işleyen karşılığı). Kod yorumuna göre şu an kapılı bir özellik yok ([WorkflowServiceEndpoint.cs:530](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L532)). `Observe`'u `Seyir.Server` açılışta ve şema izleyicisinde çağırır ([SeyirHost.cs:592](../../src/Seyir.Server/SeyirHost.cs#L619)); migration ayrıntısı [Persistence](10-persistence.md) ve [Host](12-host-gozlem-ui.md) sayfalarında.
 
 ### `NamespacePurger` ([NamespacePurger.cs:26](../../src/Seyir.Features/Node/NamespacePurger.cs#L26))
 
@@ -393,7 +393,7 @@ Sıra bilinçlidir ([SeyirNode.cs:486](../../src/Seyir.Features/Node/SeyirNode.c
 - `ShutdownLameDuck` boyunca iki port da açıktır; bırakılmış cell'e gelen istek `CellNotOwnedException` ile halkadaki yeni sahibe iletilir, yük dengeleyici de health'in NOT_SERVING olduğunu görüp düğümü çıkarır. Bu sürede `ExecuteAsync` heartbeat döngüsünün bitmesini `MembershipSuperseded` saymaz.
 - Host'un kapanış süresi (`Seyir:ShutdownTimeout`, varsayılan 25 sn) dolarsa ya da `HandOffAsync` hiç çalışmadıysa (testler, hata) eski sıra uygulanır: önce `_stopped`, sonra aynı ayrılma adımı.
 
-`BeginDrain` `ApplicationStopping`'e bağlıdır ([SeyirHost.cs:450](../../src/Seyir.Server/SeyirHost.cs#L463)). `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
+`BeginDrain` `ApplicationStopping`'e bağlıdır ([SeyirHost.cs:450](../../src/Seyir.Server/SeyirHost.cs#L464)). `Respond*` çağrıları `_stopped` olana kadar kabul edilir.
 
 ### 4.6 CellHost durum makinesi
 
@@ -435,7 +435,7 @@ stateDiagram-v2
 | `NamespacePurger` | `ICatalogStore`, `ILaneStore`, motor üzerinden `IFlowStore` | Temizlik turlarında |
 
 Kim çağırır:
-- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:375](../../src/Seyir.Server/SeyirHost.cs#L398)).
+- `Seyir.Server/SeyirHost.cs` düğümü, `PeerClients`'ı ve `ClusterFormat`'ı DI'a kaydeder; `PeerClients`'a canlı adresleri `SeyirNode.LiveAddresses`'tan verir ([SeyirHost.cs:375](../../src/Seyir.Server/SeyirHost.cs#L399)).
 - `WorkflowServiceEndpoint` (ve partial'ları) `EngineForAsync`, `RouteLaneAsync`, `LanesAsync`, `IsDraining`, `Draining`, `Namespaces`, `Workers`'ı kullanır; `AdminServiceEndpoint`/`ClusterDescriber` `Snapshot()` ve `DescribeNodeAsync`'i.
 - Mimari kural: `Node/` taşıma katmanını bilmez; gRPC'ye çeviri uç noktalardadır (`tests/Seyir.Architecture.Tests/LayerRulesTests.cs`).
 

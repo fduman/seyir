@@ -347,6 +347,7 @@ public static class SeyirHost
             {
                 MaxConcurrentPerNamespace = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentPerNamespace", nodeOptions.Batch.MaxConcurrentPerNamespace),
                 MaxOperationsPerSecond = PositiveIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
+                MaxConcurrentOperations = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentOperations", nodeOptions.Batch.MaxConcurrentOperations),
             },
             // Güvenlik anahtarı: yanlış yazılmış değer sessizce "açık" sayılmasın.
             StickyExecution = config["Seyir:StickyExecution"] is not { } stickyValue || (bool.TryParse(stickyValue, out bool sticky)

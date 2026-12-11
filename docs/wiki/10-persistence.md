@@ -193,7 +193,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L528)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L531)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -583,7 +583,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 
 | Sütun | Mesaj |
 | --- | --- |
-| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`) |
+| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`; sorgulu terminate'in yeniden tarama sayısı `rescans`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`) |
 | `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
@@ -706,11 +706,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L579), iki geçişli `MigrateAsync`
-[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L666), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L725),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L798). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L580), iki geçişli `MigrateAsync`
+[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L667), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L726),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L799). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L619)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L620)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1017,7 +1017,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L594)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L595)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

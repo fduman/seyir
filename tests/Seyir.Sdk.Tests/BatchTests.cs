@@ -234,6 +234,51 @@ public sealed class BatchTests
     }
 
     [Fact]
+    public async Task Query_terminate_job_rescans_for_running_workflows_it_missed()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var service = new WorkflowServiceClient(channel);
+        string prefix = "br" + Guid.NewGuid().ToString("N");
+        await Within(async () =>
+        {
+            string type = await StartWorkflowsAsync(service, prefix, 3);
+            string query = $"WorkflowType = '{type}'";
+            string running = query + " AND ExecutionStatus = 'Running'";
+            await Eventually(async () => (await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = Ns, Query = query },
+                cancellationToken: Ct)).Count, c => c == 3);
+
+            // Yavaş iş: ilk sayfa okunduktan sonra başlayanlar ilk geçişte yoktur, yeniden taramada sonlandırılır.
+            string job = "job-" + Guid.NewGuid().ToString("N");
+            await service.StartBatchOperationAsync(new StartBatchOperationRequest
+            {
+                Namespace = Ns, JobId = job, Reason = "rescan", VisibilityQuery = query, MaxOperationsPerSecond = 1,
+                TerminationOperation = new BatchOperationTermination { Identity = "tester" },
+            }, cancellationToken: Ct);
+            // İlerleme sayfa sonunda yazılır: ilk hedefin kapanması ilk sayfanın okunduğunu gösterir.
+            await Eventually(async () => (await service.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+            {
+                Namespace = Ns, Execution = new WorkflowExecution { WorkflowId = $"{prefix}-0" },
+            }, cancellationToken: Ct)).WorkflowExecutionInfo.Status, s => s != WorkflowExecutionStatus.Running);
+            for (int i = 3; i < 5; i++)
+            {
+                await service.StartWorkflowExecutionAsync(new StartWorkflowExecutionRequest
+                {
+                    Namespace = Ns, WorkflowId = $"{prefix}-{i}", WorkflowType = new WorkflowType { Name = type },
+                    TaskQueue = new TaskQueue { Name = "q-" + prefix }, RequestId = Guid.NewGuid().ToString(),
+                }, cancellationToken: Ct);
+            }
+
+            var done = await CompletedAsync(service, job);
+            Assert.Equal((BatchOperationState.Completed, 5L, 0L), (done.State, done.CompleteOperationCount, done.FailureOperationCount));
+            await Eventually(async () => (await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = Ns, Query = running },
+                cancellationToken: Ct)).Count, c => c == 0);
+        });
+        Assert.Equal("(A) AND ExecutionStatus = 'Running'", Features.Batch.BatchRunner.RescanQueryOf("A", 1));
+        Assert.Equal("A", Features.Batch.BatchRunner.RescanQueryOf("A", 0));
+    }
+
+    [Fact]
     public async Task Query_jobs_cancel_and_delete_matching_workflows()
     {
         await using var server = await TestServer.StartAsync();

@@ -91,7 +91,8 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
 | `Seyir:Batch:MaxConcurrentPerNamespace` | Namespace başına aynı anda çalışan en çok batch işi (varsayılan 1, Temporal gibi). |
-| `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem; istekteki değer bununla tavanlanır (varsayılan 50, Temporal: `worker.BatcherRPS`). Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. |
+| `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem; istekteki değer bununla tavanlanır (varsayılan 50, Temporal: `worker.BatcherRPS`). Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. Çok sayıda workflow'u hızlı sonlandırmak için yükseltin. |
+| `Seyir:Batch:MaxConcurrentOperations` | Batch başına aynı anda süren en çok işlem (varsayılan 32; 1: sırayla). Gerçek eşzamanlılık bunun altında gecikmeye göre uyarlanır: işlemler yavaşlarsa (canlı trafik ağırlaşırsa) azalır. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
 | `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
@@ -504,8 +505,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Batch işleri (geliştiriliyor):** `StartBatchOperation`, `DescribeBatchOperation`, `StopBatchOperation` ve
   `ListBatchOperations` var; iş turn'süz özel bir flow'dur ve görünürlükte `TemporalBatcher` bölümündedir. Namespace başına
   bir iş (`Seyir:Batch:MaxConcurrentPerNamespace`). İşi, cell'ini taşıyan düğümdeki yürütücü uygular: hedefleri sayfa
-  sayfa okur, düğümün kendi SDK portundaki API'yi saniyede en çok `Seyir:Batch:MaxOperationsPerSecond` (50) çağrıyla
-  çağırır, geçici hatayı (en çok 50 deneme) yeniden dener, her sayfadan sonra ilerlemeyi yazar. Düğüm çökerse ya da cell
+  sayfa okur, düğümün kendi SDK portundaki API'yi saniyede en çok `Seyir:Batch:MaxOperationsPerSecond` (50) çağrıyla,
+  gecikmeye göre uyarlanan eşzamanlılıkla (en çok `Seyir:Batch:MaxConcurrentOperations`) çağırır, geçici hatayı (en çok 50
+  deneme) yeniden dener, her sayfadan sonra ilerlemeyi yazar. Sorgulu sonlandırma işi bitmeden sorguyu çalışanlara daraltıp
+  yeniden tarar (en çok 3 kez): ilk geçişte kaçanlar (ör. continue-as-new ile yeni run'a geçenler) da sonlanır. Düğüm çökerse ya da cell
   taşınırsa iş en geç 30 sn içinde kaldığı sayfadan sürer (yarım sayfa yeniden işlenir; iptal istekleri tekilleşir,
   zaten kapanmış hedefe sonlandırma hatalı sayılır). İşlemler: workflow sonlandırma, iptal, signal, silme, reset (ilk/son
   workflow task ya da olay kimliği; `build_id` ve `post_reset_operations` yok), workflow activity'lerinde unpause, sıfırlama ve

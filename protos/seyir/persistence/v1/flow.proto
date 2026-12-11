@@ -306,6 +306,9 @@ message BatchState {
   int64 progress_version = 7;
   // Son hatalar (en çok 10; teşhis için).
   repeated string recent_errors = 8;
+  // Sorgulu terminate işinde son sayfadan sonra yapılan yeniden tarama sayısı (0: ilk geçiş). Yeniden taramada sorgu
+  // yalnızca çalışanlara daraltılır; ilk geçişte kaçanlar (ör. continue-as-new ile yeni run'a geçenler) yakalanır.
+  int32 rescans = 9;
 }
 
 // Schedule'ın kalıcı durumu (Temporal: CHASM scheduler'ın Generator/Invoker durumu).

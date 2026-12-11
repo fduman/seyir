@@ -19,6 +19,8 @@ namespace Seyir.Features.Batch;
 /// sayfadan sonra ilerlemeyi işin flow'una checkpoint olarak yazar. Checkpoint bir flow yazısıdır: cell başka düğüme
 /// geçtiyse yazı düşer ve yürütücü durur; cell bırakılınca yürütücü iptal edilir. Bir sayfanın yarısında durulursa o sayfa
 /// sonraki yürütücüde yeniden işlenir (Temporal ile aynı); bu yüzden işlemler tekrara dayanıklı olmalıdır.
+/// Bir sayfanın hedefleri hız sınırı içinde eşzamanlı işlenir; eşzamanlılık gecikmeye göre uyarlanır (<see cref="BatchWindow"/>).
+/// Sorgulu terminate işi son sayfadan sonra sorguyu çalışanlara daraltıp yeniden tarar (<see cref="MaxRescans"/>).
 /// </summary>
 public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> client, BatchOptions options, INodeEvents events, TimeProvider? time = null)
     : IBatchWakes
@@ -31,6 +33,15 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
 
     /// <summary>En büyük sayfa (Temporal: 1000). Yavaş işte sayfa küçülür: bir sayfa ≈20 sn sürsün, ilerleme kira süresi içinde yazılsın.</summary>
     public const int MaxPageSize = 1000;
+
+    /// <summary>Sorgulu terminate işinde son sayfadan sonra en çok kaç yeniden tarama yapılır.</summary>
+    public const int MaxRescans = 3;
+
+    /// <summary>Yeniden taramadan önce beklenen süre: biten workflow'ların kapanışı görünürlüğe yansısın.</summary>
+    public static readonly TimeSpan RescanDelay = TimeSpan.FromSeconds(2);
+
+    /// <summary>Hız sınırının biriktirebileceği en çok önde gitme: bundan kısa beklemeler yapılmaz (zamanlayıcı ≈1 ms'den kısa bekleyemez).</summary>
+    private static readonly TimeSpan PaceSlack = TimeSpan.FromMilliseconds(10);
 
     private static readonly TimeSpan MinBackoff = TimeSpan.FromMilliseconds(100);
     private static readonly TimeSpan MaxBackoff = TimeSpan.FromSeconds(5);
@@ -83,6 +94,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
         var api = client();
         string jobId = FlowMachine.BatchJobIdOf(flow.FlowId);
         DateTimeOffset nextSlot = _time.GetUtcNow();
+        var window = new BatchWindow(Math.Max(1, options.MaxConcurrentOperations), _time);
         while (!ct.IsCancellationRequested)
         {
             var state = await engine.ReadAsync(flow, m => m.IsBatch && m.IsRunning ? m.Info.Batch.Clone() : null, ct);
@@ -100,9 +112,10 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             int nextTarget = state.NextTarget;
             bool last;
             string? failure = null;
+            int rescans = state.Rescans;
             if (request.VisibilityQuery.Length > 0)
             {
-                var page = await ListAsync(api, request, state.PageToken, pageSize, ct);
+                var page = await ListAsync(api, request, RescanQueryOf(request.VisibilityQuery, rescans), state.PageToken, pageSize, ct);
                 if (page.Error is { } listError)
                 {
                     // Sorgu artık geçersiz (ör. search attribute kaldırıldı): iş hatayla kapanır (Temporal: yeniden denenmeyen hata).
@@ -127,38 +140,81 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             long succeeded = 0, failed = 0;
             var errors = new List<string>();
             var lastCheck = _time.GetUtcNow();
+            var inFlight = new List<Task>();
+            bool stopped = false;
             foreach (var target in targets)
             {
-                // Hız sınırı (Temporal: worker.BatcherRPS): işlemler eşit aralıklarla.
+                // Hız sınırı (Temporal: worker.BatcherRPS): işlemler eşit aralıklarla başlar.
                 var now = _time.GetUtcNow();
-                if (nextSlot > now)
+                if (nextSlot < now)
+                {
+                    nextSlot = now;
+                }
+                if (nextSlot - now > PaceSlack)
                 {
                     await Task.Delay(nextSlot - now, _time, ct);
-                    now = nextSlot;
                 }
-                nextSlot = now + interval;
+                nextSlot += interval;
+                // Pencere doluysa bir işlemin bitmesi beklenir.
+                while (inFlight.Count >= window.Limit)
+                {
+                    inFlight.Remove(await Task.WhenAny(inFlight));
+                }
                 // Durdurulan işte en çok bir saniyelik işlem daha yapılır.
                 if (_time.GetUtcNow() - lastCheck >= TimeSpan.FromSeconds(1))
                 {
                     lastCheck = _time.GetUtcNow();
                     if (!await engine.ReadAsync(flow, m => m.IsRunning, ct))
                     {
-                        return;
+                        stopped = true;
+                        break;
                     }
                 }
-                string? error = await ApplyAsync(api, request, jobId, target, ct);
-                if (error is null)
+                inFlight.Add(ApplyTimedAsync(target));
+            }
+            await Task.WhenAll(inFlight);
+            if (stopped)
+            {
+                return;
+            }
+
+            async Task ApplyTimedAsync(Execution target)
+            {
+                long started = _time.GetTimestamp();
+                var outcome = await ApplyAsync(api, request, jobId, target, ct);
+                window.Record(_time.GetElapsedTime(started), outcome.Retried);
+                lock (errors)
                 {
-                    succeeded++;
-                }
-                else
-                {
-                    failed++;
-                    errors.Add($"{target.BusinessId}: {error}");
+                    if (outcome.Error is null)
+                    {
+                        succeeded++;
+                    }
+                    else if (rescans > 0 && outcome.Code == StatusCode.NotFound)
+                    {
+                        // Yeniden taramada görünürlüğün henüz kapanmış görmediği hedef: ilk geçişte sayıldı.
+                    }
+                    else
+                    {
+                        failed++;
+                        errors.Add($"{target.BusinessId}: {outcome.Error}");
+                    }
                 }
             }
 
-            var progress = new BatchProgress(succeeded, failed, nextToken, nextTarget, errors);
+            // Sorgulu terminate işinde son sayfa: çalışan kaldıysa (ör. continue-as-new ile kaçan) sorgu daraltılıp yeniden taranır.
+            if (last && failure is null && request.VisibilityQuery.Length > 0 && rescans < MaxRescans
+                && request.OperationCase == StartBatchOperationRequest.OperationOneofCase.TerminationOperation
+                && (rescans == 0 || targets.Count > 0))
+            {
+                await Task.Delay(RescanDelay, _time, ct);
+                if (await CountAsync(api, request.Namespace, RescanQueryOf(request.VisibilityQuery, 1), ct) is > 0)
+                {
+                    last = false;
+                    rescans++;
+                }
+            }
+
+            var progress = new BatchProgress(succeeded, failed, nextToken, nextTarget, errors, rescans);
             var result = await engine.UpdateAsync(flow, (m, now) => m.CheckpointBatch(state.ProgressVersion, progress, last, now, failure), ct);
             if (result.Status != FlowCallStatus.Ok || last)
             {
@@ -178,7 +234,19 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
 
     private sealed record HistoryPage(IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events, ByteString Next);
 
-    private async Task<Page> ListAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, ByteString token,
+    /// <summary>Yeniden taramanın sorgusu: ilk geçişte sorgu olduğu gibi, sonra yalnızca çalışanlar.</summary>
+    public static string RescanQueryOf(string query, int rescans) =>
+        rescans == 0 ? query : $"({query}) AND ExecutionStatus = 'Running'";
+
+    /// <summary>Sorguya uyan sayı; okunamazsa null (yeniden tarama yapılmaz).</summary>
+    private async Task<long?> CountAsync(WorkflowService.WorkflowServiceClient api, string ns, string query, CancellationToken ct)
+    {
+        var (count, _) = await CallAsync(async options =>
+            (object)(await api.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, options)).Count, ct);
+        return count as long?;
+    }
+
+    private async Task<Page> ListAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, string query, ByteString token,
         int pageSize, CancellationToken ct)
     {
         var (page, error) = await CallAsync(async options =>
@@ -187,7 +255,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             {
                 var activities = await api.ListActivityExecutionsAsync(new ListActivityExecutionsRequest
                 {
-                    Namespace = request.Namespace, Query = request.VisibilityQuery, PageSize = pageSize, NextPageToken = token,
+                    Namespace = request.Namespace, Query = query, PageSize = pageSize, NextPageToken = token,
                 }, options);
                 return new Page([.. activities.Executions.Select(a => new Execution
                 {
@@ -196,7 +264,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             }
             var workflows = await api.ListWorkflowExecutionsAsync(new ListWorkflowExecutionsRequest
             {
-                Namespace = request.Namespace, Query = request.VisibilityQuery, PageSize = pageSize, NextPageToken = token,
+                Namespace = request.Namespace, Query = query, PageSize = pageSize, NextPageToken = token,
             }, options);
             return new Page([.. workflows.Executions.Select(w => new Execution
             {
@@ -210,8 +278,11 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
         return new Page([], ByteString.Empty, $"listing targets failed: {error}");
     }
 
-    /// <summary>Hedefe işlemi uygular; başarıda null, kalıcı hatada (ya da denemeler bitince) hatanın özeti.</summary>
-    private async Task<string?> ApplyAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, string jobId,
+    /// <summary>Bir hedefin sonucu: başarıda hata null; <c>Retried</c>: geçici hatayla yeniden denendi (pencere küçülür).</summary>
+    private readonly record struct Outcome(string? Error, StatusCode Code, bool Retried);
+
+    /// <summary>Hedefe işlemi uygular; başarıda hata null, kalıcı hatada (ya da denemeler bitince) hatanın özeti.</summary>
+    private async Task<Outcome> ApplyAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, string jobId,
         Execution target, CancellationToken ct)
     {
         string ns = request.Namespace;
@@ -222,11 +293,11 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             var (eventId, resetError) = await ResetEventIdAsync(api, ns, execution, BatchOperationKinds.ResetOptionsOf(request.ResetOperation), ct);
             if (resetError is not null)
             {
-                return resetError;
+                return new Outcome(resetError, StatusCode.Unknown, false);
             }
             resetEventId = eventId;
         }
-        var (_, error) = await CallAsync<object>(async options =>
+        var outcome = await CallFullAsync<object>(async options =>
         {
             switch (request.OperationCase)
             {
@@ -347,7 +418,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             }
             return true;
         }, ct);
-        return error;
+        return new Outcome(outcome.Error, outcome.Code, outcome.Retried);
     }
 
     /// <summary>
@@ -410,19 +481,28 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
     /// </summary>
     private async Task<(T? Result, string? Error)> CallAsync<T>(Func<CallOptions, Task<T>> call, CancellationToken ct) where T : class
     {
+        var result = await CallFullAsync(call, ct);
+        return (result.Result, result.Error);
+    }
+
+    private readonly record struct CallResult<T>(T? Result, string? Error, StatusCode Code, bool Retried);
+
+    private async Task<CallResult<T>> CallFullAsync<T>(Func<CallOptions, Task<T>> call, CancellationToken ct) where T : class
+    {
         var backoff = MinBackoff;
         for (int attempt = 1; ; attempt++)
         {
             try
             {
-                return (await call(new CallOptions(deadline: _time.GetUtcNow().UtcDateTime + CallTimeout, cancellationToken: ct)), null);
+                return new CallResult<T>(await call(new CallOptions(deadline: _time.GetUtcNow().UtcDateTime + CallTimeout, cancellationToken: ct)),
+                    null, StatusCode.OK, attempt > 1);
             }
             catch (RpcException ex) when (!ct.IsCancellationRequested)
             {
                 string summary = $"{ex.StatusCode}: {ex.Status.Detail}";
                 if (!IsTransient(ex.StatusCode) || attempt >= MaxAttempts)
                 {
-                    return (null, summary);
+                    return new CallResult<T>(null, summary, ex.StatusCode, attempt > 1);
                 }
             }
             await Task.Delay(backoff, _time, ct);

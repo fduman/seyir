@@ -14,8 +14,9 @@ public sealed record BatchStart(StartBatchOperationRequest Request, long TotalEs
 /// <param name="PageToken">Sorgulu işte sıradaki sayfanın jetonu (boş: sayfa kalmadı).</param>
 /// <param name="NextTarget">Hedef listesinde sıradaki hedefin sırası.</param>
 /// <param name="Errors">Bu aralıkta hatalı biten hedeflerin özetleri (en yenisi sonda).</param>
+/// <param name="Rescans">Sorgulu işte yapılan yeniden tarama sayısı (<c>BatchState.rescans</c>); null: değişmez.</param>
 public sealed record BatchProgress(long Succeeded, long Failed, Google.Protobuf.ByteString PageToken, int NextTarget,
-    IReadOnlyList<string> Errors);
+    IReadOnlyList<string> Errors, int? Rescans = null);
 
 /// <summary>
 /// Batch işi (Temporal: <c>temporal-sys-batch-workflow</c>): turn'süz bir flow. Hedeflere işlem uygulamak flow'un
@@ -98,6 +99,10 @@ public sealed partial class FlowMachine
         state.FailureCount += progress.Failed;
         state.PageToken = progress.PageToken;
         state.NextTarget = progress.NextTarget;
+        if (progress.Rescans is { } rescans)
+        {
+            state.Rescans = rescans;
+        }
         foreach (string error in progress.Errors.Skip(Math.Max(0, progress.Errors.Count - BatchRecentErrors)))
         {
             state.RecentErrors.Add(error.Length > 1000 ? error[..1000] : error);
