@@ -15,6 +15,7 @@
     }
     <span class="sy-spacer"></span>
     <CliMenu Commands="@CliCommands.ForWorkflowList(Options, Namespace, _query)" />
+    <HoldWizard Namespace="@Namespace" Query="@_where" />
     <BatchStart Namespace="@Namespace" Query="@_query" />
     <a class="sy-btn" href="@Links.Start(Namespace)" title="Yeni bir workflow başlat">Başlat</a>
     <button type="button" class="sy-btn @(_auto is null ? "" : "is-on")" @onclick="ToggleAuto"
@@ -196,6 +197,7 @@
     private int _generation;
     private (string Namespace, WorkflowFilter Filter, WorkflowExecutionStatus? Status)? _applied;
     private string _query = "";   // son aramanın sorgusu (durum dahil); "daha fazla" bunu sürdürür
+    private string _where = "";   // son aramanın filtresi (durum hariç): workflow kuralı bununla konur
     private readonly List<WorkflowRow> _rows = [];
     private WorkflowPage? _next;
     private readonly Draft _draft = new();
@@ -247,6 +249,7 @@
         var status = WorkflowQueries.Parse(Status);
         string where = filter.Build(Clock.Now);
         _query = WorkflowQueries.Combine(where, status);
+        _where = where;
         _applied = (ns, filter, status);
         _rows.Clear();
         (_next, _error, _loading) = (null, null, true);
@@ -398,7 +401,7 @@
             {
                 _rows.Clear();
                 _rows.AddRange(page.Rows);
-                (_next, _query, _counts, _error) = (page, query, counts, null);
+                (_next, _query, _where, _counts, _error) = (page, query, where, counts, null);
                 StateHasChanged();
             }
         }

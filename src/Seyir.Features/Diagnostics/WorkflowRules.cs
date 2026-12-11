@@ -39,7 +39,7 @@ public static class WorkflowRules
             "Workflow bir kuralla durduruldu",
             $"\"{rule.Id}\" kuralı bu workflow'un işlerini durduruyor: workflow ve activity görevleri worker'lara verilmez, timer ve yeniden "
             + "denemeler bekler; update ve query reddedilir. Signal'lar geçmişe yazılır, kural kalkınca işlenir."
-            + (rule.Reason.Length > 0 ? $" Neden: {rule.Reason}." : ""),
+            + (rule.Reason.Length > 0 ? $" Neden: {rule.Reason.TrimEnd('.')}." : ""),
             "Kural kalkınca ya da süresi dolunca workflow kaldığı yerden devam eder. Workflow'u sonlandırmak (terminate) ya da iptal "
             + "etmek kuralı deler.",
             evidence: [("kural", rule.Id, ""), ("sorgu", rule.Query, "")]);

@@ -54,6 +54,9 @@ public static class Links
 
     public static string Batches(string ns) => $"{Ns(ns)}/batches";
 
+    /// <summary>Workflow kuralları (durdurma, yeni başlatmayı engelleme).</summary>
+    public static string Rules(string ns) => $"{Ns(ns)}/rules";
+
     /// <summary>Batch işinin ayrıntısı; iş kimliği sorgu dizgisinde.</summary>
     public static string Batch(string ns, string jobId) => $"{Ns(ns)}/batch?id={Uri.EscapeDataString(jobId)}";
 

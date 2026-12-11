@@ -34,6 +34,11 @@
         <h1 class="sy-mono">@info.Execution.WorkflowId</h1>
         <CopyButton Text="@info.Execution.WorkflowId" Title="Workflow ID'yi kopyala" />
         <StatusPill Status="status" />
+        @if (status == WorkflowExecutionStatus.Running && HeldBy() is { } heldBy)
+        {
+            <a class="sy-badge sy-badge--warn" href="@Links.Rules(Namespace)" title="Bir workflow kuralı bu workflow'u askıya aldı: işleri worker'lara verilmiyor">
+                Askıda (kural @heldBy)</a>
+        }
         <span class="sy-spacer"></span>
         <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, status == WorkflowExecutionStatus.Running)" />
         <a class="sy-btn" href="@Links.Start(Namespace, info.Execution.WorkflowId, info.Execution.RunId)"
@@ -415,6 +420,11 @@ else if (_error is null)
     private bool _following;
     private string? _liveError;
     private IReadOnlyList<Protocol.Admin.Finding>? _findings; // null: teşhis yok (kapanmış run, eski sunucu, okunamadı)
+
+    /// <summary>Workflow'u askıya alan kuralın kimliği (teşhisin <c>workflow.held</c> bulgusundan); yoksa null.</summary>
+    private string? HeldBy() => _findings?.FirstOrDefault(f => f.Code == "workflow.held") is { } held
+        ? held.Evidence.FirstOrDefault(e => e.Signal == "kural")?.Value ?? "?"
+        : null;
     private WaitProbe? _wait; // bekleyen workflow için worker'dan alınanlar; null: beklemede değil ya da sorulmadı
     private WorkflowActions? _actions;
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];

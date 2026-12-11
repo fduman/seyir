@@ -1,0 +1,277 @@
+@page "/namespaces/{Namespace}/rules"
+@implements IDisposable
+@inject RulesApi Rules
+@inject SeyirApi Api
+@inject UiClock Clock
+@inject NavigationManager Navigation
+
+<PageTitle>Workflow kuralları · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Workflow kuralları</h1>
+    @if (_spread is { } spread)
+    {
+        <span class="sy-badge @(spread.Complete ? "" : "sy-badge--warn")" title="Kümenin kural sürümü @_version">@RuleText.Spread(spread)</span>
+    }
+    <span class="sy-spacer"></span>
+    <a class="sy-btn" href="@Links.Workflows(Namespace)" title="Workflow listesinde filtre seçip 'Askıya al' ile konur">Yeni kural</a>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">
+    Bir sorguya uyan çalışan workflow'ları <b>askıya alan</b> (worker'lara iş verilmez, timer'lar bekler) ve/veya <b>yeni başlatmalarını
+    engelleyen</b> kurallar. Workflow'lara yazılmaz; kural kalkınca ya da süresi dolunca workflow'lar kaldıkları yerden sürer.
+    Toplu sonlandırmadan önce kümeyi rahatlatmak içindir. Sayfa @Refresh.TotalSeconds sn'de bir yenilenir.
+</p>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Kurallar okunamadı">@_error</Banner>
+}
+@if (_actionError is not null)
+{
+    <Banner Kind="error" Title="İşlem yapılamadı">@_actionError</Banner>
+}
+
+@if (_rules is null && _loading)
+{
+    <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 55%"></span></div></div>
+}
+else if (_rules is { Count: 0 })
+{
+    <div class="sy-empty">
+        <div class="sy-empty__title">Etkin kural yok</div>
+        <div>Workflow listesinde bir filtre seçip <b>Askıya al</b> düğmesiyle konan kurallar burada görünür.</div>
+    </div>
+}
+else if (_rules is { } rules)
+{
+    @foreach (var r in rules)
+    {
+        <div class="sy-card">
+            <div class="sy-card__head">
+                <span class="sy-mono">@r.Id</span><CopyButton Text="@r.Id" />
+                @foreach (var action in r.Actions)
+                {
+                    <span class="sy-badge sy-badge--warn">@RuleText.Label(action)</span>
+                }
+                <span class="sy-spacer"></span>
+                <span class="sy-dim" title="@r.ExpiresAt.ToDateTimeOffset().ToString("u", System.Globalization.CultureInfo.InvariantCulture)">@RuleText.Remaining(r, Clock.Now) kaldı</span>
+            </div>
+            <div class="sy-card__body">
+                <div class="sy-query-line"><span>Sorgu</span><code>@r.Query</code><CopyButton Text="@r.Query" Title="Sorguyu kopyala" /></div>
+                <p class="sy-hint">
+                    <b class="sy-num">@(_running.TryGetValue(r.Id, out var n) && n is { } count ? count.ToString(System.Globalization.CultureInfo.CurrentCulture) : "?")</b>
+                    çalışan workflow kurala uyuyor ·
+                    <a href="@Links.Workflows(Namespace, r.Query, "Running")">listele</a> ·
+                    koyan <span>@r.CreatedBy</span>, <Time Value="r.CreatedAt.ToDateTimeOffset()" />
+                    @if (!string.IsNullOrEmpty(r.Reason)) { <span> · @r.Reason</span> }
+                </p>
+                @if (!Rules.ReadOnly)
+                {
+                    <div class="sy-actions">
+                        @if (RuleText.Holds(r))
+                        {
+                            <button type="button" class="sy-btn sy-btn--danger" disabled="@_busy" @onclick="() => AskFor(r, Ask.Terminate)"
+                                    title="Kurala uyan çalışan bütün workflow'ları sonlandır (batch işi)">Hepsini sonlandır</button>
+                        }
+                        <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => ExtendAsync(r)" title="Bitişi 1 saat ileri al">+1 saat</button>
+                        <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => AskFor(r, Ask.Delete)"
+                                title="Kuralı kaldır: askıdaki workflow'lar sürer, yeni başlatmalar kabul edilir">Kaldır</button>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+}
+
+<Modal @bind-Open="_confirmOpen" Title="@(_ask == Ask.Delete ? "Kuralı kaldır" : "Hepsini sonlandır")" Dismissable="!_busy" OnSubmit="ConfirmAsync">
+    <ChildContent>
+        @if (_target is { } target)
+        {
+            <div class="sy-query-line"><span>Kural</span><code>@target.Id</code></div>
+            <div class="sy-query-line"><span>Sorgu</span><code>@target.Query</code></div>
+            @if (_ask == Ask.Delete)
+            {
+                <p>Kural kalkınca askıdaki workflow'lar kaldıkları yerden sürer ve bekleyen işleri birden dağıtılır; yeni başlatmalar kabul
+                    edilir. Askıdakileri sonlandırmak istiyorsanız önce <b>Hepsini sonlandır</b>.</p>
+            }
+            else
+            {
+                <p><b class="sy-num">@(_running.GetValueOrDefault(target.Id)?.ToString(System.Globalization.CultureInfo.CurrentCulture) ?? "?")</b>
+                    çalışan workflow sonlandırılır (workflow kodu çalışmaz). Varsayılan hızla yaklaşık
+                    @(RuleText.Estimate(_running.GetValueOrDefault(target.Id)) ?? "?") sürer; ilerleme toplu işlem sayfasında izlenir.</p>
+            }
+            <label class="sy-field"><span>Onaylamak için <b>@RuleText.ConfirmWord</b> yazın</span>
+                <input class="sy-input" @bind="_confirm" @bind:event="oninput" autocomplete="off" /></label>
+        }
+    </ChildContent>
+    <Footer>
+        <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _confirmOpen = false)" disabled="@_busy">Vazgeç</button>
+        <button type="submit" class="sy-btn sy-btn--danger-solid" disabled="@(_busy || !Confirmed)">@(_ask == Ask.Delete ? "Kaldır" : "Sonlandır")</button>
+    </Footer>
+</Modal>
+
+@code {
+    [Parameter]
+    public string Namespace { get; set; } = "default";
+
+    private enum Ask { Delete, Terminate }
+
+    private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(5);
+
+    private readonly CancellationTokenSource _disposed = new();
+    private IReadOnlyList<Seyir.Protocol.Admin.WorkflowRuleInfo>? _rules;
+    private readonly Dictionary<string, long?> _running = new(StringComparer.Ordinal);
+    private long _version;
+    private RuleSpread? _spread;
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private string? _actionError;
+    private string? _loadedFor;
+
+    private bool _confirmOpen;
+    private Ask _ask;
+    private Seyir.Protocol.Admin.WorkflowRuleInfo? _target;
+    private string? _confirm;
+    private string _jobId = "";
+
+    private bool Confirmed => string.Equals(_confirm?.Trim(), RuleText.ConfirmWord, StringComparison.OrdinalIgnoreCase);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (_loadedFor != Namespace)
+        {
+            _loadedFor = Namespace;
+            _rules = null;
+            _running.Clear();
+            await LoadAsync();
+        }
+    }
+
+    protected override void OnInitialized() => _ = RefreshLoopAsync(_disposed.Token);
+
+    private async Task RefreshLoopAsync(CancellationToken ct)
+    {
+        while (true)
+        {
+            try
+            {
+                await Task.Delay(Refresh, ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+            if (!_loading && !_busy)
+            {
+                await InvokeAsync(async () =>
+                {
+                    await LoadAsync();
+                    StateHasChanged();
+                });
+            }
+        }
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var list = await Rules.ListAsync(Namespace, _disposed.Token);
+            (_rules, _version, _error) = (list.Rules, list.Version, null);
+            _spread = await Rules.SpreadAsync(_version, _disposed.Token);
+            foreach (var rule in list.Rules)
+            {
+                _running[rule.Id] = (await Rules.DescribeAsync(rule.Id, _disposed.Token)).Running;
+            }
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = UiErrors.Of(e);
+        }
+        catch (Exception e) when (e is OperationCanceledException or RpcException)
+        {
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void AskFor(Seyir.Protocol.Admin.WorkflowRuleInfo rule, Ask ask)
+    {
+        (_target, _ask, _confirm, _confirmOpen, _actionError) = (rule, ask, null, true, null);
+        _jobId = Guid.CreateVersion7().ToString();
+    }
+
+    private async Task ConfirmAsync()
+    {
+        if (_target is not { } rule || _busy || !Confirmed)
+        {
+            return;
+        }
+        _busy = true;
+        try
+        {
+            if (_ask == Ask.Delete)
+            {
+                await Rules.DeleteAsync(rule.Id, CancellationToken.None);
+                _confirmOpen = false;
+                await LoadAsync();
+            }
+            else
+            {
+                var draft = new BatchDraft(BatchKind.Terminate, RuleText.RunningQuery(rule.Query),
+                    $"Workflow kuralı {rule.Id}: toplu sonlandırma. {rule.Reason}".Trim());
+                string job;
+                try
+                {
+                    job = await Api.StartBatchAsync(Namespace, draft, _jobId, CancellationToken.None);
+                }
+                catch (RpcException e) when (e.StatusCode == StatusCode.AlreadyExists)
+                {
+                    job = _jobId;
+                }
+                _confirmOpen = false;
+                Navigation.NavigateTo(Links.Batch(Namespace, job));
+            }
+        }
+        catch (RpcException e)
+        {
+            _confirmOpen = false;
+            _actionError = UiErrors.Of(e);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ExtendAsync(Seyir.Protocol.Admin.WorkflowRuleInfo rule)
+    {
+        _busy = true;
+        _actionError = null;
+        try
+        {
+            var left = rule.ExpiresAt.ToDateTimeOffset() - Clock.Now;
+            await Rules.ExtendAsync(rule.Id, (left > TimeSpan.Zero ? left : TimeSpan.Zero) + TimeSpan.FromHours(1), CancellationToken.None);
+            await LoadAsync();
+        }
+        catch (RpcException e)
+        {
+            _actionError = UiErrors.Of(e);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

@@ -7,7 +7,7 @@
 > ([16 — Batch işleri](16-batch.md)) çalıştırılır. Temporal'ın aynı adlı *workflow rule* RPC'leri farklıdır (activity
 > başlarken koşula uyanı duraklatır) ve Seyir'de yoktur.
 
-**Durum:** kural altyapısı, yönetim API'si, `HOLD` ve `BLOCK_START` var. Arayüz sayfası yok.
+**Durum:** kural altyapısı, yönetim API'si, `HOLD`, `BLOCK_START` ve arayüz (sihirbaz ve kurallar sayfası) var.
 
 ## Özet
 
@@ -236,6 +236,21 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 | Var olan kimlik | `AlreadyExists` |
 | Eşzamanlı değişiklik yarışı bitmedi | `Unavailable` |
 
+## Arayüz
+
+Arayüz kuralları `AdminService` üzerinden yönetir ([RulesApi](../../src/Seyir.Ui/Services/RulesApi.cs); ayrıntı
+[12 — Arayüz](12-host-gozlem-ui.md)):
+
+1. Workflow listesinde filtre seçilir, **Askıya al** ([HoldWizard](../../src/Seyir.Ui/Components/HoldWizard.razor)).
+   Kural listenin durum hariç filtresiyle konur; sayım `ExecutionStatus = 'Running' AND (filtre)` ile yapılır.
+2. Kural konunca diyalog saniyede bir `DescribeCluster` ile üyelerin `rules_version`'ına bakar ("N/N düğüm uyguladı").
+   Sürümünü bildirmeyen üye uygulamamış sayılır.
+3. Bütün düğümler uygulayınca **Hepsini sonlandır** aynı sorguyla bir terminate batch'i başlatır ve işin sayfasına gider.
+   Sonlandırma kuralı deler. Kural kendiliğinden kalkmaz: süresi dolana ya da sayfadan kaldırılana kadar durur.
+
+Diyalog kural ve iş kimliğini açılışta bir kez üretir: yeniden denemede `AlreadyExists` aynı kurala ya da işe gider.
+Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
+
 ## Testler
 
 - [WorkflowRuleTests](../../tests/Seyir.Engine.Tests/WorkflowRuleTests.cs): koşul dili, görüntü ve bitiş, saklama ve
@@ -250,6 +265,8 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 - `FlowMachineScheduleTests`: engellenen zamanlanmış başlatma atlanır ve sayılır.
 - `WorkflowRuleApiTests`: SDK'yla engellenen başlatma ve signal-with-start (`FailedPrecondition`).
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.
+- [UiRulesTests](../../tests/Seyir.Sdk.Tests/UiRulesTests.cs): arayüzün kural akışı gerçek sunucuya karşı (koy, yayılma,
+  sayım, engellenen başlatma, toplu sonlandırma, uzat, kaldır), salt-okunurda ret, `RuleText` metinleri ve tahminler.
 
 ## Değişiklik yaparken dikkat
 
@@ -268,7 +285,6 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 
 ## Bilinen eksikler
 
-- Arayüz sayfası.
 - Schedule'ın engellenen çalışma sayısı (`rule_blocked_count`) Describe'da görünmez.
 - Karışık sürümlü kümede eski sürüm düğümler durdurmaz.
 - Sticky kuyrukta park edilen turn kural kalkınca o kuyruktan verilir; worker önbelleği gitmişse sticky `ScheduleToStart`

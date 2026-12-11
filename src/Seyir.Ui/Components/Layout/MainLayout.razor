@@ -4,6 +4,7 @@
 @inject SeyirApi Api
 @inject UiClock Clock
 @inject UiBrowser Browser
+@inject RulesApi Rules
 
 @* MudBlazor sağlayıcıları, MudBlazor'dan henüz taşınmamış sayfalar ve diyaloglar için (geçiş bitince kalkar). *@
 <MudThemeProvider Theme="_mudTheme" IsDarkMode="_dark" />
@@ -36,6 +37,8 @@
             <a href="@Links.Activities(_namespace)" class="@Active(Section.Activities)"><Icon Name="activity" /> Activity'ler</a>
             <a href="@Links.Schedules(_namespace)" class="@Active(Section.Schedules)"><Icon Name="schedule" /> Schedule'lar</a>
             <a href="@Links.Batches(_namespace)" class="@Active(Section.Batches)"><Icon Name="batch" /> Toplu işlemler</a>
+            <a href="@Links.Rules(_namespace)" class="@Active(Section.Rules)"><Icon Name="pause" /> Workflow kuralları
+                @if (_activeRules is { Count: > 0 } active) { <span class="sy-count sy-count--warn">@active.Count</span> }</a>
             <a href="@Links.TaskQueues(_namespace)" class="@Active(Section.TaskQueues)"><Icon Name="queue" /> Task queue'lar</a>
             <a href="@Links.Workers(_namespace)" class="@Active(Section.Workers)"><Icon Name="worker" /> Worker'lar</a>
             <a href="@Links.Namespaces" class="@Active(Section.Namespaces)"><Icon Name="namespaces" /> Namespace'ler</a>
@@ -65,6 +68,14 @@
     </aside>
 
     <main class="sy-main">
+        @if (_activeRules is { Count: > 0 } rules && _section != Section.Rules)
+        {
+            @* Kalıcı uyarı: askıdaki workflow'lar ve engellenen başlatmalar kendiliğinden düzelmez; kural unutulmasın. *@
+            <Banner Kind="warn" Title="@($"Bu namespace'te {rules.Count} workflow kuralı etkin")">
+                @string.Join(" · ", rules.Take(3).Select(r => $"{r.Id}: {RuleText.Actions(r)} ({RuleText.Remaining(r, Clock.Now)} kaldı)"))
+                <a class="sy-above" href="@Links.Rules(_namespace)"> Kurallar</a>
+            </Banner>
+        }
         @Body
     </main>
 </div>
@@ -76,7 +87,13 @@
 </div>
 
 @code {
-    private enum Section { None, Workflows, Activities, Schedules, Batches, TaskQueues, Workers, Namespaces, Cluster }
+    private enum Section { None, Workflows, Activities, Schedules, Batches, Rules, TaskQueues, Workers, Namespaces, Cluster }
+
+    /// <summary>Kurallar ne sıklıkla okunur (banner ve menüdeki sayı).</summary>
+    private static readonly TimeSpan RulesRefresh = TimeSpan.FromSeconds(10);
+
+    private IReadOnlyList<Seyir.Protocol.Admin.WorkflowRuleInfo>? _activeRules;
+    private string? _rulesFor;
 
     private static readonly (string Key, string Icon, string Title)[] Themes =
         [("system", "monitor", "Sistem"), ("light", "sun", "Açık"), ("dark", "moon", "Koyu")];
@@ -108,6 +125,42 @@
         Navigation.LocationChanged += OnLocationChanged;
         Clock.Changed += OnClockChanged;
         _ = LoadNamespacesAsync();
+        _ = WatchRulesAsync(_disposed.Token);
+    }
+
+    /// <summary>
+    /// Seçili namespace'in etkin kuralları: namespace değişince hemen, sonra <see cref="RulesRefresh"/>'te bir okunur. Okunamazsa
+    /// (eski sunucu, ulaşılamıyor) banner gösterilmez.
+    /// </summary>
+    private async Task WatchRulesAsync(CancellationToken ct)
+    {
+        var last = DateTime.MinValue;
+        while (!ct.IsCancellationRequested)
+        {
+            if (_rulesFor != _namespace || DateTime.UtcNow - last >= RulesRefresh)
+            {
+                string ns = _namespace;
+                try
+                {
+                    var rules = (await Rules.ListAsync(ns, ct)).Rules;
+                    (_activeRules, _rulesFor) = (rules, ns);
+                }
+                catch (Exception e) when (e is RpcException or OperationCanceledException)
+                {
+                    (_activeRules, _rulesFor) = (null, ns);
+                }
+                last = DateTime.UtcNow;
+                await InvokeAsync(StateHasChanged);
+            }
+            try
+            {
+                await Task.Delay(TimeSpan.FromSeconds(1), ct);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -155,6 +208,7 @@
             ["namespaces", _, "activities", ..] or ["namespaces", _, "activity", ..] => Section.Activities,
             ["namespaces", _, "schedules", ..] or ["namespaces", _, "schedule", ..] => Section.Schedules,
             ["namespaces", _, "batches", ..] or ["namespaces", _, "batch", ..] => Section.Batches,
+            ["namespaces", _, "rules", ..] => Section.Rules,
             ["namespaces", _, "task-queues", ..] or ["namespaces", _, "task-queue", ..] => Section.TaskQueues,
             ["namespaces", _, "workers", ..] => Section.Workers,
             ["namespaces", ..] => Section.Namespaces,
@@ -175,6 +229,7 @@
                 Section.Activities => Links.Activities(ns),
                 Section.Schedules => Links.Schedules(ns),
                 Section.Batches => Links.Batches(ns),
+                Section.Rules => Links.Rules(ns),
                 Section.TaskQueues => Links.TaskQueues(ns),
                 Section.Workers => Links.Workers(ns),
                 _ => Links.Workflows(ns),

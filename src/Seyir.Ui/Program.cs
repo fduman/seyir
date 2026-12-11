@@ -39,6 +39,7 @@ var ui = UiOptions.From(builder.Configuration["Seyir:Ui:ReadOnly"]) with
     CliTls = endpointUri.Scheme == "https",
 };
 builder.Services.AddSingleton(ui);
+builder.Services.AddSingleton(sp => new RulesApi(new Seyir.Protocol.Admin.AdminService.AdminServiceClient(sp.GetRequiredService<GrpcChannel>()), ui));
 builder.Services.AddSingleton(sp => new SeyirApi(
     sp.GetRequiredService<WorkflowService.WorkflowServiceClient>(), sp.GetRequiredService<OperatorService.OperatorServiceClient>(), options: ui));
 builder.Services.AddMudServices();

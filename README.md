@@ -297,6 +297,13 @@ alır (.NET'te `WorkflowStackTrace` açılmalı), workflow'un tanımladığı qu
 (işlemler açıksa) Update gönderir. İlişkiler sekmesi kökten başlayarak bütün child ve torunları ağaç olarak gösterir. Schedule formu takvimi cron ve aralık
 satırlarıyla (ya da JSON olarak) düzenler ve sonraki 10 çalıştırmayı yazdıkça gösterir. İşlemler açıksa liste sayfasından
 workflow başlatılır ("Benzerini başlat" mevcut run'ın tip, task queue, girdi ve zaman aşımlarıyla formu doldurur). Filtre, sekme ve workflow kimliği bağlantıda taşınır (paylaşılabilir; yenileme ve geri tuşu korur).
+Çok sayıda workflow'u sonlandırmak için (işlemler açıksa) workflow listesinde filtre seçip **Askıya al**: diyalog filtreye
+uyan çalışan workflow sayısını ve sonlandırmanın tahmini süresini gösterir; "askıya al" ve "yeni başlatmayı engelle" seçilir,
+süre (1 saat–7 gün) ve neden verilir, `onayla` yazılınca bir workflow kuralı konur. Diyalog kuralın düğümlere yayılmasını
+("N/N düğüm uyguladı") ve uyan sayıyı izler; hepsi uygulayınca **Hepsini sonlandır** uyan çalışanlar için toplu sonlandırma
+başlatır. **Workflow kuralları** sayfası etkin kuralları (eylemler, sorgu, uyan çalışan sayısı, kalan süre, koyan) listeler;
+oradan da toplu sonlandırılır, süre bir saat uzatılır ya da kural kaldırılır. Etkin kural varken her sayfanın üstünde bir
+uyarı durur; askıdaki workflow'un sayfasında "Askıda (kural …)" rozeti görünür.
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update; schedule'larda duraklat/devam, şimdi çalıştır,
@@ -517,7 +524,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `seyir_held_tasks`. İkinci eylem `BLOCK_START`: uyan yeni başlatmalar (`StartWorkflowExecution`, workflow yoksa
   signal-with-start, update-with-start, `TerminateExisting` ile yerine başlatma) `FailedPrecondition` alır, mesajda kural
   kimliği yazar; çalışan workflow'a signal-with-start geçer. Schedule o çalışmayı atlar (kural kalkınca telafi etmez).
-  Child, continue-as-new, cron ve retry run'ları reddedilmez, durdurulmuş doğar. Arayüz sayfası henüz yok.
+  Child, continue-as-new, cron ve retry run'ları reddedilmez, durdurulmuş doğar. Arayüzde workflow listesinin "Askıya al"
+  düğmesi ve "Workflow kuralları" sayfası aynı işi yapar (aşağıda).
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; Temporal'ın workflow rule RPC'leri;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.

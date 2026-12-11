@@ -288,6 +288,7 @@ details.sy-details > summary { cursor: pointer; color: var(--sy-text-2); font-si
 .sy-seg--lg a, .sy-seg--lg button { font-size: var(--sy-fs-sm); padding: 5px 12px; }
 .sy-hist-toolbar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 .sy-hist-search { width: 260px; }
+.sy-checks { display: grid; gap: 6px; margin: 4px 0 12px; }
 .sy-check { display: inline-flex; align-items: center; gap: 6px; color: var(--sy-text-2); font-size: var(--sy-fs-sm); cursor: pointer; }
 .sy-live { display: inline-flex; align-items: center; gap: 6px; color: var(--sy-running); font-size: var(--sy-fs-xs); font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; }
 .sy-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--sy-running); animation: sy-pulse 1.4s ease-in-out infinite; }
