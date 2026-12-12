@@ -58,6 +58,7 @@ public static partial class VisibilityQueries
         ["TemporalScheduledStartTime"] = new("TemporalScheduledStartTime", CatalogValueType.Datetime, false),
         ["TemporalScheduledById"] = new("TemporalScheduledById", CatalogValueType.Keyword, false),
         ["TemporalSchedulePaused"] = new("TemporalSchedulePaused", CatalogValueType.Bool, false),
+        ["TemporalPauseInfo"] = new("TemporalPauseInfo", CatalogValueType.KeywordList, false),
         [NamespaceDivision] = new("TemporalNamespaceDivision", CatalogValueType.Keyword, false),
     };
 

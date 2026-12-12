@@ -115,7 +115,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             int rescans = state.Rescans;
             if (request.VisibilityQuery.Length > 0)
             {
-                var page = await ListAsync(api, request, RescanQueryOf(request.VisibilityQuery, rescans), state.PageToken, pageSize, ct);
+                var page = await ListAsync(api, request, RescanQueryOf(QueryOf(request), rescans), state.PageToken, pageSize, ct);
                 if (page.Error is { } listError)
                 {
                     // Sorgu artık geçersiz (ör. search attribute kaldırıldı): iş hatayla kapanır (Temporal: yeniden denenmeyen hata).
@@ -240,6 +240,25 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
     private sealed record Page(IReadOnlyList<Execution> Targets, ByteString Next, string? Error = null);
 
     private sealed record HistoryPage(IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events, ByteString Next);
+
+    /// <summary>
+    /// Yürütücünün sorgusu. Türe göre activity unpause'ta Temporal gibi yalnızca o türde duraklatılmış activity'si olan
+    /// workflow'lara daraltılır (Temporal: buildUnpauseActivityVisibilityQuery); describe ve memo kullanıcının sorgusunu
+    /// gösterir.
+    /// </summary>
+    public static string QueryOf(StartBatchOperationRequest request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        string query = request.VisibilityQuery;
+        if (query.Length == 0 || request.OperationCase != StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation
+            || request.UnpauseActivitiesOperation.ActivityCase != Temporalio.Api.Batch.V1.BatchOperationUnpauseActivities.ActivityOneofCase.Type)
+        {
+            return query;
+        }
+        string value = ("property:activityType=" + request.UnpauseActivitiesOperation.Type)
+            .Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal);
+        return $"{FlowMachine.PauseInfoAttribute} = '{value}' AND ({query})";
+    }
 
     /// <summary>Yeniden taramanın sorgusu: ilk geçişte sorgu olduğu gibi, sonra yalnızca açıklar (çalışan ya da duraklatılmış).</summary>
     public static string RescanQueryOf(string query, int rescans) =>

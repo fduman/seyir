@@ -56,6 +56,7 @@ public sealed partial class FlowMachine
             };
             Pending.UpsertSteps.Add(step.ScheduledEventId);
         }
+        RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -96,6 +97,7 @@ public sealed partial class FlowMachine
                 RedispatchStep(step, now, Jitter(jitter));
             }
         }
+        RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -153,6 +155,7 @@ public sealed partial class FlowMachine
                 LeaveBackoff(step); // eski denemenin alarmı bayatladı: duraklatma kalkınca dağıtılır
             }
         }
+        RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }

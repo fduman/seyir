@@ -872,7 +872,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>
     /// History, run'a bağlı bir jetonla <c>MaximumPageSize</c> (verilmezse ya da büyükse <see cref="MaxHistoryPageSize"/>)
-    /// olaylık sayfalarla döner. <c>CloseEvent</c> yalnızca kapanış olayını okur. <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
+    /// olaylık sayfalarla döner. <c>CloseEvent</c> yalnızca kapanış olayını okur (beklemesiz istekte duraklatılmış run için Temporal gibi son olayı; bekleyen istek kapanışı bekler). <c>WaitNewEvent</c> + <c>CloseEvent</c> (istemcinin sonucu beklemesi):
     /// çalıştırma kapanana ya da süre dolana kadar bekler; süre dolarsa boş sayfa ve aynı isteği tekrarlatan bir sayfa
     /// jetonu döner.
     /// </summary>
@@ -974,7 +974,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             // Yalnızca son düğüm okunur (SDK'ların GetResult'u ve arayüz bu yolu kullanır; bütün history okunmaz). Okuma bir
             // düğüm başından başlamalı: kapanış olayı çok olaylı bir düğümün sonunda olabilir.
-            var (next, lastNode) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.Info.LastJournalNodeId), context.CancellationToken);
+            var (next, lastNode, paused) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.Info.LastJournalNodeId, m.IsRunning && m.IsPaused),
+                context.CancellationToken);
             if (next == 0)
             {
                 throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
@@ -982,7 +983,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             var last = await engine.ReadHistoryAsync(flow, lastNode is > 0 && lastNode < next ? lastNode : 1, next, context.CancellationToken)
                 ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             var closed = new History();
-            if (last.Count > 0 && IsCloseEvent(last[^1].EventType))
+            // Temporal yalnızca RUNNING durumunu çalışıyor sayar: duraklatılmış run'da son olay döner (CLI describe onu okur).
+            if (last.Count > 0 && (IsCloseEvent(last[^1].EventType) || paused))
             {
                 closed.Events.Add(last[^1]);
             }

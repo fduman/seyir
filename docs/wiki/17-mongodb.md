@@ -113,6 +113,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
 | --- | --- | --- | --- |
 | 1 | `baseline` | Expand | Bütün koleksiyonlar; ikincil indeksler `flow_run_by_tree (_id.c, tree)`, `namespaces_name` (benzersiz), `search_attributes_column (_id.r, col)` (benzersiz); görünürlük indeksleri (§3.12) |
 | 2 | `contract_format_batch` | Contract | Şema değişikliği yok; küme biçim düzeyi 2 (batch flow'u). PostgreSQL/SQLite'taki `0002_contract_format_batch` ile aynı sürüm |
+| 3 | `visibility_pause_info` | Expand | Kısmi `vis_by_temporalpauseinfo (_id.r, sa.TemporalPauseInfo, ck, start_time, _id.u)` indeksi (`sa.TemporalPauseInfo` varsa). Alan zaten `sa` belgesinde yazılır. PostgreSQL/SQLite'taki `0003_visibility_pause_info` ile aynı sürüm |
 
 - **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
   indeks tanımı değişirse uygulanmış veritabanı açılmaz (alfa'da baseline yerinde düzenlenir, [10 §13.1](10-persistence.md)).
@@ -124,7 +125,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
   Çöken düğümün kilidi süre dolunca devralınır. Alınamazsa 1 sn aralıkla 5 dk denenir, sonra `TimeoutException`.
   `DisposeAsync` kendi kilidini siler.
 - **Geri alma karşılığı:** Mongo DDL'i transaction'a alınamaz. Geçmiş kayıtları bellekte toplanır ve
-  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L237)'te yazılır; commit edilmeden kapanan oturumun
+  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L248)'te yazılır; commit edilmeden kapanan oturumun
   adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
   (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
 

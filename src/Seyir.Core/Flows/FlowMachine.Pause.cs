@@ -43,6 +43,10 @@ public sealed partial class FlowMachine
         {
             return pause.RequestId.Length > 0 && pause.RequestId == requestId ? FlowOpResult.Ok : FlowOpResult.Stale;
         }
+        if (Info.Turn is { StartedEventId: 0 } pending)
+        {
+            FailTurnForPause(pending, now); // Temporal: Paused olayından önce, aynı yazıda
+        }
         Info.Pause = new FlowPause { PausedTime = Timestamp.FromDateTimeOffset(now), Identity = identity, Reason = reason, RequestId = requestId };
         var paused = NewEvent(EventType.WorkflowExecutionPaused, now);
         paused.WorkerMayIgnore = true;
@@ -54,13 +58,55 @@ public sealed partial class FlowMachine
         };
         AddPauseEvent(paused);
         _catalogChanged = true;
+        RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
 
     /// <summary>
-    /// Duraklatmayı kaldırır: <c>WorkflowExecutionUnpaused</c> yazılır, bekleyen turn ve başlamamış activity'ler dağıtılır,
-    /// turn yoksa yeni turn zamanlanır (Temporal: unpause her zaman bir workflow task ister). Duraklatılmamışsa
+    /// Zamanlanmış ama başlamamış turn duraklatmada başarısız sayılır (Temporal: ApplyWorkflowExecutionPausedEvent →
+    /// failWorkflowTask, neden 39 <c>WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED</c>, kimlik <c>history-service</c>).
+    /// Geçmiş Temporal'daki gibi <c>WorkflowTaskFailed</c>, ardından <c>WorkflowExecutionPaused</c> olur; spekülatif turn
+    /// Temporal'daki gibi önce <c>WorkflowTaskScheduled</c> ve sentezlenmiş bir <c>WorkflowTaskStarted</c> (zaman Unix 0,
+    /// istek kimliği <c>emptyUuid</c>) ile yazılır. Sticky kapanır. Yeni turn açılmaz; duraklatma kalkınca
+    /// <see cref="UnpauseWorkflow"/> 1. denemeyle yeni bir turn zamanlar (Temporal: deneme sayacı 1'e döner). Kuyruktaki
+    /// görev, geri çekilme ve sticky zaman aşımı alarmları turn'ü bulamayıp bayatlar.
+    /// </summary>
+    private void FailTurnForPause(TurnInfo turn, DateTimeOffset now)
+    {
+        if (turn.Speculative)
+        {
+            Materialize(withTasks: false); // Scheduled ayrılmış kimliğiyle; turn bu yazıda biter
+            var started = NewEvent(EventType.WorkflowTaskStarted, DateTimeOffset.UnixEpoch);
+            started.WorkflowTaskStartedEventAttributes = new WorkflowTaskStartedEventAttributes
+            {
+                ScheduledEventId = turn.ScheduledEventId,
+                Identity = ServerIdentity,
+                RequestId = EmptyUuidRequestId,
+            };
+            Append(started);
+            turn.StartedEventId = started.EventId;
+        }
+        var failed = NewEvent(EventType.WorkflowTaskFailed, now);
+        failed.WorkflowTaskFailedEventAttributes = new WorkflowTaskFailedEventAttributes
+        {
+            ScheduledEventId = turn.ScheduledEventId,
+            StartedEventId = turn.StartedEventId,
+            Cause = WorkflowTaskFailedCause.WorkflowPauseRequestedBeforeTaskStarted,
+            Identity = ServerIdentity,
+        };
+        Append(failed);
+        ClearSticky();
+        Info.Turn = null;
+    }
+
+    /// <summary>Temporal'ın başlamamış workflow task'ının istek kimliği (<c>emptyUUID</c> sabiti).</summary>
+    internal const string EmptyUuidRequestId = "emptyUuid";
+
+    /// <summary>
+    /// Duraklatmayı kaldırır: <c>WorkflowExecutionUnpaused</c> yazılır, başlamamış activity'ler dağıtılır, turn yoksa
+    /// 1. denemeyle yeni turn zamanlanır (Temporal: unpause her zaman bir workflow task ister). Önceki sürümün duraklattığı
+    /// run'da kalmış başlamamış turn yeniden dağıtılır. Duraklatılmamışsa
     /// <see cref="FlowOpResult.Stale"/>.
     /// </summary>
     public FlowOpResult UnpauseWorkflow(string identity, string reason, string requestId, DateTimeOffset now)
@@ -90,24 +136,25 @@ public sealed partial class FlowMachine
             RequestId = requestId,
         };
         AddPauseEvent(unpaused);
-        if (Info.Turn is { } turn)
+        // Duraklatılmışken yalnızca başlamış turn kalabilir (başlamamışı PauseWorkflow kapattı, yenisi zamanlanmaz): o turn
+        // bitince gelen kutusundaki olay yeni turn açar. Turn yoksa Temporal gibi 1. denemeyle yeni turn.
+        if (Info.Turn is null)
         {
-            // Çalışan turn bitince gelen kutusundaki olay yeni turn açar; bekleyen turn şimdi dağıtılır.
-            if (turn.StartedEventId == 0 && turn.RetryAt is null)
+            if (Info.FirstTurnTime is { } first)
             {
-                AddTurnDispatch(turn, now);
+                if (first.ToDateTimeOffset() <= now)
+                {
+                    StartFirstTurn(now); // ilk turn alarmı duraklatılmışken ateşlenmedi; ateşlendiyse FirstTurnTime boştur
+                }
+            }
+            else
+            {
+                ScheduleTurn(now, attempt: 1);
             }
         }
-        else if (Info.FirstTurnTime is { } first)
+        else if (Info.Turn is { StartedEventId: 0, Speculative: false, RetryAt: null } legacy)
         {
-            if (first.ToDateTimeOffset() <= now)
-            {
-                StartFirstTurn(now); // ilk turn alarmı duraklatılmışken ateşlenmedi; ateşlendiyse FirstTurnTime boştur
-            }
-        }
-        else
-        {
-            ScheduleTurn(now, attempt: 1);
+            AddTurnDispatch(legacy, now); // eski sürümün duraklattığı run: başlamamış turn'ü dağıtılmadan bekletiyordu
         }
         foreach (var step in _steps.Values)
         {
@@ -117,6 +164,7 @@ public sealed partial class FlowMachine
             }
         }
         _catalogChanged = true;
+        RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -132,6 +180,90 @@ public sealed partial class FlowMachine
         {
             Append(e);
         }
+    }
+
+    /// <summary>Duraklatılmış varlıkları listeleyen önceden tanımlı search attribute (Temporal: sadefs.TemporalPauseInfo).</summary>
+    public const string PauseInfoAttribute = "TemporalPauseInfo";
+
+    /// <summary>
+    /// <see cref="PauseInfoAttribute"/>'u duraklatma durumundan yeniden hesaplar (Temporal: updatePauseInfoSearchAttribute).
+    /// Değerler: run duraklatılmışsa <c>Workflow:&lt;workflow id&gt;</c> ve gerekçe boş değilse <c>Reason:&lt;gerekçe&gt;</c>;
+    /// duraklatılmış her bekleyen activity türü için bir kez <c>property:activityType=&lt;tür&gt;</c> (Temporal'da map sırası,
+    /// burada sıralı). Liste boşsa attribute kaldırılır. Değişmediyse görünürlük yazılmaz. Workflow olmayan flow'da yok.
+    /// </summary>
+    private void RefreshPauseInfoAttribute()
+    {
+        if (!HasTurns)
+        {
+            return;
+        }
+        List<string>? entries = null;
+        if (Info.Pause is { } pause)
+        {
+            entries = ["Workflow:" + Info.FlowId];
+            if (pause.Reason.Length > 0)
+            {
+                entries.Add("Reason:" + pause.Reason);
+            }
+        }
+        SortedSet<string>? types = null;
+        foreach (var step in _steps.Values)
+        {
+            if (step.Paused)
+            {
+                (types ??= new SortedSet<string>(StringComparer.Ordinal)).Add(step.Scheduled.ActivityType?.Name ?? "");
+            }
+        }
+        if (types is not null)
+        {
+            entries ??= [];
+            entries.AddRange(types.Select(t => "property:activityType=" + t));
+        }
+        var fields = Info.SearchAttributes?.IndexedFields;
+        if (entries is null)
+        {
+            if (fields is not null && fields.Remove(PauseInfoAttribute))
+            {
+                if (fields.Count == 0)
+                {
+                    Info.SearchAttributes = null;
+                }
+                _catalogChanged = true;
+            }
+            return;
+        }
+        var payload = new Temporalio.Api.Common.V1.Payload
+        {
+            Metadata =
+            {
+                ["encoding"] = Google.Protobuf.ByteString.CopyFromUtf8("json/plain"),
+                ["type"] = Google.Protobuf.ByteString.CopyFromUtf8("KeywordList"),
+            },
+            Data = Google.Protobuf.ByteString.CopyFrom(JsonList(entries)),
+        };
+        if (fields is not null && fields.TryGetValue(PauseInfoAttribute, out var current) && current.Equals(payload))
+        {
+            return;
+        }
+        Info.SearchAttributes ??= new Temporalio.Api.Common.V1.SearchAttributes();
+        Info.SearchAttributes.IndexedFields[PauseInfoAttribute] = payload;
+        _catalogChanged = true;
+    }
+
+    private static byte[] JsonList(List<string> items)
+    {
+        var buffer = new System.Buffers.ArrayBufferWriter<byte>();
+        using (var writer = new System.Text.Json.Utf8JsonWriter(buffer,
+                   new System.Text.Json.JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            writer.WriteStartArray();
+            foreach (string item in items)
+            {
+                writer.WriteStringValue(item);
+            }
+            writer.WriteEndArray();
+        }
+        return buffer.WrittenSpan.ToArray();
     }
 
     /// <summary>Duraklatılmış run'ın dışarıya görünen durumu (Temporal: WorkflowExecutionExtendedInfo.pause_info).</summary>
@@ -187,6 +319,7 @@ public sealed partial class FlowMachine
             Rule = new PendingActivityInfo.Types.PauseInfo.Types.Rule { RuleId = rule.Id, Identity = rule.CreatedBy, Reason = rule.Reason },
         };
         Pending.UpsertSteps.Add(step.ScheduledEventId);
+        RefreshPauseInfoAttribute();
     }
 
     /// <summary>

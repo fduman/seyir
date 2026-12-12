@@ -33,7 +33,6 @@ public sealed class SearchAttributeSchema
     private static readonly Dictionary<string, CatalogValueType> PredefinedWithoutColumn = new(StringComparer.Ordinal)
     {
         ["BatcherNamespace"] = CatalogValueType.Keyword,
-        ["TemporalPauseInfo"] = CatalogValueType.KeywordList,
         ["TemporalReportedProblems"] = CatalogValueType.KeywordList,
     };
 

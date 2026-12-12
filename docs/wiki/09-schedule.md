@@ -67,7 +67,7 @@ başlatılır; başlatılan zincir kapanınca kapanış "close watcher" mekanizm
 | İlgili: [FlowRelay.cs](../../src/Seyir.Core/Flows/FlowRelay.cs) | 362 | `RelayTarget.StartScheduledAsync` (hedef cell'de başlatma), scheduler kimliğiyle iptal/sonlandırma, `WatchedClosed` teslimi. |
 | İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1673) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
 | İlgili: [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs) | 157 | Görünürlük kaydı: `TemporalScheduler` bölümü, `TemporalSchedulePaused`, `__temporal_schedule_info` memo'su. |
-| İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L103) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
+| İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L104) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
 | İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L317) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
 | İlgili: [node.proto](../../protos/seyir/node/v1/node.proto#L143) | 279 | `DeliverScheduledStart`, `DeliverWatchedClosed`. |
 | Ayrı motor: [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` (Cronos üzerinde) — schedule'larla kod paylaşmaz. |
@@ -411,7 +411,7 @@ Schedule silinmiş ya da kapanmışsa teslim `Closed` → `NotFound` olur ve bil
 - `ListScheduleMatchingTimes`: `ScheduleTimes(start, 1000, end)` — en çok 1000 an.
 - `ListSchedules`/`CountSchedules` istek iletmez; paylaşılan görünürlük deposundan (`ICatalogStore`) okur. Sorgu workflow
   sorgu dilidir, `ScheduleId` takma adı `WorkflowId` sütunudur; filtreye her zaman `TemporalNamespaceDivision = 'TemporalScheduler'`
-  ve `ExecutionStatus = 'Running'` eklenir ([VisibilityQuery.cs:91](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L103)).
+  ve `ExecutionStatus = 'Running'` eklenir ([VisibilityQuery.cs:91](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L104)).
   Liste girdisinin `info`'su görünürlük kaydındaki `__temporal_schedule_info` memo'sundan (binary/protobuf `ScheduleListInfo`)
   çözülür; bu memo ve `TemporalSchedulePaused` attribute'u yanıttan çıkarılır. Özet `CatalogEntries.ScheduleListInfoOf`
   ([CatalogEntries.cs:124](../../src/Seyir.Core/Flows/CatalogEntries.cs#L163)) ile kayıt yazılırken üretilir: spec listeleri 10'a

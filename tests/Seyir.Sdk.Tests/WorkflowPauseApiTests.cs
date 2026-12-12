@@ -159,6 +159,150 @@ public sealed class WorkflowPauseApiTests
         Assert.Equal(StatusCode.NotFound, await FailsAsync(async () => await service.PauseWorkflowExecutionAsync(Pause("missing"), cancellationToken: Ct)));
     }
 
+    private static async Task<long> CountUntilAsync(WorkflowServiceClient service, string query, long expected)
+    {
+        while (true)
+        {
+            long count = (await service.CountWorkflowExecutionsAsync(new Api.CountWorkflowExecutionsRequest { Namespace = "default", Query = query },
+                cancellationToken: Ct)).Count;
+            if (count == expected)
+            {
+                return count;
+            }
+            await Task.Delay(100, Ct);
+        }
+    }
+
+    [Fact]
+    public async Task Pausing_fails_the_unstarted_workflow_task_and_TemporalPauseInfo_is_searchable()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var raw = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var service = new WorkflowServiceClient(raw);
+        var client = await server.ConnectAsync();
+        string queue = $"pause-{Guid.NewGuid():N}";
+        string id = $"pause-{Guid.NewGuid():N}";
+
+        await Within(async () =>
+        {
+            // Worker yok: ilk workflow task zamanlandı ama başlamadı.
+            var handle = await client.StartWorkflowAsync((PausableWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, queue));
+            await service.PauseWorkflowExecutionAsync(Pause(id), cancellationToken: Ct);
+
+            var history = (await service.GetWorkflowExecutionHistoryAsync(new Api.GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct)).History.Events;
+            Assert.Equal([Enums.EventType.WorkflowExecutionStarted, Enums.EventType.WorkflowTaskScheduled, Enums.EventType.WorkflowTaskFailed,
+                Enums.EventType.WorkflowExecutionPaused], history.Select(e => e.EventType));
+            var failed = history[2].WorkflowTaskFailedEventAttributes;
+            Assert.Equal((2L, 0L, Enums.WorkflowTaskFailedCause.WorkflowPauseRequestedBeforeTaskStarted, "history-service"),
+                (failed.ScheduledEventId, failed.StartedEventId, failed.Cause, failed.Identity));
+
+            // TemporalPauseInfo: describe'da, sorguda ve sistem öznitelikleri listesinde.
+            var described = await service.DescribeWorkflowExecutionAsync(new Api.DescribeWorkflowExecutionRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct);
+            var info = described.WorkflowExecutionInfo.SearchAttributes.IndexedFields["TemporalPauseInfo"];
+            Assert.Equal($$"""["Workflow:{{id}}","Reason:bakım"]""", info.Data.ToStringUtf8());
+            Assert.Equal("KeywordList", info.Metadata["type"].ToStringUtf8());
+            Assert.Equal(1, await CountUntilAsync(service, $"TemporalPauseInfo = 'Workflow:{id}'", 1));
+            Assert.Equal(1, await CountUntilAsync(service, $"TemporalPauseInfo IN ('Reason:bakım', 'x') AND WorkflowId = '{id}'", 1));
+            var attributes = await service.GetSearchAttributesAsync(new Api.GetSearchAttributesRequest(), cancellationToken: Ct);
+            Assert.Equal(Enums.IndexedValueType.KeywordList, attributes.Keys["TemporalPauseInfo"]);
+
+            // Unpause: 1. denemeyle yeni workflow task; değer kalkar.
+            await service.UnpauseWorkflowExecutionAsync(Unpause(id), cancellationToken: Ct);
+            Assert.Equal(0, await CountUntilAsync(service, $"TemporalPauseInfo = 'Workflow:{id}'", 0));
+            Assert.Equal(1, await CountUntilAsync(service, $"TemporalPauseInfo IS NULL AND WorkflowId = '{id}'", 1));
+
+            var activities = new PauseActivities();
+            using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<PausableWorkflow>().AddAllActivities(activities));
+            await worker.ExecuteAsync(async () =>
+            {
+                await handle.SignalAsync(wf => wf.GoAsync());
+                Assert.Equal("charged-1", await handle.GetResultAsync());
+            });
+            var after = (await handle.FetchHistoryAsync()).Events.Select(e => (int)e.EventType).ToList();
+            Assert.Equal([(int)Enums.EventType.WorkflowExecutionUnpaused, (int)Enums.EventType.WorkflowTaskScheduled], after[4..6]);
+        });
+    }
+
+    [Workflow("SlowPausedActivityWorkflow")]
+    public sealed class SlowPausedActivityWorkflow
+    {
+        [WorkflowRun]
+        public async Task<string> RunAsync() =>
+            await Workflow.ExecuteActivityAsync((FailingActivities a) => a.Flaky(), new ActivityOptions
+            {
+                StartToCloseTimeout = TimeSpan.FromSeconds(30),
+                RetryPolicy = new() { InitialInterval = TimeSpan.FromMilliseconds(200), BackoffCoefficient = 1 },
+            });
+    }
+
+    public sealed class FailingActivities
+    {
+        private volatile bool _succeed;
+
+        public void Heal() => _succeed = true;
+
+        [Activity]
+        public string Flaky() => _succeed ? "ok" : throw new InvalidOperationException("henüz değil");
+    }
+
+    [Fact]
+    public async Task Paused_activity_types_are_searchable_and_batch_unpause_by_type_targets_only_them()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var raw = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var service = new WorkflowServiceClient(raw);
+        var client = await server.ConnectAsync();
+        string queue = $"pause-{Guid.NewGuid():N}";
+        string id = $"pause-act-{Guid.NewGuid():N}";
+        string other = $"pause-other-{Guid.NewGuid():N}";
+        var activities = new FailingActivities();
+
+        await Within(async () =>
+        {
+            using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<SlowPausedActivityWorkflow>().AddAllActivities(activities));
+            await worker.ExecuteAsync(async () =>
+            {
+                var handle = await client.StartWorkflowAsync((SlowPausedActivityWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, queue));
+                await client.StartWorkflowAsync((PausableWorkflow wf) => wf.RunAsync(), new WorkflowOptions(other, $"nobody-{Guid.NewGuid():N}"));
+                await Task.Delay(500, Ct);
+                await service.PauseActivityAsync(new Api.PauseActivityRequest
+                {
+                    Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id }, Type = "Flaky", Identity = "ops",
+                }, cancellationToken: Ct);
+                Assert.Equal(1, await CountUntilAsync(service, $"TemporalPauseInfo = 'property:activityType=Flaky' AND WorkflowId STARTS_WITH 'pause-'", 1));
+                activities.Heal();
+
+                // Türe göre toplu unpause yalnızca o türde duraklatılmış activity'si olan workflow'lara gider (Temporal gibi);
+                // sorgunun yakaladığı diğer workflow'a istek gitmez, hata sayılmaz.
+                string job = $"unpause-{Guid.NewGuid():N}";
+                await service.StartBatchOperationAsync(new Api.StartBatchOperationRequest
+                {
+                    Namespace = "default", JobId = job, Reason = "devam",
+                    VisibilityQuery = $"WorkflowId IN ('{id}', '{other}')",
+                    UnpauseActivitiesOperation = new() { Identity = "ops", Type = "Flaky" },
+                }, cancellationToken: Ct);
+                Assert.Equal("ok", await handle.GetResultAsync());
+                Assert.Equal(0, await CountUntilAsync(service, $"TemporalPauseInfo = 'property:activityType=Flaky'", 0));
+                Api.DescribeBatchOperationResponse batch;
+                do
+                {
+                    await Task.Delay(100, Ct);
+                    batch = await service.DescribeBatchOperationAsync(new Api.DescribeBatchOperationRequest { Namespace = "default", JobId = job },
+                        cancellationToken: Ct);
+                }
+                while (batch.State == Enums.BatchOperationState.Running);
+                Assert.Equal((Enums.BatchOperationState.Completed, 1L, 1L, 0L, $"WorkflowId IN ('{id}', '{other}')"),
+                    (batch.State, batch.TotalOperationCount, batch.CompleteOperationCount, batch.FailureOperationCount, batch.Query));
+            });
+        });
+    }
+
     // ------------------------------------------------------------------ workflow rules
 
     private static Api.CreateWorkflowRuleRequest Rule(string id, string predicate, string query = "WorkflowType = 'RuledWorkflow'") => new()

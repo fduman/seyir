@@ -199,7 +199,18 @@ public static class MongoSchema
     /// <summary>Sürüm 2 (contract): küme biçim düzeyi 2, batch flow'u (PostgreSQL: 0002_contract_format_batch). Şema değişikliği yok.</summary>
     public static MongoSchemaStep FormatBatch { get; } = new(2, "contract_format_batch", MigrationPhase.Contract, [], []);
 
-    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch];
+    /// <summary>
+    /// Sürüm 3 (expand): <c>TemporalPauseInfo</c> sorgulanabilir (PostgreSQL: 0003_visibility_pause_info). Alan
+    /// <c>sa</c> belgesinde zaten yazılır; adım yalnızca kısmi indeksi ekler.
+    /// </summary>
+    public static MongoSchemaStep VisibilityPauseInfo { get; } = new(3, "visibility_pause_info", MigrationPhase.Expand, [],
+        [
+            new(MongoNames.Visibility, "vis_by_temporalpauseinfo",
+                new BsonDocument { { "_id.r", 1 }, { "sa.TemporalPauseInfo", 1 }, { "ck", -1 }, { "start_time", -1 }, { "_id.u", -1 } },
+                Partial: new BsonDocument("sa.TemporalPauseInfo", new BsonDocument("$exists", true))),
+        ]);
+
+    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo];
 }
 
 /// <summary>

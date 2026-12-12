@@ -107,8 +107,12 @@ Gömülü SQL kaynakları csproj'larda bildirilir:
 `<EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Sqlite.Schema.%(Filename)%(Extension)" />`
 ([Seyir.Persistence.Sqlite.csproj](../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj#L6),
 [Seyir.Persistence.Postgres.csproj](../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj#L7)).
-Bugün her iki adapter'da iki adım var: `0001_baseline.sql` (expand) ve `0002_contract_format_batch.sql` (contract; şema
-değişikliği yok, yalnızca batch flow'unun küme biçim düzeyi 2'yi işaretler, [16](16-batch.md)).
+Bugün her iki adapter'da üç adım var: `0001_baseline.sql` (expand), `0002_contract_format_batch.sql` (contract; şema
+değişikliği yok, yalnızca batch flow'unun küme biçim düzeyi 2'yi işaretler, [16](16-batch.md)) ve
+`0003_visibility_pause_info.sql` (expand; `executions_visibility`'ye türetilmiş `TemporalPauseInfo` sütunu, Postgres'te
+kısmi GIN indeksiyle; Temporal'ın visibility v1.7 `add_pause_info_search_attribute` adımının karşılığı). Postgres'te
+`STORED` sütun eklemek tabloyu yeniden yazar ve bu sürede tabloyu kilitler (Temporal'ın adımı da öyle); SQLite'ta
+`VIRTUAL` sütun yeniden yazmaz. Adım yeni olduğu için var olan alfa veritabanları checksum'a takılmadan açılır (§13.1).
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -545,7 +549,8 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 - Önceden ayrılmış sütunlar (Temporal SQL gibi): `Keyword01..10`, `KeywordList01..03`, `Text01..03`, `Int01..03`,
   `Double01..03`, `Bool01..03`, `Datetime01..03`; önceden tanımlılar: `TemporalChangeVersion`, `BinaryChecksums`,
   `BuildIds`, `BatcherUser`, `TemporalScheduledStartTime`, `TemporalScheduledById`, `TemporalSchedulePaused`,
-  `TemporalNamespaceDivision` ([VisibilityQuery.cs:52](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L52)).
+  `TemporalPauseInfo` (adım 3), `TemporalNamespaceDivision`
+  ([VisibilityQuery.cs:52](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L52)).
 - Zaman birimi (bu tabloda): SQLite'ta bütün zamanlar Unix **mikrosaniye** INTEGER; Postgres'te sistem zamanları `timestamptz`,
   search attribute `Datetime`'ları bigint Unix µs.
 - SQLite açık `id`: FTS dizini satırlara bununla bağlanır, `VACUUM` onu yeniden numaralamaz.
@@ -969,10 +974,11 @@ Proje ilkesi: *alfa sürümler arasındaki uyumsuzluk göz ardı edilebilir (ver
 - `MigrationRunner` checksum hatası mesajı açıkça "Alpha versions do not upgrade each other's databases: delete the
   database and start again." der ([MigrationRunner.cs:174](../../src/Seyir.Persistence/MigrationRunner.cs#L174)); README
   "Alpha sürümler arasında yükseltme desteklenmez: sürüm değiştirirken veritabanı sıfırdan kurulmalı" der.
-- Bu nedenle alfa döneminde şema değişiklikleri bugün **`0001_baseline.sql` yerinde düzenlenerek** yapılıyor (biçim
+- Bu nedenle alfa döneminde şema değişiklikleri çoğunlukla **`0001_baseline.sql` yerinde düzenlenerek** yapıldı (biçim
   işaretleri ayrı contract adımlarıdır, ör. `0002_contract_format_batch.sql`; şema
   yorumu "Sonraki değişiklikler yeni adımlarla gelir" diyor). Düzenleme mevcut alfa veritabanlarını checksum ile açılmaz
-  kılar; bu kabul edilen bedeldir.
+  kılar; bu kabul edilen bedeldir. Yalnızca ekleyen değişiklikler yeni expand adımıyla da gelebilir (ör.
+  `0003_visibility_pause_info.sql`): var olan veritabanları açılmaya devam eder.
 - Korunması gerekenler (silinmemeli, "alfa" gerekçesiyle gevşetilmemeli): checksum denetimi, bilinmeyen contract adımında
   başlamama, sürüm deliği denetimi, contract kapısı ve `ClusterFormat`, izleyici, `schema_history.phase`, advisory lock /
   `BEGIN IMMEDIATE` kilidi, `_notx` ayrımı, blob format sürümü (`*_codec`, `*_ver` sütunları ve `FlowCodec`'in sürüm

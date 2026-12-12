@@ -329,7 +329,7 @@ sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler
 an (`StepInfo.last_attempt_complete_time`) arasıdır: zamanlayıcıda yeni denemeden önce beklenen süre, yeniden deneme
 kararında önceki bekleme. Durum Temporal'ın `getActivityState`'i gibidir: başlamış deneme `Started`, değilse iptal
 istenmişse `CancelRequested`. Uyan activity
-[`PauseByActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L153) ile duraklatılır: `PauseInfo.Rule`
+[`PauseByActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L285) ile duraklatılır: `PauseInfo.Rule`
 {kural kimliği, kuralı oluşturanın kimliği, açıklama} dolar. Temporal'daki gibi **olay yazılmaz**. Duraklatılan activity
 `UnpauseActivity` (ya da toplu unpause) ile sürer. Kuralı silmek duraklatılmışları sürdürmez.
 
@@ -355,7 +355,7 @@ süre olur, 30 günden uzak bir Temporal bitişi kısalabilir); bitişi olmayan�
 
 **`TriggerWorkflowRule`** tek bir workflow'a uygulanır: kimlikle verilen (activity kuralı olmalı) ya da istekte tanımlanan
 kural, o workflow'un bekleyen activity'leri arasında koşula uyanları hemen duraklatır
-([`TriggerActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L196)). Çalışan deneme bunu sonraki
+([`TriggerActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L329)). Çalışan deneme bunu sonraki
 heartbeat'te `activity_paused` olarak öğrenir. `applied` en az bir activity duraklatıldıysa `true`'dur. Kuralın workflow
 sorgusu burada denetlenmez. Workflow istekteki workflow'dur.
 
@@ -463,8 +463,8 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
 
 ## Bilinen eksikler
 
-- Activity kuralının koşulunda `LastFailure` ve `StartedTime` yok. Temporal'ın kural uygulamasının arama özniteliği
-  (`TemporalPauseInfo`) doldurulmaz.
+- Activity kuralının koşulunda `LastFailure` ve `StartedTime` yok. (Kuralla duraklatılan activity'nin türü
+  `TemporalPauseInfo`'ya `property:activityType=<tür>` olarak yazılır, [06 §10](06-flow-ozellikler.md).)
 - Hem duraklatılmış (`PauseWorkflowExecution`) hem `HOLD` kuralına uyan run'da teşhis yalnızca `workflow.paused`
   bulgusunu, arayüz yalnızca "Duraklatıldı" rozetini gösterir.
 - Schedule'ın engellenen çalışma sayısı (`rule_blocked_count`) Describe'da görünmez.

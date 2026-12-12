@@ -102,8 +102,8 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | Telemetri girişi | [`TelemetryInterceptor.UnaryServerHandler`](../../src/Seyir.Server/TelemetryInterceptor.cs#L30) |
-| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1460) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L547) |
-| Yerel ya da ilet | [`RoutedAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1485) → [`PeerClients.ForwardAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L153) |
+| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1462) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L547) |
+| Yerel ya da ilet | [`RoutedAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1487) → [`PeerClients.ForwardAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L153) |
 | Döngü koruması | [`PeerClients.IsForwarded`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L85): iletilmiş istek bir daha iletilmez |
 | İstemci tarafı span | [`TracingClientInterceptor`](../../src/Seyir.Server/TracingClientInterceptor.cs#L16) |
 
@@ -309,7 +309,7 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3805) → `TimerStarted` + Alarm görevi (`fire_at`) |
+| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3813) → `TimerStarted` + Alarm görevi (`fire_at`) |
 | İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L574): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
 | Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1546) → `engine.UpdateAsync(machine.FireAlarm)` |
 | Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1299) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
@@ -350,7 +350,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [10](10-persistence.md).
    sürümü `UpsertAsync` ile yazar. Okuma bildirimden sonra 150 ms bekler (`CatalogLinger`). Geç işlenen eski bir görev
    yeni kaydı ezmez.
 4. Sorgu: [`ListWorkflowExecutions`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs#L24) →
-   [`VisibilityQueries.Parse`](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L167) → `QueryParser` →
+   [`VisibilityQueries.Parse`](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L168) → `QueryParser` →
    `CatalogFilter` ağacı → adapter'ın SQL çevirmeni.
 
 Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
@@ -359,7 +359,7 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3454) |
+| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3458) |
 | Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:870–823](../../src/Seyir.Core/Flows/FlowEngine.cs#L923)) |
 | Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1596–1561](../../src/Seyir.Core/Flows/FlowEngine.cs#L1660)): kapanan run ve ardılı aynı transaction'da |
 
@@ -442,7 +442,7 @@ Ayrıntı: [06](06-flow-ozellikler.md) (Reset, Rebuild).
 Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
-   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3965)).
+   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3973)).
 2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1764) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.

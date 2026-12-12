@@ -81,6 +81,13 @@ public sealed partial class WorkflowServiceEndpoint
             var query = activities
                 ? await ParseActivityQueryAsync(request.VisibilityQuery, realm, context.CancellationToken)
                 : await ParseQueryAsync(request.VisibilityQuery, realm, context.CancellationToken);
+            string narrowed = Batch.BatchRunner.QueryOf(request);
+            if (!activities && narrowed != request.VisibilityQuery)
+            {
+                // Kullanıcı sorgusu önce kendi başına doğrulandı (parantezi kapatıp daraltmayı delemesin, GROUP BY reddedilsin).
+                Require(query.GroupBy is null, "invalid query: 'GROUP BY' clause is not supported by batch operations");
+                query = await ParseQueryAsync(narrowed, realm, context.CancellationToken);
+            }
             Require(query.GroupBy is null, "invalid query: 'GROUP BY' clause is not supported by batch operations");
             total = (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter, null), context.CancellationToken)).Count;
         }

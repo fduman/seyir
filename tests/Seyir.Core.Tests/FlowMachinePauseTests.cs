@@ -70,6 +70,21 @@ public sealed class FlowMachinePauseTests
     }
 
     [Fact]
+    public void Unpause_dispatches_an_unstarted_turn_left_by_a_run_paused_with_the_previous_version()
+    {
+        var m = Start();
+        long scheduled = m.Info.Turn.ScheduledEventId;
+        // Önceki sürüm duraklatmada başlamamış turn'ü bırakıp yalnızca dağıtımı durduruyordu.
+        m.Info.Pause = new FlowPause { PausedTime = Timestamp.FromDateTimeOffset(T0), Identity = "op", Reason = "", RequestId = "p-0" };
+
+        Assert.Equal(FlowOpResult.Ok, m.UnpauseWorkflow("op", "", "u-1", T0.AddSeconds(1)));
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowExecutionUnpaused], changes.Events.Select(e => e.EventType));
+        Assert.Contains(Dispatches(changes), d => d.Turn is { } t && t.ScheduledEventId == scheduled);
+        Assert.Equal(scheduled, m.Info.Turn.ScheduledEventId);
+    }
+
+    [Fact]
     public void Pause_writes_an_event_and_no_new_turn_is_scheduled_until_unpause()
     {
         var m = Start();
@@ -146,19 +161,191 @@ public sealed class FlowMachinePauseTests
     }
 
     [Fact]
-    public void A_scheduled_turn_is_not_started_while_paused_and_is_dispatched_again_on_unpause()
+    public void A_scheduled_turn_fails_with_cause_39_before_the_paused_event_and_unpause_schedules_a_fresh_turn()
     {
         var m = Start();
         long scheduled = m.Info.Turn.ScheduledEventId;
         Assert.Equal(FlowOpResult.Ok, m.PauseWorkflow("op", "", "", T0.AddSeconds(1)));
-        m.TakeChanges();
-        Assert.Equal(FlowOpResult.Stale, m.RecordTurnStarted(scheduled, "poll", "worker", T0.AddSeconds(2)));
+        var paused = m.TakeChanges();
+        // Temporal 1.32: 2 Scheduled, 3 WorkflowTaskFailed (neden 39, history-service), 4 Paused.
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowExecutionPaused], paused.Events.Select(x => x.EventType));
+        var failed = paused.Events[0].WorkflowTaskFailedEventAttributes;
+        Assert.Equal((scheduled, 0L, WorkflowTaskFailedCause.WorkflowPauseRequestedBeforeTaskStarted, "history-service"),
+            (failed.ScheduledEventId, failed.StartedEventId, failed.Cause, failed.Identity));
+        Assert.Null(m.Info.Turn);
+        Assert.Empty(Dispatches(paused));
+        Assert.Equal(FlowOpResult.Stale, m.RecordTurnStarted(scheduled, "poll", "worker", T0.AddSeconds(2))); // kuyruktaki görev bayat
 
         Assert.Equal(FlowOpResult.Ok, m.UnpauseWorkflow("op", "", "", T0.AddSeconds(3)));
         var unpaused = m.TakeChanges();
-        Assert.Equal([EventType.WorkflowExecutionUnpaused], unpaused.Events.Select(x => x.EventType)); // aynı turn sürer
-        Assert.Single(Dispatches(unpaused), d => d.Turn?.ScheduledEventId == scheduled);
-        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(scheduled, "poll", "worker", T0.AddSeconds(4)));
+        Assert.Equal([EventType.WorkflowExecutionUnpaused, EventType.WorkflowTaskScheduled], unpaused.Events.Select(x => x.EventType));
+        Assert.Equal(1, unpaused.Events[1].WorkflowTaskScheduledEventAttributes.Attempt);
+        Assert.Single(Dispatches(unpaused), d => d.Turn?.ScheduledEventId == m.Info.Turn!.ScheduledEventId);
+        StartTurn(m, T0.AddSeconds(4));
+    }
+
+    [Fact]
+    public void A_retrying_sticky_turn_fails_on_pause_clears_sticky_and_restarts_at_attempt_one()
+    {
+        var m = Start();
+        long started = StartTurn(m, T0);
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, new TurnCompletion([Timer()], "worker") { StickyQueue = "sticky-1",
+            StickyScheduleToStart = TimeSpan.FromSeconds(5) }, T0));
+        m.TakeChanges();
+        Assert.Equal(FlowOpResult.Ok, m.Signal("go", null, null, "client", "s-1", T0.AddSeconds(1)));
+        m.TakeChanges();
+        Assert.True(m.Info.Turn.Sticky);
+        long scheduled = m.Info.Turn.ScheduledEventId;
+
+        Assert.Equal(FlowOpResult.Ok, m.PauseWorkflow("op", "neden", "", T0.AddSeconds(2)));
+        var paused = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowExecutionPaused], paused.Events.Select(x => x.EventType));
+        Assert.Equal(scheduled, paused.Events[0].WorkflowTaskFailedEventAttributes.ScheduledEventId);
+        Assert.Equal("", m.Info.StickyTaskQueue); // Temporal: failWorkflowTask sticky'yi kapatır
+        // Sticky ScheduleToStart alarmı turn'ü bulamaz.
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(new AlarmRecord
+        {
+            RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
+            TurnTimeout = new TurnTimeout { ScheduledEventId = scheduled, Attempt = 1, TimeoutType = (int)TimeoutType.ScheduleToStart },
+        }, T0.AddSeconds(8)));
+
+        m.UnpauseWorkflow("op", "", "", T0.AddSeconds(9));
+        var unpaused = m.TakeChanges();
+        var next = unpaused.Events.Single(x => x.EventType == EventType.WorkflowTaskScheduled).WorkflowTaskScheduledEventAttributes;
+        Assert.Equal((1, "orders", TaskQueueKind.Normal), (next.Attempt, next.TaskQueue.Name, next.TaskQueue.Kind));
+    }
+
+    [Fact]
+    public void A_turn_waiting_in_retry_backoff_fails_on_pause_and_its_retry_alarm_goes_stale()
+    {
+        var m = Start();
+        for (int i = 0; i < 2; i++)
+        {
+            long started = StartTurn(m, T0, "poll-" + i);
+            Assert.Equal(FlowOpResult.Ok, m.FailTurnByRunner(started, WorkflowTaskFailedCause.WorkflowWorkerUnhandledFailure,
+                new Failure { Message = "boom" }, "worker", T0));
+        }
+        var retry = Alarms(m.TakeChanges()).Single(a => a.TurnRetry is not null);
+        Assert.NotNull(m.Info.Turn.RetryAt);
+        Assert.Equal(3, m.Info.Turn.Attempt);
+
+        m.PauseWorkflow("op", "", "", T0.AddSeconds(1));
+        var paused = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.WorkflowExecutionPaused], paused.Events.Select(x => x.EventType));
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(retry, T0.AddSeconds(5)));
+
+        m.UnpauseWorkflow("op", "", "", T0.AddSeconds(6));
+        var unpaused = m.TakeChanges();
+        Assert.Equal(1, unpaused.Events.Single(x => x.EventType == EventType.WorkflowTaskScheduled).WorkflowTaskScheduledEventAttributes.Attempt);
+        Assert.Single(Dispatches(unpaused), d => d.Turn is not null); // geri çekilmesiz
+    }
+
+    [Fact]
+    public void A_speculative_turn_that_has_not_started_is_written_with_a_synthesized_start_and_failed()
+    {
+        var m = Start();
+        Complete(m, T0);
+        Assert.Equal(FlowOpResult.Ok, m.RequestTurnForUpdate(T0.AddSeconds(1)));
+        Assert.True(m.HasSpeculativeTurn);
+        long scheduled = m.Info.Turn.ScheduledEventId;
+
+        Assert.Equal(FlowOpResult.Ok, m.PauseWorkflow("op", "", "", T0.AddSeconds(2)));
+        var paused = m.TakeChanges();
+        // Temporal 1.32: 5 Scheduled, 6 Started (zaman 0, history-service, emptyUuid), 7 Failed (39), 8 Paused.
+        Assert.Equal([EventType.WorkflowTaskScheduled, EventType.WorkflowTaskStarted, EventType.WorkflowTaskFailed, EventType.WorkflowExecutionPaused],
+            paused.Events.Select(x => x.EventType));
+        Assert.Equal(scheduled, paused.Events[0].EventId);
+        var started = paused.Events[1];
+        Assert.Equal((DateTimeOffset.UnixEpoch, scheduled, "history-service", "emptyUuid"),
+            (started.EventTime.ToDateTimeOffset(), started.WorkflowTaskStartedEventAttributes.ScheduledEventId,
+                started.WorkflowTaskStartedEventAttributes.Identity, started.WorkflowTaskStartedEventAttributes.RequestId));
+        var failed = paused.Events[2].WorkflowTaskFailedEventAttributes;
+        Assert.Equal((scheduled, started.EventId, WorkflowTaskFailedCause.WorkflowPauseRequestedBeforeTaskStarted),
+            (failed.ScheduledEventId, failed.StartedEventId, failed.Cause));
+        Assert.False(m.HasSpeculativeTurn);
+        Assert.Null(m.Info.Turn);
+        Assert.Empty(Dispatches(paused));
+        Assert.Equal(FlowOpResult.Stale, m.RecordTurnStarted(scheduled, "poll", "worker", T0.AddSeconds(3)));
+
+        m.UnpauseWorkflow("op", "", "", T0.AddSeconds(4));
+        Assert.Equal([EventType.WorkflowExecutionUnpaused, EventType.WorkflowTaskScheduled], m.TakeChanges().Events.Select(x => x.EventType));
+    }
+
+    private static bool CatalogTouched(FlowChanges c) => c.Tasks.Any(t => t.Kind == CellQueueKind.Catalog);
+
+    private static List<string>? PauseInfo(FlowMachine m) =>
+        m.Info.SearchAttributes?.IndexedFields.TryGetValue("TemporalPauseInfo", out var p) == true
+            ? System.Text.Json.JsonSerializer.Deserialize<List<string>>(p.Data.ToStringUtf8())
+            : null;
+
+    [Fact]
+    public void TemporalPauseInfo_lists_the_paused_workflow_its_reason_and_paused_activity_types()
+    {
+        var m = Start();
+        Complete(m, T0, Activity("a1", "Charge"), Activity("a2", "Ship"), Activity("a3", "Charge"));
+        Assert.Null(PauseInfo(m));
+
+        Assert.Equal(FlowOpResult.Ok, m.PauseSteps(new StepSelector(ActivityType: "Ship"), "op", "", T0.AddSeconds(1)));
+        var stepPaused = m.TakeChanges();
+        Assert.Equal(["property:activityType=Ship"], PauseInfo(m));
+        Assert.True(CatalogTouched(stepPaused));
+        var payload = m.Info.SearchAttributes.IndexedFields["TemporalPauseInfo"];
+        Assert.Equal(("json/plain", "KeywordList"), (payload.Metadata["encoding"].ToStringUtf8(), payload.Metadata["type"].ToStringUtf8()));
+
+        m.PauseSteps(new StepSelector(ActivityType: "Charge"), "op", "", T0.AddSeconds(2));
+        m.PauseWorkflow("op", "bakım", "", T0.AddSeconds(3));
+        var paused = m.TakeChanges();
+        Assert.Equal(["Workflow:order-1", "Reason:bakım", "property:activityType=Charge", "property:activityType=Ship"], PauseInfo(m));
+        Assert.True(CatalogTouched(paused));
+        using (var json = System.Text.Json.JsonDocument.Parse(CatalogEntries.Of(m, 1, SearchAttributeSchema.Empty).SearchAttributes!))
+        {
+            Assert.Equal(PauseInfo(m), json.RootElement.GetProperty("TemporalPauseInfo").EnumerateArray().Select(e => e.GetString()));
+        }
+
+        m.UnpauseWorkflow("op", "", "", T0.AddSeconds(4));
+        m.TakeChanges();
+        Assert.Equal(["property:activityType=Charge", "property:activityType=Ship"], PauseInfo(m));
+
+        m.UnpauseSteps(new StepSelector(ActivityType: "Charge"), false, false, TimeSpan.Zero, T0.AddSeconds(5));
+        Assert.Equal(["property:activityType=Ship"], PauseInfo(m));
+        m.UnpauseSteps(new StepSelector(All: true), false, false, TimeSpan.Zero, T0.AddSeconds(6));
+        Assert.Null(m.Info.SearchAttributes); // boş liste: attribute kaldırılır
+        Assert.True(CatalogTouched(m.TakeChanges()));
+
+        // Değişmeyen değer görünürlüğü yeniden yazmaz.
+        m.PauseWorkflow("op", "", "", T0.AddSeconds(7));
+        Assert.Equal(["Workflow:order-1"], PauseInfo(m)); // boş gerekçe yazılmaz
+        m.TakeChanges();
+        m.PauseSteps(new StepSelector(ActivityType: "Nothing"), "op", "", T0.AddSeconds(8));
+        Assert.False(CatalogTouched(m.TakeChanges()));
+    }
+
+    [Fact]
+    public void TemporalPauseInfo_drops_an_activity_type_when_its_paused_activity_leaves()
+    {
+        var m = Start();
+        Complete(m, T0, Activity("a1", "Charge"));
+        long step = m.Steps.Keys.Single();
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(step, "p1", "w", T0.AddSeconds(1), attempt: 1));
+        m.PauseSteps(new StepSelector(ActivityType: "Charge"), "op", "", T0.AddSeconds(2));
+        Assert.Equal(["property:activityType=Charge"], PauseInfo(m));
+        m.TakeChanges();
+        // Duraklatılmış ama çalışan deneme biter (Temporal'da değer bayat kalır, burada düşer).
+        Assert.Equal(FlowOpResult.Ok, m.CompleteStep(step, null, "w", T0.AddSeconds(3), attempt: 1));
+        Assert.Null(PauseInfo(m));
+        Assert.True(CatalogTouched(m.TakeChanges()));
+    }
+
+    [Fact]
+    public void Activity_rule_pause_is_reflected_in_TemporalPauseInfo()
+    {
+        var (limits, _) = WithActivityRule("ActivityType = 'Charge'");
+        var m = Start(limits);
+        Complete(m, T0, Activity("a1", "Charge"));
+        Assert.Null(PauseInfo(m));
+        Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(m.Steps.Keys.Single(), "p1", "w", T0.AddSeconds(1), attempt: 1));
+        Assert.Equal(["property:activityType=Charge"], PauseInfo(m));
+        Assert.True(CatalogTouched(m.TakeChanges()));
     }
 
     [Fact]

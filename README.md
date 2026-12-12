@@ -496,10 +496,14 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   ateşlenir, signal ve iptal istekleri geçmişe yazılır ve devam ettirilince işlenir; activity zaman aşımları işlemeye
   devam eder. Turn heartbeat'i (`ForceCreateNewWorkflowTask`) `FailedPrecondition` alır. Update `FailedPrecondition`, query
   `QueryRejected` (`PAUSED`) alır; sonlandırma ve run zaman aşımı çalışır. Aynı `request_id` ile yinelenen duraklatma
-  işlemsizdir, başka bir duraklatma ve duraklatılmamış workflow'a devam `FailedPrecondition` döner. Temporal'dan farklar:
-  zamanlanmış ama başlamamış workflow task başarısız yazılmaz, devam edince dağıtılır; duraklatılmışken başarısız olan
-  activity'nin yeniden denemesi de devam edince dağıtılır; `TemporalPauseInfo` arama özniteliği doldurulmaz. Temporal'da
-  toplu duraklatma yoktur, Seyir'de de yoktur.
+  işlemsizdir, başka bir duraklatma ve duraklatılmamış workflow'a devam `FailedPrecondition` döner. Zamanlanmış ama
+  başlamamış workflow task Temporal'daki gibi `WorkflowTaskFailed` (neden `WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED`)
+  ile kapanır; devam ettirilince yeni bir workflow task açılır. `TemporalPauseInfo` arama özniteliği Temporal'daki gibi
+  doldurulur (`Workflow:<id>`, `Reason:<gerekçe>`, duraklatılmış her activity türü için `property:activityType=<tür>`) ve
+  sorgulanabilir: `temporal workflow list --query "TemporalPauseInfo='Workflow:siparis-1'"`. Temporal'dan farklar:
+  duraklatılmışken başarısız olan activity'nin yeniden denemesi devam edince dağıtılır; duraklatılmış activity
+  bekleyenlerden çıkınca türü `TemporalPauseInfo`'dan düşer (Temporal'da bayat kalır). Temporal'da toplu duraklatma
+  yoktur, Seyir'de de yoktur.
 - **Temporal workflow rule'ları:** `CreateWorkflowRule`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ListWorkflowRules`,
   `TriggerWorkflowRule` (`WorkflowService`). Kural, görünürlük sorgusuna uyan workflow'larda koşula uyan activity'yi
   başlarken (ilk deneme ya da yeniden deneme) duraklatır; deneme hakkı bitmiş activity'yi de başarısız etmek yerine

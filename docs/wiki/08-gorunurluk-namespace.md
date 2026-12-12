@@ -212,10 +212,10 @@ derinlik 64 (`MaxDepth`: parantez, `NOT`, tekli işaret, demet, fonksiyon; özyi
 
 ### 4.2 Çözümleme: sütun, tip, operatör, değer
 
-[VisibilityQueries.Parse](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L167) Temporal'ın query converter'ının
+[VisibilityQueries.Parse](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L168) Temporal'ın query converter'ının
 sırasını izler: önce sütun çözülür, sonra değer tipi, sonra operatör denetlenir; mesajlar Temporal'ınkiyle aynıdır.
 
-**Sütun çözümü** ([Resolver.Column](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L217)), sırayla:
+**Sütun çözümü** ([Resolver.Column](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L218)), sırayla:
 
 1. Sistem alanları (`SystemColumns`): `WorkflowId`, `RunId`, `WorkflowType`, `StartTime`, `ExecutionTime`, `CloseTime`,
    `ExecutionStatus` (sütun `status`, Int; duraklatılmış workflow'da `Paused`, iç durum `Running` kalsa da,
@@ -223,12 +223,13 @@ sırasını izler: önce sütun çözülür, sonra değer tipi, sonra operatör 
    `HistorySizeBytes`, `ParentWorkflowId`, `ParentRunId`, `RootWorkflowId`, `RootRunId`.
 2. Önceden tanımlı (`PredefinedColumns`): `TemporalChangeVersion`, `BinaryChecksums`, `BuildIds` (KeywordList),
    `BatcherUser`, `TemporalScheduledStartTime`, `TemporalScheduledById`, `TemporalSchedulePaused`,
-   `TemporalNamespaceDivision`.
+   `TemporalPauseInfo` (KeywordList; duraklatılmış workflow ve activity türleri, değerleri sunucu yazar,
+   [06 §10](06-flow-ozellikler.md); sütunu şema adımı 3 ekler, [10](10-persistence.md)), `TemporalNamespaceDivision`.
 3. Realm'in kayıtlı özel attribute'ları (takma ad → ayrılmış sütun).
 4. Ayrılmış sütun adının kendisi (`Keyword01`, `Int02`...; Temporal da kabul eder).
 5. Hiçbiri değilse `invalid search attribute: <ad>`.
 
-**Operatör desteği** ([Resolver.Compare](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L263)):
+**Operatör desteği** ([Resolver.Compare](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L264)):
 
 | Tip | İzinli operatörler | Üretilen filtre |
 | --- | --- | --- |
@@ -238,7 +239,7 @@ sırasını izler: önce sütun çözülür, sonra değer tipi, sonra operatör 
 | Int, Double, Bool, Datetime, ExecutionStatus | `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN`, `NOT IN` (+ `BETWEEN`, Bool ve ExecutionStatus hariç) | `CatalogCompare`, `CatalogIn`, `CatalogBetween` |
 | RunId | yalnızca `=`, `!=`, `IN`, `NOT IN` | Yalnızca Temporal'ın yazdığı küçük harfli tireli GUID biçimi eşleşir; başka metin `CatalogNone` (hata değil) |
 
-**Değer çevirisi** ([Resolver.Value / Check](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L365)):
+**Değer çevirisi** ([Resolver.Value / Check](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L366)):
 
 - `ExecutionStatus`: enum adı (`'Running'`, tam ad; `Enum.TryParse` kullanılmaz çünkü virgüllü adları birleştirirdi) ya da
   geçerli sayı → `long`.
@@ -347,7 +348,7 @@ sequenceDiagram
   başlangıç (nanosaniye). Child'ın kökü zincirin en üst atasıdır. Standalone activity ve schedule için
   `TemporalNamespaceDivision` (ve schedule'da `TemporalSchedulePaused`) eklenir, kimlik sütununa activity/schedule
   kimliği yazılır, schedule'ın liste özeti memo'ya (`__temporal_schedule_info`) konur.
-- **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
+- **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L232)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
 - **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2030)): kapanmış
@@ -381,7 +382,7 @@ sequenceDiagram
   (`force`) her zaman. Depo okunamazsa en çok 1 dk eski şema kullanılır. En çok 10 000 realm önbellekte (dolunca hepsi
   atılır). Bu düğümde kayıt değişince nesil sayacı artar, okuma sürerken başlamış eski liste önbelleğe yazılmaz: kaydı
   yapan düğüm hemen görür.
-- **Doğrulama** ([SearchAttributeSchema.Validate](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L158)): en çok 100
+- **Doğrulama** ([SearchAttributeSchema.Validate](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L157)): en çok 100
   anahtar; sistem adı yazılamaz; kayıtsız ad `search attribute X is not defined` (run'da zaten duran, kaydı sonradan
   kaldırılmış ad yalnızca boş değerle silinebilir); değer tipe göre çözülmeli (`json/plain` ya da `binary/null`; KeywordList
   metin dizisi; diğer tiplerde tek elemanlı dizi değerin kendisi, çok elemanlı geçersiz; Int `int64`; Double sonlu;
@@ -391,8 +392,8 @@ sequenceDiagram
   ([WorkflowServiceEndpoint.cs:255](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L257)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
-  [FlowMachine.cs:3047](../../src/Seyir.Core/Flows/FlowMachine.cs#L3098); başka realm'e giden child'da yalnızca boyut).
-- `IsReserved`: sistem adları, önceden tanımlılar, sütunsuz önceden tanımlılar (`BatcherNamespace`, `TemporalPauseInfo`,
+  [FlowMachine.cs:3047](../../src/Seyir.Core/Flows/FlowMachine.cs#L3102); başka realm'e giden child'da yalnızca boyut).
+- `IsReserved`: sistem adları, önceden tanımlılar, sütunsuz önceden tanımlılar (`BatcherNamespace`,
   `TemporalReportedProblems`: saklanır ama sorgulanamaz), `NamespaceId`, `Memo`, `MemoEncoding`, `VisibilityTaskKey`,
   `Temporal` ile başlayan her ad ve ayrılmış sütun adları.
 
@@ -475,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.c
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
   ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L191)).
-- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3973) `kapanış + retention`
+- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L3981) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**

@@ -2482,6 +2482,10 @@ public sealed partial class FlowMachine
         _steps.Remove(step.ScheduledEventId);
         Pending.UpsertSteps.Remove(step.ScheduledEventId);
         Pending.DeleteSteps.Add(step.ScheduledEventId);
+        if (step.Paused)
+        {
+            RefreshPauseInfoAttribute(); // duraklatılmış activity bekleyenlerden çıktı (Temporal değeri bayat bırakır)
+        }
 
         if (step.StartedTime is not null)
         {
@@ -3756,6 +3760,10 @@ public sealed partial class FlowMachine
             _steps.Remove(scheduledEventId);
             Pending.UpsertSteps.Remove(scheduledEventId);
             Pending.DeleteSteps.Add(scheduledEventId);
+            if (step.Paused)
+            {
+                RefreshPauseInfoAttribute();
+            }
             if (step.RetryAt is not null)
             {
                 _backoffSteps--;

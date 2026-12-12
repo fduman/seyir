@@ -274,7 +274,7 @@ bunu fark etmez; yalnızca "reddedilen update geçmişte görünmez" davranış�
 - **Çevirme** `Materialize` ([:172](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L172)): ayrılmış kimliklerle
   Scheduled (ve Started) yazılır; kimlik kayarsa `InvalidOperationException` (invariant). `withTasks` true ise turn'ün
   kalıcı işleri eklenir (başlamadıysa dispatch kaydı + sticky ise ScheduleToStart alarmı; başladıysa StartToClose
-  alarmı). `Append` her çağrıda önce `Materialize` çağırır ([FlowMachine.cs:2503](../../src/Seyir.Core/Flows/FlowMachine.cs#L2554)),
+  alarmı). `Append` her çağrıda önce `Materialize` çağırır ([FlowMachine.cs:2503](../../src/Seyir.Core/Flows/FlowMachine.cs#L2558)),
   `TakeChanges` de bekleyen değişiklik varsa çağırır ([FlowMachine.cs:1295](../../src/Seyir.Core/Flows/FlowMachine.cs#L1332)):
   böylece **spekülatif turn hiçbir zaman kalıcı duruma yazılmaz** (Temporal: closeTransaction'da çevirme). Başka bir
   yazının çevirmesi `close_transaction` nedeniyle sayılır.
@@ -335,11 +335,11 @@ worker baştan replay etmez. Worker süresinde almazsa task normal kuyruğa dön
   ([Sticky.cs:58](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L58)) boş, normal kuyrukla aynı, `/_sys/` önekli ya da
   kimlik sınırını aşan adı kabul etmez (sticky kapanır); süreyi 0 ise 10 sn'ye, 30 sn'den büyükse 30 sn'ye kırpar.
 - `ScheduleTurn` sticky açıksa turn'ü sticky kuyruğa yazar (`TaskQueueKind.Sticky`, `NormalName`) ve ScheduleToStart
-  alarmı kurar ([FlowMachine.cs:2604](../../src/Seyir.Core/Flows/FlowMachine.cs#L2655)).
+  alarmı kurar ([FlowMachine.cs:2604](../../src/Seyir.Core/Flows/FlowMachine.cs#L2659)).
 - `RecordTurnStarted` ([FlowMachine.cs:666](../../src/Seyir.Core/Flows/FlowMachine.cs#L683)): sticky poller'a normal turn
   verilmez (Stale); sticky turn başka kuyruktan alınırsa sticky kapanır (başka worker baştan replay eder).
 - Başarısızlık/zaman aşımında `RescheduleAfterFailure` sticky'yi kapatır ve sticky turn'ün hatası **deneme sayılmaz**
-  ([FlowMachine.cs:2735](../../src/Seyir.Core/Flows/FlowMachine.cs#L2786)).
+  ([FlowMachine.cs:2735](../../src/Seyir.Core/Flows/FlowMachine.cs#L2790)).
 - `TimeOutStickyTurn` ([Sticky.cs:82](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L82)): sticky turn süresinde
   başlamadıysa `WorkflowTaskTimedOut(ScheduleToStart)` yazılır, turn normal kuyrukta deneme sayılmadan yeniden zamanlanır.
 - `ResetSticky` ([Sticky.cs:40](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L40)): `ResetStickyTaskQueue` RPC'si ve
@@ -543,9 +543,9 @@ dokunulmaz** (görev jetonu denemeye bağlı), istekler deneme bitince uygulanı
 | Metot | Başlamamış deneme | Çalışan deneme |
 | --- | --- | --- |
 | `PauseSteps` ([:40](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L40)) | `Paused=true`, `PauseInfo`; dağıtılmaz, lane'deki görev bayatlar (`RecordStepStarted` duraklatılmış başlamamış step'i Stale sayar) | Sürer; heartbeat'te `Paused`; başarısız olursa sonraki deneme duraklatma kalkana kadar bekler (`RetryStep` dağıtmaz). ScheduleToClose işlemeye devam eder. |
-| `UnpauseSteps` ([:69](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L69)) | Jitter kadar rastgele gecikmeyle hemen (geri çekilmedeyse kendi zamanında; `resetAttempts` ise hemen) yeniden dağıtılır | `ResetAttemptRequested` / `ResetHeartbeatRequested` işaretlenir |
-| `ResetSteps` ([:108](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L109)) | Deneme 1, (keepPaused değilse) duraklatma kalkar, hemen dağıtılır; `restoreOriginal` seçenekleri geri alır | `ResetRequested` (heartbeat'te `activity_reset`), deneme başarısız/zaman aşımıyla bitince `ApplyPendingStepReset` sayacı sıfırlar; sonraki deneme workflow activity'sinde 2 (Temporal'daki gibi), standalone activity'de geri çekilmesiz ve yeniden deneme hakkına bakılmadan 1 (`RetryStateAfterAttempt`; iptal istendiyse yok) |
-| `UpdateStepOptions` ([:163](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L165)) | Maske yolları uygulanır; task queue değiştiyse yeni kuyruğa yeniden dağıtılır; geri çekilmedeyken retry politikası kısaldıysa deneme öne alınır | Süren zaman aşımları yeni son tarihlerine kurulur (`RearmStepTimeouts`) |
+| `UnpauseSteps` ([:69](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L70)) | Jitter kadar rastgele gecikmeyle hemen (geri çekilmedeyse kendi zamanında; `resetAttempts` ise hemen) yeniden dağıtılır | `ResetAttemptRequested` / `ResetHeartbeatRequested` işaretlenir |
+| `ResetSteps` ([:108](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L111)) | Deneme 1, (keepPaused değilse) duraklatma kalkar, hemen dağıtılır; `restoreOriginal` seçenekleri geri alır | `ResetRequested` (heartbeat'te `activity_reset`), deneme başarısız/zaman aşımıyla bitince `ApplyPendingStepReset` sayacı sıfırlar; sonraki deneme workflow activity'sinde 2 (Temporal'daki gibi), standalone activity'de geri çekilmesiz ve yeniden deneme hakkına bakılmadan 1 (`RetryStateAfterAttempt`; iptal istendiyse yok) |
+| `UpdateStepOptions` ([:163](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L168)) | Maske yolları uygulanır; task queue değiştiyse yeni kuyruğa yeniden dağıtılır; geri çekilmedeyken retry politikası kısaldıysa deneme öne alınır | Süren zaman aşımları yeni son tarihlerine kurulur (`RearmStepTimeouts`) |
 
 `UpdateStepOptions` önce **bütün** eşleşen step'leri doğrular, sonra uygular (geçersiz istek hiçbir step'i değiştirmez).
 Maske yolları snake_case ya da camelCase (`NormalizePath`), bilinmeyen yol `Invalid`. İlk değişiklikte zamanlamadaki hâl
@@ -553,7 +553,7 @@ Maske yolları snake_case ya da camelCase (`NormalizePath`), bilinmeyen yol `Inv
 
 **Zaman aşımı alarmlarının yeniden denetimi.** Seçenek değişikliği, duraklatma ve sıfırlama aynı deneme numarasıyla son
 tarihi kaydırabilir. Bu yüzden eski alarmlar bayat sayılmak yerine ateşlendiklerinde `RecheckStepDeadline`
-([:522](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L525)) ile son tarihi güncel seçeneklerden yeniden
+([:522](../../src/Seyir.Core/Flows/FlowMachine.StepOperations.cs#L528)) ile son tarihi güncel seçeneklerden yeniden
 hesaplar: süre kalktıysa Stale, uzadıysa yeni son tarihe ertelenir. Heartbeat alarmı kendi zamanını taşır
 (`HeartbeatTimeoutTime`); süre kaldırılınca alan temizlenip bekleyen alarm bayatlar.
 
@@ -785,7 +785,7 @@ aşımı) sıradakini zamanlar. İptal ve sonlandırma cron'u durdurur. SDK'da `
   gecikme = sonraki zaman − şimdi (sıkı döngü koruması `MinRunBackoff` ile en az 1 sn ömür). Ardıl kapanışla aynı yazıda
   doğar; kapanış olayı `NewExecutionRunId` taşır. Girdi, header ve search attribute'lar motor tarafından önceki run'ın
   başlangıç olayından kopyalanır (`CompleteSuccessorAsync`).
-- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3398](../../src/Seyir.Core/Flows/FlowMachine.cs#L3449)).
+- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3398](../../src/Seyir.Core/Flows/FlowMachine.cs#L3453)).
 
 ```mermaid
 sequenceDiagram
@@ -830,14 +830,37 @@ Davranış Temporal sunucu kaynağından doğrulandı (`service/history/api/paus
   arayüz listesi onu bulur; `ExecutionStatus = 'Running'` onu saymaz (Temporal'daki gibi).
 - [`PauseWorkflow`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L29): kapalı run `Closed`; zaten duraklatılmışsa aynı
   `request_id` `Ok` (işlemsiz), başkası `Stale`. Olay, turn sürüyorsa inbox'a, değilse doğrudan yazılır.
-  [`UnpauseWorkflow`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L66): duraklatılmamışsa `Stale`; kaldırınca
-  başlamamış turn'ü yeniden dağıtır; turn yoksa ilk turn gecikmesi bitmişse ilk turn'ü, gecikme yoksa her zaman yeni bir
-  turn açar (Temporal: unpause her zaman bir workflow task ister). Başlamamış, duraklatılmamış, geri çekilmede olmayan
-  step'lerin görevlerini yeniden verir (`AddStepDispatchTask`; süreleri yeniden kurmaz). Duraklatmadan önce verilmiş ama
-  alınmamış görev ikinci kez verilir; ikincisi bayat bulunur (zararsız, backlog büyür).
-- **Kapılar** (duraklatılmışken): `ScheduleTurn` ve `AddTurnDispatch` turn dağıtmaz; `AddStepDispatchTask` (bütün step
-  dağıtımları buradan geçer) görev yazmaz ama `ScheduleToStart` süresi kurulur; `RecordTurnStarted` başlamamış turn için,
-  `RecordStepStarted` her step için `Stale` döner (lane'deki görev bayatlar); `AddExternal` (signal, timer, iptal…) olayı
+- **Zamanlanmış ama başlamamış turn** ([`FailTurnForPause`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L75)): Temporal'daki
+  gibi aynı yazıda başarısız sayılır (`ApplyWorkflowExecutionPausedEvent` → `failWorkflowTask`). Geçmiş Temporal 1.32.3
+  ile birebirdir (CLI 1.10.2'nin dev sunucusunda denendi): `WorkflowTaskFailed` (neden 39
+  `WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED`, kimlik `history-service`, `started_event_id` 0), **ardından**
+  `WorkflowExecutionPaused`. Spekülatif turn (update için açılmış, yazılmamış) önce `WorkflowTaskScheduled`, sonra
+  sentezlenmiş bir `WorkflowTaskStarted` (olay zamanı Unix 0, kimlik `history-service`, istek kimliği `emptyUuid`) ile
+  yazılır ve `WorkflowTaskFailed` bu Started'ı gösterir (Temporal'ın `AddWorkflowTaskFailedEvent`'i spekülatif task için
+  aynısını yapar). Sticky kapanır, `Info.Turn` boşalır; kuyruktaki görev, geri çekilme (`TurnRetry`) ve sticky
+  ScheduleToStart alarmları turn'ü bulamayıp bayatlar. Başlamış turn'e dokunulmaz (aşağıda).
+- [`UnpauseWorkflow`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L112): duraklatılmamışsa `Stale`; kaldırınca turn
+  yoksa ilk turn gecikmesi bitmişse ilk turn'ü, gecikme yoksa her zaman 1. denemeyle yeni bir turn açar (Temporal: unpause
+  `CreateWorkflowTask: true`, deneme sayacı duraklatmada 1'e döner). Geçmiş: `WorkflowExecutionUnpaused`,
+  `WorkflowTaskScheduled` (attempt 1). Duraklatılmışken yalnızca başlamış turn kalabilir; o turn bitince gelen
+  kutusundaki olay yeni turn açar. Önceki sürümün (bu değişiklikten önce) duraklattığı run'da kalmış başlamamış turn
+  yeniden dağıtılır. Başlamamış, duraklatılmamış, geri çekilmede olmayan step'lerin görevlerini yeniden
+  verir (`AddStepDispatchTask`; süreleri yeniden kurmaz). Duraklatmadan önce verilmiş ama alınmamış görev ikinci kez
+  verilir; ikincisi bayat bulunur (zararsız, backlog büyür).
+- **`TemporalPauseInfo` arama özniteliği** ([`RefreshPauseInfoAttribute`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L194);
+  Temporal: `updatePauseInfoSearchAttribute`): `Info.SearchAttributes`'a yazılan KeywordList. Değerler Temporal'ınkiyle
+  aynı biçimdedir: run duraklatılmışsa `Workflow:<workflow id>` ve gerekçe boş değilse `Reason:<gerekçe>`; duraklatılmış
+  (`StepInfo.paused`, elle ya da workflow kuralıyla) her bekleyen activity türü için bir kez
+  `property:activityType=<tür>`. Liste boşalınca attribute silinir. Yeniden hesaplandığı yerler: pause/unpause,
+  `PauseSteps`/`UnpauseSteps`/`ResetSteps`, kuralla duraklatma (`PauseStepByRule`) ve duraklatılmış step'in bekleyenlerden
+  çıkması. Değer değişmediyse görünürlük yazılmaz. Describe'da, `ListWorkflowExecutions`/`Count` sorgusunda
+  (`TemporalPauseInfo = 'Workflow:x'`) ve `GetSearchAttributes`'ta sistem özniteliği olarak görünür ([08](08-gorunurluk-namespace.md)).
+  Workflow olmayan flow'da (standalone activity) yazılmaz. Önceki sürümde duraklatılmış run ve activity'ler için geriye
+  dönük doldurma yoktur: attribute bir sonraki pause durum değişikliğinde yazılır. Continue-as-new, retry/cron ve reset yeni run'a taşımaz
+  (yeni run'ın öznitelikleri komuttan ya da Started olayından gelir).
+- **Kapılar** (duraklatılmışken): `ScheduleTurn` turn zamanlamaz, `AddTurnDispatch` dağıtmaz; `AddStepDispatchTask` (bütün step
+  dağıtımları buradan geçer) görev yazmaz ama `ScheduleToStart` süresi kurulur; `RecordTurnStarted` başlamamış turn için
+  (savunma; duraklatmada böyle turn kalmaz), `RecordStepStarted` her step için `Stale` döner (lane'deki görev bayatlar); `AddExternal` (signal, timer, iptal…) olayı
   yazar ama turn açmaz; `CompleteTurn` sonrası yeni turn, spekülatif turn ve eager activity açılmaz
   (`CanOpenSpeculative`); turn heartbeat'i (`ForceCreateNewWorkflowTask`) durum değişmeden `FlowOpResult.Paused` ile
   reddedilir (`FailedPrecondition` "Workflow is paused and force create new workflow task is not allowed."). Step
@@ -854,14 +877,17 @@ Davranış Temporal sunucu kaynağından doğrulandı (`service/history/api/paus
 
 | Konu | Temporal | Seyir |
 | --- | --- | --- |
-| Zamanlanmış ama başlamamış turn | Neden 39 (`WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED`) ile başarısız yazılır | Bekler; görev bayatlar, duraklatma kalkınca yeniden dağıtılır |
 | Duraklatılmışken başarısız olan activity'nin yeniden denemesi | Dağıtılıyor görünüyor (doğrulanmadı) | Dağıtılmaz, kalkınca dağıtılır |
 | Özellik bayrağı | `frontend.WorkflowPauseEnabled` (varsayılan kapalı) | Her zaman açık |
-| `TemporalPauseInfo` arama özniteliği | Doldurulur | Doldurulmaz |
+| Duraklatılmış activity bekleyenlerden çıkınca (`TemporalPauseInfo`) | `property:activityType=…` bayat kalır, run kapanınca da (1.32.3'te denendi) | Tür listeden düşer; kapanan run'ın değeri kapanış anındaki gibi kalır |
+| `TemporalPauseInfo`'daki activity türlerinin sırası | Go map sırası (belirsiz) | Sıralı (ordinal) |
+| Başarısızlık sonrası (2.+ deneme) bekleyen turn'ün duraklatmada başarısızlığı | Transient task'ın `WorkflowTaskFailed`'ı yazılmaz (kaynaktan; denenmedi) | Seyir her denemeyi yazdığı için `WorkflowTaskFailed` yazılır (05 §4.3) |
+| Spekülatif turn'ün Scheduled olayı geçmiş okumasında | Duraklatmadan önce de `GetWorkflowExecutionHistory`'de görünür | Yazılana kadar görünmez (duraklatmada Temporal'la aynı olaylar yazılır) |
 | Toplu pause/unpause | `StartBatchOperation`'da yok | Yok |
 | İlk turn gecikmesindeyken unpause | Hemen workflow task zamanlar | Gecikmenin bitmesini bekler |
-| Duraklatılmışken başarısız olan turn | Deneme sayısı sürer (doğrulanmadı) | Yeni turn duraklatma kalkınca 1. denemeyle açılır |
+| Duraklatılmışken başarısız olan (başlamış) turn | Deneme sayısı sürer (kaynaktan; denenmedi) | Yeni turn duraklatma kalkınca 1. denemeyle açılır |
 | Var olan kimlikli update | `FailedPrecondition` (duraklatma denetimi önce) | Var olan update'e bağlanır (tekilleştirme önce) |
+| `GetWorkflowExecutionHistory` `CloseEvent` + `WaitNewEvent` duraklatılmış run'da | Hemen son olayı döner (yalnızca `RUNNING` çalışıyor sayılır) | Kapanışı bekler (SDK sonuç beklemesi sürer); beklemesiz istekte Temporal gibi son olay döner ([11](11-api.md)) |
 | Kapanan run'ın `pause_info`'su | Doğrulanmadı | Describe'da kalır (durum kapanış durumudur) |
 
 Hata kodları Temporal'ınki gibidir: ikinci duraklatma ve duraklatılmamışa unpause `FailedPrecondition`, kapalı ya da

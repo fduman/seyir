@@ -168,7 +168,9 @@ Karışık sürümde eski düğüm `Unimplemented` döner; bunu ele al ([03](03-
   [18](18-workflow-kurallari.md)).
 - Workflow duraklatma (`PauseWorkflowExecution`) lane'de değil makinede uygulanır: turn ya da step dağıtan, turn açan yeni
   bir makine yolu `IsPaused`'a bakmalı ya da `ScheduleTurn`/`AddTurnDispatch`/`AddStepDispatch`/`DispatchStep`'ten
-  geçmeli; `UnpauseWorkflow` bekletilen işi yeniden dağıtmalı ([06 §10](06-flow-ozellikler.md)).
+  geçmeli; `UnpauseWorkflow` bekletilen işi yeniden dağıtmalı ([06 §10](06-flow-ozellikler.md)). Duraklatma anında
+  başlamamış turn düşürülür (cause 39), unpause yeni turn açar. Bir step'in `Paused` bayrağını değiştiren ya da duraklatılmış
+  step'i kaldıran yeni yol `RefreshPauseInfoAttribute`'u çağırmalı; yoksa `TemporalPauseInfo` bayat kalır.
 
 ### Schedule ya da takvim motoru
 
