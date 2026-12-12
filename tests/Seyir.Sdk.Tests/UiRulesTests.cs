@@ -86,7 +86,8 @@ public sealed class UiRulesTests
         Assert.Equal("ExecutionStatus = 'Running' AND (WorkflowType = 'A')", RuleText.RunningQuery(" WorkflowType = 'A' "));
         Assert.Equal("hemen", RuleText.Estimate(0));
         Assert.Null(RuleText.Estimate(null));
-        Assert.Equal(UiClock.Brief(TimeSpan.FromSeconds(30_000)), RuleText.Estimate(1_500_000)); // 1,5 M / 50 = 30 000 sn
+        Assert.Equal(UiClock.Brief(TimeSpan.FromSeconds(273)), RuleText.Estimate(1_500_000)); // tavansız: 1,5 M / 5500 ≈ 273 sn
+        Assert.Equal(UiClock.Brief(TimeSpan.FromSeconds(600)), RuleText.Estimate(1_500_000, RuleText.SuggestedBatchRate));
         Assert.Equal(UiClock.Brief(TimeSpan.FromSeconds(1)), RuleText.Estimate(1, 1000));
 
         var cluster = new DescribeClusterResponse

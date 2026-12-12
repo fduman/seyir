@@ -109,8 +109,14 @@ public static class RuleText
         (TimeSpan.FromDays(7), "7 gün"),
     ];
 
-    /// <summary>Sunucunun varsayılan toplu işlem hızı (<c>Seyir:Batch:MaxOperationsPerSecond</c>); süre tahmini için.</summary>
-    public const double DefaultBatchRate = 50;
+    /// <summary>
+    /// Tavansız toplu sonlandırmanın kabaca hızı: tek düğümlü PostgreSQL ölçümü (Aralık 2026, ≈5.500/sn); süre tahmini için.
+    /// Sunucunun varsayılanında tavan yoktur (<c>Seyir:Batch:MaxOperationsPerSecond</c> = 0).
+    /// </summary>
+    public const double UncappedBatchRate = 5500;
+
+    /// <summary>Canlı trafiği koruyan önerilen tavan (aynı ölçümde canlı p99 bozulmadı).</summary>
+    public const double SuggestedBatchRate = 2500;
 
     /// <summary>Onay için yazılması gereken metin.</summary>
     public const string ConfirmWord = "onayla";
@@ -148,7 +154,7 @@ public static class RuleText
     /// <paramref name="count"/> workflow'u saniyede <paramref name="rate"/> işlemle sonlandırmanın kabaca süresi (ör. "8 sa 20 dk");
     /// sayı ya da hız yoksa null.
     /// </summary>
-    public static string? Estimate(long? count, double rate = DefaultBatchRate)
+    public static string? Estimate(long? count, double rate = UncappedBatchRate)
     {
         if (count is not { } n || rate <= 0)
         {

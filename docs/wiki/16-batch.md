@@ -128,7 +128,8 @@ sequenceDiagram
   sorgulu işte `ListWorkflowExecutions` (standalone activity işlemlerinde `ListActivityExecutions`) işin sayfa jetonuyla,
   hedef listesinde `next_target`'tan itibaren. Sayfa boyutu `clamp(hız × 20, 1, 1000)`: bir sayfa ≈20 sn sürer, ilerleme kira
   süresi içinde yazılır (Temporal'ın sayfası hep 1000). Her hedeften önce hız sınırı (başlangıçlar eşit aralıkla, `1 / hız`
-  sn; hız istekteki değer, 0 ise ayar, ayarla tavanlanır; 10 ms'den kısa beklemeler yapılmaz, birikip sonra beklenir) ve
+  sn; hız istekteki değer, 0 ise ayar, ayarla tavanlanır; ikisi de 0 ise tavan yok, bekleme yapılmaz ve sayfa 1000;
+  [`RateOf`](../../src/Seyir.Features/Batch/BatchRunner.cs#L230); 10 ms'den kısa beklemeler yapılmaz, birikip sonra beklenir) ve
   saniyede bir "iş hâlâ çalışıyor mu" denetimi (Stop sonrası en çok ~1 sn daha işlem). Sayfanın hedefleri **eşzamanlı**
   işlenir: aynı anda süren işlem sayısı eşzamanlılık penceresiyle sınırlıdır (aşağıda). Sayfa bitince (bütün işlemler
   bitince) `CheckpointBatch`; sonuç `Ok` değilse (iş kapandı, başka yürütücü ilerletti, cell kaybedildi) ya da son sayfaysa
@@ -145,7 +146,7 @@ sequenceDiagram
   `MaxRescans` = 3 kez; bir yeniden tarama hiç hedef bulamazsa durulur). İlk geçişte kaçanlar yakalanır: listeden sonra
   continue-as-new ile yeni run'a geçenler (eski run'a sonlandırma `NotFound`, ilk geçişte hatalı sayılır), sayfalar
   okunurken başlayanlar. Yeniden taramada `NotFound` (görünürlüğün henüz kapanmış görmediği hedef) sayılmaz.
-- **İşlem çağrısı** ([ApplyAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L285)): istekteki `reason`, işlem mesajının
+- **İşlem çağrısı** ([ApplyAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L290)): istekteki `reason`, işlem mesajının
   `identity`'si ve sonlandırmada `details` hedef çağrıya taşınır (Temporal #12077). Çağrılar düğümün kendi SDK portuna
   (`localhost:Seyir:Port`, host'taki `BatchChannel`) gider: yönlendirme, doğrulama, hata eşlemesi ve metrikler normal istekteki
   gibidir (Temporal'da da batcher frontend'i çağırır).
@@ -157,7 +158,7 @@ sequenceDiagram
   | `cancellation` | `RequestCancelWorkflowExecution` | var |
   | `signal` | `SignalWorkflowExecution` (ad, girdi, `header`, `identity`) | var (anahtarda signal adı) |
   | `deletion` | `DeleteWorkflowExecution` | — |
-  | `reset` | önce reset noktası ([ResetEventIdAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L429)), sonra `ResetWorkflowExecution` (yeniden uygulama türü ve hariç tutulanlar) | var |
+  | `reset` | önce reset noktası ([ResetEventIdAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L434)), sonra `ResetWorkflowExecution` (yeniden uygulama türü ve hariç tutulanlar) | var |
   | `unpause_activities`, `reset_activities`, `update_activity_options` | `UnpauseActivity`, `ResetActivity`, `UpdateActivityOptions` (türe göre ya da hepsi) | — |
   | `cancel_activities`, `terminate_activities` | `RequestCancelActivityExecution`, `TerminateActivityExecution` (neden: işlemdeki, yoksa işin nedeni) | var |
   | `delete_activities` | `DeleteActivityExecution` | — |
@@ -167,7 +168,7 @@ sequenceDiagram
   rastlanan `WorkflowTaskCompleted`. Tamamlanmış workflow task yoksa Temporal gibi `WorkflowTaskStarted` seçilir, ama Seyir'in
   reset'i yalnızca turn sonu olaylarını kabul ettiği için o hedef hatalı sayılır. Eski `reset_type`/`reset_reapply_type` alanları
   `BatchOperationKinds.ResetOptionsOf` ile `ResetOptions`'a çevrilir.
-- **Yeniden deneme** ([CallAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L482)): çağrı başına 30 sn süre sınırı;
+- **Yeniden deneme** ([CallAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L487)): çağrı başına 30 sn süre sınırı;
   `Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, `Aborted`, `Internal`, `Unknown` geçici sayılır, 100 ms'den 5 sn'ye
   geri çekilmeyle en çok 50 deneme. Öbür kodlar (`InvalidArgument`, `NotFound`, `FailedPrecondition` ...) hemen hatalı sayılır
   ve özeti (`hedef: kod: ayrıntı`) işin son hatalarına girer. Temporal da `InvalidArgument`'ı yeniden denemez; öbür kalıcı
@@ -200,7 +201,7 @@ Contract adımı ancak bütün canlı düğümler sürüm 2'yi bildiğinde uygul
 | Anahtar | Varsayılan | Not |
 | --- | --- | --- |
 | `Seyir:Batch:MaxConcurrentPerNamespace` | 1 | Temporal: `frontend.MaxConcurrentBatchOperationPerNamespace` |
-| `Seyir:Batch:MaxOperationsPerSecond` | 50 | Temporal: `worker.BatcherRPS`; istekteki değer bununla tavanlanır |
+| `Seyir:Batch:MaxOperationsPerSecond` | 0 (tavan yok) | Küme tavanı; istekteki değer bununla tavanlanır. Temporal'da 50 (`worker.BatcherRPS`) |
 | `Seyir:Batch:MaxConcurrentOperations` | 32 | İş başına aynı anda süren en çok işlem; pencere bunun altında uyarlanır. 1: sırayla |
 | `BatchWindow.Initial`, `Slack`, `DecreaseEvery`, `FloorAge` | 4, 2 ms, 250 ms, 30 sn | Pencerenin başlangıcı ve AIMD eşikleri |
 | `BatchRunner.MaxRescans`, `RescanDelay` | 3, 2 sn | Sorgulu terminate işinin yeniden taraması |
@@ -248,8 +249,9 @@ olduğunu zorlar.
 - Hedefler cell'e göre gruplanmaz: her işlem düğümün kendi SDK portundan tek tek gider ve sahibi başka düğümse oraya
   iletilir (plan F4'te önerilen iç toplu RPC yapılmadı; tek düğümlü ölçümde etkisi görülemez).
 - Yeniden tarama yalnızca terminate işinde; iptal, signal ve silmede yok.
-- Varsayılan hız (50/sn) Temporal'la aynı bırakıldı: 1,5 milyon hedef ≈8 saat. Hızlı toplu sonlandırma için
-  `Seyir:Batch:MaxOperationsPerSecond` yükseltilmeli. Pencere yalnızca batch'in kendi işlem süresine bakar; canlı trafiğin
+- Varsayılan tavansızdır (Furkan'ın kararı, Aralık 2026; Temporal'da 50/sn, 1,5 milyon hedef ≈8 saat). Canlı trafiği
+  korumak gerekirse tavan `Seyir:Batch:MaxOperationsPerSecond` ya da istekteki `max_operations_per_second` ile konur
+  (önerilen ≈2.500). Pencere yalnızca batch'in kendi işlem süresine bakar; canlı trafiğin
   gecikmesini görmez. Tek düğümlü PostgreSQL ölçümünde (Aralık 2026, 4 çekirdek Seyir, yük testi PG ayarları):
   sırayla çalışan eski yürütücü ≈1.050–1.175 terminate/sn; pencereyle tavansız ≈5.600/sn ama canlı trafiğin
   (activity 20/sn) workflow p99'u 47 ms'den 62–86 ms'ye çıktı; tavan 2.500/sn iken 2.160/sn ve p99 bozulmadı. Çok

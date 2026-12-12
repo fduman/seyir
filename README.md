@@ -91,7 +91,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
 | `Seyir:Batch:MaxConcurrentPerNamespace` | Namespace başına aynı anda çalışan en çok batch işi (varsayılan 1, Temporal gibi). |
-| `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem; istekteki değer bununla tavanlanır (varsayılan 50, Temporal: `worker.BatcherRPS`). Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. Çok sayıda workflow'u hızlı sonlandırmak için yükseltin. |
+| `Seyir:Batch:MaxOperationsPerSecond` | Batch başına saniyedeki en çok işlem (küme tavanı); istekteki değer (`--rps`, arayüzde "saniyedeki en çok işlem") bununla tavanlanır. Varsayılan 0: **tavan yok**, hız yalnızca eşzamanlılık penceresiyle (`Seyir:Batch:MaxConcurrentOperations`) sınırlanır (Temporal'ın varsayılanı 50/sn, `worker.BatcherRPS`). Tavansız iş canlı trafiği yavaşlatabilir: tek düğümlü ölçümde tavansız ≈5.500 terminate/sn yaptı ve canlı workflow p99'u %40–80 arttı; 2.500/sn tavanla ≈2.200/sn yaptı ve p99 bozulmadı. Canlı trafiği korumak için tavanı burada ya da istekte ≈2.500'e ayarlayın. Yürütücü bu düğümün `Seyir:Port`'una `localhost` üzerinden bağlanır. |
 | `Seyir:Batch:MaxConcurrentOperations` | Batch başına aynı anda süren en çok işlem (varsayılan 32; 1: sırayla). Gerçek eşzamanlılık bunun altında gecikmeye göre uyarlanır: işlemler yavaşlarsa (canlı trafik ağırlaşırsa) azalır. |
 | `Seyir:Rules:ReleasesPerSecond` | Bir workflow kuralı (Hold) kalkınca ertelenen işlerin (timer, signal'la açılacak turn, yeniden denemeler) düğüm başına saniyede salınma hızı (varsayılan 500). Hepsi aynı anda salınırsa canlı trafik yavaşlar. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
@@ -506,7 +506,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Batch işleri (geliştiriliyor):** `StartBatchOperation`, `DescribeBatchOperation`, `StopBatchOperation` ve
   `ListBatchOperations` var; iş turn'süz özel bir flow'dur ve görünürlükte `TemporalBatcher` bölümündedir. Namespace başına
   bir iş (`Seyir:Batch:MaxConcurrentPerNamespace`). İşi, cell'ini taşıyan düğümdeki yürütücü uygular: hedefleri sayfa
-  sayfa okur, düğümün kendi SDK portundaki API'yi saniyede en çok `Seyir:Batch:MaxOperationsPerSecond` (50) çağrıyla,
+  sayfa okur, düğümün kendi SDK portundaki API'yi (istekte ya da `Seyir:Batch:MaxOperationsPerSecond`'ta tavan varsa
+  saniyede en çok o kadar; varsayılan tavansız)
   gecikmeye göre uyarlanan eşzamanlılıkla (en çok `Seyir:Batch:MaxConcurrentOperations`) çağırır, geçici hatayı (en çok 50
   deneme) yeniden dener, her sayfadan sonra ilerlemeyi yazar. Sorgulu sonlandırma işi bitmeden sorguyu çalışanlara daraltıp
   yeniden tarar (en çok 3 kez): ilk geçişte kaçanlar (ör. continue-as-new ile yeni run'a geçenler) da sonlanır. Düğüm çökerse ya da cell

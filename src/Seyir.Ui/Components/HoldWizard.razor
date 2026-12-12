@@ -25,7 +25,8 @@
                     @if (_count is { } count)
                     {
                         <span><b class="sy-num">@count</b> çalışan workflow bu filtreye uyuyor.</span>
-                        <span class="sy-dim"> Toplu sonlandırma varsayılan hızla (@RuleText.DefaultBatchRate işlem/sn) yaklaşık @RuleText.Estimate(count) sürer.</span>
+                        <span class="sy-dim"> Toplu sonlandırma tavansız yaklaşık @RuleText.Estimate(count) (tek düğümde ≈@RuleText.UncappedBatchRate işlem/sn),
+                            @RuleText.SuggestedBatchRate/sn tavanla yaklaşık @RuleText.Estimate(count, RuleText.SuggestedBatchRate) sürer.</span>
                     }
                     else
                     {
@@ -72,6 +73,11 @@
                 </p>
                 @if (RuleText.Holds(_rule))
                 {
+                    <label class="sy-field"><span>Sonlandırmada saniyedeki en çok işlem (boş: sınırsız)</span>
+                        <input class="sy-input sy-num" type="number" min="0" step="any" @bind="_rate" placeholder="sınırsız" /></label>
+                    <p class="sy-dim">Tavansız sonlandırma en hızlısıdır ama canlı trafiği yavaşlatabilir (ölçümde p99 %40–80 arttı).
+                        Canlı trafiği korumak için ≈@RuleText.SuggestedBatchRate yazın. Sunucunun tavanı varsa
+                        (<code>Seyir:Batch:MaxOperationsPerSecond</code>) onu aşamaz.</p>
                     <p class="sy-dim">Bütün düğümler uyguladığında askıdaki workflow'lar toplu sonlandırılabilir. Sonlandırma kuralı deler.
                         İş bitince kuralı Kurallar sayfasından kaldırın.</p>
                 }
@@ -108,6 +114,8 @@
 
     /// <summary>Listenin filtresi (durum hariç): kural bu sorguyla konur.</summary>
     [Parameter, EditorRequired] public string Query { get; set; } = "";
+
+    private float? _rate; // boş: sınırsız
 
     private static readonly TimeSpan SpreadPoll = TimeSpan.FromSeconds(1);
 
@@ -231,7 +239,7 @@
         try
         {
             var draft = new BatchDraft(BatchKind.Terminate, RuleText.RunningQuery(rule.Query),
-                $"Workflow kuralı {rule.Id}: toplu sonlandırma. {rule.Reason}".Trim());
+                $"Workflow kuralı {rule.Id}: toplu sonlandırma. {rule.Reason}".Trim(), Rate: _rate is > 0 ? _rate.Value : 0);
             string job = await Api.StartBatchAsync(Namespace, draft, _jobId, CancellationToken.None);
             _open = false;
             Navigation.NavigateTo(Links.Batch(Namespace, job));

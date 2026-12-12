@@ -45,7 +45,7 @@
             }
             <label class="sy-field"><span>Neden (geçmişe ve işe yazılır)</span>
                 <input class="sy-input" maxlength="1000" @bind="_reason" @bind:event="oninput" placeholder="Arayüzden toplu işlem." /></label>
-            <label class="sy-field"><span>Saniyedeki en çok işlem (boş: sunucunun varsayılanı)</span>
+            <label class="sy-field"><span>Saniyedeki en çok işlem (boş: sınırsız ya da sunucunun tavanı; canlı trafiği korumak için ≈2500)</span>
                 <input class="sy-input sy-num" type="number" min="0" step="any" @bind="_rate" /></label>
             <p class="sy-dim">@Explain(_kind)</p>
             <details class="sy-hint">

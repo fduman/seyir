@@ -87,4 +87,15 @@ public sealed class BatchWindowTests
         }
         Assert.True(window.Limit > before, $"{window.Limit} > {before}");
     }
+
+    [Fact]
+    public void Rate_is_uncapped_by_default_and_capped_by_the_cluster_setting_when_given()
+    {
+        Assert.True(double.IsPositiveInfinity(BatchRunner.RateOf(0, 0))); // varsayılan: tavan yok
+        Assert.Equal(100, BatchRunner.RateOf(100, 0)); // istekteki tavan
+        Assert.Equal(2500, BatchRunner.RateOf(0, 2500)); // küme tavanı
+        Assert.Equal(2500, BatchRunner.RateOf(10_000, 2500)); // istek küme tavanını aşamaz
+        Assert.Equal(10, BatchRunner.RateOf(10, 2500));
+        Assert.Equal(0, new Seyir.Features.Node.BatchOptions().MaxOperationsPerSecond);
+    }
 }

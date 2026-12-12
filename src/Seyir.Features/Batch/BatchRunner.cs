@@ -104,7 +104,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             }
             var request = state.Request;
             double rate = RateOf(request);
-            var interval = TimeSpan.FromSeconds(1 / rate);
+            var interval = double.IsPositiveInfinity(rate) ? TimeSpan.Zero : TimeSpan.FromSeconds(1 / rate);
             int pageSize = (int)Math.Clamp(rate * 20, 1, MaxPageSize);
 
             IReadOnlyList<Execution> targets;
@@ -223,12 +223,17 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
         }
     }
 
-    /// <summary>İşin hızı: istekteki değer (0 ise varsayılan) ayarla tavanlanır.</summary>
-    private double RateOf(StartBatchOperationRequest request)
+    /// <summary>
+    /// İşin hızı: istekteki değer küme tavanıyla tavanlanır; istekte yoksa küme tavanı. İkisi de yoksa sonsuz (hız sınırı yok,
+    /// yalnızca pencere).
+    /// </summary>
+    public static double RateOf(float requested, int clusterMax)
     {
-        double max = options.MaxOperationsPerSecond;
-        return request.MaxOperationsPerSecond > 0 ? Math.Min(request.MaxOperationsPerSecond, max) : max;
+        double max = clusterMax > 0 ? clusterMax : double.PositiveInfinity;
+        return requested > 0 ? Math.Min(requested, max) : max;
     }
+
+    private double RateOf(StartBatchOperationRequest request) => RateOf(request.MaxOperationsPerSecond, options.MaxOperationsPerSecond);
 
     private sealed record Page(IReadOnlyList<Execution> Targets, ByteString Next, string? Error = null);
 

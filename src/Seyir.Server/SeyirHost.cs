@@ -346,7 +346,8 @@ public static class SeyirHost
             Batch = nodeOptions.Batch with
             {
                 MaxConcurrentPerNamespace = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentPerNamespace", nodeOptions.Batch.MaxConcurrentPerNamespace),
-                MaxOperationsPerSecond = PositiveIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
+                // 0 ya da verilmezse tavan yok.
+                MaxOperationsPerSecond = NonNegativeIntOf(config, "Seyir:Batch:MaxOperationsPerSecond", nodeOptions.Batch.MaxOperationsPerSecond),
                 MaxConcurrentOperations = PositiveIntOf(config, "Seyir:Batch:MaxConcurrentOperations", nodeOptions.Batch.MaxConcurrentOperations),
             },
             // Kural kalkınca ertelenen işlerin salınma hızı (düğüm başına, saniyede).
@@ -550,6 +551,12 @@ public static class SeyirHost
         config[key] is not { } text ? fallback
         : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) && value > 0 ? value
         : throw new InvalidOperationException($"{key} must be a positive integer, not '{text}'.");
+
+    /// <summary>Sıfır ya da pozitif tam sayı ayarı; verilmezse ya da boşsa varsayılan. Yanlış değer açılışı durdurur.</summary>
+    internal static int NonNegativeIntOf(IConfiguration config, string key, int fallback) =>
+        config[key] is not { Length: > 0 } text ? fallback
+        : int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out int value) ? value
+        : throw new InvalidOperationException($"{key} must be zero or a positive integer, not '{text}'.");
 
     /// <summary>Saniye ya da hh:mm:ss; sınırların dışı açılışı durdurur.</summary>
     internal static TimeSpan IntervalOf(string key, string value, TimeSpan min, TimeSpan max)
