@@ -35,6 +35,25 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
+    public ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            long max = 0;
+            if (_lanes.TryGetValue(lane, out var e))
+            {
+                foreach (var key in e.Tasks.Keys)
+                {
+                    if (key.Subqueue == subqueue)
+                    {
+                        max = Math.Max(max, key.Pass);
+                    }
+                }
+            }
+            return ValueTask.FromResult(max);
+        }
+    }
+
     public ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         lock (_lock)

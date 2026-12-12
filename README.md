@@ -87,6 +87,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Metrics:BreakdownByTaskQueue` | `false`: metriklerde task queue adı yerine `__omitted__` (varsayılan `true`, Temporal gibi). |
 | `Seyir:Otlp:Endpoint` | OTLP collector adresi (ör. `http://localhost:4317`); verilmezse metrik ve trace dışa aktarılmaz. Standart `OTEL_EXPORTER_OTLP_*` ortam değişkenleri de geçerli ve önceliklidir; `..._METRICS_ENDPOINT` ya da `..._TRACES_ENDPOINT` yalnızca kendi sinyalini açar. Namespace, task queue ya da tip etiketli metriklerde en çok 20 000, öbürlerinde 2000 seri. Loglar yalnızca `OTEL_EXPORTER_OTLP_LOGS_ENDPOINT` verilince ve yalnızca Warning ve üstü gider (ortak adres logları açmaz; konsol logu değişmez). |
 | `Seyir:StickyExecution` | `false`: sticky yürütmeyi kapat (varsayılan `true`). Geçersiz değer açılışı durdurur. |
+| `Seyir:Matching:Fairness` | `true`: fairness'ı aç (varsayılan `false`, Temporal'daki `matching.enableFairness` gibi). Aynı öncelikteki işler `fairness_key`'ler arasında `fairness_weight` ile orantılı paylaştırılır. Geçersiz değer açılışı durdurur. |
 | `Seyir:EagerActivityExecution` | `false`: eager activity yürütmeyi kapat (varsayılan `true`, Temporal'daki `system.enableActivityEagerExecution` gibi). Geçersiz değer açılışı durdurur. |
 | `Seyir:Migration:WatchInterval` | Şema/küme biçimi denetiminin aralığı (saniye ya da `hh:mm:ss`, 100 ms–1 sa; varsayılan 30 sn). |
 | `Seyir:Migration:ContractGateOpen` | `true`: contract adımlarını küme kapısını beklemeden uygula (eski düğümlerin kapandığından eminsen). Geçersiz değer açılışı durdurur. |
@@ -351,7 +352,11 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   durumu) SDK portunda kimlik doğrulamasız ve yalnızca okur; düğüm adlarını ve iç adreslerini gösterir.
 - **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır). Backlog'daki işler önceliğe göre verilir
   (`priority_key` 1 en yüksek, 1..5; verilmemişse 3, 5'ten büyükse 5), aynı öncelikte geliş sırasıyla. Bekleyen worker
-  varken gelen iş hemen verilir (Temporal'da da). `DescribeTaskQueue` `stats_by_priority_key` döner. Fairness yok.
+  varken gelen iş hemen verilir (Temporal'da da). `DescribeTaskQueue` `stats_by_priority_key` döner. Fairness
+  (`Seyir:Matching:Fairness`, varsayılan kapalı) açıkken aynı öncelikte sıra anahtarlar arasında ağırlıklı paylaşımdır
+  (stride scheduling; ağırlık verilmemişse 1): az işi olan anahtar, çok işi olanın arkasında beklemez. Anahtar sayaçları
+  bellektedir; task queue başka düğüme geçince bilinmeyen anahtarların işleri o andaki backlog'un arkasına girer.
+  Ağırlık override'ları (`UpdateTaskQueueConfig`) ve anahtar başına hız sınırları yok.
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa (sahip
   bilinmiyor ya da yanıt vermiyor) iş run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle (1 sn'den 1 dk'ya) yeniden
   dağıtılır (Temporal: transfer task'ın kendi geri çekilmesi); cell'in öbür task queue'lara giden işleri beklemez. Aynı

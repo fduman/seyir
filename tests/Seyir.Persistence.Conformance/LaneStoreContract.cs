@@ -143,6 +143,23 @@ public abstract class LaneStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Max_pass_is_per_subqueue()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.Equal(0, await Store.MaxPassAsync(Lane, 2, Ct));
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(1, subqueue: 1, pass: 900), T(2, subqueue: 2, pass: 40), T(3, subqueue: 2, pass: 70),
+            T(4, subqueue: 2, pass: 5), T(5, subqueue: 3, pass: 800)], Ct));
+        var other = Lane with { Kind = LaneKind.Step };
+        Assert.True(await Store.AppendAsync(other, await Store.AcquireAsync(other, Ct), [T(1, subqueue: 2, pass: 5000)], Ct));
+
+        Assert.Equal(70, await Store.MaxPassAsync(Lane, 2, Ct));
+        Assert.Equal(900, await Store.MaxPassAsync(Lane, 1, Ct));
+        Assert.Equal(0, await Store.MaxPassAsync(Lane, 4, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(3, subqueue: 2, pass: 70)], Ct));
+        Assert.Equal(40, await Store.MaxPassAsync(Lane, 2, Ct));
+    }
+
+    [Fact]
     public async Task Lanes_are_isolated_by_realm_name_and_kind()
     {
         var a = await Store.AcquireAsync(Lane, Ct);

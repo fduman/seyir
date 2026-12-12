@@ -54,4 +54,41 @@ public sealed class PriorityTests
             Assert.Equal(started.Select(s => s.Id).Order(), order.Order());
         });
     }
+
+    [Fact]
+    public async Task With_fairness_a_small_key_is_not_stuck_behind_a_big_one()
+    {
+        await using var server = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: true,
+            "--Seyir:Matching:Fairness=true");
+        var client = await server.ConnectAsync();
+        using var channel = GrpcChannel.ForAddress($"http://localhost:{server.Port}");
+        var workflows = new WorkflowServiceClient(channel);
+        string queue = $"fairness-{Guid.NewGuid():N}";
+        await Within(async () =>
+        {
+            // Worker yokken: önce büyük anahtarın 12 işi, sonra küçük anahtarın 3 işi backlog'a.
+            var ids = Enumerable.Range(1, 12).Select(i => ($"big{i}", "big")).Concat(Enumerable.Range(1, 3).Select(i => ($"small{i}", "small"))).ToList();
+            foreach (var (id, key) in ids)
+            {
+                await client.StartWorkflowAsync("NoWorker", [], new WorkflowOptions($"{queue}-{id}", queue)
+                {
+                    Priority = new Temporalio.Common.Priority(fairnessKey: key),
+                });
+            }
+            await TaskQueueTests.WaitAsync(() => TaskQueueTests.DescribeAsync(workflows, queue, TaskQueueType.Workflow, stats: true),
+                r => r.Stats.ApproximateBacklogCount == ids.Count);
+
+            // Sıra pass'e göre: her anahtar kendi i. işinde i × 1000. Küçük anahtarın işleri ilk altı iş arasında.
+            var order = new List<string>();
+            for (int i = 0; i < 6; i++)
+            {
+                var polled = await workflows.PollWorkflowTaskQueueAsync(new PollWorkflowTaskQueueRequest
+                {
+                    Namespace = "default", TaskQueue = new TaskQueue { Name = queue }, Identity = "raw-poller",
+                }, cancellationToken: Ct);
+                order.Add(polled.WorkflowExecution.WorkflowId[(queue.Length + 1)..]);
+            }
+            Assert.Equal(3, order.Count(id => id.StartsWith("small", StringComparison.Ordinal)));
+        });
+    }
 }

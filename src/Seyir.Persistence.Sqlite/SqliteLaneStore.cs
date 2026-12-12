@@ -78,6 +78,16 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         return counts;
     }
 
+    public async ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
+    {
+        await using var conn = await db.OpenAsync(ct);
+        await using var select = Command(conn, null, lane,
+            "SELECT pass FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND subqueue = $subqueue " +
+            "ORDER BY pass DESC, task_no DESC LIMIT 1;");
+        select.Parameters.AddWithValue("$subqueue", subqueue);
+        return await select.ExecuteScalarAsync(ct) is long pass ? pass : 0;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

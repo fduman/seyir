@@ -138,6 +138,34 @@ public interface ILaneStore
         return counts;
     }
 
+    /// <summary>
+    /// Seviyedeki en büyük pass (iş yoksa 0). Fairness açıkken yeni sahip bunu bilinmeyen anahtarların başlangıcı yapar:
+    /// sayaçları kaybolan anahtarların yeni işleri eski işlerinin önüne geçmesin. Varsayılan uygulama seviyeyi baştan okur;
+    /// store'lar sondan tek satır okumalı.
+    /// </summary>
+    async ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
+    {
+        long max = 0;
+        var after = LaneCursor.Start;
+        while (true)
+        {
+            var page = await ReadAsync(lane, subqueue, after, 1_000, ct);
+            foreach (var task in page)
+            {
+                if (task.Subqueue != subqueue)
+                {
+                    return max;
+                }
+                max = Math.Max(max, task.Pass);
+            }
+            if (page.Count == 0)
+            {
+                return max;
+            }
+            after = page[^1].Cursor;
+        }
+    }
+
     /// <summary>Teslim edilen (ya da bayat) işleri tek yazıda siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
     /// <remarks>
     /// Eşzamansız commit edilebilir (PostgreSQL: <c>synchronous_commit = off</c>): veritabanı çökerse silme kaybolabilir,

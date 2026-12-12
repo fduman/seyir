@@ -93,6 +93,17 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return counts;
     }
 
+    public async ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
+    {
+        // PK'nin (…, subqueue, pass, task_no) sonundan tek satır (geriye tarama).
+        await using var select = db.CreateCommand(
+            "SELECT pass FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND subqueue = $4 " +
+            "ORDER BY pass DESC, task_no DESC LIMIT 1");
+        AddKey(select.Parameters, lane);
+        select.Parameters.Add(new NpgsqlParameter<short> { TypedValue = subqueue });
+        return await select.ExecuteScalarAsync(ct) is long pass ? pass : 0;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

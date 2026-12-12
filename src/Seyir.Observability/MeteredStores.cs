@@ -244,6 +244,11 @@ public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : I
     public ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Matching, CountTasks.Begin(), inner.CountBySubqueueAsync(lane, limit, ct));
 
+    private static readonly StoreOp MaxPass = new("TaskStore", "SeyirGetMaxPass");
+
+    public ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, MaxPass.Begin(), inner.MaxPassAsync(lane, subqueue, ct));
+
     private static readonly StoreOp DeleteTaskQueues = new("TaskStore", "SeyirDeleteRealmTaskQueues");
 
     public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct) =>

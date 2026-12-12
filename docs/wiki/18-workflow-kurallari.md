@@ -158,16 +158,16 @@ flowchart LR
   konumu (seviyenin `LoadedUpTo`'su)
   onu geçer, bu yüzden her poll'da yeniden taranmaz ve arkasındaki işleri tıkamaz. Durdurulan 1,5 milyon iş bir kez taranır
   (sayfa sayfa; poll süresi dolarsa poll boş döner, sonraki devam eder).
-- Karar kilit altında, önceden çözülmüş kayıtla verilir ([`AddLoaded`](../../src/Seyir.Core/Lanes/Lane.cs#L1388),
-  [`AddAppended`](../../src/Seyir.Core/Lanes/Lane.cs#L1463)). Kural poll'un aldığı işe sonradan uyarsa poll onu park eder.
-- [`ReleaseParked`](../../src/Seyir.Core/Lanes/Lane.cs#L1748): bir kural kalkınca (`WorkflowRuleBook.Released`,
+- Karar kilit altında, önceden çözülmüş kayıtla verilir ([`AddLoaded`](../../src/Seyir.Core/Lanes/Lane.cs#L1493),
+  [`AddAppended`](../../src/Seyir.Core/Lanes/Lane.cs#L1568)). Kural poll'un aldığı işe sonradan uyarsa poll onu park eder.
+- [`ReleaseParked`](../../src/Seyir.Core/Lanes/Lane.cs#L1910): bir kural kalkınca (`WorkflowRuleBook.Released`,
   `LaneRegistry` bütün lane'lere iletir) bellekteki backlog atılır, her seviyede konum o seviyenin en küçük park edilen ya
   da bellekte bekleyen işinin hemen öncesine geri alınır ve store
   yeniden okunur; hâlâ durdurulanlar yeniden park edilir. `_releases` sayacı, o sırada süren bir okumanın park bilgisini
   ezmesini önler: eski kurallarla değerlendirilmiş okuma atılır.
 - Sahiplik kaybında (`ResetIo`) park bilgisi de sıfırlanır; store'dan yeniden okunur.
 - Backlog'a yeni yazılan işin park kararı verilirken bir kural kalkarsa (`_releases` değişti) iş park edilmez: poll
-  yeniden bakar ([`AddAppended`](../../src/Seyir.Core/Lanes/Lane.cs#L1463)).
+  yeniden bakar ([`AddAppended`](../../src/Seyir.Core/Lanes/Lane.cs#L1568)).
 
 ### Başlatıcı: kesin kapı
 
@@ -181,7 +181,7 @@ Kural yokken bu okuma yapılmaz.
 Lane'in park edilen işi yeniden okuması kendi düğümünün `Released` olayına bağlıdır. Sahip işi durdurulmuş bulduğu halde
 lane düğümünün kuralları durdurmuyorsa (kural lane düğümünde önce kalktı, lane düğümüne hiç ulaşmadı ya da süre dolumu
 saat farkıyla ayrıştı) o düğümde bir `Released` gelmeyecektir. Bu durumda lane
-[`RecheckOwnerHold`](../../src/Seyir.Core/Lanes/Lane.cs#L1706) ile `LaneOptions.OwnerHoldRecheck` (varsayılan 5 sn)
+[`RecheckOwnerHold`](../../src/Seyir.Core/Lanes/Lane.cs#L1868) ile `LaneOptions.OwnerHoldRecheck` (varsayılan 5 sn)
 sonra `ReleaseParked`'ı kendisi çağırır; hâlâ durdurulanlar yeniden park edilir.
 
 ### Alarmlar: erteleme

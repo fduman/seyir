@@ -237,7 +237,7 @@ aralığı tek `_id` aralığıdır.
   sahibin okuma konumunun gerisine iş bırakabilirdi; şerit yazısı bunu devralmayla sıralar. Şerit, aynı lane'e farklı
   cell'lerden gelen eşzamanlı eklemelerin birbirine çarpmasını azaltır. İş `$setOnInsert` upsert'iyle yazılır (tekrar
   zararsız).
-- **Silme** ([CompleteAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L156)) yalnızca snapshot'taki işlere dokunur:
+- **Silme** ([CompleteAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L167)) yalnızca snapshot'taki işlere dokunur:
   epoch belgesinde yazısız denetim ve `RelaxedTxn` (eşzamansız commit), §3.9 ile aynı gerekçe.
 - **Subqueue ve eski biçim:** `_id` `{r, n, k, q, a, t}` (subqueue, pass, task_no) olduğu için `_id` sırası okuma
   sırasıdır; [ReadAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L120) konumdan son seviyenin sonuna kadar
@@ -253,6 +253,8 @@ aralığı tek `_id` aralığıdır.
 - **Seviye başına sayım** ([CountBySubqueueAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L132)): lane'in
   `_id` aralığında `$match`, `$limit`, `$group` (`_id.q`'ya göre); `q`'su olmayan eski biçimli belge varsayılan seviyeye
   sayılır.
+- **En büyük pass** ([MaxPassAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L150)): fairness'ta yeni sahibin
+  başlangıcı; seviyenin `_id` aralığında (`a` MinKey ile MaxKey arası) ters sırada tek belge.
 - Okumalar `local` okuma düzeyinde. `DeleteRealmAsync` lane kayıtlarını (epoch ve şeritler) ilk çağrıda siler, işleri
   kimlik okuyup `$in` ile en çok `limit` tane.
 

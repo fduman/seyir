@@ -340,7 +340,12 @@ public static class SeyirHost
                     : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
                 : nodeOptions.Engine,
             // Poller ölçekleme önerileri (Temporal: PollerScalingDecision) ve worker'ların otomatik katılımı.
-            Lanes = nodeOptions.Lanes with { PollerScaling = BoolOf(config, "Seyir:PollerScaling:Enabled", nodeOptions.Lanes.PollerScaling) },
+            Lanes = nodeOptions.Lanes with
+            {
+                PollerScaling = BoolOf(config, "Seyir:PollerScaling:Enabled", nodeOptions.Lanes.PollerScaling),
+                // Aynı öncelikte işlerin fairness anahtarları arasında paylaştırılması (Temporal: matching.enableFairness).
+                Fairness = BoolOf(config, "Seyir:Matching:Fairness", nodeOptions.Lanes.Fairness),
+            },
             PollerAutoscalingAutoEnroll = BoolOf(config, "Seyir:PollerScaling:AutoEnroll", nodeOptions.PollerAutoscalingAutoEnroll),
             // Batch işleri (Temporal: frontend.MaxConcurrentBatchOperationPerNamespace, worker.BatcherRPS).
             Batch = nodeOptions.Batch with

@@ -140,6 +140,19 @@ public sealed record LaneOptions
     public bool PollerScaling { get; init; } = true;
 
     /// <summary>
+    /// Fairness (Temporal: <c>matching.enableFairness</c>, varsayılan kapalı): aynı öncelik seviyesinde işler fairness
+    /// anahtarları arasında ağırlıklarıyla orantılı paylaştırılır (stride scheduling). Kapalıyken seviye içi sıra geliş sırasıdır.
+    /// </summary>
+    public bool Fairness { get; init; }
+
+    /// <summary>
+    /// Fairness'ta seviye başına bellekte izlenen en fazla anahtar. Dolunca sırası geçmiş anahtarlar unutulur; yine dolu
+    /// kalırsa bütün sayaç sıfırlanır ve bilinmeyen anahtarlar o ana kadar verilen en büyük pass'ten başlar (sıra bozulmaz,
+    /// yalnızca adalet azalır).
+    /// </summary>
+    public int MaxFairnessKeys { get; init; } = 10_000;
+
+    /// <summary>
     /// Backlog'dan verilen iş lane'e girdiğinden beri en az bu kadar beklemişse poller artırma önerilir (Temporal:
     /// matching.pollerScalingMinimumBacklog, backlog yaşı).
     /// </summary>
@@ -1058,10 +1071,19 @@ public sealed class Lane : IDisposable
                 {
                     ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
                     var epoch = await EnsureEpochIoAsync(timeout.Token, batch.Count);
-                    var tasks = new List<LaneTask>(batch.Count);
-                    foreach (var (r, _) in batch)
+                    if (_options.Fairness)
                     {
-                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), Priorities.Level(r.Priority), 0));
+                        await LoadFairnessFloorsIoAsync(batch, timeout.Token);
+                    }
+                    var tasks = new List<LaneTask>(batch.Count);
+                    lock (_lock)
+                    {
+                        foreach (var (r, _) in batch)
+                        {
+                            short level = Priorities.Level(r.Priority);
+                            long pass = _options.Fairness ? NextPassLocked(_subqueues[level - 1], r.Priority) : 0;
+                            tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), level, pass));
+                        }
                     }
                     bool written;
                     try
@@ -1109,6 +1131,89 @@ public sealed class Lane : IDisposable
             {
                 w.Kick(); // bu arada gelen poller'lar backlog'a baksın
             }
+        }
+    }
+
+    /// <summary>
+    /// Fairness: sayacı henüz olmayan seviyelerin başlangıcını (store'daki en büyük pass) okur (<see cref="_io"/> altında,
+    /// epoch alındıktan sonra: önceki sahiplerin yazdıkları dahil).
+    /// </summary>
+    private async ValueTask LoadFairnessFloorsIoAsync(List<(DispatchRecord Record, TaskCompletionSource Done)> batch, CancellationToken ct)
+    {
+        foreach (var (r, _) in batch)
+        {
+            short level = Priorities.Level(r.Priority);
+            lock (_lock)
+            {
+                if (_subqueues[level - 1].Floor is not null)
+                {
+                    continue;
+                }
+            }
+            long max = await _store.MaxPassAsync(_key, level, ct);
+            lock (_lock)
+            {
+                var q = _subqueues[level - 1];
+                q.Floor ??= max;
+                q.MaxAssigned = Math.Max(q.MaxAssigned, max);
+            }
+        }
+    }
+
+    /// <summary>Fairness'ta pass adımının ağırlık katsayısı ve en küçük ağırlık (Temporal: <c>strideFactor</c>, <c>minWeight</c>).</summary>
+    private const int StrideFactor = 1_000;
+    private const float MinFairnessWeight = 0.001f;
+
+    /// <summary>
+    /// Yeni işin pass'i (Temporal: stride scheduling, <c>pass = max(base, önceki + max(1, 1000 / ağırlık))</c>). Base
+    /// seviyenin henüz verilmemiş en küçük pass'idir: uzun süre işi olmayan anahtar sıranın başına girer ama birikmiş
+    /// avans kazanmaz. Ağırlık 0 ya da negatifse 1'dir. Sayacı bilinmeyen anahtarın önceki pass'i seviyenin başlangıcıdır
+    /// (<see cref="Subqueue.Floor"/>): yeni sahipte ya da sayaç sıfırlanınca aynı anahtarın yeni işi eskilerinin önüne
+    /// geçmez (Temporal bilinmeyen anahtarı 0'dan başlatır).
+    /// </summary>
+    private long NextPassLocked(Subqueue q, Temporalio.Api.Common.V1.Priority? priority)
+    {
+        string key = priority?.FairnessKey ?? "";
+        float weight = priority?.FairnessWeight ?? 0;
+        weight = weight > 0 ? Math.Max(weight, MinFairnessWeight) : 1;
+        long inc = Math.Max(1, (long)(StrideFactor / weight));
+        long @base = BaseLocked(q);
+        q.Passes ??= [];
+        if (!q.Passes.TryGetValue(key, out long prev))
+        {
+            if (q.Passes.Count >= _options.MaxFairnessKeys)
+            {
+                ForgetKeysLocked(q, @base);
+            }
+            prev = q.Floor ?? 0;
+        }
+        long pass = Math.Max(@base, prev + inc);
+        q.Passes[key] = pass;
+        q.MaxAssigned = Math.Max(q.MaxAssigned, pass);
+        return pass;
+    }
+
+    /// <summary>Seviyenin henüz verilmemiş en küçük pass'i (store'da okunmamışlar okunanlardan büyüktür).</summary>
+    private static long BaseLocked(Subqueue q) => Math.Max(0, q.Backlog.First is { } first ? Math.Min(first.Value.Pass, q.LoadedUpTo.Pass) : q.LoadedUpTo.Pass);
+
+    /// <summary>
+    /// Anahtar sayacı doldu: sırası geçmiş (pass'i base'in altında) anahtarlar unutulur, bunların sonraki işi zaten base'den
+    /// başlar. Yer açılmazsa sayaç sıfırlanır ve bilinmeyen anahtarlar verilen en büyük pass'ten başlar.
+    /// </summary>
+    private void ForgetKeysLocked(Subqueue q, long @base)
+    {
+        var passes = q.Passes!;
+        foreach (var (key, pass) in passes)
+        {
+            if (pass <= @base)
+            {
+                passes.Remove(key);
+            }
+        }
+        if (passes.Count >= _options.MaxFairnessKeys)
+        {
+            passes.Clear();
+            q.Floor = q.MaxAssigned;
         }
     }
 
@@ -1472,7 +1577,22 @@ public sealed class Lane : IDisposable
             var q = SubqueueOf(task);
             if (task.Cursor <= q.LoadedUpTo)
             {
-                // store'dan zaten okundu (yazı ile belleğe alma arasında bir yükleme); ikinci kez eklenmez
+                // Okuma konumunun altına yazıldı (yalnızca fairness'ta: yeni anahtarın işi sıranın başına girer). Yazı _io
+                // altında olduğundan arada bir yükleme onu okumuş olamaz: store okuması da ona dönmeyeceği için bellekte
+                // yerine konur ya da konum ona geri çekilir.
+                if (held)
+                {
+                    ParkLocked(task);
+                    return null;
+                }
+                if (InMemoryLocked() < _options.MaxInMemoryBacklog)
+                {
+                    InsertSortedLocked(q, task);
+                }
+                else
+                {
+                    RewindLocked(q, Before(task.Cursor));
+                }
             }
             else if (held && !q.StoreMayHaveMore)
             {
@@ -1496,6 +1616,48 @@ public sealed class Lane : IDisposable
             }
             return TakeWaiterLocked();
         }
+    }
+
+    /// <summary>İşi seviyenin belleğinde (pass, task_no) sırasındaki yerine koyar.</summary>
+    private static void InsertSortedLocked(Subqueue q, LaneTask task)
+    {
+        if (q.Backlog.Last is not { } last || last.Value.Cursor <= task.Cursor)
+        {
+            q.Backlog.AddLast(task);
+            return;
+        }
+        for (var node = q.Backlog.First; node is not null; node = node.Next)
+        {
+            if (node.Value.Cursor > task.Cursor)
+            {
+                q.Backlog.AddBefore(node, task);
+                return;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Seviyenin okuma konumunu geri çeker: bellekteki daha büyük işler atılır ve store'dan yeniden okunur. Teslim edilip
+    /// silinmeyi bekleyenler yeniden alınmaz; yeniden okunan park edilmiş ya da başlatılmakta olan işler bayat sayılır
+    /// (<see cref="ReleaseParked"/> ile aynı).
+    /// </summary>
+    private void RewindLocked(Subqueue q, LaneCursor to)
+    {
+        for (var node = q.Backlog.First; node is not null;)
+        {
+            var next = node.Next;
+            if (node.Value.Cursor > to)
+            {
+                _notBefore.Remove(node.Value.TaskNo);
+                q.Backlog.Remove(node);
+            }
+            node = next;
+        }
+        if (to < q.LoadedUpTo)
+        {
+            q.LoadedUpTo = to;
+        }
+        q.StoreMayHaveMore = true;
     }
 
     /// <summary>
@@ -1808,6 +1970,7 @@ public sealed class Lane : IDisposable
                 q.ParkedMin = Subqueue.NoneParked;
                 q.StoreMayHaveMore = true;
                 q.LoadedUpTo = LaneCursor.Start;
+                q.ForgetFairness();
             }
             _held.Clear(); // store'dan yeniden yüklenecekler
             _notBefore.Clear();
@@ -1855,6 +2018,26 @@ public sealed class Lane : IDisposable
 
         /// <summary>Seviyenin eklenen ve verilen iş hızları (gözlem; seviye ilk kullanıldığında oluşur).</summary>
         public RateWindow? Added, Dispatched;
+
+        /// <summary>Fairness: anahtarın son verilen pass'i (seviye ilk fairness işini aldığında oluşur).</summary>
+        public Dictionary<string, long>? Passes;
+
+        /// <summary>
+        /// Fairness: sayacı olmayan anahtarın önceki pass'i sayılan değer (store'daki en büyük pass ya da sayaç sıfırlanırken
+        /// verilen en büyük pass). Null: henüz okunmadı.
+        /// </summary>
+        public long? Floor;
+
+        /// <summary>Fairness: bu sahipliğin verdiği en büyük pass.</summary>
+        public long MaxAssigned;
+
+        /// <summary>Sahiplik değişince fairness sayacı unutulur (yeni sahip store'dan başlar).</summary>
+        public void ForgetFairness()
+        {
+            Passes = null;
+            Floor = null;
+            MaxAssigned = 0;
+        }
     }
 
     private Waiter? TakeWaiter()

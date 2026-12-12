@@ -147,6 +147,17 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         return counts;
     }
 
+    public async ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
+    {
+        // Seviyenin _id aralığının sonundan tek belge. Eski biçimli belgeler (devralmada taşınır) aralığa girmez, pass'leri 0'dır.
+        var last = await _tasks.Find(new BsonDocument("_id", new BsonDocument
+            {
+                { "$gt", SubqueueStart(lane, subqueue) }, { "$lte", SubqueueEnd(lane, subqueue) },
+            }))
+            .Sort(new BsonDocument("_id", -1)).Limit(1).FirstOrDefaultAsync(ct);
+        return last is null ? 0 : last["_id"]["a"].AsInt64;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
@@ -231,6 +242,14 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
     {
         var id = Id(lane);
         id.Add("t", taskNo);
+        return id;
+    }
+
+    private static BsonDocument SubqueueStart(LaneKey lane, short subqueue)
+    {
+        var id = Id(lane);
+        id.Add("q", (int)subqueue);
+        id.Add("a", BsonMinKey.Value);
         return id;
     }
 

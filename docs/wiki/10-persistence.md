@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L325)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L330)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -319,10 +319,14 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   task_no) sırasıyla, (`subqueue`, `after`)'dan sonrasını okur: önce o seviyede `LaneCursor` konumundan (`(pass, task_no)`,
   sözlük sırası) büyük işler, sonra sonraki seviyelerin hepsi baştan (SQL'de üç sütunlu satır-değer karşılaştırması, PK
   aralık taraması). Böylece boş seviyeler tek okumada geçilir. Fairness kapalıyken `Pass` 0'dır, sıra `TaskNo`'nun
-  sırasıdır. `Lane` işi önceliğinin seviyesine pass 0 ile yazar (fairness yok, [07](07-lanes-workers.md)).
+  sırasıdır. `Lane` işi önceliğinin seviyesine yazar; pass fairness kapalıyken 0, açıkken stride sırasıdır
+  ([07](07-lanes-workers.md)).
   Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan okumak gerekir.
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1064)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1081)); yeni sahibin numaraları eskininkilerle çakışmaz.
+- `MaxPassAsync(lane, subqueue)`: seviyedeki en büyük pass (iş yoksa 0); fairness'ta yeni sahip bilinmeyen anahtarları
+  bundan başlatır. SQL'de PK'nin sonundan tek satır (`ORDER BY pass DESC, task_no DESC LIMIT 1`), Mongo'da seviyenin `_id`
+  aralığının sonundan tek belge; varsayılan gövde seviyeyi baştan okur.
 - `CountBySubqueueAsync`: seviye başına iş sayısı (toplam sınırlı; `DescribeTaskQueue`'nun `stats_by_priority_key`'i).
   SQL'de sınırlı alt sorgu üzerinde `GROUP BY subqueue`, Mongo'da `$match`/`$limit`/`$group`; varsayılan gövde sayfa sayfa
   okur (sticky store bellekte sayar).
@@ -735,11 +739,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L589), iki geçişli `MigrateAsync`
-[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L676), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L735),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L808). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L594), iki geçişli `MigrateAsync`
+[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L681), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L740),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L813). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L629)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L634)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1047,7 +1051,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L604)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L609)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

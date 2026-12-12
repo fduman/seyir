@@ -94,6 +94,13 @@ public sealed class LaneBacklogWriteTests
         Priority = priority == 0 ? null : new Temporalio.Api.Common.V1.Priority { PriorityKey = priority },
     };
 
+    private static DispatchRecord FairRecord(string flowId, string key, float weight = 0)
+    {
+        var record = Record(flowId);
+        record.Priority = new Temporalio.Api.Common.V1.Priority { FairnessKey = key, FairnessWeight = weight };
+        return record;
+    }
+
     /// <summary>İstenen flow'ların sahibine ulaşılamıyormuş gibi davranan başlatıcı.</summary>
     private sealed class UnreachableStarter : ITaskStarter
     {
@@ -139,6 +146,58 @@ public sealed class LaneBacklogWriteTests
         var described = lane.Describe(new Dictionary<short, long>());
         Assert.Equal(new short[] { 1, 2, 3, 5 }, described.Levels.Select(l => l.Level));
         Assert.All(described.Levels, l => Assert.True(l.AddRate > 0 && l.DispatchRate > 0));
+    }
+
+    [Fact]
+    public async Task With_fairness_keys_share_a_level_by_their_weights()
+    {
+        using var lane = new Lane(Key, new StickyLaneStore(), new Starter(), new LaneOptions { Fairness = true });
+        foreach (var id in new[] { "x1", "x2", "x3", "x4" })
+        {
+            await lane.OfferAsync(FairRecord(id, "x"), Ct); // pass 1000, 2000, 3000, 4000
+        }
+        foreach (var id in new[] { "y1", "y2", "y3", "y4" })
+        {
+            await lane.OfferAsync(FairRecord(id, "y", weight: 2), Ct); // pass 500, 1000, 1500, 2000
+        }
+        var order = new List<string>();
+        for (int i = 0; i < 8; i++)
+        {
+            order.Add(await PollFlowAsync(lane));
+        }
+        Assert.Equal(["y1", "x1", "y2", "y3", "x2", "y4", "x3", "x4"], order);
+    }
+
+    [Fact]
+    public async Task With_fairness_a_new_key_written_below_the_read_position_is_handed_out_in_its_turn()
+    {
+        var store = new StickyLaneStore();
+        using var lane = new Lane(Key, store, new Starter(), new LaneOptions { Fairness = true, MaxInMemoryBacklog = 2 });
+        foreach (var id in new[] { "x1", "x2", "x3", "x4" })
+        {
+            await lane.OfferAsync(FairRecord(id, "x"), Ct);
+        }
+        Assert.Equal("x1", await PollFlowAsync(lane)); // bellekte x2 ve x3, okuma konumu x3'te
+        await lane.OfferAsync(FairRecord("z1", "z"), Ct); // pass = base (x2'ninki): konumun altında, bellek dolu
+        Assert.Equal(["x2", "z1", "x3", "x4"], [await PollFlowAsync(lane), await PollFlowAsync(lane), await PollFlowAsync(lane), await PollFlowAsync(lane)]);
+    }
+
+    [Fact]
+    public async Task With_fairness_a_new_owner_does_not_put_a_keys_new_task_before_its_old_ones()
+    {
+        var store = new StickyLaneStore();
+        using (var first = new Lane(Key, store, new Starter(), new LaneOptions { Fairness = true }))
+        {
+            foreach (var id in new[] { "a1", "a2", "a3" })
+            {
+                await first.OfferAsync(FairRecord(id, "a"), Ct);
+            }
+        }
+        using var lane = new Lane(Key, store, new Starter(), new LaneOptions { Fairness = true });
+        await lane.OfferAsync(FairRecord("b1", "b"), Ct);
+        await lane.OfferAsync(FairRecord("a4", "a"), Ct);
+        Assert.Equal(["a1", "a2", "a3"], [await PollFlowAsync(lane), await PollFlowAsync(lane), await PollFlowAsync(lane)]);
+        Assert.Equal(["b1", "a4"], [await PollFlowAsync(lane), await PollFlowAsync(lane)]);
     }
 
     [Fact]
