@@ -56,7 +56,7 @@ bellekte tutar (`NamespaceRegistry`); silme, adı değiştirilmiş bir mezar ta�
 | [WorkflowApi/WorkflowServiceEndpoint.Visibility.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs) | 189 | `ListWorkflowExecutions`, `CountWorkflowExecutions`, `ScanWorkflowExecutions`, `GetSearchAttributes`, sayfa jetonu. |
 | [WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs) | 252 | `RealmAsync` (her isteğin namespace çözümü), `Register/Describe/List/Update/DeprecateNamespace`, `NamespaceErrors`. |
 | [WorkflowApi/OperatorServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs) | 145 | `AddSearchAttributes`, `RemoveSearchAttributes`, `ListSearchAttributes`, `DeleteNamespace`. |
-| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L377) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
+| Bağlam: [Queues/QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L380) | — | `CatalogProcessor` (L289) ve `FlowCatalogHandler` (L1239): catalog kuyruğunun işlenmesi. |
 | Bağlam: [SqliteCatalogFilter.cs](../../src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs), [PostgresCatalogFilter.cs](../../src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs) | 124 / 82 | `CatalogFilter` → SQL. Ayrıntı [10](10-persistence.md). |
 
 ## 3. Temel tipler ve sorumlulukları
@@ -349,7 +349,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L233)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2012)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2030)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur
   (`IFlowStore.FindStoredAsync`: yalnızca varlık, durum yüklenmez); yoksa satır silinir. Sayfadaki kapanmış run'lar toplu
   yazıdan sonra tek sorguda sorulur; bu sorgu başarısız olursa görev başına sorulur. Sorunun yazıdan **sonra** olması

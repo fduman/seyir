@@ -352,6 +352,70 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_second_rule_removal_during_a_release_deletes_every_released_alarm()
+    {
+        // İki kural order-0'ı tutar; biri kalkınca salıverme order-0'ı tutmaya devam eder, ötekiler jetonla (saniyede 2)
+        // çalışır. Silmeler biriktirilir (CompleteDelay). Geçiş sürerken ikinci kural kalkınca geçiş order-0'a geri döner:
+        // o da çalışmalı ve silinmeli.
+        _rules = new WorkflowRuleBook(_time) { ReleasesPerSecond = 2 };
+        var engine = NewEngine();
+        var held = new List<FlowRef>();
+        for (int i = 0; i < 4; i++)
+        {
+            held.Add(await StartIdleAsync(engine, Request($"order-{i}"), Timer(TimeSpan.FromMinutes(1) + TimeSpan.FromSeconds(i))));
+        }
+        WorkflowRule Rule(string id, string query) => new()
+        {
+            Id = id, RealmId = Realm.ToString(), Query = query, Hold = true,
+            CreatedAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow()),
+            ExpiresAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow() + TimeSpan.FromDays(1)),
+        };
+        _rules.Apply(new WorkflowRuleSet { Version = ++_version, Rules = { Rule("all", "WorkflowType = 'OrderFlow'"), Rule("first", "WorkflowId = 'order-0'") } });
+        var alarms = new AlarmProcessor(_cell, _queue, new FlowAlarmHandler(engine),
+            new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMilliseconds(50), CompleteDelay = TimeSpan.FromHours(1) });
+        engine.AfterWrite = alarms.Notify;
+        _rules.Released += alarms.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = Task.Run(() => alarms.RunAsync(stop.Token), Ct);
+        async Task<int> TurnsAsync()
+        {
+            int n = 0;
+            foreach (var flow in held)
+            {
+                n += await engine.ReadAsync(flow, m => m.Info.Turn is not null ? 1 : 0, Ct);
+            }
+            return n;
+        }
+        try
+        {
+            _time.Advance(TimeSpan.FromMinutes(2));
+            await WaitUntilAsync(() => Task.FromResult(alarms.HasHeldAlarms));
+
+            _rules.Apply(new WorkflowRuleSet { Version = ++_version, Rules = { Rule("first", "WorkflowId = 'order-0'") } });
+            await WaitUntilAsync(async () => await TurnsAsync() == 1); // biriken tek jeton; geçiş kesildi
+            Assert.True(alarms.IsReleasing);
+            Assert.Null(await engine.ReadAsync(held[0], m => m.Info.Turn, Ct));
+
+            _rules.Apply(new WorkflowRuleSet { Version = ++_version });
+            for (int i = 0; i < 10 && await TurnsAsync() < 4; i++)
+            {
+                int before = await TurnsAsync();
+                _time.Advance(TimeSpan.FromMilliseconds(500));
+                await WaitUntilAsync(async () => await TurnsAsync() > before);
+            }
+            Assert.Equal(4, await TurnsAsync());
+            await WaitUntilAsync(() => Task.FromResult(!alarms.IsReleasing));
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop; // çıkış bekleyen silmeleri yazar
+            _rules.Released -= alarms.Notify;
+        }
+        Assert.DoesNotContain(await AlarmsAsync(), a => a.FlowId.StartsWith("order-", StringComparison.Ordinal) && a.WorkCase == AlarmRecord.WorkOneofCase.Timer);
+    }
+
+    [Fact]
     public void Book_paces_releases_with_a_token_bucket()
     {
         var book = new WorkflowRuleBook(_time) { ReleasesPerSecond = 100 };

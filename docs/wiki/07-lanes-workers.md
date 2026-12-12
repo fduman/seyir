@@ -273,7 +273,7 @@ alındıysa yazının (süre sınırlı) sonucu beklenir. Lane kapandıysa yazar
 yazılan iş kimsenin belleğine girmezdi, dispatch yeni sahipte yeniden denesin.
 
 **Geri basınç zinciri:** `LaneBusyException` bir `LaneUnavailableException` alt tipidir ama ayrı ele alınır. Yerelde
-[DispatchProcessor.TryOfferAsync](../../src/Seyir.Core/Queues/QueueProcessors.cs#L271) bunu görünce yalnızca o işi
+[DispatchProcessor.TryOfferAsync](../../src/Seyir.Core/Queues/QueueProcessors.cs#L274) bunu görünce yalnızca o işi
 erteler (`_defer`, run'ın kaydına alarm) ve task queue'yu bekleme süresine (cooldown) **almaz**. Uzakta `OfferTask`
 `ResourceExhausted` döner ([NodeServiceEndpoint.cs:58](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L58)),
 [PeerClients.OfferAsync](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L218) bunu yeniden `LaneBusyException`'a
@@ -284,7 +284,7 @@ erteler (`_defer`, run'ın kaydına alarm) ve task queue'yu bekleme süresine (c
 Kapsadığı: yazarda `_io` beklemesi + epoch alma + `AppendAsync`; silicide `CompleteAsync` ve epoch tutmayınca sıfırlamak
 için `_io` beklemesi. Kapsamadığı: işin `_appends` kuyruğundaki beklemesi. Süre dolarsa partideki çağıranlar
 `OperationCanceledException` alır; dispatch bunu geçici sayar ve yeniden dener
-([QueueProcessors.cs:849](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1352)). Yazı aslında commit olmuşsa iş iki kez
+([QueueProcessors.cs:849](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1367)). Yazı aslında commit olmuşsa iş iki kez
 backlog'a girebilir; ikinci teslim flow'da bayat çıkar ve silinir (aşağıda §4.5).
 
 ### 4.4 Poll: bekleme, backlog'dan okuma ve teslim
@@ -563,7 +563,7 @@ sayfalarında.
 - Yaşam döngüsü: `LaneController` (üyelik), `NamespacePurger` (`RemoveRealm`, `ILaneStore.DeleteRealmAsync`),
   `SeyirNode.BeginDrain`.
 - Dispatch'in `LaneUnavailableException`'ı task queue'yu bekleme süresine alır (5 sn'den iki katına, en çok 5 dk;
-  [QueueProcessors.cs:153](../../src/Seyir.Core/Queues/QueueProcessors.cs#L173)); `LaneBusyException` almaz.
+  [QueueProcessors.cs:153](../../src/Seyir.Core/Queues/QueueProcessors.cs#L176)); `LaneBusyException` almaz.
 
 ## 7. Yapılandırma ve sınırlar
 

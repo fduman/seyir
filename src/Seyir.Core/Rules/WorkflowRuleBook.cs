@@ -86,7 +86,19 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
     /// Ertelenmiş bir işin salınması için jeton alır; hız sınırı doluysa false ve <paramref name="retryIn"/> (bir sonraki
     /// jetona kalan süre). Sınırsızken her zaman true.
     /// </summary>
-    public bool TryRelease(out TimeSpan retryIn)
+    public bool TryRelease(out TimeSpan retryIn) => Release(take: true, out retryIn);
+
+    /// <summary>
+    /// Jeton harcamadan: bir jeton için beklenecek süre (jeton varsa sıfır). Salıverme geçişi okumadan önce sorar; jeton
+    /// yokken veritabanından sayfa okunmaz.
+    /// </summary>
+    public TimeSpan ReleaseWait()
+    {
+        Release(take: false, out var wait);
+        return wait;
+    }
+
+    private bool Release(bool take, out TimeSpan retryIn)
     {
         retryIn = TimeSpan.Zero;
         int rate = ReleasesPerSecond;
@@ -102,7 +114,10 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
             _tokensAt = now;
             if (_tokens >= 1)
             {
-                _tokens -= 1;
+                if (take)
+                {
+                    _tokens -= 1;
+                }
                 return true;
             }
             retryIn = TimeSpan.FromSeconds((1 - _tokens) / rate);

@@ -60,6 +60,9 @@ public interface IAlarmHandler
         retryIn = TimeSpan.Zero;
         return true;
     }
+
+    /// <summary>Jeton harcamadan: bir salıverme jetonu için beklenecek süre (bkz. <see cref="Rules.WorkflowRuleBook.ReleaseWait"/>).</summary>
+    TimeSpan ReleaseWait() => TimeSpan.Zero;
 }
 
 public sealed record QueueProcessorOptions
@@ -665,6 +668,11 @@ public sealed class AlarmProcessor
                     int releases = _handler.HoldReleases;
                     if (_heldMin is { } heldMin)
                     {
+                        // Bölgeye giren, işlenmiş ama silinmemiş alarmlar önce silinir: yoksa salıverme onları yeniden
+                        // işler (jeton harcar). Süren geçişin bekleyen aralığı da kapatılır: geçiş geri giderse aralık
+                        // yeni başlangıçla bitişik sayılmasın (geri gelen alarm silinmeden kalırdı).
+                        await _pages.FlushPendingAsync(ct);
+                        await _releasePages.FlushPendingAsync(ct);
                         _releaseFrom = _releaseFrom is { } running && running < heldMin ? running : heldMin;
                         _releaseTo = from;
                         _releaseAt = DateTimeOffset.MinValue;
@@ -757,6 +765,13 @@ public sealed class AlarmProcessor
         {
             await _releasePages.FlushPendingAsync(ct);
             _releaseFrom = null;
+            return;
+        }
+        // Jeton yoksa okunmaz: kova düğümün bütün cell'lerince paylaşılır; her cell'in jetonsuz sayfa okuması veritabanını
+        // boşuna yorar.
+        if (_handler.ReleaseWait() is var wait && wait > TimeSpan.Zero)
+        {
+            _releaseAt = now + (wait < HeldRetryDelay ? HeldRetryDelay : wait);
             return;
         }
         var page = await _queue.ReadAsync(_cell.Cell, CellQueueKind.Alarm, from, _releaseTo, _options.BatchSize, ct);
@@ -1513,6 +1528,9 @@ public sealed class FlowAlarmHandler(FlowEngine engine, Action<FlowRef>? batchWa
 
     /// <inheritdoc/>
     public int HoldReleases => engine.Rules?.Releases ?? 0;
+
+    /// <inheritdoc/>
+    public TimeSpan ReleaseWait() => engine.Rules?.ReleaseWait() ?? TimeSpan.Zero;
 
     /// <inheritdoc/>
     public bool TryRelease(out TimeSpan retryIn)
