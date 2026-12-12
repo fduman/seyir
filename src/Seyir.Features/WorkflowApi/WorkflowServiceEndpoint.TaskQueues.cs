@@ -51,6 +51,7 @@ public sealed partial class WorkflowServiceEndpoint
         if (!request.ReportStats)
         {
             response.Stats = null;
+            response.StatsByPriorityKey.Clear();
         }
         if (includeStatus)
         {
@@ -196,6 +197,16 @@ public sealed partial class WorkflowServiceEndpoint
                 TasksDispatchRate = (float)lane.DispatchRate,
             },
         };
+        // Temporal: seviye başına sayılar (anahtar priority_key; önceliksiz işler varsayılan seviyede, 3).
+        foreach (var level in lane.Levels)
+        {
+            response.StatsByPriorityKey[level.Level] = new TaskQueueStats
+            {
+                ApproximateBacklogCount = level.BacklogCount,
+                TasksAddRate = (float)level.AddRate,
+                TasksDispatchRate = (float)level.DispatchRate,
+            };
+        }
         foreach (var poller in lane.Pollers)
         {
             response.Pollers.Add(new PollerInfo
@@ -217,6 +228,7 @@ public sealed partial class WorkflowServiceEndpoint
         }
         var pollers = new Dictionary<string, PollerInfo>();
         var stats = new TaskQueueStats();
+        var byKey = new SortedDictionary<int, TaskQueueStats>();
         foreach (var part in parts)
         {
             foreach (var poller in part.Pollers)
@@ -232,8 +244,16 @@ public sealed partial class WorkflowServiceEndpoint
                 stats.TasksAddRate += s.TasksAddRate;
                 stats.TasksDispatchRate += s.TasksDispatchRate;
             }
+            foreach (var (key, level) in part.StatsByPriorityKey)
+            {
+                var sum = byKey.TryGetValue(key, out var known) ? known : byKey[key] = new TaskQueueStats();
+                sum.ApproximateBacklogCount += level.ApproximateBacklogCount;
+                sum.TasksAddRate += level.TasksAddRate;
+                sum.TasksDispatchRate += level.TasksDispatchRate;
+            }
         }
         var merged = new DescribeTaskQueueResponse { Stats = stats };
+        merged.StatsByPriorityKey.Add(byKey);
         merged.Pollers.AddRange(pollers.Values.OrderByDescending(p => p.LastAccessTime.ToDateTimeOffset()));
         return merged;
     }

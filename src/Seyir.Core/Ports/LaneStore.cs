@@ -110,6 +110,34 @@ public interface ILaneStore
         return count;
     }
 
+    /// <summary>
+    /// Lane'deki iş sayısı seviye başına (yalnızca işi olan seviyeler), toplam en çok <paramref name="limit"/> (Temporal:
+    /// DescribeTaskQueue'nun <c>stats_by_priority_key</c>'i). Varsayılan uygulama sayfa sayfa okur; store'lar sayarak yapmalı.
+    /// </summary>
+    async ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        var counts = new Dictionary<short, long>();
+        long count = 0;
+        short subqueue = 1;
+        var after = LaneCursor.Start;
+        while (count < limit)
+        {
+            var page = await ReadAsync(lane, subqueue, after, (int)Math.Min(1_000, limit - count), ct);
+            if (page.Count == 0)
+            {
+                break;
+            }
+            foreach (var task in page)
+            {
+                counts[task.Subqueue] = counts.GetValueOrDefault(task.Subqueue) + 1;
+            }
+            count += page.Count;
+            (subqueue, after) = (page[^1].Subqueue, page[^1].Cursor);
+        }
+        return counts;
+    }
+
     /// <summary>Teslim edilen (ya da bayat) işleri tek yazıda siler. Epoch tutmazsa false; tekrar silmek zararsızdır.</summary>
     /// <remarks>
     /// Eşzamansız commit edilebilir (PostgreSQL: <c>synchronous_commit = off</c>): veritabanı çökerse silme kaybolabilir,

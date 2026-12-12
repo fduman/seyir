@@ -170,6 +170,12 @@ public sealed record LaneOptions
     /// (kural değişikliği düğümlere farklı anlarda ulaşır; bkz. <c>Seyir:Rules:PollInterval</c>).
     /// </summary>
     public TimeSpan OwnerHoldRecheck { get; init; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Flow'unun sahibine ulaşılamadığı için başlatılamayan backlog işi en az bu kadar beklenip yeniden denenir: tek
+    /// başına kalan öncelikli bir iş poll'ları kendine bağlayıp daha düşük öncelikli işleri bekletmesin.
+    /// </summary>
+    public TimeSpan UnavailableRetryDelay { get; init; } = TimeSpan.FromMilliseconds(500);
 }
 
 /// <summary>Lane'e yakın zamanda poll eden bir worker (Temporal: PollerInfo).</summary>
@@ -184,8 +190,24 @@ public sealed record LanePoller(string Identity, DateTimeOffset LastAccess, doub
 public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long BacklogCount, double AddRate, double DispatchRate,
     int WaitingPollers = 0, TimeSpan? SinceLastPoll = null, TimeSpan? SinceLastDispatch = null, double BusyRate = 0, long BusyTotal = 0)
 {
-    public static LaneDescription Empty(long backlog) => new([], backlog, 0, 0);
+    /// <summary>
+    /// Öncelik seviyesi başına sayılar (Temporal: <c>stats_by_priority_key</c>): backlog'u ya da son 30 sn'de işi olan
+    /// seviyeler, küçükten büyüğe. Boşsa bütün sayılar varsayılan seviyenindir.
+    /// </summary>
+    public IReadOnlyList<LaneLevelStats> Levels { get; init; } = [];
+
+    public static LaneDescription Empty(IReadOnlyDictionary<short, long> backlog)
+    {
+        ArgumentNullException.ThrowIfNull(backlog);
+        return new([], backlog.Values.Sum(), 0, 0)
+        {
+            Levels = [.. backlog.Where(b => b.Value > 0).OrderBy(b => b.Key).Select(b => new LaneLevelStats(b.Key, b.Value, 0, 0))],
+        };
+    }
 }
+
+/// <summary>Bir öncelik seviyesinin backlog'u ve son 30 saniyenin eklenen ve verilen iş hızları.</summary>
+public sealed record LaneLevelStats(short Level, long BacklogCount, double AddRate, double DispatchRate);
 
 /// <summary>Son 30 saniyede saniye başına olay (Temporal: task queue stats'ın 30 sn ortalaması). Kilidi çağıran tutar.</summary>
 internal sealed class RateWindow(TimeProvider time)
@@ -277,6 +299,8 @@ public sealed class Lane : IDisposable
     // Backlog işinin lane'e girdiği an (backlog yaşı için; _lock altında). Lane'in kendi saati: düğümler arası saat farkı
     // ve dispatch hattının gecikmesi yaşa girmez. Store'dan okunan, burada kaydı olmayan iş okunduğu anı alır.
     private readonly Dictionary<long, long> _acceptedAt = [];
+    // Başlatılamayıp sona alınan işlerin yeniden denenebileceği an (_lock altında): o ana kadar poll onları atlar.
+    private readonly Dictionary<long, long> _notBefore = [];
     private readonly RateWindow _drained; // backlog'da bayat bulunup atılan işler (eklenen/verilen oranının paydasına)
     // Kimlik başına son poll, en yeni başta (Temporal: pollerHistory). Sınır dolunca ve süresi geçenler sondan atılır.
     private readonly Dictionary<string, LinkedListNode<PollerSeen>> _pollers = [];
@@ -321,18 +345,33 @@ public sealed class Lane : IDisposable
     /// Gözlem (Temporal: DescribeTaskQueue): son <see cref="LaneOptions.PollerHistoryTtl"/> içinde poll eden worker'lar
     /// (en yeni başta) ve iş hızları. Backlog sayısını çağıran store'dan okur.
     /// </summary>
-    public LaneDescription Describe(long backlogCount)
+    public LaneDescription Describe(IReadOnlyDictionary<short, long> backlog)
     {
+        ArgumentNullException.ThrowIfNull(backlog);
         var time = _options.Time;
         lock (_lock)
         {
             long now = time.GetTimestamp();
             ForgetExpiredPollersLocked(now);
             var pollers = _pollerOrder.Select(p => new LanePoller(p.Identity, p.At, p.Rate)).ToList();
-            return new LaneDescription(pollers, backlogCount, _added.Rate(now), _dispatched.Rate(now), _waiters.Count,
+            var levels = new List<LaneLevelStats>();
+            for (short s = 1; s <= LaneSubqueues.Levels; s++)
+            {
+                var q = _subqueues[s - 1];
+                long count = backlog.GetValueOrDefault(s);
+                double added = q.Added?.Rate(now) ?? 0, dispatched = q.Dispatched?.Rate(now) ?? 0;
+                if (count > 0 || added > 0 || dispatched > 0)
+                {
+                    levels.Add(new LaneLevelStats(s, count, added, dispatched));
+                }
+            }
+            return new LaneDescription(pollers, backlog.Values.Sum(), _added.Rate(now), _dispatched.Rate(now), _waiters.Count,
                 _lastPoll == long.MinValue ? null : time.GetElapsedTime(_lastPoll, now),
                 _lastDispatch == long.MinValue ? null : time.GetElapsedTime(_lastDispatch, now),
-                _busy.Rate(now), _busyTotal);
+                _busy.Rate(now), _busyTotal)
+            {
+                Levels = levels,
+            };
         }
     }
 
@@ -495,21 +534,32 @@ public sealed class Lane : IDisposable
             }
             if (started is not null)
             {
-                NoteAdded(); // poller'ın ölçekleme kararından önce: eklenen/verilen oranı bu işi de görsün
+                // poller'ın ölçekleme kararından önce: eklenen/verilen oranı bu işi de görsün
+                NoteAdded(Priorities.Level(record.Priority), dispatched: true);
             }
             waiter.Complete(started); // bayatsa (null) poller boş döner; SDK hemen yeniden poll eder
             return;
         }
         await AppendToBacklogAsync(record, ct);
-        NoteAdded();
+        NoteAdded(Priorities.Level(record.Priority), dispatched: false);
     }
 
-    /// <summary>Eklenen iş hızı: yalnızca kabul edilen iş (senkron eşleşen ya da backlog'a yazılan) sayılır.</summary>
-    private void NoteAdded()
+    /// <summary>
+    /// Eklenen iş hızı: yalnızca kabul edilen iş (senkron eşleşen ya da backlog'a yazılan) sayılır. Senkron eşleşen iş
+    /// seviyesinin verilen hızına da girer (lane'in toplamına poll sayar).
+    /// </summary>
+    private void NoteAdded(short level, bool dispatched)
     {
         lock (_lock)
         {
-            _added.Add(_options.Time.GetTimestamp());
+            long now = _options.Time.GetTimestamp();
+            _added.Add(now);
+            var q = _subqueues[level - 1];
+            (q.Added ??= new RateWindow(_options.Time)).Add(now);
+            if (dispatched)
+            {
+                (q.Dispatched ??= new RateWindow(_options.Time)).Add(now);
+            }
         }
     }
 
@@ -693,7 +743,7 @@ public sealed class Lane : IDisposable
     public async ValueTask<StartedTask?> PollAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
         long pollStart = _options.Time.GetTimestamp();
-        var (started, backlogSince) = await PollCoreAsync(poll, timeout, ct);
+        var (started, backlogSince, level) = await PollCoreAsync(poll, timeout, ct);
         if (started is not null and not StartedQuery)
         {
             int delta;
@@ -701,6 +751,11 @@ public sealed class Lane : IDisposable
             {
                 _lastDispatch = _options.Time.GetTimestamp();
                 _dispatched.Add(_lastDispatch);
+                if (level != 0)
+                {
+                    var q = _subqueues[level - 1];
+                    (q.Dispatched ??= new RateWindow(_options.Time)).Add(_lastDispatch); // senkron eşleşmeyi teklif eden sayar
+                }
                 delta = DecideScalingLocked(pollStart, backlogSince, _lastDispatch);
             }
             if (delta != 0)
@@ -761,7 +816,7 @@ public sealed class Lane : IDisposable
     /// <summary>
     /// Poll'un sonucu ve iş backlog'dan geldiyse lane'e girdiği an (yaş için); senkron eşleşmede ve boş sonuçta null.
     /// </summary>
-    private async ValueTask<(StartedTask? Started, long? BacklogSince)> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
+    private async ValueTask<(StartedTask? Started, long? BacklogSince, short Level)> PollCoreAsync(PollRequest poll, TimeSpan timeout, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(poll);
         lock (_lock)
@@ -782,19 +837,19 @@ public sealed class Lane : IDisposable
             {
                 if (TakeQuery(poll) is { } query)
                 {
-                    return (query, null); // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
+                    return (query, null, 0); // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
                 }
                 await EnsureBacklogLoadedAsync(ct);
-                var (task, queued, waiter, reload) = TakeTaskOrWait(poll, ct);
+                var (task, queued, waiter, reload, wakeAt) = TakeTaskOrWait(poll, ct);
                 if (queued is not null)
                 {
-                    return (queued, null);
+                    return (queued, null, 0);
                 }
                 if (reload)
                 {
                     if (time.GetTimestamp() >= deadline)
                     {
-                        return (null, null); // park edilen işlerle dolu store taranıyor: poll süresi doldu
+                        return (null, null, 0); // park edilen işlerle dolu store taranıyor: poll süresi doldu
                     }
                     continue; // bellek boş ama store'da iş olabilir: önce yükle
                 }
@@ -816,7 +871,7 @@ public sealed class Lane : IDisposable
                     if (poll.Remaining is { } left && left <= TimeSpan.Zero)
                     {
                         ReturnToBacklog(t, front: true); // poller gitmek üzere: başlatılıp kimseye verilmeyen iş olmasın
-                        return (null, null);
+                        return (null, null, 0);
                     }
                     long since = AcceptedAt(t.TaskNo);
                     StartedTask? delivered;
@@ -839,7 +894,7 @@ public sealed class Lane : IDisposable
                     }
                     if (delivered is not null)
                     {
-                        return (delivered, since);
+                        return (delivered, since, t.Subqueue);
                     }
                     lock (_lock)
                     {
@@ -847,22 +902,23 @@ public sealed class Lane : IDisposable
                     }
                     if (time.GetTimestamp() >= deadline)
                     {
-                        return (null, null);
+                        return (null, null, 0);
                     }
                     continue; // bayattı: sıradakine bak
                 }
 
                 if (waiter is null)
                 {
-                    return (null, null); // lane kapandı
+                    return (null, null, 0); // lane kapandı
                 }
-                var remaining = TimeSpan.FromSeconds((double)(deadline - time.GetTimestamp()) / time.TimestampFrequency);
+                long until = wakeAt != 0 && wakeAt < deadline ? wakeAt : deadline; // bekletilen iş denenebilir olunca bak
+                var remaining = TimeSpan.FromSeconds((double)(until - time.GetTimestamp()) / time.TimestampFrequency);
                 var outcome = await waiter.WaitAsync(remaining, time, this, ct);
-                if (outcome.Kicked)
+                if (outcome.Kicked || outcome.TimedOut && until != deadline)
                 {
-                    continue; // backlog'a iş geldi
+                    continue; // backlog'a iş geldi ya da bekletilen iş artık denenebilir
                 }
-                return (outcome.TimedOut ? null : outcome.Started, null); // null: senkron eşleşen iş bayattı
+                return (outcome.TimedOut ? null : outcome.Started, null, 0); // null: senkron eşleşen iş bayattı
             }
         }
         catch
@@ -901,7 +957,7 @@ public sealed class Lane : IDisposable
         {
             // Flow'un sahibi yok ya da ulaşılamıyor (ör. düğüm öldü, kira henüz devralınmadı): iş sona gider ki o
             // cell'in tek işi bütün lane'in başını tıkamasın.
-            ReturnToBacklog(task, front: false);
+            ReturnToBacklog(task, front: false, skip: true);
             throw;
         }
         catch
@@ -1005,7 +1061,7 @@ public sealed class Lane : IDisposable
                     var tasks = new List<LaneTask>(batch.Count);
                     foreach (var (r, _) in batch)
                     {
-                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), LaneSubqueues.Default, 0));
+                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), Priorities.Level(r.Priority), 0));
                     }
                     bool written;
                     try
@@ -1489,7 +1545,7 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private (LaneTask? Task, StartedQuery? Query, Waiter? Waiter, bool Reload) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
+    private (LaneTask? Task, StartedQuery? Query, Waiter? Waiter, bool Reload, long WakeAt) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
     {
         lock (_lock)
         {
@@ -1497,17 +1553,17 @@ public sealed class Lane : IDisposable
             if (_queries.First is { } query && (poll.Remaining is not { } left || left > TimeSpan.Zero))
             {
                 _queries.RemoveFirst();
-                return (null, query.Value.Task, null, false);
+                return (null, query.Value.Task, null, false, 0);
             }
             bool reload = false;
+            long wakeAt = 0;
             foreach (var q in _subqueues)
             {
-                if (q.Backlog.First is { } first)
+                if (TakeReadyLocked(q, ref wakeAt) is { } task)
                 {
-                    q.Backlog.RemoveFirst();
-                    return (first.Value, null, null, false);
+                    return (task, null, null, false, 0);
                 }
-                if (q.StoreMayHaveMore)
+                if (q.Backlog.Count == 0 && q.StoreMayHaveMore)
                 {
                     reload = true; // önce bu seviye okunur: daha düşük öncelikli bir iş verilmez
                     break;
@@ -1515,23 +1571,60 @@ public sealed class Lane : IDisposable
             }
             if (_disposed)
             {
-                return (null, null, null, false); // kapandı: boş dön
+                return (null, null, null, false, 0); // kapandı: boş dön
             }
             if (reload)
             {
-                return (null, null, null, true);
+                return (null, null, null, true, 0);
             }
             var waiter = new Waiter(poll, ct);
             _waiters.AddLast(waiter.Node);
-            return (null, null, waiter, false);
+            return (null, null, waiter, false, wakeAt);
         }
     }
 
-    private void ReturnToBacklog(LaneTask task, bool front)
+    /// <summary>
+    /// Seviyenin ilk denenebilir işini çıkarır (yoksa null). Bekletilen işler atlanır; en erken yeniden denenme anı
+    /// <paramref name="wakeAt"/>'e yazılır.
+    /// </summary>
+    private LaneTask? TakeReadyLocked(Subqueue q, ref long wakeAt)
+    {
+        if (q.Backlog.First is not { } node)
+        {
+            return null;
+        }
+        if (_notBefore.Count == 0)
+        {
+            q.Backlog.RemoveFirst();
+            return node.Value;
+        }
+        long now = _options.Time.GetTimestamp();
+        for (; node is not null; node = node.Next)
+        {
+            if (!_notBefore.TryGetValue(node.Value.TaskNo, out long until) || until <= now)
+            {
+                _notBefore.Remove(node.Value.TaskNo);
+                q.Backlog.Remove(node);
+                return node.Value;
+            }
+            if (wakeAt == 0 || until < wakeAt)
+            {
+                wakeAt = until;
+            }
+        }
+        return null;
+    }
+
+    private void ReturnToBacklog(LaneTask task, bool front, bool skip = false)
     {
         Waiter? kick;
         lock (_lock)
         {
+            if (skip)
+            {
+                long delay = (long)(_options.UnavailableRetryDelay.TotalSeconds * _options.Time.TimestampFrequency);
+                _notBefore[task.TaskNo] = _options.Time.GetTimestamp() + delay;
+            }
             var backlog = SubqueueOf(task).Backlog;
             if (front)
             {
@@ -1552,6 +1645,20 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             return new HashSet<long>(_pendingDeletes.Keys);
+        }
+    }
+
+    /// <summary>Teslim edilmiş ama store'dan henüz silinmemiş işlerin seviye başına sayısı (gözlemde düşülür).</summary>
+    internal Dictionary<short, long> UndeletedBySubqueue()
+    {
+        lock (_lock)
+        {
+            var counts = new Dictionary<short, long>();
+            foreach (var id in _pendingDeletes.Values)
+            {
+                counts[id.Subqueue] = counts.GetValueOrDefault(id.Subqueue) + 1;
+            }
+            return counts;
         }
     }
 
@@ -1657,6 +1764,7 @@ public sealed class Lane : IDisposable
                 }
             }
             _held.Clear();
+            _notBefore.Clear();
             foreach (var q in _subqueues)
             {
                 var from = q.ParkedMin;
@@ -1702,6 +1810,7 @@ public sealed class Lane : IDisposable
                 q.LoadedUpTo = LaneCursor.Start;
             }
             _held.Clear(); // store'dan yeniden yüklenecekler
+            _notBefore.Clear();
             _parkedCount = 0;
             _releases++; // süren okuma atılsın
             while (TakeWaiterLocked() is { } w)
@@ -1743,6 +1852,9 @@ public sealed class Lane : IDisposable
 
         /// <summary>Bu seviyede park edilen en küçük iş: kural kalkınca oradan yeniden okunur.</summary>
         public LaneCursor ParkedMin = NoneParked;
+
+        /// <summary>Seviyenin eklenen ve verilen iş hızları (gözlem; seviye ilk kullanıldığında oluşur).</summary>
+        public RateWindow? Added, Dispatched;
     }
 
     private Waiter? TakeWaiter()

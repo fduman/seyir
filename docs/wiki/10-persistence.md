@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L322)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L325)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -319,10 +319,13 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   task_no) sırasıyla, (`subqueue`, `after`)'dan sonrasını okur: önce o seviyede `LaneCursor` konumundan (`(pass, task_no)`,
   sözlük sırası) büyük işler, sonra sonraki seviyelerin hepsi baştan (SQL'de üç sütunlu satır-değer karşılaştırması, PK
   aralık taraması). Böylece boş seviyeler tek okumada geçilir. Fairness kapalıyken `Pass` 0'dır, sıra `TaskNo`'nun
-  sırasıdır. Bugün `Lane` her işi orta seviyeye pass 0 ile yazar (öncelikli eşleşme henüz yok, [07](07-lanes-workers.md)).
+  sırasıdır. `Lane` işi önceliğinin seviyesine pass 0 ile yazar (fairness yok, [07](07-lanes-workers.md)).
   Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan okumak gerekir.
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1008)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1064)); yeni sahibin numaraları eskininkilerle çakışmaz.
+- `CountBySubqueueAsync`: seviye başına iş sayısı (toplam sınırlı; `DescribeTaskQueue`'nun `stats_by_priority_key`'i).
+  SQL'de sınırlı alt sorgu üzerinde `GROUP BY subqueue`, Mongo'da `$match`/`$limit`/`$group`; varsayılan gövde sayfa sayfa
+  okur (sticky store bellekte sayar).
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp

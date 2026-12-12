@@ -35,6 +35,17 @@ public sealed class StickyLaneStore : ILaneStore
         }
     }
 
+    public ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        lock (_lock)
+        {
+            IReadOnlyDictionary<short, long> counts = _lanes.TryGetValue(lane, out var e)
+                ? e.Tasks.Values.Take((int)Math.Min(limit, int.MaxValue)).GroupBy(t => t.Subqueue).ToDictionary(g => g.Key, g => (long)g.Count())
+                : new Dictionary<short, long>();
+            return ValueTask.FromResult(counts);
+        }
+    }
+
     public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(tasks);

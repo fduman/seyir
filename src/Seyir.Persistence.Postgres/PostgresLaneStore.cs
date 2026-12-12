@@ -76,6 +76,23 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return tasks;
     }
 
+    public async ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var count = db.CreateCommand(
+            "SELECT subqueue, COUNT(*) FROM (SELECT subqueue FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 " +
+            "ORDER BY subqueue, pass, task_no LIMIT $4) AS t GROUP BY subqueue");
+        AddKey(count.Parameters, lane);
+        count.Parameters.Add(new NpgsqlParameter<long> { TypedValue = limit });
+        var counts = new Dictionary<short, long>();
+        await using var r = await count.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            counts[r.GetInt16(0)] = r.GetInt64(1);
+        }
+        return counts;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

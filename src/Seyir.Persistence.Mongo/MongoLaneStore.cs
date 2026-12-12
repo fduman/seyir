@@ -129,6 +129,24 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         return docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), (short)d["_id"]["q"].AsInt32, d["_id"]["a"].AsInt64)).ToList();
     }
 
+    public async ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        var groups = await _tasks.Aggregate()
+            .Match(new BsonDocument("_id", AllTasks(lane)))
+            .Limit(limit)
+            .Group(new BsonDocument { { "_id", "$_id.q" }, { "n", new BsonDocument("$sum", 1L) } })
+            .ToListAsync(ct);
+        var counts = new Dictionary<short, long>();
+        foreach (var g in groups)
+        {
+            // Henüz taşınmamış eski biçimli işlerin seviyesi yok: orta seviye (devralmada oraya taşınır).
+            short subqueue = g["_id"].IsNumeric ? (short)g["_id"].ToInt32() : LaneSubqueues.Default;
+            counts[subqueue] = counts.GetValueOrDefault(subqueue) + g["n"].ToInt64();
+        }
+        return counts;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

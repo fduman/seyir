@@ -84,14 +84,81 @@ public sealed class LaneBacklogWriteTests
         public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct) => inner.DeleteRealmAsync(realm, limit, ct);
     }
 
-    private static DispatchRecord Record(string flowId) => new()
+    private static DispatchRecord Record(string flowId, int priority = 0) => new()
     {
         RealmId = Realm.ToString(),
         FlowId = flowId,
         RunId = Guid.NewGuid().ToString(),
         TaskQueue = "orders",
         Step = new StepDispatch { ScheduledEventId = 5, Attempt = 1 },
+        Priority = priority == 0 ? null : new Temporalio.Api.Common.V1.Priority { PriorityKey = priority },
     };
+
+    /// <summary>İstenen flow'ların sahibine ulaşılamıyormuş gibi davranan başlatıcı.</summary>
+    private sealed class UnreachableStarter : ITaskStarter
+    {
+        public HashSet<string> Unreachable { get; } = [];
+        public List<string> Started { get; } = [];
+
+        public ValueTask<StartedTask?> TryStartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct)
+        {
+            var flow = new FlowRef(Realm, record.FlowId, Guid.Parse(record.RunId));
+            lock (Started)
+            {
+                if (Unreachable.Contains(record.FlowId))
+                {
+                    throw new TaskStartUnavailableException(flow);
+                }
+                Started.Add(record.FlowId);
+            }
+            return ValueTask.FromResult<StartedTask?>(new Started(flow));
+        }
+    }
+
+    private static async Task<string> PollFlowAsync(Lane lane) =>
+        Assert.IsType<Started>(await lane.PollAsync(Poll(), LongPoll, Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Ct)).Flow.FlowId;
+
+    [Fact]
+    public async Task Backlog_is_handed_out_by_priority_then_arrival()
+    {
+        var store = new StickyLaneStore();
+        using var lane = new Lane(Key, store, new Starter(), new LaneOptions { MaxInMemoryBacklog = 2 });
+        foreach (var (id, key) in new[] { ("a", 5), ("b", 0), ("c", 5), ("d", 1), ("e", 5) })
+        {
+            await lane.OfferAsync(Record(id, key), Ct); // poller yok: backlog (bellekte en çok 2, kalanı store'da)
+        }
+        Assert.Equal("d", await PollFlowAsync(lane));
+        Assert.Equal("b", await PollFlowAsync(lane));
+        Assert.Equal("a", await PollFlowAsync(lane));
+
+        await lane.OfferAsync(Record("f", 2), Ct); // okunduktan sonra gelen daha öncelikli iş öne geçer
+        Assert.Equal("f", await PollFlowAsync(lane));
+        Assert.Equal("c", await PollFlowAsync(lane));
+        Assert.Equal("e", await PollFlowAsync(lane));
+
+        var described = lane.Describe(new Dictionary<short, long>());
+        Assert.Equal(new short[] { 1, 2, 3, 5 }, described.Levels.Select(l => l.Level));
+        Assert.All(described.Levels, l => Assert.True(l.AddRate > 0 && l.DispatchRate > 0));
+    }
+
+    [Fact]
+    public async Task An_unreachable_high_priority_task_does_not_hold_back_the_rest()
+    {
+        var starter = new UnreachableStarter { Unreachable = { "x" } };
+        using var lane = new Lane(Key, new StickyLaneStore(), starter, new LaneOptions { UnavailableRetryDelay = TimeSpan.FromMilliseconds(300) });
+        await lane.OfferAsync(Record("x", 1), Ct);
+        await lane.OfferAsync(Record("y", 4), Ct);
+        await lane.OfferAsync(Record("z", 4), Ct);
+
+        Assert.Equal("y", await PollFlowAsync(lane)); // x denenip sona alındı ve bekletiliyor
+        Assert.Equal("z", await PollFlowAsync(lane));
+        lock (starter.Started)
+        {
+            starter.Unreachable.Clear();
+        }
+        // Yalnız bekletilen iş kaldı: poll onun yeniden denenme anında uyanır.
+        Assert.Equal("x", await PollFlowAsync(lane));
+    }
 
     private static PollRequest Poll() => new("worker", Guid.NewGuid().ToString());
 

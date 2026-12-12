@@ -349,8 +349,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (`AllowedHosts`, DNS rebinding'e karşı). Resmî aspnet konteyner imajları `ASPNETCORE_HTTP_PORTS=8080` verir: orada
   arayüz `*:8080`'de dinler ve `AllowedHosts` açıkça verilmelidir (açılışta uyarı yazılır). Yönetim servisi (küme
   durumu) SDK portunda kimlik doğrulamasız ve yalnızca okur; düğüm adlarını ve iç adreslerini gösterir.
-- **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır). Öncelik (`Priority`) işle birlikte taşınır ama
-  eşleşme henüz geliş sırasıyla (FIFO) yapılır; fairness yok.
+- **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır). Backlog'daki işler önceliğe göre verilir
+  (`priority_key` 1 en yüksek, 1..5; verilmemişse 3, 5'ten büyükse 5), aynı öncelikte geliş sırasıyla. Bekleyen worker
+  varken gelen iş hemen verilir (Temporal'da da). `DescribeTaskQueue` `stats_by_priority_key` döner. Fairness yok.
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa (sahip
   bilinmiyor ya da yanıt vermiyor) iş run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle (1 sn'den 1 dk'ya) yeniden
   dağıtılır (Temporal: transfer task'ın kendi geri çekilmesi); cell'in öbür task queue'lara giden işleri beklemez. Aynı

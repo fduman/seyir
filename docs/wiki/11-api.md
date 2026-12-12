@@ -284,7 +284,7 @@ sequenceDiagram
     bölümü ilk düğüm seçer (`LanePartitions.Pick()`) ve `seyir-partition` başlığıyla taşır; sticky kuyruk bölümsüzdür.
   - **`RespondQueryTaskCompleted`**: jetondaki lane'in sahibine (cevabı bekleyen çağrı orada).
   - **Worker heartbeat RPC'leri**: namespace'in ayrılmış "worker registry lane"inin sahibine (`OnWorkerRegistryAsync`, [Workers.cs:153](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153)).
-  - **`DescribeTaskQueue`**: her bölüm ayrı sahibine tek türlük istekle iletilir, sonuçlar birleştirilir ([TaskQueues.cs:116](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L116)).
+  - **`DescribeTaskQueue`**: her bölüm ayrı sahibine tek türlük istekle iletilir, sonuçlar birleştirilir ([TaskQueues.cs:116](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L117)).
   - **`ShutdownWorker`**: sticky lane uzaktaysa en iyi çabayla iletilir.
   - **İletilmeyenler** (paylaşılan depodan yerel yanıt): namespace RPC'leri, görünürlük (`List/Count/Scan`, `ListSchedules`,
     `CountSchedules`, `List/CountActivityExecutions`), `GetSearchAttributes`, `GetSystemInfo`, `GetClusterInfo`, OperatorService.
@@ -467,8 +467,8 @@ yarışı bitmezse `Unavailable`.
 | `CountWorkflowExecutions` | [Visibility.cs:45](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs#L45) | `ICatalogStore.CountAsync` | — | `GROUP BY` değeri Keyword payload olarak. |
 | `ScanWorkflowExecutions` | [Visibility.cs:63](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs#L63) | `ListWorkflowExecutions`'a devreder | — | |
 | `GetSearchAttributes` | [Visibility.cs:132](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Visibility.cs#L132) | `SearchAttributeSchema.SystemAttributes`, `VisibilityQueries.PreallocatedColumns` | — | Namespace almaz. |
-| `DescribeTaskQueue` | [TaskQueues.cs:27](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L27) | `LaneRegistry.DescribeAsync(key)` | P | Eski "enhanced" kip; Nexus türü boş yanıt. |
-| `ListTaskQueuePartitions` | [TaskQueues.cs:160](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L160) | `node.RouteLaneAsync` | — | Sahip adresleri iç adreslerdir. |
+| `DescribeTaskQueue` | [TaskQueues.cs:27](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L27) | `LaneRegistry.DescribeAsync(key)` | P | Eski "enhanced" kip; Nexus türü boş yanıt. `report_stats` ile `stats_by_priority_key` (backlog'u ya da yakın zamanda işi olan öncelik seviyeleri; bölümlerde toplanır). |
+| `ListTaskQueuePartitions` | [TaskQueues.cs:160](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L161) | `node.RouteLaneAsync` | — | Sahip adresleri iç adreslerdir. |
 | `RecordWorkerHeartbeat` | [Workers.cs:34](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L34) | `node.Workers.Record` | W | ≤ 100 heartbeat/istek, ≤ 64 KB/heartbeat. |
 | `ListWorkers` | [Workers.cs:51](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L51) | `node.Workers.List` | W | Eski `workers_info` da doldurulur. |
 | `DescribeWorker` | [Workers.cs:77](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L77) | `node.Workers.Describe` | W | |
@@ -755,4 +755,4 @@ README "Bilinen eksikler"inden ve koddan bu alana ait olanlar:
   Reset'te `PostResetOperations` yok. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions`,
   `VersioningBehavior` yok sayılır; isteklerdeki `links` yok sayılır.
 - Görünürlük sayfa jetonu namespace'e bağlı değil (Temporal'ınki de değil).
-- `DescribeTaskQueue`'da backlog yaşı ve öncelik dökümü yok; her task queue tek bölüm (`LanePartitions`).
+- `DescribeTaskQueue`'da backlog yaşı yok; her task queue tek bölüm (`LanePartitions`).

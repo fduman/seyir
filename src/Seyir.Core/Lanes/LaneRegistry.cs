@@ -99,9 +99,9 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     {
         var lane = TryGet(key);
         // Teslim edilip arka planda henüz silinmemiş işler sayılmaz (sayımdan önce alınır: arada silinen fazla düşülmez).
-        int undeleted = lane?.UndeletedDeliveries().Count ?? 0;
-        long stored = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountAsync(key, MaxDescribedBacklog, ct);
-        long backlog = Math.Max(0, stored - undeleted);
+        var undeleted = lane?.UndeletedBySubqueue();
+        var stored = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountBySubqueueAsync(key, MaxDescribedBacklog, ct);
+        var backlog = stored.ToDictionary(c => c.Key, c => Math.Max(0, c.Value - (undeleted?.GetValueOrDefault(c.Key) ?? 0)));
         return lane?.Describe(backlog) ?? LaneDescription.Empty(backlog);
     }
 

@@ -61,6 +61,23 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         return tasks;
     }
 
+    public async ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        await using var conn = await db.OpenAsync(ct);
+        await using var count = Command(conn, null, lane,
+            "SELECT subqueue, COUNT(*) FROM (SELECT subqueue FROM lane_task " +
+            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind ORDER BY subqueue, pass, task_no LIMIT $limit) GROUP BY subqueue;");
+        count.Parameters.AddWithValue("$limit", limit);
+        var counts = new Dictionary<short, long>();
+        await using var r = await count.ExecuteReaderAsync(ct);
+        while (await r.ReadAsync(ct))
+        {
+            counts[(short)r.GetInt64(0)] = r.GetInt64(1);
+        }
+        return counts;
+    }
+
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);

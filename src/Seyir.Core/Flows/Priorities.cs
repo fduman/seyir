@@ -1,3 +1,4 @@
+using Seyir.Core.Ports;
 using Temporalio.Api.Common.V1;
 
 namespace Seyir.Core.Flows;
@@ -34,6 +35,17 @@ public static class Priorities
             FairnessWeight = overrides.FairnessWeight != 0 ? overrides.FairnessWeight : @base.FairnessWeight,
         };
     }
+
+    /// <summary>
+    /// İşin lane'deki öncelik seviyesi (subqueue; Temporal: <c>priorityKey</c> 0 ise varsayılan, seviye sayısından büyükse
+    /// son seviye). 1 en yüksek öncelik.
+    /// </summary>
+    public static short Level(Priority? priority) => priority?.PriorityKey switch
+    {
+        null or <= 0 => LaneSubqueues.Default,
+        > LaneSubqueues.Levels => LaneSubqueues.Levels,
+        { } key => (short)key,
+    };
 
     /// <summary>
     /// Önceliğin hata mesajı, geçerliyse null (Temporal: <c>priorities.Validate</c>; mesajlar Temporal'ınkiyle aynı).
