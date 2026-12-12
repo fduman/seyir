@@ -96,7 +96,7 @@ yazmadan önce belge boyutunu ölçmez, sunucunun boyut hataları kesin `StateTo
 | `flow_run` | `{c, r, f, u}` | `tree`, `req`, `st`, `es`, `start`, `ver`, `ne`, `lwv`, `info`, `steps`/`alarms`/`links` (anahtar → blob), `inbox` (blob dizisi), `pin` (reset tabanı sayacı) |
 | `flow_input` | `{c, r, f, u, k}` | `d` (blob) |
 | `lane_state` | epoch belgesi `{r, n, k}`, şerit `{r, n, k, s}` | `epoch`; şeritte ayrıca `w` |
-| `lane_task` | `{r, n, k, q, a, t}` (subqueue, pass, task_no); şema 4'ten önce yazılanlar `{r, n, k, t}` | `p` (blob) |
+| `lane_task` | seviye 1–2 `{r, n, k, q, a, t}` (subqueue, pass, task_no); seviye 3 pass 0 `{r, n, k, t}` (öncelikten önceki biçim); diğerleri `{r, n, k, u, a, t}` (§3.10) | `p` (blob) |
 | `cluster_member` | düğüm adı | `addr`, `sid`, `ss` (oturum başlangıcı), `sv` (şema sürümü), `hb`, `exp` (sunucu saati) |
 | `cluster_setting` | ayar adı | `v` |
 
@@ -114,7 +114,8 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
 | 1 | `baseline` | Expand | Bütün koleksiyonlar; ikincil indeksler `flow_run_by_tree (_id.c, tree)`, `namespaces_name` (benzersiz), `search_attributes_column (_id.r, col)` (benzersiz); görünürlük indeksleri (§3.12) |
 | 2 | `contract_format_batch` | Contract | Şema değişikliği yok; küme biçim düzeyi 2 (batch flow'u). PostgreSQL/SQLite'taki `0002_contract_format_batch` ile aynı sürüm |
 | 3 | `visibility_pause_info` | Expand | Kısmi `vis_by_temporalpauseinfo (_id.r, sa.TemporalPauseInfo, ck, start_time, _id.u)` indeksi (`sa.TemporalPauseInfo` varsa). Alan zaten `sa` belgesinde yazılır. PostgreSQL/SQLite'taki `0003_visibility_pause_info` ile aynı sürüm |
-| 4 | `lane_task_subqueue` | Expand | Şema değişikliği yok: yeni lane işlerinin `_id`'si `{r, n, k, q, a, t}`. Adım veri taşımaz, eski belgeler lane devralınırken taşınır (§3.10). PostgreSQL/SQLite'taki `0004_lane_task_subqueue` ile aynı sürüm |
+| 4 | `lane_task_subqueue` | Expand | Şema değişikliği yok: lane işlerinin seviye ve pass'li `_id` biçimleri (§3.10). Eski belgeler yerinde kalır, taşınmaz. PostgreSQL/SQLite'taki `0004_lane_task_subqueue` ile aynı sürüm |
+| 5 | `contract_format_lane_priority` | Contract | Şema değişikliği yok; küme biçim düzeyi 5 (`RecordFormats.LanePriority`): o zamana kadar lane yalnızca `{r, n, k, t}` biçimini yazar (§3.10). PostgreSQL/SQLite'taki `0005_contract_format_lane_priority` ile aynı sürüm |
 
 - **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
   indeks tanımı değişirse uygulanmış veritabanı açılmaz (alfa'da baseline yerinde düzenlenir, [10 §13.1](10-persistence.md)).
@@ -126,7 +127,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
   Çöken düğümün kilidi süre dolunca devralınır. Alınamazsa 1 sn aralıkla 5 dk denenir, sonra `TimeoutException`.
   `DisposeAsync` kendi kilidini siler.
 - **Geri alma karşılığı:** Mongo DDL'i transaction'a alınamaz. Geçmiş kayıtları bellekte toplanır ve
-  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L255)'te yazılır; commit edilmeden kapanan oturumun
+  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L261)'te yazılır; commit edilmeden kapanan oturumun
   adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
   (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
 
@@ -228,33 +229,35 @@ aralığı tek `_id` aralığıdır.
 
 ### 3.10 Lane
 
-[MongoLaneStore](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L27) cell kuyruğuyla aynı iki fence türünü kullanır:
+[MongoLaneStore](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L36) cell kuyruğuyla aynı iki fence türünü kullanır:
 
-- **Devralma** ([AcquireAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L38)): tek transaction'da epoch
+- **Devralma** ([AcquireAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L44)): tek transaction'da epoch
   belgesinde `$inc epoch` (yoksa 1 ile eklenir) ve lane'in `Stripes` (8) şeridine yeni epoch.
-- **Ekleme** ([AppendAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L93)) yeni belge yazdığı için rastgele bir
+- **Ekleme** ([AppendAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L62)) yeni belge yazdığı için rastgele bir
   şeride `{epoch}` koşuluyla `$inc w` yazar (dayanıklı). Devralmadan önce başlayıp sonra commit edilen bir ekleme yeni
   sahibin okuma konumunun gerisine iş bırakabilirdi; şerit yazısı bunu devralmayla sıralar. Şerit, aynı lane'e farklı
   cell'lerden gelen eşzamanlı eklemelerin birbirine çarpmasını azaltır. İş `$setOnInsert` upsert'iyle yazılır (tekrar
   zararsız).
-- **Silme** ([CompleteAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L168)) yalnızca snapshot'taki işlere dokunur:
+- **Silme** ([CompleteAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L140)) yalnızca snapshot'taki işlere dokunur:
   epoch belgesinde yazısız denetim ve `RelaxedTxn` (eşzamansız commit), §3.9 ile aynı gerekçe.
-- **Subqueue ve eski biçim:** `_id` `{r, n, k, q, a, t}` (subqueue, pass, task_no) olduğu için `_id` sırası okuma
-  sırasıdır; [ReadAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L120) konumdan son seviyenin sonuna kadar
-  tek `_id` aralığıyla tarar. Şema 4'ten önce yazılan işler (`{r, n, k, t}`) migration adımında taşınmaz:
-  [MoveLegacyTasksAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L63) lane devralınırken (`AcquireAsync`'ten
-  önce) onları 500'lük transaction'larla orta seviyeye (3) pass 0 ile yeni biçimde yazar ve eskilerini siler
-  (PostgreSQL/SQLite'taki sütun varsayılanlarının karşılığı). Lane işleri ancak devraldıktan sonra okur. Taşıma fence
-  istemez: iki düğüm aynı anda taşısa da önce yeni belge yazılır (tekrarı zararsız), sonra eski silinir. Sıra bozulmaz,
-  çünkü epoch yalnız artar ve eski numaralar yeni yazılanlarınkinden küçüktür. Belge karşılaştırması sayı türündeki
-  değerlerde alan adına baktığından (`q` < `t`) iki biçimin aralıkları karışmaz; normal yolda devralma başına bir boş
-  aralık sorgusu eklenir. Karışık sürümlü bir kümede eski sürüm düğümler yeni biçimli işleri görmez; lane yeni bir düğüme
-  geçince okunurlar.
-- **Seviye başına sayım** ([CountBySubqueueAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L132)): lane'in
-  `_id` aralığında `$match`, `$limit`, `$group` (`_id.q`'ya göre); `q`'su olmayan eski biçimli belge varsayılan seviyeye
-  sayılır.
-- **En büyük pass** ([MaxPassAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L151)): fairness'ta yeni sahibin
-  başlangıcı; seviyenin `_id` aralığında (`a` MinKey ile MaxKey arası) ters sırada tek belge.
+- **Subqueue ve `_id` biçimleri:** belge karşılaştırması aynı türdeki (sayı) değerlerde önce alan adına baktığı için
+  (`q` < `t` < `u`) üç biçim okuma sırasıyla dizilir: seviye 1–2 `{r, n, k, q: seviye, a: pass, t: no}`, varsayılan
+  seviye 3 pass 0 `{r, n, k, t: no}`, seviye 3 pass'li ve seviye 4–5 `{r, n, k, u: seviye, a: pass, t: no}`
+  ([TaskId](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L208)). [ReadAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L89)
+  konumdan lane'in sonuna kadar tek `_id` aralığıyla tarar; varsayılan seviyenin başı pass'siz biçimin başıdır
+  (`CursorId`). Ortadaki biçim öncelikten önceki biçimdir: öncelik ve fairness kullanmayan lane'lerin işleri değişmez,
+  taşıma gerekmez. Kademeli yükseltmede eski sürüm düğümler yalnızca bu biçimi doğru okur (öbürlerini aralıklarının
+  dışında bırakır ya da yanlış numarayla okur); lane öbür biçimleri ancak küme biçim düzeyi 5 gelince yazar
+  (`LaneOptions.PriorityEnabled`, [10](10-persistence.md) §3). Aralık sınırları `MinKey`/`MaxKey` değil sayı ya da kısa
+  belgedir (`{r, n, k, u: seviye}`, kendisiyle başlayan daha uzun belgelerden küçüktür): `MinKey`/`MaxKey` türü
+  farklı olduğundan alan adından önce karşılaştırılır ve biçimleri karıştırırdı. Öncelik desteğinin geliştirme
+  sürümünde bütün seviyeler `{q, a, t}` biçimindeydi; o sürümle seviye 3'e yazılmış işler okunmaz (yayımlanmadı,
+  geliştirme veritabanı silinmeli).
+- **Seviye başına sayım** ([CountBySubqueueAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L104)): lane'in
+  `_id` aralığında `$match`, `$sort`, `$limit`, `$group` (`_id.q ?? _id.u ?? 3`).
+- **En büyük pass** ([MaxPassAsync](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs#L121)): fairness'ta yeni sahibin
+  başlangıcı; seviyenin pass'li biçimdeki aralığında (`{.., q|u: seviye}` ile `{.., q|u: seviye + 1}` arası) ters
+  sırada tek belge; varsayılan seviyenin pass'siz işlerinin pass'i 0.
 - Okumalar `local` okuma düzeyinde. `DeleteRealmAsync` lane kayıtlarını (epoch ve şeritler) ilk çağrıda siler, işleri
   kimlik okuyup `$in` ile en çok `limit` tane.
 
@@ -320,7 +323,7 @@ da shard'lı küme olduğunu denetler; değilse açılış açık bir hatayla du
 `tests/Seyir.Persistence.Conformance/MongoContracts.cs`: `MongoFixture` tek bir `mongo:8.0` konteyneri açar
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
 `MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoStoreSetTests`: flow, journal ve
-kuyruk sözleşmesi (`StoreSetContract`). `MongoLaneStoreTests`, `MongoMembershipStoreTests`,
+kuyruk sözleşmesi (`StoreSetContract`). `MongoLaneStoreTests`, `MongoLaneTaskIdTests` (varsayılan seviyede pass'siz işin eski `_id` biçiminde kalması), `MongoMembershipStoreTests`,
 `MongoClusterSettingsStoreTests`, `MongoCatalogStoreTests`: ortak lane, üyelik, küme ayarları ve katalog sözleşmeleri.
 `MongoCatalogPlanTests`: search attribute filtrelerinin kısmi indeksleri kullandığı (explain) ve değeri olmayan
 belgelerin bu indekslere girmediği (`validate` anahtar sayıları). `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla

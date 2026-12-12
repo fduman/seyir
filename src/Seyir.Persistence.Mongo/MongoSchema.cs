@@ -212,12 +212,18 @@ public static class MongoSchema
 
     /// <summary>
     /// Sürüm 4 (expand): lane işleri öncelik seviyesi ve pass ile (PostgreSQL: 0004_lane_task_subqueue). Şema değişikliği
-    /// yok: yeni işlerin <c>_id</c>'si <c>{r, n, k, q, a, t}</c>, eski işler yerinde kalır ve <see cref="MongoLaneStore"/>
-    /// onları orta seviyenin başında okur.
+    /// yok: varsayılan seviyede pass'siz işler eski <c>_id</c> biçiminde kalır, diğerleri yeni biçimlerde yazılır
+    /// (<see cref="MongoLaneStore"/>).
     /// </summary>
     public static MongoSchemaStep LaneTaskSubqueue { get; } = new(4, "lane_task_subqueue", MigrationPhase.Expand, [], []);
 
-    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue];
+    /// <summary>
+    /// Sürüm 5 (contract): bütün düğümler lane işlerini öncelik sırasıyla okuyor (<c>RecordFormats.LanePriority</c>,
+    /// PostgreSQL: 0005_contract_format_lane_priority). O zamana kadar lane yalnızca eski <c>_id</c> biçimini yazar.
+    /// </summary>
+    public static MongoSchemaStep FormatLanePriority { get; } = new(5, "contract_format_lane_priority", MigrationPhase.Contract, [], []);
+
+    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority];
 }
 
 /// <summary>

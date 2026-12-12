@@ -201,6 +201,27 @@ public sealed class LaneBacklogWriteTests
     }
 
     [Fact]
+    public async Task Until_every_node_knows_priorities_tasks_are_written_to_the_default_level_in_arrival_order()
+    {
+        // Küme biçimi öncelik sırasını desteklemiyor (eski sürüm düğüm var): seviye ve pass yazılmaz, sıra geliş sırası.
+        bool enabled = false;
+        var store = new StickyLaneStore();
+        using var lane = new Lane(Key, store, new Starter(), new LaneOptions { Fairness = true, PriorityEnabled = () => enabled });
+        await lane.OfferAsync(Record("low", 5), Ct);
+        await lane.OfferAsync(FairRecord("fair", "x", 3), Ct);
+        await lane.OfferAsync(Record("high", 1), Ct);
+        var stored = await store.ReadAsync(Key, 1, LaneCursor.Start, 10, Ct);
+        Assert.All(stored, t => Assert.Equal((LaneSubqueues.Default, 0L), (t.Subqueue, t.Pass)));
+        Assert.Equal(["low", "fair", "high"], [await PollFlowAsync(lane), await PollFlowAsync(lane), await PollFlowAsync(lane)]);
+
+        // Düzey gelince (contract adımı) sıralama kendiliğinden açılır.
+        enabled = true;
+        await lane.OfferAsync(Record("low2", 5), Ct);
+        await lane.OfferAsync(Record("high2", 1), Ct);
+        Assert.Equal(["high2", "low2"], [await PollFlowAsync(lane), await PollFlowAsync(lane)]);
+    }
+
+    [Fact]
     public async Task Waiting_unreachable_tasks_do_not_hide_the_ready_tasks_behind_them_in_the_store()
     {
         // Bellekte yalnızca bekletilen işler kalınca arkalarındaki işler store'dan okunur; poll boşa dönmez, bekletmenin

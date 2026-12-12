@@ -356,7 +356,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (`Seyir:Matching:Fairness`, varsayılan kapalı) açıkken aynı öncelikte sıra anahtarlar arasında ağırlıklı paylaşımdır
   (stride scheduling; ağırlık verilmemişse 1): az işi olan anahtar, çok işi olanın arkasında beklemez. Anahtar sayaçları
   bellektedir; task queue başka düğüme geçince bilinmeyen anahtarların işleri o andaki backlog'un arkasına girer.
-  Ağırlık override'ları (`UpdateTaskQueueConfig`) ve anahtar başına hız sınırları yok.
+  Ağırlık override'ları (`UpdateTaskQueueConfig`) ve anahtar başına hız sınırları yok. Kademeli yükseltmede öncelik ve
+  fairness sıralaması, kümede öncelikten önceki sürümle çalışan düğüm kalmayınca (contract adımı) kendiliğinden açılır;
+  o zamana kadar işler geliş sırasıyla verilir.
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa (sahip
   bilinmiyor ya da yanıt vermiyor) iş run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle (1 sn'den 1 dk'ya) yeniden
   dağıtılır (Temporal: transfer task'ın kendi geri çekilmesi); cell'in öbür task queue'lara giden işleri beklemez. Aynı
@@ -494,7 +496,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   sürer, heartbeat yanıtında `activity_paused` döner, başarısız olursa sonraki deneme duraklatma kalkana kadar bekler
   (ScheduleToClose işlemeye devam eder). Sıfırlama deneme sayısını 1'e döndürür ve bekleyen denemeyi hemen dağıtır;
   çalışan denemeye heartbeat'te `activity_reset` bildirilir, sayaç o deneme başarısız bitince sıfırlanır (görev jetonu
-  geçerli kalır). Seçenek değişikliği (zaman aşımları, retry politikası, task queue, öncelik) süren zaman aşımlarına ve
+  geçerli kalır). Seçenek değişikliği (zaman aşımları, retry politikası, task queue, öncelik ya da alanları
+  `priority.priority_key`, `priority.fairness_key`, `priority.fairness_weight`) süren zaman aşımlarına ve
   sonraki dağıtımlara uygulanır; `restore_original` zamanlamadaki hâle döndürür. Describe `paused`, `pause_info`,
   `PAUSED`/`PAUSE_REQUESTED` durumlarını ve güncel `activity_options`'ı verir.
 - **Workflow duraklatma:** `PauseWorkflowExecution`, `UnpauseWorkflowExecution` (Temporal CLI: `temporal workflow

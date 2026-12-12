@@ -7,14 +7,23 @@ namespace Seyir.Persistence.Mongo;
 
 /// <summary>
 /// ILaneStore'un MongoDB uygulaması. <c>lane_state</c>'te lane başına bir epoch belgesi (<c>_id: {r, n, k}</c>) ve
-/// <see cref="Stripes"/> fence şeridi (<c>_id: {r, n, k, s}</c>); işler <c>lane_task</c>'ta (<c>_id: {r, n, k, q, a, t}</c>:
-/// subqueue, pass, task_no; belge karşılaştırması alan sırasıyla olduğundan <c>_id</c> sırası okuma sırasıdır).
+/// <see cref="Stripes"/> fence şeridi (<c>_id: {r, n, k, s}</c>); işler <c>lane_task</c>'ta, <c>_id</c> sırası okuma sırası
+/// olacak biçimde (<see cref="TaskId(LaneKey, LaneTaskId)"/>).
 /// </summary>
 /// <remarks>
-/// Şema 4'ten önce yazılmış işler (<c>_id: {r, n, k, t}</c>) migration adımında taşınmaz (Mongo adımı veri taşımaz):
-/// lane devralınırken (<see cref="AcquireAsync"/>) orta seviyeye (<see cref="LaneSubqueues.Default"/>) pass 0 ile yeni
-/// biçimde yazılıp eskileri silinir. Lane işleri ancak devraldıktan sonra okur. Belge karşılaştırması sayı türündeki
-/// değerlerde alan adına baktığı için (<c>q</c> &lt; <c>t</c>) iki biçimin aralıkları karışmaz.
+/// <para>
+/// Üç <c>_id</c> biçimi vardır. Belge karşılaştırması aynı türdeki (sayı) değerlerde önce alan adına baktığından
+/// (<c>q</c> &lt; <c>t</c> &lt; <c>u</c>) biçimler sırayla dizilir:
+/// <c>{r, n, k, q: seviye, a: pass, t: no}</c> (seviye 1–2), <c>{r, n, k, t: no}</c> (varsayılan seviye 3, pass 0) ve
+/// <c>{r, n, k, u: seviye, a: pass, t: no}</c> (seviye 3 pass'li, seviye 4–5).
+/// </para>
+/// <para>
+/// Ortadaki biçim öncelikten önceki biçimdir: öncelik ve fairness kullanılmayan bir lane'in işleri eski biçimde kalır,
+/// taşıma gerekmez. Kademeli yükseltmede eski sürüm düğümler yalnızca bu biçimi doğru okur; lane öbür biçimleri ancak
+/// küme biçim düzeyi <c>RecordFormats.LanePriority</c> gelince (bütün düğümler yeni sürüm) yazar. Aralık sınırları
+/// <c>MinKey</c>/<c>MaxKey</c> değil sayıdır: o değerler türleri farklı olduğundan alan adından önce karşılaştırılır ve
+/// biçimleri karıştırırdı.
+/// </para>
 /// </remarks>
 /// <remarks>
 /// Fence, cell'lerdekiyle aynı gerekçeyle iki türlüdür (wiki 17 §3.6, §3.9). Ekleme yeni belge yazar: devralmadan önce
@@ -29,15 +38,11 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
     /// <summary>Lane başına fence şeridi sayısı.</summary>
     public const int Stripes = 8;
 
-    /// <summary>Eski biçimli işler devralmada bu kadarlık transaction'larla taşınır.</summary>
-    private const int LegacyBatch = 500;
-
     private readonly IMongoCollection<BsonDocument> _state = db.Collection(MongoNames.LaneState);
     private readonly IMongoCollection<BsonDocument> _tasks = db.Collection(MongoNames.LaneTask).WithReadConcern(ReadConcern.Local);
 
     public async ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct)
     {
-        await MoveLegacyTasksAsync(lane, ct);
         return await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
         {
             var state = await _state.FindOneAndUpdateAsync(s, new BsonDocument("_id", Id(lane)), new BsonDocument("$inc", new BsonDocument("epoch", 1L)),
@@ -52,42 +57,6 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
             await db.Client.BulkWriteAsync(s, models, MongoFence.Ordered, c);
             return new Epoch(epoch);
         }, ct);
-    }
-
-    /// <summary>
-    /// Şema 4'ten önce yazılmış işleri (<c>{r, n, k, t}</c>) orta seviyeye pass 0 ile yeni biçimde yazar ve eskilerini
-    /// siler (PostgreSQL/SQLite'taki sütun varsayılanlarının karşılığı). Her parti tek transaction: önce yeni belge
-    /// (tekrarı zararsız), sonra eski silinir; iki düğüm aynı anda taşısa da iş kaybolmaz. Epoch'tan önce yapılır, fence
-    /// gerekmez: taşıma işin içeriğini ve sırasını değiştirmez (eski numaralar yenilerden küçüktür, seviyenin başına düşer).
-    /// </summary>
-    private async ValueTask MoveLegacyTasksAsync(LaneKey lane, CancellationToken ct)
-    {
-        var legacy = new BsonDocument("_id", new BsonDocument
-        {
-            { "$gte", LegacyId(lane, long.MinValue) }, { "$lte", LegacyId(lane, long.MaxValue) },
-        });
-        while (true)
-        {
-            var docs = await _tasks.Find(legacy).Sort(new BsonDocument("_id", 1)).Limit(LegacyBatch).ToListAsync(ct);
-            if (docs.Count == 0)
-            {
-                return;
-            }
-            await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
-            {
-                var models = new List<BulkWriteModel>(docs.Count + 1);
-                foreach (var d in docs)
-                {
-                    var id = TaskId(lane, new LaneTaskId(LaneSubqueues.Default, 0, d["_id"]["t"].AsInt64));
-                    models.Add(new BulkWriteUpdateOneModel<BsonDocument>(db.Namespace(MongoNames.LaneTask), new BsonDocument("_id", id),
-                        new BsonDocument("$setOnInsert", new BsonDocument("p", d["p"])), isUpsert: true));
-                }
-                models.Add(new BulkWriteDeleteManyModel<BsonDocument>(db.Namespace(MongoNames.LaneTask),
-                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(docs.Select(d => d["_id"]))))));
-                await db.Client.BulkWriteAsync(s, models, MongoFence.Ordered, c);
-                return true;
-            }, ct);
-        }
     }
 
     public async ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
@@ -120,13 +89,16 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
     public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        // Üst sınır son seviyenin sonu: eski biçimli belgeler (q < t) aralığa girmez.
         var docs = await _tasks.Find(new BsonDocument("_id", new BsonDocument
             {
-                { "$gt", TaskId(lane, new LaneTaskId(subqueue, after.Pass, after.TaskNo)) }, { "$lte", SubqueueEnd(lane, LaneSubqueues.Levels) },
+                { "$gt", CursorId(lane, subqueue, after) }, { "$lt", LaneEnd(lane) },
             }))
             .Sort(new BsonDocument("_id", 1)).Limit(limit).ToListAsync(ct);
-        return docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), (short)d["_id"]["q"].AsInt32, d["_id"]["a"].AsInt64)).ToList();
+        return docs.Select(d =>
+        {
+            var id = d["_id"].AsBsonDocument;
+            return new LaneTask(id["t"].AsInt64, MongoKeys.AsBlob(d["p"]), LevelOf(id), id.TryGetValue("a", out var pass) ? pass.AsInt64 : 0);
+        }).ToList();
     }
 
     public async ValueTask<IReadOnlyDictionary<short, long>> CountBySubqueueAsync(LaneKey lane, long limit, CancellationToken ct)
@@ -136,24 +108,24 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
             .Match(new BsonDocument("_id", AllTasks(lane)))
             .Sort(new BsonDocument("_id", 1)) // sınır öncelik sırasıyla: düşük seviyeler kırpılır (SQL store'larla aynı)
             .Limit(limit)
-            .Group(new BsonDocument { { "_id", "$_id.q" }, { "n", new BsonDocument("$sum", 1L) } })
+            .Group(new BsonDocument
+            {
+                // Seviye q'da ya da u'da; ikisi de yoksa varsayılan seviye (pass'siz biçim).
+                { "_id", new BsonDocument("$ifNull", new BsonArray { "$_id.q", "$_id.u", (int)LaneSubqueues.Default }) },
+                { "n", new BsonDocument("$sum", 1L) },
+            })
             .ToListAsync(ct);
-        var counts = new Dictionary<short, long>();
-        foreach (var g in groups)
-        {
-            // Henüz taşınmamış eski biçimli işlerin seviyesi yok: orta seviye (devralmada oraya taşınır).
-            short subqueue = g["_id"].IsNumeric ? (short)g["_id"].ToInt32() : LaneSubqueues.Default;
-            counts[subqueue] = counts.GetValueOrDefault(subqueue) + g["n"].ToInt64();
-        }
-        return counts;
+        return groups.ToDictionary(g => (short)g["_id"].ToInt32(), g => g["n"].ToInt64());
     }
 
     public async ValueTask<long> MaxPassAsync(LaneKey lane, short subqueue, CancellationToken ct)
     {
-        // Seviyenin _id aralığının sonundan tek belge. Eski biçimli belgeler (devralmada taşınır) aralığa girmez, pass'leri 0'dır.
+        // Seviyenin pass'li biçimdeki aralığının sonundan tek belge ({.., f: seviye} < {.., f: seviye, a, t} < {.., f: seviye + 1}).
+        // Varsayılan seviyenin pass'siz biçimindeki işlerin pass'i 0'dır.
+        string field = subqueue < LaneSubqueues.Default ? "q" : "u";
         var last = await _tasks.Find(new BsonDocument("_id", new BsonDocument
             {
-                { "$gt", SubqueueStart(lane, subqueue) }, { "$lte", SubqueueEnd(lane, subqueue) },
+                { "$gt", LevelBound(lane, field, subqueue) }, { "$lt", LevelBound(lane, field, subqueue + 1) },
             }))
             .Sort(new BsonDocument("_id", -1)).Limit(1).FirstOrDefaultAsync(ct);
         return last is null ? 0 : last["_id"]["a"].AsInt64;
@@ -229,49 +201,50 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         return id;
     }
 
+    /// <summary>
+    /// İşin <c>_id</c>'si: seviye 1–2 <c>{q, a, t}</c>, varsayılan seviyede pass 0 <c>{t}</c> (öncelikten önceki biçim),
+    /// diğerleri <c>{u, a, t}</c>. Bu üç biçim seviye ve pass sırasıyla dizilir.
+    /// </summary>
     private static BsonDocument TaskId(LaneKey lane, LaneTaskId task)
     {
         var id = Id(lane);
-        id.Add("q", (int)task.Subqueue);
+        if (task.Subqueue == LaneSubqueues.Default && task.Pass == 0)
+        {
+            id.Add("t", task.TaskNo);
+            return id;
+        }
+        id.Add(task.Subqueue < LaneSubqueues.Default ? "q" : "u", (int)task.Subqueue);
         id.Add("a", task.Pass);
         id.Add("t", task.TaskNo);
         return id;
     }
 
-    /// <summary>Şema 4'ten önceki biçim.</summary>
-    private static BsonDocument LegacyId(LaneKey lane, long taskNo)
+    /// <summary>
+    /// Okuma konumunun <c>_id</c>'si. Varsayılan seviyenin başı (pass &lt; 0) pass'siz biçimin başıdır: pass'li biçime
+    /// çevrilseydi pass 0'lı işler konumun gerisinde kalırdı.
+    /// </summary>
+    private static BsonDocument CursorId(LaneKey lane, short subqueue, LaneCursor after) =>
+        subqueue == LaneSubqueues.Default && after.Pass < 0
+            ? TaskId(lane, new LaneTaskId(subqueue, 0, long.MinValue))
+            : TaskId(lane, new LaneTaskId(subqueue, after.Pass, after.TaskNo));
+
+    private static short LevelOf(BsonDocument id) =>
+        id.TryGetValue("q", out var q) ? (short)q.AsInt32 : id.TryGetValue("u", out var u) ? (short)u.AsInt32 : LaneSubqueues.Default;
+
+    /// <summary>Seviyenin pass'li biçimdeki aralığının sınırı: <c>{r, n, k, field: seviye}</c> (daha kısa belge önce gelir).</summary>
+    private static BsonDocument LevelBound(LaneKey lane, string field, int subqueue)
     {
         var id = Id(lane);
-        id.Add("t", taskNo);
+        id.Add(field, subqueue);
         return id;
     }
 
-    private static BsonDocument SubqueueStart(LaneKey lane, short subqueue)
-    {
-        var id = Id(lane);
-        id.Add("q", (int)subqueue);
-        id.Add("a", BsonMinKey.Value);
-        return id;
-    }
-
-    private static BsonDocument SubqueueEnd(LaneKey lane, short subqueue)
-    {
-        var id = Id(lane);
-        id.Add("q", (int)subqueue);
-        id.Add("a", BsonMaxKey.Value);
-        return id;
-    }
-
-    private static BsonDocument TaskId(LaneKey lane, BsonValue taskNo)
-    {
-        var id = Id(lane);
-        id.Add("t", taskNo);
-        return id;
-    }
+    /// <summary>Lane'in bütün işlerinden küçük (<c>{r, n, k}</c>) ve büyük (son seviyenin ötesi) sınırlar.</summary>
+    private static BsonDocument LaneEnd(LaneKey lane) => LevelBound(lane, "u", LaneSubqueues.Levels + 1);
 
     private static BsonDocument AllTasks(LaneKey lane) => new()
     {
-        { "$gte", TaskId(lane, BsonMinKey.Value) },
-        { "$lte", TaskId(lane, BsonMaxKey.Value) },
+        { "$gt", Id(lane) },
+        { "$lt", LaneEnd(lane) },
     };
 }

@@ -107,7 +107,7 @@ Gömülü SQL kaynakları csproj'larda bildirilir:
 `<EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Sqlite.Schema.%(Filename)%(Extension)" />`
 ([Seyir.Persistence.Sqlite.csproj](../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj#L6),
 [Seyir.Persistence.Postgres.csproj](../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj#L7)).
-Bugün her iki adapter'da dört adım var: `0001_baseline.sql` (expand), `0002_contract_format_batch.sql` (contract; şema
+Bugün her iki adapter'da beş adım var: `0001_baseline.sql` (expand), `0002_contract_format_batch.sql` (contract; şema
 değişikliği yok, yalnızca batch flow'unun küme biçim düzeyi 2'yi işaretler, [16](16-batch.md)) ve
 `0003_visibility_pause_info.sql` (expand; `executions_visibility`'ye türetilmiş `TemporalPauseInfo` sütunu, Postgres'te
 kısmi GIN indeksiyle; Temporal'ın visibility v1.7 `add_pause_info_search_attribute` adımının karşılığı). Postgres'te
@@ -117,7 +117,11 @@ kısmi GIN indeksiyle; Temporal'ın visibility v1.7 `add_pause_info_search_attri
 ve birincil anahtarı `(realm_id, lane_name, lane_kind, subqueue, pass, task_no)` yapar (§4.6). Postgres'te sütunlar
 varsayılanla eklenir ve PK yeniden kurulur (indeks yeniden yazılır, bu sürede tablo kilitli); SQLite PK'yi değiştiremediği
 için tablo `lane_task_new` olarak yeniden kurulup satırlar kopyalanır. Eski işler orta seviyeye (3) pass 0 ile düşer:
-önceki FIFO sırası korunur.
+önceki FIFO sırası korunur. `0005_contract_format_lane_priority.sql` (contract; şema değişikliği yok) küme biçim düzeyi
+5'i (`RecordFormats.LanePriority`) işaretler: o zamana kadar lane her işi seviye 3'e pass 0 ile yazar, çünkü eski sürüm
+düğüm başka seviyedeki ya da pass'li işleri sırasız okur (MongoDB'de hiç göremez; [17](17-mongodb.md)). Seçenek
+`LaneOptions.PriorityEnabled`, `SeyirHost`'ta `format.Supports(RecordFormats.LanePriority)`'ye bağlanır; düzey gelince
+öncelik ve fairness sıralaması yeniden başlatma gerekmeden açılır ([07](07-lanes-workers.md) §4.11).
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -323,7 +327,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   ([07](07-lanes-workers.md)).
   Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan okumak gerekir.
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1080)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1091)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `MaxPassAsync(lane, subqueue)`: seviyedeki en büyük pass (iş yoksa 0); fairness'ta yeni sahip bilinmeyen anahtarları
   bundan başlatır. SQL'de PK'nin sonundan tek satır (`ORDER BY pass DESC, task_no DESC LIMIT 1`), Mongo'da seviyenin `_id`
   aralığının sonundan tek belge; varsayılan gövde seviyeyi baştan okur.
@@ -739,11 +743,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L594), iki geçişli `MigrateAsync`
-[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L681), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L740),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L813). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L596), iki geçişli `MigrateAsync`
+[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L683), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L742),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L815). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L634)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L636)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -784,7 +788,9 @@ noktalı virgülle bölünür). Kaynak adında `.Schema.` geçmeli ve `.sql` ile
 uygulanmış en yüksek contract adımını "biçim düzeyi" olarak tutar; yalnızca yükselir. Kalıcı verisini eski düğümlerin
 yanlış okuyacağı özellikler bu düzey gelene kadar `FailedPrecondition` ile reddedilir
 (`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L538)).
-Bugün `RequireFormat`'ı çağıran yer yok (grep) ve hiçbir contract adımı yok.
+İki contract adımı var: `0002_contract_format_batch` (batch işleri `RequireFormat(RecordFormats.BatchFlow, …)` ile
+reddedilir, [16](16-batch.md)) ve `0005_contract_format_lane_priority` (reddedilen istek yok: lane işleri düzey gelene
+kadar öncelik bilgisi olmadan yazılır, `LaneOptions.PriorityEnabled`).
 
 **Şema politikası testi** (`SchemaPolicyTests`, [MigrationRunnerTests.cs:165](../../tests/Seyir.Persistence.Conformance/MigrationRunnerTests.cs#L165)):
 contract adımları `contract_format_*` adını taşımalı (sürümü bir küme biçim düzeyi olur); **`_notx` adımı eklenmez**
@@ -955,7 +961,7 @@ sınıfları** testleri içerir; her adapter yalnızca bir fabrika yöntemini uy
 | --- | --- | --- |
 | `StoreSetContract` ([StoreSetContract.cs](../../tests/Seyir.Persistence.Conformance/StoreSetContract.cs)) | `CreateStoresAsync() → StoreSet(Leases, Flows, Journal, Queue)` | Create/get gidiş-dönüşü, eşzamanlı `BrandNew`'de tek kazanan, commit edilmiş başlatmanın tekrarı (`ConditionFailed` + gerçek current; eski epoch'la `LeaseLost`), eski epoch hiçbir şey yazmaz (task'lar dahil), yanlış sürüm, inbox ekleme, realm silme partileri ve fence, orphan ağaç taraması, flow yazısıyla journal düğümleri (commit'te birlikte, koşul hatasında hiçbiri, çakışmada bütün yazı geri alınır), reset tabanı koşulu, delta parçalar, `StepInput` ayrı parça, continue-as-new current taşıma, kuyruk sırası/sayfalama/park/fence, journal sahipsiz düğüm eleme, dallar, sayfalar arası zincir |
 | `CellLeaseStoreContract` | `CreateStoreAsync()` | epoch 0 başlangıç, eski epoch reddi, jeton eşleşmesi, eksik cell `-1`, eşzamanlı güncellemede tek kazanan, bayt-bayt durum |
-| `LaneStoreContract` | `CreateStoreAsync()` | epoch artışı, realm silme ve fence, sıra, eski sahip reddi, idempotentlik, sayım üst sınırı, izolasyon |
+| `LaneStoreContract` | `CreateStoreAsync()` | epoch artışı, realm silme ve fence, sıra (seviye, pass, task_no; varsayılan seviyede pass'siz işler önce), eski sahip reddi, idempotentlik, sayım üst sınırı, en büyük pass, izolasyon |
 | `MembershipStoreContract` | `CreateStoreAsync()`, `AdvanceAsync(TimeSpan)` | store saatiyle sona erme, oturum önceliği, süresi dolmuş kaydın eski saatle yeniden başlaması, leave/prune |
 | `ClusterSettingsStoreContract` | `CreateStoreAsync()` | ilk öneri kalır, eşzamanlı ilk öneride uzlaşma |
 | `CatalogStoreContract` | `CreateStoreAsync()` | sürüm koruması, sıralama ve imleç, Temporal semantiğiyle filtreler (`VisibilityQueries.Parse` üzerinden gerçek sorgular), olumsuzlama/önek/bölüm uyumu, takma ad atomikliği, namespace iyimser güncelleme, realm temizliği, metin dizininin güncellemeyi izlemesi, scrub |
@@ -1051,7 +1057,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L609)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L611)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).
@@ -1094,8 +1100,6 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
 - `StateTooLargeException` hiçbir adapter'da atılmıyor; çekirdek onu yakalıyor ama veritabanı sınırı aşımı (ör. Postgres
   1 GB satır/alan, SQLite `SQLITE_TOOBIG`) bugün sıradan bir istisna olarak yayılır ve "belirsiz sonuç" sayılır.
 - `_notx` adımları `INVALID` indeks denetimi gelene kadar yasak (`SchemaPolicyTests`).
-- Henüz hiç contract adımı yok; `RequireFormat` çağıran yok: expand/contract altyapısı yalnızca testlerde (sahte adımla)
-  işletiliyor.
 - SQLite yazıları tek yazar iş parçacığına / grup commit'e taşınmadı (sınıf yorumundaki plan).
 - Şema yorumlarında eksik: `flow_part.part_kind` 4 (StepInput) anılmıyor; `lane_kind` 3 (StickyTurn, bellekte) anılmıyor.
 - Görünürlükte metin uzunlukları sınırsız (README); `StateTransitionCount` hep NULL.

@@ -181,6 +181,32 @@ public sealed class MongoLaneStoreTests(MongoFixture fixture) : LaneStoreContrac
     }
 }
 
+/// <summary>MongoDB'ye özgü: kademeli yükseltmede eski sürüm düğümlerin okuyabildiği <c>_id</c> biçimi.</summary>
+[Collection(MongoCollection.Name)]
+public sealed class MongoLaneTaskIdTests(MongoFixture fixture)
+{
+
+    [Fact]
+    public async Task Default_level_tasks_without_pass_keep_the_format_older_nodes_read()
+    {
+        var db = await fixture.CreateMigratedAsync();
+        var store = new MongoLaneStore(db);
+        var lane = new LaneKey(new RealmId(Guid.NewGuid()), "orders", LaneKind.Turn);
+        var epoch = await store.AcquireAsync(lane, Ct);
+        var payload = new Blob(new byte[] { 1 }, new BlobFormat(BlobFormat.Protobuf, 1));
+        Assert.True(await store.AppendAsync(lane, epoch,
+            [new LaneTask(1, payload, LaneSubqueues.Default, 0), new LaneTask(2, payload, 1, 0), new LaneTask(3, payload, LaneSubqueues.Default, 5),
+             new LaneTask(4, payload, 5, 0)], Ct));
+
+        var ids = (await db.Collection(MongoNames.LaneTask).Find(new BsonDocument("_id.n", "orders")).ToListAsync(Ct))
+            .ToDictionary(d => d["_id"]["t"].AsInt64, d => string.Join(",", d["_id"].AsBsonDocument.Names));
+        Assert.Equal("r,n,k,t", ids[1]); // öncelikten önceki biçim
+        Assert.Equal("r,n,k,q,a,t", ids[2]);
+        Assert.Equal("r,n,k,u,a,t", ids[3]);
+        Assert.Equal("r,n,k,u,a,t", ids[4]);
+    }
+}
+
 [Collection(MongoCollection.Name)]
 public sealed class MongoMembershipStoreTests(MongoFixture fixture) : MembershipStoreContract
 {

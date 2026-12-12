@@ -35,6 +35,13 @@ public static class RecordFormats
     /// <summary>Batch flow'u (kind 3) ve onun kayıtları: <c>0002_contract_format_batch.sql</c>.</summary>
     public const int BatchFlow = 2;
 
+    /// <summary>
+    /// Lane işlerinin öncelik seviyesi ve pass'i (<c>0005_contract_format_lane_priority.sql</c>): eski düğüm varsayılan
+    /// seviye dışındaki (ya da pass'i olan) işleri sırasız okur, MongoDB'de hiç göremez. Düzey gelene kadar lane her işi
+    /// varsayılan seviyeye pass 0 ile yazar (öncelik ve fairness sıralaması kapalı).
+    /// </summary>
+    public const int LanePriority = 5;
+
     /// <summary>Flow türleri (<see cref="FlowInfo.Kind"/>): eski düğüm bilmediği türü workflow sanıp işlerdi.</summary>
     public static IReadOnlyDictionary<int, int> FlowKinds { get; } = new Dictionary<int, int>
     {

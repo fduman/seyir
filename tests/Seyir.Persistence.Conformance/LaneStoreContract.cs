@@ -194,6 +194,27 @@ public abstract class LaneStoreContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Default_level_tasks_with_and_without_pass_are_read_in_order()
+    {
+        // Varsayılan seviyede pass 0'lı işler pass'li işlerden önce (MongoDB'de ikisi farklı _id biçiminde).
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(1, pass: 30), T(2), T(3, subqueue: 2, pass: 7), T(4, pass: 10), T(5), T(6, subqueue: 4)], Ct));
+
+        Assert.Equal(new long[] { 3, 2, 5, 4, 1, 6 }, (await Store.ReadAsync(Lane, 1, LaneCursor.Start, 10, Ct)).Select(t => t.TaskNo));
+        var level = await ReadAsync(Lane, 10);
+        Assert.Equal(new long[] { 2, 5, 4, 1, 6 }, level.Select(t => t.TaskNo));
+        Assert.Equal(new long[] { 0, 0, 10, 30, 0 }, level.Select(t => t.Pass));
+        Assert.Equal(new long[] { 4, 1, 6 }, (await Store.ReadAsync(Lane, LaneSubqueues.Default, level[1].Cursor, 10, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(new long[] { 1, 6 }, (await Store.ReadAsync(Lane, LaneSubqueues.Default, level[2].Cursor, 10, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(30, await Store.MaxPassAsync(Lane, LaneSubqueues.Default, Ct));
+        Assert.Equal(new Dictionary<short, long> { [2] = 1, [3] = 4, [4] = 1 }, await Store.CountBySubqueueAsync(Lane, 100, Ct));
+
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(2), Id(1, pass: 30), Id(6, subqueue: 4)], Ct));
+        Assert.Equal(new long[] { 5, 4 }, (await ReadAsync(Lane, 10)).Select(t => t.TaskNo));
+        Assert.Equal(10, await Store.MaxPassAsync(Lane, LaneSubqueues.Default, Ct));
+    }
+
+    [Fact]
     public async Task A_task_written_below_the_cursor_is_found_by_reading_from_the_start()
     {
         var epoch = await Store.AcquireAsync(Lane, Ct);

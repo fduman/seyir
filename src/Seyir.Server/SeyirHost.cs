@@ -403,10 +403,16 @@ public static class SeyirHost
         builder.Services.Configure<HostOptions>(o => o.ShutdownTimeout = shutdownTimeout);
         // Üyelik kaydından sonra, cell sahiplenmeden önce şema yeniden denetlenir (migration altyapısı aşağıda kurulur).
         Func<CancellationToken, ValueTask>? verifySchema = null;
+        // Şema adımı yoksa (dışarıdan verilen depo) her sürüm bir biçim düzeyidir: bütün özellikler açık.
+        var format = new ClusterFormat(steps?
+            .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
+        builder.Services.AddSingleton(format);
         // Motorun commit edilmiş işlem gözlemleri (workflow, activity, task metrikleri) metriklere.
         builder.Services.AddSingleton(sp => nodeOptions with
         {
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Core.NodeCounters>() },
+            // Lane öncelik sırası bütün düğümler onu tanıyana kadar kapalı: eski düğümler yeni biçimli lane işlerini okuyamaz.
+            Lanes = nodeOptions.Lanes with { PriorityEnabled = () => format.Supports(Core.Queues.RecordFormats.LanePriority) },
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
             BatchWakes = sp.GetRequiredService<Features.Batch.BatchRunner>(),
         });
@@ -415,10 +421,6 @@ public static class SeyirHost
         builder.Services.AddSingleton(_ => new BatchChannel(port));
         builder.Services.AddSingleton(sp => new Features.Batch.BatchRunner(
             () => sp.GetRequiredService<BatchChannel>().Client, nodeOptions.Batch, sp.GetRequiredService<INodeEvents>(), nodeOptions.Time));
-        // Şema adımı yoksa (dışarıdan verilen depo) her sürüm bir biçim düzeyidir: bütün özellikler açık.
-        var format = new ClusterFormat(steps?
-            .Where(s => s.Phase == MigrationPhase.Contract).Select(s => s.Version));
-        builder.Services.AddSingleton(format);
         // Temporal: metrics.breakdownByTaskQueue (varsayılan açık); yüksek kardinalitede kapatılabilir.
         bool breakdownByTaskQueue = config["Seyir:Metrics:BreakdownByTaskQueue"] is not { } breakdown || (bool.TryParse(breakdown, out bool b)
             ? b : throw new InvalidOperationException($"Seyir:Metrics:BreakdownByTaskQueue must be true or false, not '{breakdown}'."));

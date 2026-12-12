@@ -80,7 +80,10 @@ replay'inde ortaya çıkar.
    SQLite, **aynı sürüm numarasıyla**) yalnızca yorum ya da `SELECT 1;` içeren bir `NNNN_contract_format_<ad>.sql` adımı ekle
    (adlandırma ve politika: [10](10-persistence.md)), türün düzeyini `NNNN` yap ve türü üreten komut/RPC'yi düzey
    desteklenmiyorsa reddet (ilk kapılı tür motorda düzey denetimini de getirir; bkz. [04](04-cell-kuyruklar.md) §9).
-   Bekleyen contract adımı sonraki expand adımlarını da bekletir.
+   Bekleyen contract adımı sonraki expand adımlarını da bekletir. Reddedecek bir istek yoksa (kalıcı biçim değişikliği)
+   yeni biçim düzey gelene kadar hiç yazılmaz: örnek lane öncelik biçimi (`RecordFormats.LanePriority`,
+   `LaneOptions.PriorityEnabled`). MongoDB'de eski düğümün okuduğu `_id` biçimi korunmalıdır; yeni biçimler onunla
+   karışmayacak alan adlarıyla eklenir ([17](17-mongodb.md) §3.10).
 
 ### Yeni bir relay iş türü (flow'dan flow'a teslim)
 

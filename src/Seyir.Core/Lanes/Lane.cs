@@ -153,6 +153,12 @@ public sealed record LaneOptions
     public int MaxFairnessKeys { get; init; } = 10_000;
 
     /// <summary>
+    /// Öncelik ve fairness sıralaması açık mı (küme biçim düzeyi <c>RecordFormats.LanePriority</c>; null: açık). Kapalıyken
+    /// her iş varsayılan seviyeye pass 0 ile yazılır: kademeli yükseltmede eski sürüm düğümler işleri eski biçimde görür.
+    /// </summary>
+    public Func<bool>? PriorityEnabled { get; init; }
+
+    /// <summary>
     /// Backlog'dan verilen iş lane'e girdiğinden beri en az bu kadar beklemişse poller artırma önerilir (Temporal:
     /// matching.pollerScalingMinimumBacklog, backlog yaşı).
     /// </summary>
@@ -1073,17 +1079,22 @@ public sealed class Lane : IDisposable
                 {
                     ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
                     var epoch = await EnsureEpochIoAsync(timeout.Token, batch.Count);
-                    await LoadFairnessFloorsIoAsync(batch, timeout.Token);
+                    // Küme biçimi öncelik sırasını desteklemiyorsa (eski düğüm var) her iş varsayılan seviyeye pass 0 ile.
+                    bool ordered = _options.PriorityEnabled?.Invoke() ?? true;
+                    if (ordered)
+                    {
+                        await LoadFairnessFloorsIoAsync(batch, timeout.Token);
+                    }
                     var tasks = new List<LaneTask>(batch.Count);
                     lock (_lock)
                     {
                         foreach (var (r, _) in batch)
                         {
-                            short level = Priorities.Level(r.Priority);
+                            short level = ordered ? Priorities.Level(r.Priority) : LaneSubqueues.Default;
                             var q = _subqueues[level - 1];
                             // Fairness kapalıyken iş seviyedeki bütün işlerin arkasına (geliş sırası): fairness açıkken yazılmış
                             // pass'li işler yeni işlerin arkasında aç kalmasın.
-                            long pass = _options.Fairness ? NextPassLocked(q, r.Priority) : q.Floor ?? 0;
+                            long pass = !ordered ? 0 : _options.Fairness ? NextPassLocked(q, r.Priority) : q.Floor ?? 0;
                             tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), level, pass));
                         }
                     }
