@@ -83,6 +83,7 @@ public sealed partial class WorkflowServiceEndpoint
             _ => default,
         };
         Require(request.RestoreOriginal || request.UpdateMask?.Paths.Count > 0, "UpdateMask is required.");
+        RequireValidPriority(request.ActivityOptions?.Priority);
         IReadOnlyList<string> mask = request.UpdateMask?.Paths.ToList() ?? [];
         Temporalio.Api.Activity.V1.ActivityOptions? updated = null;
         await ActivityOperationAsync(request.Namespace, request.Execution, selector,

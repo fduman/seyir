@@ -2132,6 +2132,10 @@ public sealed partial class FlowMachine
                 ? new(bad, badChildAttributes.Message, Terminates: true)
                 : new(WorkflowTaskFailedCause.BadSearchAttributes, badChildAttributes.Message);
         }
+        if (Priorities.Validate(a.Priority) is { } badPriority)
+        {
+            return new(bad, badPriority); // Temporal: priorities.Validate, aynı neden
+        }
         if (TooLarge(a.Input) || TooLarge(a.Header) || TooLarge(a.Memo))
         {
             return new(bad, "StartChildWorkflowExecutionCommandAttributes.Input exceeds size limit.", Terminates: true);
@@ -2800,6 +2804,7 @@ public sealed partial class FlowMachine
             Sticky = turn.Sticky,
             NormalTaskQueue = Info.TaskQueue,
             Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+            Priority = Info.Priority,
         });
     }
 
@@ -2980,6 +2985,10 @@ public sealed partial class FlowMachine
                 if (TooLarge(a.Input) || TooLarge(a.Header))
                 {
                     return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, "ScheduleActivityTaskCommandAttributes.Input exceeds size limit.", Terminates: true);
+                }
+                if (Priorities.Validate(a.Priority) is { } badPriority)
+                {
+                    return new(WorkflowTaskFailedCause.BadScheduleActivityAttributes, $"invalid priorities: {badPriority}");
                 }
                 return activities.Add(a.ActivityId)
                     ? null
@@ -3668,6 +3677,8 @@ public sealed partial class FlowMachine
             RunId = Info.RunId,
             TaskQueue = step.Scheduled.TaskQueue.Name,
             Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
+            // Temporal: dağıtım anında run'ın güncel önceliğiyle birleştirilir.
+            Priority = Priorities.Merge(Info.Priority, step.Scheduled.Priority),
         });
     }
 

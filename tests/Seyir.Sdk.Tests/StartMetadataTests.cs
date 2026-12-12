@@ -82,6 +82,26 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task Invalid_priority_is_rejected_with_temporal_messages()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            var request = Start($"bad-priority-{Guid.NewGuid():N}");
+            request.Priority = new Priority { PriorityKey = -1 };
+            var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct));
+            Assert.Equal((Grpc.Core.StatusCode.InvalidArgument, "priority key can't be negative"), (error.StatusCode, error.Status.Detail));
+            request.Priority = new Priority { FairnessKey = new string('k', 65) };
+            error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct));
+            Assert.Equal("fairness key length exceeds limit", error.Status.Detail);
+        });
+    }
+
+    [Fact]
     public async Task Signal_with_start_keeps_summary_details_and_priority_of_the_new_run()
     {
         await using var server = await TestServer.StartAsync();
@@ -201,7 +221,7 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
-    public async Task A_child_knows_its_root_execution()
+    public async Task A_child_knows_its_root_execution_and_inherits_priority()
     {
         await using var server = await TestServer.StartAsync();
         var client = await server.ConnectAsync();
@@ -212,7 +232,10 @@ public sealed class StartMetadataTests
         await worker.ExecuteAsync(() => Within(async () =>
         {
             string id = $"root-{Guid.NewGuid():N}";
-            var parent = await client.StartWorkflowAsync((RootParentWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, "root-execution"));
+            var parent = await client.StartWorkflowAsync((RootParentWorkflow wf) => wf.RunAsync(), new WorkflowOptions(id, "root-execution")
+            {
+                Priority = new Temporalio.Common.Priority(priorityKey: 2, fairnessKey: "ebeveyn", fairnessWeight: 2.5f),
+            });
             await parent.GetResultAsync();
             var child = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
             {
@@ -223,6 +246,12 @@ public sealed class StartMetadataTests
             Assert.Equal(parent.ResultRunId, root.RunId);
             // Temporal: child'ı history servisi başlatır (consts.IdentityHistoryService).
             Assert.Equal("history-service", child.History.Events[0].WorkflowExecutionStartedEventAttributes.Identity);
+            // Temporal: child Merge(ebeveyn, child) alır; başlatma olayında child'ın kendi önceliği kalır.
+            var described = await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = $"{id}-child" },
+            }, cancellationToken: Ct);
+            Assert.Equal(new Priority { PriorityKey = 2, FairnessKey = "child", FairnessWeight = 2.5f }, described.WorkflowExecutionInfo.Priority);
         }), Ct);
     }
 }
@@ -232,7 +261,7 @@ public class RootParentWorkflow
 {
     [WorkflowRun]
     public Task RunAsync() => Workflow.ExecuteChildWorkflowAsync((RootChildWorkflow wf) => wf.RunAsync(),
-        new ChildWorkflowOptions { Id = $"{Workflow.Info.WorkflowId}-child" });
+        new ChildWorkflowOptions { Id = $"{Workflow.Info.WorkflowId}-child", Priority = new Temporalio.Common.Priority(fairnessKey: "child") });
 }
 
 [Workflow]

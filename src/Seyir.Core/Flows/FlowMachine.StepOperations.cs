@@ -299,8 +299,8 @@ public sealed partial class FlowMachine
     }
 
     /// <summary>
-    /// Bekleyen (başlamamış, duraklatılmamış) denemeye yeni seçenekler: task queue değiştiyse yeni kuyruğa yeniden dağıtılır
-    /// (eski kuyruktaki görev bayatlar); geri çekilmedeyken retry politikası değiştiyse yeni geri çekilme daha kısaysa
+    /// Bekleyen (başlamamış, duraklatılmamış) denemeye yeni seçenekler: task queue ya da öncelik değiştiyse yeniden
+    /// dağıtılır (eski görev bayatlar); geri çekilmedeyken retry politikası değiştiyse yeni geri çekilme daha kısaysa
     /// deneme öne alınır.
     /// </summary>
     private void ApplyToWaitingAttempt(StepInfo step, ActivityTaskScheduledEventAttributes previous, DateTimeOffset now)
@@ -325,9 +325,11 @@ public sealed partial class FlowMachine
             }
             return;
         }
-        if (previous.TaskQueue?.Name != step.Scheduled.TaskQueue.Name)
+        // Öncelik değiştiyse de yeniden dağıtılır (Temporal: seçenek değişince görev yeniden üretilir); yeni kopya yeni
+        // öncelikle sıraya girer.
+        if (previous.TaskQueue?.Name != step.Scheduled.TaskQueue.Name || !Equals(previous.Priority, step.Scheduled.Priority))
         {
-            DispatchStep(step, now); // deneme numarası aynı: eski kuyruktaki görev başlatılırsa o da geçerli
+            DispatchStep(step, now); // deneme numarası aynı: eski görev başlatılırsa o da geçerli, ikincisi bayat çıkar
         }
     }
 

@@ -244,6 +244,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(f.WorkflowType?.Name), "WorkflowType is required.");
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
+        RequireValidPriority(f.Priority);
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes?.IndexedFields.TryGetValue(VisibilityQueries.NamespaceDivisionName, out var division) == true
             && division.Data.ToStringUtf8() is var value
@@ -1566,6 +1567,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         catch (NodeUnavailableException ex)
         {
             throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+    }
+
+    /// <summary>Öncelik geçersizse InvalidArgument (Temporal: <c>priorities.Validate</c>).</summary>
+    private static void RequireValidPriority(Priority? priority)
+    {
+        if (Priorities.Validate(priority) is { } invalid)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, invalid));
         }
     }
 

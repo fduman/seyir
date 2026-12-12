@@ -213,6 +213,8 @@ message DeliverStart {
   // Child reset noktasından önce başlatılmış (reset run'ı devraldı): aynı soydan ve aynı olayla başlatılmış çalışan
   // child varsa ona bağlanılır (Temporal: verifyChildWorkflow).
   bool reconnect = 3;
+  // Ebeveynin başlatma anındaki önceliği: child Merge(ebeveyn, child) alır (Temporal). Eski göndericide yok.
+  temporal.api.common.v1.Priority parent_priority = 4;
 }
 
 // Child zincirinin kapanışı ebeveyne (Temporal: RecordChildExecutionCompleted). Hedef ebeveynin run'ıdır.

@@ -419,6 +419,9 @@ message DispatchRecord {
   int32 defer_attempt = 7;
   // Workflow kurallarının koşulu için (yalnızca workflow'larda; eski kayıtlarda yok).
   HoldFacts facts = 8;
+  // İşin önceliği (Temporal: matching'e verilen Priority). Ham birleştirilmiş değer: turn'de run'ın önceliği, step'te
+  // Merge(run, activity). Kırpma ve 0 → varsayılan seviye lane'de yapılır. Eski kayıtlarda yok (varsayılan seviye).
+  temporal.api.common.v1.Priority priority = 9;
   oneof work {
     TurnDispatch turn = 10;
     StepDispatch step = 11;

@@ -147,6 +147,7 @@ public sealed partial class FlowMachine
             NormalTaskQueue = Info.TaskQueue,
             Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = 1 },
             Facts = HoldFacts(),
+            Priority = Info.Priority,
         };
         // Lane'e teslim kaybolursa (Temporal: matching'e ekleme hatası) turn bu süre sonunda normal turn'e çevrilir.
         var scheduleToStart = sticky ? StickyScheduleToStart : SpeculativeScheduleToStart;

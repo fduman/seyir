@@ -197,7 +197,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L534)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:494](../../protos/seyir/persistence/v1/flow.proto#L537)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -342,7 +342,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1752](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2021)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1752](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2027)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -601,7 +601,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 | `flow_inbox.data` | `InboxEntry` (`repeated HistoryEvent`) |
 | `journal_node.events` | `temporal.api.history.v1.History` (doğruluk kuralı 5: olaylar Temporal proto baytlarıdır; okuma yolunda parse edilmeden aktarılabilir) |
 | `cell_queue.payload` | `DispatchRecord`, `AlarmRecord` (oneof: timer, zaman aşımları, retry'lar, retention, journal cleanup, schedule wake, dispatch retry), `RelayRecord`, `CatalogRecord` |
-| `lane_task.payload` | `DispatchRecord` |
+| `lane_task.payload` | `DispatchRecord` (`priority`: işin birleştirilmiş önceliği; eski kayıtlarda yok) |
 | `cell_lease.state_blob` | `CellState` (boş bayt = varsayılan durum) |
 | `executions_visibility.info` | `temporal.api.workflow.v1.WorkflowExecutionInfo` |
 
@@ -760,7 +760,7 @@ noktalı virgülle bölünür). Kaynak adında `.Schema.` geçmeli ve `.sql` ile
 **Expand/contract ve küme biçimi:** `ClusterFormat` ([ClusterFormat.cs](../../src/Seyir.Features/Node/ClusterFormat.cs))
 uygulanmış en yüksek contract adımını "biçim düzeyi" olarak tutar; yalnızca yükselir. Kalıcı verisini eski düğümlerin
 yanlış okuyacağı özellikler bu düzey gelene kadar `FailedPrecondition` ile reddedilir
-(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L537)).
+(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:535](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L538)).
 Bugün `RequireFormat`'ı çağıran yer yok (grep) ve hiçbir contract adımı yok.
 
 **Şema politikası testi** (`SchemaPolicyTests`, [MigrationRunnerTests.cs:165](../../tests/Seyir.Persistence.Conformance/MigrationRunnerTests.cs#L165)):

@@ -349,7 +349,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (`AllowedHosts`, DNS rebinding'e karşı). Resmî aspnet konteyner imajları `ASPNETCORE_HTTP_PORTS=8080` verir: orada
   arayüz `*:8080`'de dinler ve `AllowedHosts` açıkça verilmelidir (açılışta uyarı yazılır). Yönetim servisi (küme
   durumu) SDK portunda kimlik doğrulamasız ve yalnızca okur; düğüm adlarını ve iç adreslerini gösterir.
-- **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır).
+- **Task queue:** her task queue tek bölümdür (yapı çok bölüme hazır). Öncelik (`Priority`) işle birlikte taşınır ama
+  eşleşme henüz geliş sırasıyla (FIFO) yapılır; fairness yok.
 - **Dispatch sırası:** cell başına dispatch kuyruğu sırayla işlenir. Bir task queue'nun sahibine ulaşılamazsa (sahip
   bilinmiyor ya da yanıt vermiyor) iş run'ın kaydına bir alarmla ertelenir ve geri çekilmeyle (1 sn'den 1 dk'ya) yeniden
   dağıtılır (Temporal: transfer task'ın kendi geri çekilmesi); cell'in öbür task queue'lara giden işleri beklemez. Aynı
@@ -470,7 +471,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   aynı kuralla en yeni olaydan geriye okur.
 - **Başlatma ayrıntıları:** run kimlikleri Temporal gibi UUIDv7. Başlatma yanıtları ve "zaten başlamış" hatası zincirin
   ilk run'ını (`first_execution_run_id`) taşır. Başlatmadaki özet/ayrıntı (`user_metadata`) ve öncelik başlangıç olayına
-  ve Describe'a yazılır, öncelik zincir boyunca devralınır; komutların özeti ve olay grupları (`event_group_markers`)
+  ve Describe'a yazılır, öncelik zincir boyunca devralınır (child ebeveyninkiyle, activity workflow'unkiyle Temporal'daki
+  gibi alan alan birleştirilir; geçersiz öncelik Temporal'ın mesajıyla reddedilir); komutların özeti ve olay grupları (`event_group_markers`)
   yazdıkları olaya geçer; child'ın başlangıç olayı kök çalıştırmayı taşır. Eager başlatmada (`request_eager_execution`)
   ilk workflow task başlatma yazısında başlatılır ve yanıtta döner. `WaitNewEvent` ile tam history okuması sonda yeni
   olayı bekler.

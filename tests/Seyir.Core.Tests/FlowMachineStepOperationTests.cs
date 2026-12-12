@@ -262,6 +262,45 @@ public sealed class FlowMachineStepOperationTests
         Assert.Single(Dispatches(m.TakeChanges()), d => d.TaskQueue == "other" && d.Step.ScheduledEventId == id);
     }
     [Fact]
+    public void Step_dispatch_merges_run_and_activity_priority_and_priority_change_redispatches()
+    {
+        var (m, id, scheduled) = WithActivityChanges(a => a.Priority = new Priority { FairnessKey = "kiracı-1" });
+        // Run'ın önceliği yok: activity'ninki aynen.
+        Assert.Single(Dispatches(scheduled), d => d.Priority.FairnessKey == "kiracı-1" && d.Priority.PriorityKey == 0);
+
+        Assert.Equal(FlowOpResult.Ok, m.UpdateStepOptions(A1, new ActivityOptions { Priority = new Priority { PriorityKey = 1 } }, ["priority"],
+            false, T0, out _));
+        // Bekleyen deneme yeni öncelikle yeniden dağıtılır (Temporal: seçenek değişince görev yeniden üretilir).
+        Assert.Single(Dispatches(m.TakeChanges()), d => d.Step.ScheduledEventId == id && d.Priority.PriorityKey == 1);
+
+        // Aynı öncelik yeniden yazılınca dağıtım yok.
+        Assert.Equal(FlowOpResult.Ok, m.UpdateStepOptions(A1, new ActivityOptions { Priority = new Priority { PriorityKey = 1 } }, ["priority"],
+            false, T0, out _));
+        Assert.Empty(Dispatches(m.TakeChanges()));
+    }
+
+    [Fact]
+    public void Invalid_activity_priority_fails_the_turn()
+    {
+        var m = FlowMachine.Start(new FlowStartRequest(Realm, "order-2", "req-1", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client"), Guid.NewGuid(), Guid.NewGuid(), T0);
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, "poll-1", "worker", T0));
+        var command = new Command
+        {
+            CommandType = CommandType.ScheduleActivityTask,
+            ScheduleActivityTaskCommandAttributes = new ScheduleActivityTaskCommandAttributes
+            {
+                ActivityId = "a1", ActivityType = new ActivityType { Name = "Charge" },
+                StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1)),
+                Priority = new Priority { PriorityKey = -1 },
+            },
+        };
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion([command], "worker"), T0));
+        Assert.Equal(WorkflowTaskFailedCause.BadScheduleActivityAttributes, m.LastRejection!.Value.Cause);
+        Assert.Equal("invalid priorities: priority key can't be negative", m.LastRejection.Value.Message);
+    }
+
+    [Fact]
     public void Previous_attempts_start_to_close_alarm_does_not_end_the_reset_attempt()
     {
         var (m, id) = WithActivity(a => a.RetryPolicy.MaximumAttempts = 5);

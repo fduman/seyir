@@ -36,6 +36,10 @@ public sealed partial class WorkflowServiceEndpoint
         Require(System.Text.Encoding.UTF8.GetByteCount(request.ActivityId) <= limits.MaxIdBytes, "ActivityId exceeds size limit.");
         var startDelay = request.StartDelay?.ToTimeSpan() ?? TimeSpan.Zero;
         Require(startDelay >= TimeSpan.Zero, "StartDelay must not be negative.");
+        if (Priorities.Validate(request.Priority) is { } badPriority)
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, $"invalid priorities: {badPriority}")); // Temporal'ın metni
+        }
         var activity = new StandaloneActivity(new ScheduleActivityTaskCommandAttributes
         {
             ActivityId = request.ActivityId,
@@ -437,6 +441,7 @@ public sealed partial class WorkflowServiceEndpoint
         ServerCallContext context)
     {
         Require(request.RestoreOriginal || request.UpdateMask?.Paths.Count > 0, "UpdateMask is required.");
+        RequireValidPriority(request.ActivityOptions?.Priority);
         IReadOnlyList<string> mask = request.UpdateMask?.Paths.ToList() ?? [];
         return string.IsNullOrEmpty(request.WorkflowId)
             ? RoutedAsync(context, async () =>

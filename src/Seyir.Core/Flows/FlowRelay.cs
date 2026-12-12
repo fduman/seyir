@@ -294,7 +294,7 @@ public static class RelayTarget
                 string.IsNullOrEmpty(delivery.SourceRootWorkflowId) ? null : delivery.SourceRootRunId,
                 string.IsNullOrEmpty(delivery.SourceOriginalRunId) ? null : delivery.SourceOriginalRunId),
             UserMetadata = delivery.Start.UserMetadata,
-            Priority = a.Priority,
+            Priority = Priorities.Merge(delivery.Start.ParentPriority, a.Priority),
         };
         var existing = await engine.GetCurrentAsync(realm, a.WorkflowId, ct);
         if (existing is not null

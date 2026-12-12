@@ -1688,7 +1688,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
     private sealed record Work(LinkInfo Link, long End, bool Running, string RealmName, string FirstRunId, FlowParent? Parent,
         IReadOnlyList<LinkInfo> Children, string RootFlowId, string RootRunId, CloseWatcher? Watcher = null,
         Temporalio.Api.Common.V1.Payloads? LastCompletionResult = null, Temporalio.Api.Failure.V1.Failure? ContinuedFailure = null,
-        HistoryEvent? ScheduleEvent = null, string OriginalRunId = "", long ResetPoint = 0);
+        HistoryEvent? ScheduleEvent = null, string OriginalRunId = "", long ResetPoint = 0,
+        Temporalio.Api.Common.V1.Priority? Priority = null);
 
     public async ValueTask<bool> HandleAsync(RelayRecord record, CancellationToken ct)
     {
@@ -1826,7 +1827,8 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             m.Info.RootFlowId, m.Info.RootRunId, m.Info.CloseWatcher?.Clone(),
             link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).LastCompletionResult : null,
             link.Kind == LinkKind.ScheduledStart ? m.ScheduledStartInputs(id).ContinuedFailure : null,
-            FlowMachine.IsScheduleLinkId(id) ? m.ScheduleLinkEvent(id) : null, m.OriginalRunId, m.Info.ResetPointEventId);
+            FlowMachine.IsScheduleLinkId(id) ? m.ScheduleLinkEvent(id) : null, m.OriginalRunId, m.Info.ResetPointEventId,
+            link.Kind == LinkKind.Child ? m.Info.Priority?.Clone() : null);
     }
 
     /// <summary>
@@ -2010,7 +2012,11 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         {
             delivery.RunId = "";
             // Reset noktasından önce başlatılmış child: base onu başlatmış olabilir, çalışansa ona bağlanılır.
-            delivery.Start = new DeliverStart { Attributes = start, UserMetadata = initiated.UserMetadata, Reconnect = link.InitiatedEventId < work.ResetPoint };
+            delivery.Start = new DeliverStart
+            {
+                Attributes = start, UserMetadata = initiated.UserMetadata, Reconnect = link.InitiatedEventId < work.ResetPoint,
+                ParentPriority = work.Priority, // Temporal: child Merge(ebeveyn, child) alır, ebeveynin o anki önceliğiyle
+            };
         }
         else
         {
