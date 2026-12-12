@@ -158,7 +158,9 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                 // Pencere doluysa bir işlemin bitmesi beklenir.
                 while (inFlight.Count >= window.Limit)
                 {
-                    inFlight.Remove(await Task.WhenAny(inFlight));
+                    var done = await Task.WhenAny(inFlight);
+                    inFlight.Remove(done);
+                    await done; // beklenmeyen hata sayfayı bırakır (WhenAll'daki gibi); hedef sessizce atlanmaz
                 }
                 // Durdurulan işte en çok bir saniyelik işlem daha yapılır.
                 if (_time.GetUtcNow() - lastCheck >= TimeSpan.FromSeconds(1))
@@ -182,7 +184,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             {
                 long started = _time.GetTimestamp();
                 var outcome = await ApplyAsync(api, request, jobId, target, ct);
-                window.Record(_time.GetElapsedTime(started), outcome.Retried);
+                window.Record(_time.GetElapsedTime(started), outcome.Retried, failed: outcome.Error is not null);
                 lock (errors)
                 {
                     if (outcome.Error is null)

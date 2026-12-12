@@ -55,9 +55,17 @@ public sealed class BatchWindow
         }
     }
 
-    /// <summary>Biten bir işlemin süresi; <paramref name="retried"/>: işlem geçici hatayla yeniden denendi.</summary>
-    public void Record(TimeSpan latency, bool retried)
+    /// <summary>
+    /// Biten bir işlemin süresi; <paramref name="retried"/>: işlem geçici hatayla yeniden denendi; <paramref name="failed"/>:
+    /// kalıcı hatayla bitti (ör. NotFound). Kalıcı hata pencereyi etkilemez: hızlı dönen hata tabanı düşürürse gerçek
+    /// işlemlerin hepsi yavaş sayılır ve pencere bire iner.
+    /// </summary>
+    public void Record(TimeSpan latency, bool retried, bool failed = false)
     {
+        if (failed && !retried)
+        {
+            return;
+        }
         lock (_gate)
         {
             long now = _time.GetTimestamp();

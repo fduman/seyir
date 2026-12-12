@@ -37,6 +37,22 @@ public sealed class BatchWindowTests
     }
 
     [Fact]
+    public void Fast_failures_do_not_lower_the_floor_or_shrink_the_window()
+    {
+        // Kapanmış hedefin NotFound'u çok hızlı döner; taban olsaydı gerçek sonlandırmaların hepsi yavaş sayılırdı.
+        var clock = new Clock();
+        var window = new BatchWindow(64, clock);
+        var normal = TimeSpan.FromMilliseconds(5);
+        for (int i = 0; i < 500; i++)
+        {
+            window.Record(TimeSpan.FromMilliseconds(0.2), retried: false, failed: true);
+            window.Record(normal, retried: false);
+            clock.Advance(TimeSpan.FromMilliseconds(1));
+        }
+        Assert.True(window.Limit > BatchWindow.Initial, $"window {window.Limit}");
+    }
+
+    [Fact]
     public void Slow_or_retried_operations_shrink_the_window_at_most_once_per_interval()
     {
         var clock = new Clock();

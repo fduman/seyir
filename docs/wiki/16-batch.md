@@ -129,7 +129,7 @@ sequenceDiagram
   hedef listesinde `next_target`'tan itibaren. Sayfa boyutu `clamp(hız × 20, 1, 1000)`: bir sayfa ≈20 sn sürer, ilerleme kira
   süresi içinde yazılır (Temporal'ın sayfası hep 1000). Her hedeften önce hız sınırı (başlangıçlar eşit aralıkla, `1 / hız`
   sn; hız istekteki değer, 0 ise ayar, ayarla tavanlanır; ikisi de 0 ise tavan yok, bekleme yapılmaz ve sayfa 1000;
-  [`RateOf`](../../src/Seyir.Features/Batch/BatchRunner.cs#L230); 10 ms'den kısa beklemeler yapılmaz, birikip sonra beklenir) ve
+  [`RateOf`](../../src/Seyir.Features/Batch/BatchRunner.cs#L232); 10 ms'den kısa beklemeler yapılmaz, birikip sonra beklenir) ve
   saniyede bir "iş hâlâ çalışıyor mu" denetimi (Stop sonrası en çok ~1 sn daha işlem). Sayfanın hedefleri **eşzamanlı**
   işlenir: aynı anda süren işlem sayısı eşzamanlılık penceresiyle sınırlıdır (aşağıda). Sayfa bitince (bütün işlemler
   bitince) `CheckpointBatch`; sonuç `Ok` değilse (iş kapandı, başka yürütücü ilerletti, cell kaybedildi) ya da son sayfaysa
@@ -138,15 +138,17 @@ sequenceDiagram
   tıkanıklık penceresi gibi). 4'ten başlar, `Seyir:Batch:MaxConcurrentOperations`'ı (32) aşmaz. Pencere kadar işlem
   yavaşlamadan bitince bir artar. Bir işlemin süresi gözlenen en iyi sürenin (taban) iki katını + 2 ms'yi aşarsa ya da
   işlem geçici hatayla yeniden denendiyse dörtte üçüne iner (en çok 250 ms'de bir). Taban 30 sn'de bir gevşetilir (ikiye
-  katlanır ya da son süre alınır). Amaç: boş kümede hızlanmak, canlı trafik ağırlaşınca geri çekilmek. Temporal'ın batcher'ı
-  hedefleri sabit eşzamanlılıkla işler.
+  katlanır ya da son süre alınır). Kalıcı hatayla biten işlem (ör. kapanmış hedefin `NotFound`'u) pencereye girmez: çok hızlı
+  dönen hata tabanı düşürürse gerçek işlemlerin hepsi yavaş sayılır ve pencere bire iner. Amaç: boş kümede hızlanmak, canlı
+  trafik ağırlaşınca geri çekilmek. Temporal'ın batcher'ı hedefleri sabit eşzamanlılıkla işler. İşlemlerden biri beklenmeyen
+  bir istisnayla biterse (RPC hatası değil) sayfa bırakılır ve yeniden işlenir; hedef sayılmadan atlanmaz.
 - **Yeniden tarama:** yalnızca sorgulu **terminate** işinde. Son sayfa işlenince `RescanDelay` (2 sn, kapanışlar görünürlüğe
   yansısın) beklenir ve `(sorgu) AND ExecutionStatus = 'Running'` sayılır. Sıfırdan büyükse iş bitmez: sayfa jetonu boş,
   `BatchState.rescans` bir artmış olarak checkpoint yazılır ve sorgu bu daraltılmış hâliyle baştan taranır (en çok
   `MaxRescans` = 3 kez; bir yeniden tarama hiç hedef bulamazsa durulur). İlk geçişte kaçanlar yakalanır: listeden sonra
   continue-as-new ile yeni run'a geçenler (eski run'a sonlandırma `NotFound`, ilk geçişte hatalı sayılır), sayfalar
   okunurken başlayanlar. Yeniden taramada `NotFound` (görünürlüğün henüz kapanmış görmediği hedef) sayılmaz.
-- **İşlem çağrısı** ([ApplyAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L290)): istekteki `reason`, işlem mesajının
+- **İşlem çağrısı** ([ApplyAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L292)): istekteki `reason`, işlem mesajının
   `identity`'si ve sonlandırmada `details` hedef çağrıya taşınır (Temporal #12077). Çağrılar düğümün kendi SDK portuna
   (`localhost:Seyir:Port`, host'taki `BatchChannel`) gider: yönlendirme, doğrulama, hata eşlemesi ve metrikler normal istekteki
   gibidir (Temporal'da da batcher frontend'i çağırır).
@@ -158,7 +160,7 @@ sequenceDiagram
   | `cancellation` | `RequestCancelWorkflowExecution` | var |
   | `signal` | `SignalWorkflowExecution` (ad, girdi, `header`, `identity`) | var (anahtarda signal adı) |
   | `deletion` | `DeleteWorkflowExecution` | — |
-  | `reset` | önce reset noktası ([ResetEventIdAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L434)), sonra `ResetWorkflowExecution` (yeniden uygulama türü ve hariç tutulanlar) | var |
+  | `reset` | önce reset noktası ([ResetEventIdAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L436)), sonra `ResetWorkflowExecution` (yeniden uygulama türü ve hariç tutulanlar) | var |
   | `unpause_activities`, `reset_activities`, `update_activity_options` | `UnpauseActivity`, `ResetActivity`, `UpdateActivityOptions` (türe göre ya da hepsi) | — |
   | `cancel_activities`, `terminate_activities` | `RequestCancelActivityExecution`, `TerminateActivityExecution` (neden: işlemdeki, yoksa işin nedeni) | var |
   | `delete_activities` | `DeleteActivityExecution` | — |
@@ -168,7 +170,7 @@ sequenceDiagram
   rastlanan `WorkflowTaskCompleted`. Tamamlanmış workflow task yoksa Temporal gibi `WorkflowTaskStarted` seçilir, ama Seyir'in
   reset'i yalnızca turn sonu olaylarını kabul ettiği için o hedef hatalı sayılır. Eski `reset_type`/`reset_reapply_type` alanları
   `BatchOperationKinds.ResetOptionsOf` ile `ResetOptions`'a çevrilir.
-- **Yeniden deneme** ([CallAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L487)): çağrı başına 30 sn süre sınırı;
+- **Yeniden deneme** ([CallAsync](../../src/Seyir.Features/Batch/BatchRunner.cs#L489)): çağrı başına 30 sn süre sınırı;
   `Unavailable`, `DeadlineExceeded`, `ResourceExhausted`, `Aborted`, `Internal`, `Unknown` geçici sayılır, 100 ms'den 5 sn'ye
   geri çekilmeyle en çok 50 deneme. Öbür kodlar (`InvalidArgument`, `NotFound`, `FailedPrecondition` ...) hemen hatalı sayılır
   ve özeti (`hedef: kod: ayrıntı`) işin son hatalarına girer. Temporal da `InvalidArgument`'ı yeniden denemez; öbür kalıcı
