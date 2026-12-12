@@ -87,14 +87,14 @@ sequenceDiagram
 
 Bir workflow **durduruluyor** demek: çalışıyor, iptali istenmemiş, workflow (standalone activity, schedule ya da batch
 değil) ve bir `HOLD` kuralına ya da oluşturulmasından sonra doğmuşsa bir `BLOCK_START` kuralına uyuyor demektir
-([`FlowMachine.HeldBy`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L34)). Ne olur:
+([`FlowMachine.HeldBy`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L35)). Ne olur:
 
 | Ne | Davranış |
 | --- | --- |
 | Workflow ve activity task'ları | Dağıtılmaz: lane'de park edilir, store'da kalır |
 | Timer, activity ve turn yeniden denemeleri, ilk turn, ertelenmiş dağıtım | Alarm ertelenir: kuyrukta kalır, kural kalkınca ateşlenir |
 | Activity'nin kuyrukta bekleme süreleri (`ScheduleToStart`, başlamamış step'in `ScheduleToClose`'u) | Ertelenir; kural kalkınca durdurulduğu süre kadar uzar |
-| Run ve execution süresi (`RunTimeout`), çalışan işin `StartToClose` ve `Heartbeat` süreleri | Normal ateşlenir. Yeniden deneme doğarsa o ertelenir |
+| Run ve execution süresi (`RunTimeout`), çalışan işin `StartToClose` ve `Heartbeat` süreleri | Normal ateşlenir (worker ölmüş olabilir). Activity denemesi böyle biterse deneme hakkı tüketmez, yeniden deneme ertelenir (aşağıda) |
 | Çalışan activity | Tamamlanması ve heartbeat kabul edilir; heartbeat yanıtı `activity_paused = true` taşır |
 | Signal | Geçmişe yazılır, turn açılmaz |
 | Update ve query | `FailedPrecondition` (`WorkflowNotReady` ayrıntısı, mesajda kural kimliği) |
@@ -108,7 +108,7 @@ kuyruğu), `chain_start_time`, `exempt`, `run_start_time` (bu run'ın başlangı
 ([`HoldGate.Defers`](../../src/Seyir.Core/Rules/HoldGate.cs#L28)) yazar. `exempt`, kaydın iptal istendikten sonra
 yazıldığını söyler: o kayda kural uygulanmaz. Zincir başlangıcı `FlowInfo.chain_start_time`'dadır (alan 64); ardıl run'lar
 onu `FlowContinuation.ChainStart` ile, reset run'ı base'den devralır. Alan yoksa run'ın başlangıcıdır
-([`ChainStartOf`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L20)).
+([`ChainStartOf`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L21)).
 
 Eski sürümün yazdığı, bilgisi olmayan kayıtlar lane ve alarm kapısında durdurulmaz. İki yedek kapı onları yakalar:
 başlatıcı flow'a bakar (`TaskHeldException`), alarm işleyicisi ertelenebilen bir alarmı bilgiyle yeniden yazar.
@@ -197,23 +197,32 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 ### Makine: signal, update, query, heartbeat
 
 - Boştaki durdurulan run'a dış olay (signal, child kapanışı vb.) gelince turn açılmaz:
-  [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L60) `FirstTurnTime`'ı şimdiye kurar ve hemen
+  [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L61) `FirstTurnTime`'ı şimdiye kurar ve hemen
   ateşlenen bir `FirstTurn` alarmı yazar. Bu başlatma gecikmesinin yoludur; alarm ertelenir, kural kalkınca turn'ü açar.
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
   signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
   ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
-  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1161)).
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1165)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
   ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1349)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
+- Durdurulmuşken biten activity denemesi (worker hatası, SDK'nın "duraklatıldı" üzerine bıraktığı denemenin iptal hatası,
+  `StartToClose` ya da `Heartbeat` zaman aşımı) deneme hakkı tüketmez
+  ([`RetryWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L138)): step `held_attempts`'ı bir artar, sonraki
+  deneme hemen ateşlenen bir geri çekilme alarmıyla kurulur. Alarm ertelendiği için askıda yeni deneme başlamaz (en çok bir
+  zaman aşımı döngüsü); kural kalkınca (hız sınırıyla) dağıtılır. Deneme sayısı o denemede artar, ama retry politikasının
+  en çok deneme sınırı `attempt - held_attempts`'a bakar. Kalıcı (non-retryable) hata, iptal istenmiş step, retry
+  politikası olmayan step ve `ScheduleToClose`'u dolmuş step her zamanki gibi kapanır. Temporal'ın `PauseActivity`'sinde de
+  duraklatılmış activity'nin biten denemesi duraklatma kalkana kadar yeniden denenmez; Temporal deneme sayısını o denemede
+  artırır ve sınıra sayar (doğrulanmadı), Seyir saymaz. Activity sıfırlanınca (`ResetActivity`) sayaç da sıfırlanır.
 - `CurrentWaitReasons`, `WaitReason.Held`'i okurken ekler; kalıcı yazılmaz.
 
 ### Delenler
 
 - **Terminate ve delete** her zamanki gibi çalışır; turn ya da alarm beklemezler.
 - **Cancel:** `RequestCancel` `CancelRequested`'ı kurar; bundan sonra `HeldBy` null'dır.
-  [`ResumeTurnAfterCancel`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L71), ertelenen işleri `exempt` bilgisiyle
+  [`ResumeTurnAfterCancel`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L72), ertelenen işleri `exempt` bilgisiyle
   yeniden kurar: bekleyen ilk turn hemen açılır, kuyruktaki ya da geri çekilmedeki turn yeniden dağıtılır, timer
   alarmları, step geri çekilmeleri ve başlamamış step dağıtımları yeniden yazılır. Eski kayıtlar kural kalkınca ateşlenir ve
   bayat bulunur.
@@ -223,7 +232,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 `WorkflowRuleBook` kalkan kuralları (koşul ve yürürlük aralığı; en çok 256, 7 gün) bellekte hatırlar.
 [`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L175) bir workflow'un bir aralıkta kalkmış kurallarca
 durdurulduğu toplam süreyi verir. Başlamamış step'in `ScheduleToStart` ya da `ScheduleToClose` alarmı ateşlenince
-[`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L111) son tarihi bu kadar uzatır ve
+[`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L112) son tarihi bu kadar uzatır ve
 gelecekteyse alarmı yeniden kurar. Bellekte tutulduğu için düğüm yeniden başlarsa unutulur: o zaman zaman aşımı yazılır ve
 activity retry politikasına göre yeniden denenir.
 
@@ -300,7 +309,9 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
   ve yeniden okuma, bilgisiz kayıtların yedek kapıları, continue-as-new zincir başlangıcı, kuyruk süresinin uzaması;
   `BLOCK_START`: yeni başlatma, signal-with-start, `TerminateExisting` ve schedule başlatmasının engellenmesi, child ve
   continue-as-new run'larının durdurulmuş doğması, kural kitabında "sonra doğmuş" ayrımı; kademeli salıverme (jeton
-  hızında ateşleme, salıverme sürerken yeni timer'ın beklememesi, salınanların silinmesi) ve jeton kovası.
+  hızında ateşleme, salıverme sürerken yeni timer'ın beklememesi, salınanların silinmesi; salıverme sürerken ikinci kural
+  kalkışı) ve jeton kovası; askıda biten activity denemesinin hak tüketmemesi (hata, "duraklatıldı" iptali, `StartToClose`);
+  sahibin durdurduğu ama lane düğümünün durdurmadığı işin yeniden okunması; ertelenen turn'de signal-with-start.
 - `FlowMachineScheduleTests`: engellenen zamanlanmış başlatma atlanır ve sayılır.
 - `WorkflowRuleApiTests`: SDK'yla engellenen başlatma ve signal-with-start (`FailedPrecondition`).
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.

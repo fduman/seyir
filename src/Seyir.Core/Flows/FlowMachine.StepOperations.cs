@@ -89,6 +89,7 @@ public sealed partial class FlowMachine
             if (resetAttempts)
             {
                 step.Attempt = 1; // geri çekilmenin alarmı ve lane'deki görev bayatlar: yeniden dağıtılır
+                step.HeldAttempts = 0;
             }
             if (resetAttempts || step.RetryAt is null)
             {
@@ -136,6 +137,7 @@ public sealed partial class FlowMachine
             }
             bool delayed = InStartDelay(step);
             step.Attempt = 1;
+            step.HeldAttempts = 0;
             if (!step.Paused)
             {
                 // Başlangıç gecikmesindeki standalone activity gecikmenin sonunu bekler.
@@ -355,6 +357,7 @@ public sealed partial class FlowMachine
         if (step.ResetAttemptRequested)
         {
             step.Attempt = 1;
+            step.HeldAttempts = 0;
         }
         if (step.ResetHeartbeatRequested)
         {

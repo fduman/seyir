@@ -2,6 +2,7 @@ using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Rules;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.Failure.V1;
 
 namespace Seyir.Core.Flows;
 
@@ -123,5 +124,37 @@ public sealed partial class FlowMachine
         }
         AddStepTimeout(step, type, deadline + held, attempt: type == TimeoutType.ScheduleToClose ? 0 : null);
         return FlowOpResult.Ok;
+    }
+
+    /// <summary>
+    /// Run durdurulmuşken çalışan deneme hatayla ya da çalışma zaman aşımıyla (StartToClose, Heartbeat) bitti: deneme hakkı
+    /// tüketilmez. Sonraki deneme hemen ateşlenen bir geri çekilme alarmıyla kurulur; alarm kural kalkana kadar ertelenir
+    /// (askıda yeni deneme başlamaz: en çok bir zaman aşımı döngüsü). Deneme sayısı salıverilen denemede artar ama
+    /// <c>held_attempts</c> sayesinde en çok deneme sınırına girmez. Temporal'ın PauseActivity'sinde de duraklatılmış
+    /// activity'nin biten denemesi yeniden denenmez, duraklatma kalkınca sürer. Kalıcı hata (non-retryable), iptal istenmiş
+    /// step, retry politikası olmayan step ve ScheduleToClose'u dolmuş step her zamanki gibi kapanır. SDK'nın "duraklatıldı"
+    /// heartbeat'i üzerine bıraktığı denemenin iptal hatası da yeniden denenir.
+    /// </summary>
+    private bool RetryWhileHeld(StepInfo step, Failure failure, string identity, DateTimeOffset now, ActivityResult result,
+        TimeoutType timer = TimeoutType.Unspecified)
+    {
+        if (HeldBy is null || IsStandaloneActivity || step.CancelRequestedEventId != 0 || step.ResetRequested
+            || step.Scheduled.RetryPolicy is not { } policy)
+        {
+            return false;
+        }
+        bool abandoned = failure.CanceledFailureInfo is not null; // duraklatıldı denince SDK denemeyi bıraktı
+        if (!abandoned && (!IsRetryable(failure) || policy.NonRetryableErrorTypes.Contains(FailureTypeOf(failure))))
+        {
+            return false;
+        }
+        if (Positive(step.Scheduled.ScheduleToCloseTimeout) is { } scheduleToClose
+            && now >= step.ScheduledTime.ToDateTimeOffset() + scheduleToClose)
+        {
+            return false;
+        }
+        step.HeldAttempts++;
+        RetryStepLater(step, failure, identity, step.Attempt + 1, TimeSpan.Zero, now, result, timer);
+        return true;
     }
 }

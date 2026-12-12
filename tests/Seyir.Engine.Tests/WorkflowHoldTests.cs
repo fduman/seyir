@@ -11,7 +11,9 @@ using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.Failure.V1;
 using Temporalio.Api.Query.V1;
 
 namespace Seyir.Engine.Tests;
@@ -245,6 +247,64 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
         Release();
         Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepHeartbeat(step, null, now, out signal), Ct)).Status);
         Assert.False(signal.Paused);
+    }
+
+    [Fact]
+    public async Task An_attempt_that_ends_while_held_is_retried_after_release_without_using_up_an_attempt()
+    {
+        // En çok bir deneme: normalde ilk hata activity'yi kapatırdı. Durdurulmuşken biten deneme sayılmaz; yeni deneme
+        // kural kalkınca başlar ve o da biterse sınır işler.
+        var engine = NewEngine();
+        var command = Activity();
+        command.ScheduleActivityTaskCommandAttributes.RetryPolicy = new RetryPolicy { MaximumAttempts = 1 };
+        var flow = await StartIdleAsync(engine, Request(), command);
+        long step = await engine.ReadAsync(flow, m => m.Steps.Keys.Single(), Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepStarted(step, "p-1", "w", now), Ct)).Status);
+        Hold();
+
+        var failure = new Failure { Message = "boom", ApplicationFailureInfo = new() { Type = "Boom" } };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.FailStep(step, failure, "w", now, attempt: 1), Ct)).Status);
+        var info = (await engine.ReadAsync(flow, m => m.Steps[step].Clone(), Ct))!;
+        Assert.Equal(2, info.Attempt);
+        Assert.Equal(1, info.HeldAttempts);
+        Assert.NotNull(info.RetryAt);
+        var retry = Assert.Single(await AlarmsAsync(), a => a.WorkCase == AlarmRecord.WorkOneofCase.StepRetry);
+        var handler = new FlowAlarmHandler(engine);
+        Assert.True(handler.IsHeld(retry)); // askıda yeni deneme başlamaz
+
+        Release();
+        Assert.True(await handler.HandleAsync(retry, Ct));
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepStarted(step, "p-2", "w", now), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.FailStep(step, failure, "w", now, attempt: 2), Ct)).Status);
+        Assert.False(await engine.ReadAsync(flow, m => m.Steps.ContainsKey(step), Ct)); // sınır şimdi işledi: kapandı
+    }
+
+    [Fact]
+    public async Task An_attempt_abandoned_because_the_workflow_was_paused_is_retried_and_a_timeout_while_held_is_too()
+    {
+        var engine = NewEngine();
+        var flow = await StartIdleAsync(engine, Request(), Activity());
+        long step = await engine.ReadAsync(flow, m => m.Steps.Keys.Single(), Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.RecordStepStarted(step, "p-1", "w", now), Ct)).Status);
+        Hold();
+
+        // SDK "duraklatıldı" heartbeat'i üzerine denemeyi iptal hatasıyla bırakır: activity kapanmaz.
+        var canceled = new Failure { Message = "paused", CanceledFailureInfo = new() };
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.FailStep(step, canceled, "w", now, attempt: 1), Ct)).Status);
+        Assert.Equal(1, await engine.ReadAsync(flow, m => m.Steps[step].HeldAttempts, Ct));
+
+        // İkinci senaryo: worker ölmüş, StartToClose askıda dolar; yine kapanmaz.
+        var other = await StartIdleAsync(engine, Request("order-2"), Activity());
+        long step2 = await engine.ReadAsync(other, m => m.Steps.Keys.Single(), Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(other, (m, now) => m.RecordStepStarted(step2, "p-3", "w", now), Ct)).Status);
+        _time.Advance(TimeSpan.FromMinutes(2));
+        var timeout = Assert.Single(await AlarmsAsync(), a => a.FlowId == "order-2" && a.WorkCase == AlarmRecord.WorkOneofCase.StepTimeout);
+        var handler = new FlowAlarmHandler(engine);
+        Assert.False(handler.IsHeld(timeout)); // zaman aşımı askıda da işler (worker ölmüş olabilir)
+        Assert.True(await handler.HandleAsync(timeout, Ct));
+        var info = (await engine.ReadAsync(other, m => m.Steps[step2].Clone(), Ct))!;
+        Assert.Equal(1, info.HeldAttempts);
+        Assert.NotNull(info.RetryAt);
     }
 
     [Fact]

@@ -235,6 +235,9 @@ message StepInfo {
   temporal.api.history.v1.ActivityTaskScheduledEventAttributes original_scheduled = 23;
   // Standalone activity'nin başlangıç gecikmesi (Temporal: start_delay; seçeneklerle değiştirilebilir).
   google.protobuf.Duration start_delay = 24;
+  // Run bir workflow kuralıyla durdurulmuşken biten (hata, zaman aşımı) denemelerin sayısı: retry politikasının en çok
+  // deneme sınırına sayılmaz (deneme hakkı tüketmez).
+  int32 held_attempts = 25;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.

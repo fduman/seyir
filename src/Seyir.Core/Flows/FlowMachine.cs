@@ -996,6 +996,10 @@ public sealed partial class FlowMachine
             step.HeartbeatDetails = lastHeartbeatDetails;
         }
         int attempt0 = step.Attempt;
+        if (RetryWhileHeld(step, failure, identity, now, ActivityResult.Failed))
+        {
+            return FlowOpResult.Ok;
+        }
         // Bekleyen sıfırlama da burada uygulanır.
         var retryState = RetryStateAfterAttempt(step, failure, now, out var backoff, out int nextAttempt);
         if (retryState == RetryState.InProgress)
@@ -1505,6 +1509,10 @@ public sealed partial class FlowMachine
         }
 
         var failure = TimeoutFailure(type, step);
+        if (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && RetryWhileHeld(step, failure, step.Identity, now, ActivityResult.TimedOut, type))
+        {
+            return FlowOpResult.Ok;
+        }
         // Yalnızca çalışma sırasındaki zaman aşımları yeniden denenir (Temporal: StartToClose, Heartbeat).
         var backoff = TimeSpan.Zero;
         int attempt0 = step.Attempt;
@@ -1600,9 +1608,9 @@ public sealed partial class FlowMachine
         {
             return RetryState.NonRetryableFailure;
         }
-        if (policy.MaximumAttempts > 0 && step.Attempt >= policy.MaximumAttempts)
+        if (policy.MaximumAttempts > 0 && step.Attempt - step.HeldAttempts >= policy.MaximumAttempts)
         {
-            return RetryState.MaximumAttemptsReached;
+            return RetryState.MaximumAttemptsReached; // durdurulmuşken biten denemeler sayılmaz
         }
         backoff = failure.ApplicationFailureInfo?.NextRetryDelay is { } explicitDelay && !IsOutOfRange(explicitDelay)
                   && Positive(explicitDelay) is { } d
