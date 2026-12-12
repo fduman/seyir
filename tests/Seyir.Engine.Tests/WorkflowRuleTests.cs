@@ -1,3 +1,4 @@
+using Google.Protobuf;
 using Microsoft.Extensions.Time.Testing;
 using Seyir.Core;
 using Seyir.Core.Rules;
@@ -148,7 +149,7 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
     private WorkflowRuleStore Store() => new(new SqliteClusterSettingsStore(_db), _time);
 
     private static Task<(WorkflowRule Rule, WorkflowRuleSet Set)> Create(WorkflowRuleStore store, string id = "", TimeSpan? ttl = null) =>
-        store.CreateAsync(Realm, id, "WorkflowType = 'Order'", hold: true, blockStart: false, ttl ?? TimeSpan.FromHours(1), "reason", "me", Ct).AsTask();
+        store.CreateAsync(Realm, id, "", "WorkflowType = 'Order'", hold: true, blockStart: false, ttl ?? TimeSpan.FromHours(1), "reason", "me", Ct).AsTask();
 
     [Fact]
     public async Task Rules_are_stored_extended_and_deleted()
@@ -163,13 +164,13 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
         Assert.Equal([1L, 2L], set.Rules.Select(r => r.Version));
 
         await Assert.ThrowsAsync<WorkflowRuleExistsException>(() => Create(Store(), "b"));
-        var (extended, _) = await Store().ExtendAsync("b", TimeSpan.FromHours(5), Ct);
+        var (extended, _) = await Store().ExtendAsync(Realm, "b", TimeSpan.FromHours(5), Ct);
         Assert.Equal(Now.AddHours(5), extended.ExpiresAt.ToDateTimeOffset());
         Assert.Equal(3, extended.Version);
 
-        Assert.Equal(4, (await Store().DeleteAsync(a.Id, Ct)).Version);
-        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().DeleteAsync(a.Id, Ct).AsTask());
-        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().ExtendAsync(a.Id, TimeSpan.FromHours(1), Ct).AsTask());
+        Assert.Equal(4, (await Store().DeleteAsync(Realm, a.Id, Ct)).Version);
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().DeleteAsync(Realm, a.Id, Ct).AsTask());
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().ExtendAsync(Realm, a.Id, TimeSpan.FromHours(1), Ct).AsTask());
     }
 
     [Fact]
@@ -179,7 +180,7 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
         await Create(Store(), "long");
         _time.Advance(TimeSpan.FromMinutes(2));
         Assert.Equal(["long"], (await Store().LoadAsync(Ct)).Rules.Select(r => r.Id));
-        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().ExtendAsync("short", TimeSpan.FromHours(1), Ct).AsTask());
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().ExtendAsync(Realm, "short", TimeSpan.FromHours(1), Ct).AsTask());
         await Create(Store(), "short"); // adı yeniden kullanılabilir
     }
 
@@ -192,9 +193,9 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
             await Assert.ThrowsAsync<WorkflowRuleRequestException>(() => Create(store, "x", ttl));
         }
         await Assert.ThrowsAsync<VisibilityQueryException>(() =>
-            store.CreateAsync(Realm, "", "RunId = 'x'", true, false, TimeSpan.FromHours(1), "", "", Ct).AsTask());
+            store.CreateAsync(Realm, "", "", "RunId = 'x'", true, false, TimeSpan.FromHours(1), "", "", Ct).AsTask());
         await Assert.ThrowsAsync<WorkflowRuleRequestException>(() =>
-            store.CreateAsync(Realm, "", "WorkflowType = 'x'", false, false, TimeSpan.FromHours(1), "", "", Ct).AsTask());
+            store.CreateAsync(Realm, "", "", "WorkflowType = 'x'", false, false, TimeSpan.FromHours(1), "", "", Ct).AsTask());
         Assert.Equal(0, (await store.LoadAsync(Ct)).Version);
     }
 
@@ -205,6 +206,144 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
         var set = await Store().LoadAsync(Ct);
         Assert.Equal(8, set.Version);
         Assert.Equal(8, set.Rules.Select(r => r.Version).Distinct().Count());
+    }
+
+    private static readonly RealmId OtherRealm = new(Guid.Parse("0c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"));
+
+    /// <summary>Bir sağlam kural ve üç çözülemeyen girdi: çöp bayt, bitiş zamanı olmayan kural, bu sürümün tanımadığı sorgu.</summary>
+    private async Task StoreWithBrokenRulesAsync()
+    {
+        var set = Set(5, Hold("good", TimeSpan.FromDays(30))); // düğüm testi gerçek saatle çalışır
+        set.BrokenRules.Add(new BrokenWorkflowRule { Raw = Google.Protobuf.ByteString.CopyFrom(0xFF, 0xFF, 0xFF) });
+        set.BrokenRules.Add(new BrokenWorkflowRule { Raw = new WorkflowRule { Id = "no-expiry", RealmId = Realm.ToString(), Hold = true }.ToByteString() });
+        var newer = Hold("newer", TimeSpan.FromHours(1), "FutureField = 'x'");
+        newer.RealmId = OtherRealm.ToString();
+        set.BrokenRules.Add(new BrokenWorkflowRule { Raw = newer.ToByteString() });
+        Assert.True(await new SqliteClusterSettingsStore(_db).CompareAndSetAsync(WorkflowRuleStore.SettingName, null, WorkflowRuleStore.Encode(set), Ct));
+    }
+
+    [Fact]
+    public async Task An_undecodable_rule_is_skipped_kept_and_can_only_be_deleted()
+    {
+        await StoreWithBrokenRulesAsync();
+        var set = await Store().LoadAsync(Ct);
+        Assert.Equal(5, set.Version);
+        Assert.Equal(["good"], set.Rules.Select(r => r.Id));
+        var broken = set.BrokenRules.ToDictionary(r => r.Id);
+        Assert.Equal(3, broken.Count);
+        string garbage = Assert.Single(broken.Keys, k => k.StartsWith("broken-", StringComparison.Ordinal));
+        Assert.Equal("", broken[garbage].RealmId);
+        Assert.Equal(Realm.ToString(), broken["no-expiry"].RealmId);
+        Assert.Contains("FutureField", broken["newer"].Error, StringComparison.Ordinal);
+
+        // Yazmalar bozuk girdileri ham hâlleriyle korur.
+        await Create(Store(), "fresh");
+        set = await Store().LoadAsync(Ct);
+        Assert.Equal(["good", "fresh"], set.Rules.Select(r => r.Id));
+        Assert.Equal(broken.Keys.Order(), set.BrokenRules.Select(r => r.Id).Order());
+        Assert.Equal(broken["newer"].Raw, set.BrokenRules.Single(r => r.Id == "newer").Raw);
+
+        await Assert.ThrowsAsync<WorkflowRuleExistsException>(() => Create(Store(), "no-expiry"));
+        await Assert.ThrowsAsync<WorkflowRuleRequestException>(() => Store().ExtendAsync(Realm, "no-expiry", TimeSpan.FromHours(1), Ct).AsTask());
+        // Namespace'i okunabilen bozuk kural yalnızca kendi namespace'inden, okunamayan her namespace'ten silinir.
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().DeleteAsync(Realm, "newer", Ct).AsTask());
+        await Store().DeleteAsync(OtherRealm, "newer", Ct);
+        await Store().DeleteAsync(OtherRealm, garbage, Ct);
+        await Store().DeleteAsync(Realm, "no-expiry", Ct);
+        set = await Store().LoadAsync(Ct);
+        Assert.Empty(set.BrokenRules);
+        Assert.Equal(["good", "fresh"], set.Rules.Select(r => r.Id));
+    }
+
+    [Fact]
+    public async Task A_broken_record_frame_still_fails_the_whole_load()
+    {
+        Assert.True(await new SqliteClusterSettingsStore(_db).CompareAndSetAsync(WorkflowRuleStore.SettingName, null, "not base64!", Ct));
+        await Assert.ThrowsAsync<FormatException>(() => Store().LoadAsync(Ct).AsTask());
+    }
+
+    [Fact]
+    public async Task A_repeated_create_with_the_same_request_id_returns_the_first_rule()
+    {
+        var store = Store();
+        var (first, set1) = await store.CreateAsync(Realm, "", "req-1", "WorkflowType = 'Order'", true, false, TimeSpan.FromHours(1), "", "", Ct);
+        var (again, set2) = await store.CreateAsync(Realm, "", "req-1", "WorkflowType = 'Order'", true, false, TimeSpan.FromHours(1), "", "", Ct);
+        Assert.Equal(first.Id, again.Id);
+        Assert.Equal(set1.Version, set2.Version); // hiçbir şey yazılmadı
+        Assert.Single((await store.LoadAsync(Ct)).Rules);
+
+        // Başka namespace'te ya da başka kimlikle aynı istek kimliği yeni kuraldır.
+        var (other, _) = await store.CreateAsync(OtherRealm, "", "req-1", "WorkflowType = 'Order'", true, false, TimeSpan.FromHours(1), "", "", Ct);
+        Assert.NotEqual(first.Id, other.Id);
+        var (named, _) = await store.CreateAsync(Realm, "named", "req-1", "WorkflowType = 'Order'", true, false, TimeSpan.FromHours(1), "", "", Ct);
+        Assert.Equal("named", named.Id);
+        Assert.Equal("named", (await store.CreateAsync(Realm, "named", "req-1", "WorkflowType = 'Order'", true, false, TimeSpan.FromHours(1), "", "", Ct)).Rule.Id);
+        Assert.Equal(3, (await store.LoadAsync(Ct)).Rules.Count);
+    }
+
+    [Fact]
+    public async Task Rules_of_another_namespace_are_not_found()
+    {
+        await Create(Store(), "mine");
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().ExtendAsync(OtherRealm, "mine", TimeSpan.FromHours(1), Ct).AsTask());
+        await Assert.ThrowsAsync<WorkflowRuleNotFoundException>(() => Store().DeleteAsync(OtherRealm, "mine", Ct).AsTask());
+        var set = await Store().LoadAsync(Ct);
+        Assert.Throws<WorkflowRuleNotFoundException>(() => WorkflowRuleStore.Find(set, OtherRealm, "mine"));
+        Assert.Single((await Store().LoadAsync(Ct)).Rules);
+    }
+
+    private sealed class RecordingEvents : Core.Ports.INodeEvents
+    {
+        public readonly System.Collections.Concurrent.ConcurrentQueue<string> Undecodable = new();
+
+        public void WorkflowRuleUndecodable(string nodeId, string ruleId, string error) => Undecodable.Enqueue(ruleId);
+
+        public void CellAcquired(CellId cell, Epoch epoch)
+        {
+        }
+
+        public void CellLost(CellId cell, Epoch epoch)
+        {
+        }
+
+        public void LeaseRenewalFailed(CellId cell, Epoch epoch, Exception? error)
+        {
+        }
+
+        public void CellAcquireFailed(CellId cell, Exception error)
+        {
+        }
+
+        public void MembershipChanged(string nodeId, IReadOnlyList<string> liveMembers)
+        {
+        }
+
+        public void MembershipFailed(string nodeId, Exception error)
+        {
+        }
+
+        public void QueueProcessorFailed(CellId cell, Core.Queues.CellQueueKind kind, int failures, Exception error)
+        {
+        }
+
+        public void TaskParked(CellId cell, Core.Queues.CellQueueKind kind, Core.Queues.QueueKey key, Exception error)
+        {
+        }
+    }
+
+    [Fact]
+    public async Task A_node_with_an_undecodable_rule_takes_cells_applies_the_others_and_reports_it_once()
+    {
+        await StoreWithBrokenRulesAsync();
+        var events = new RecordingEvents();
+        using var node = Node("node-a", events: events);
+        await node.StartAsync(Ct);
+        await WaitUntilAsync(() => node.Snapshot().Cells.Count(c => c.Epoch is not null) == 4);
+        Assert.Equal(5, node.Snapshot().RulesVersion);
+        Assert.Equal("good", node.Rules.HoldOf(Subject()));
+        await Task.Delay(400, Ct); // birkaç okuma daha
+        Assert.Equal(3, events.Undecodable.Count);
+        await node.StopAsync(Ct);
     }
 
     // ------------------------------------------------------------------ düğümler
@@ -223,7 +362,8 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
             inner.CompareAndSetAsync(name, expected, value, ct);
     }
 
-    private SeyirNode Node(string id, Core.Ports.IClusterSettingsStore? settings = null, IPeerNodes? peers = null, TimeSpan? poll = null) => new(
+    private SeyirNode Node(string id, Core.Ports.IClusterSettingsStore? settings = null, IPeerNodes? peers = null, TimeSpan? poll = null,
+        Core.Ports.INodeEvents? events = null) => new(
         new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db), new SqliteJournalStore(_db), new SqliteCellQueueStore(_db),
         new SqliteLaneStore(_db), new SqliteMembershipStore(_db), settings ?? new SqliteClusterSettingsStore(_db),
         new SeyirNodeOptions
@@ -234,7 +374,7 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
             HeartbeatInterval = TimeSpan.FromMilliseconds(100),
             ShutdownLameDuck = TimeSpan.Zero,
             RulePollInterval = poll ?? TimeSpan.FromMilliseconds(100),
-        }, null, peers);
+        }, events, peers);
 
     private static async Task WaitUntilAsync(Func<bool> condition)
     {
@@ -276,7 +416,7 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
             await a.StartAsync(Ct);
             await b.StartAsync(Ct);
             await WaitUntilAsync(() => a.Rules.IsLoaded && b.Rules.IsLoaded);
-            var (_, set) = await store.CreateAsync(Realm, "hold", "WorkflowType = 'Order'", true, false, TimeSpan.FromMinutes(5), "", "", Ct);
+            var (_, set) = await store.CreateAsync(Realm, "hold", "", "WorkflowType = 'Order'", true, false, TimeSpan.FromMinutes(5), "", "", Ct);
             await a.RulesChangedAsync(set);
             Assert.Equal("hold", a.Rules.HoldOf(Subject())); // değişikliği yapan düğümde hemen
             await WaitUntilAsync(() => b.Rules.HoldOf(Subject()) == "hold");
@@ -299,11 +439,11 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
         await node.StartAsync(Ct);
         await WaitUntilAsync(() => node.Rules.IsLoaded);
         await Task.Delay(200, Ct);
-        await store.CreateAsync(Realm, "hold", "WorkflowType = 'Order'", true, false, TimeSpan.FromMinutes(5), "", "", Ct);
+        await store.CreateAsync(Realm, "hold", "", "WorkflowType = 'Order'", true, false, TimeSpan.FromMinutes(5), "", "", Ct);
         node.RefreshMembership(); // diğer düğümün bildirimi (NodeService.RefreshMembership)
         await WaitUntilAsync(() => node.Rules.HasHolds);
 
-        var (_, set) = await store.ExtendAsync("hold", TimeSpan.FromSeconds(1), Ct);
+        var (_, set) = await store.ExtendAsync(Realm, "hold", TimeSpan.FromSeconds(1), Ct);
         await node.RulesChangedAsync(set); // uzak yoklamaya rağmen bitişte kendiliğinden kalkar
         await WaitUntilAsync(() => !node.Rules.HasHolds && node.Rules.Releases == 1);
         await node.StopAsync(Ct);

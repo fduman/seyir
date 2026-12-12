@@ -45,7 +45,25 @@ else if (_rules is { Count: 0 })
 }
 else if (_rules is { } rules)
 {
-    @foreach (var r in rules)
+    @foreach (var r in rules.Where(r => r.Broken))
+    {
+        <div class="sy-card">
+            <div class="sy-card__head">
+                <span class="sy-mono">@r.Id</span><CopyButton Text="@r.Id" />
+                <span class="sy-badge sy-badge--fail">bozuk</span>
+            </div>
+            <div class="sy-card__body">
+                <p class="sy-hint">Kayıt okunamıyor (@r.BrokenReason). Hiçbir workflow'a uygulanmıyor ve süresi dolmuyor; yalnızca silinebilir.</p>
+                @if (!Rules.ReadOnly)
+                {
+                    <div class="sy-actions">
+                        <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => AskFor(r, Ask.Delete)" title="Okunamayan kuralı sil">Kaldır</button>
+                    </div>
+                }
+            </div>
+        </div>
+    }
+    @foreach (var r in rules.Where(r => !r.Broken))
     {
         <div class="sy-card">
             <div class="sy-card__head">
@@ -188,9 +206,9 @@ else if (_rules is { } rules)
             var list = await Rules.ListAsync(Namespace, _disposed.Token);
             (_rules, _version, _error) = (list.Rules, list.Version, null);
             _spread = await Rules.SpreadAsync(_version, _disposed.Token);
-            foreach (var rule in list.Rules)
+            foreach (var rule in list.Rules.Where(r => !r.Broken))
             {
-                _running[rule.Id] = (await Rules.DescribeAsync(rule.Id, _disposed.Token)).Running;
+                _running[rule.Id] = (await Rules.DescribeAsync(Namespace, rule.Id, _disposed.Token)).Running;
             }
         }
         catch (RpcException e) when (!_disposed.IsCancellationRequested)
@@ -226,7 +244,7 @@ else if (_rules is { } rules)
         {
             if (_ask == Ask.Delete)
             {
-                await Rules.DeleteAsync(rule.Id, CancellationToken.None);
+                await Rules.DeleteAsync(Namespace, rule.Id, CancellationToken.None);
                 _confirmOpen = false;
                 await LoadAsync();
             }
@@ -265,7 +283,7 @@ else if (_rules is { } rules)
         try
         {
             var left = rule.ExpiresAt.ToDateTimeOffset() - Clock.Now;
-            await Rules.ExtendAsync(rule.Id, (left > TimeSpan.Zero ? left : TimeSpan.Zero) + TimeSpan.FromHours(1), CancellationToken.None);
+            await Rules.ExtendAsync(Namespace, rule.Id, (left > TimeSpan.Zero ? left : TimeSpan.Zero) + TimeSpan.FromHours(1), CancellationToken.None);
             await LoadAsync();
         }
         catch (RpcException e)

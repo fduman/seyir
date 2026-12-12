@@ -496,7 +496,7 @@ Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `D
 ## AdminService (Seyir'e özgü)
 
 `seyir.admin.v1.AdminService/DescribeCluster` ([AdminServiceEndpoint.cs:31](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L71)) —
-SDK portunda, kimlik doğrulamasız; servis workflow kuralı RPC'leri ([18](18-workflow-kurallari.md); `DescribeWorkflowRule` kurala uyan çalışan workflow sayısını da verir, `running_workflows`) dışında **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
+SDK portunda, kimlik doğrulamasız; servis workflow kuralı RPC'leri ([18](18-workflow-kurallari.md); `DescribeWorkflowRule` kurala uyan çalışan workflow sayısını da verir, `running_workflows`; `Describe`/`Delete`/`Extend` isteğin `namespace`'ine bakar, `CreateWorkflowRule.request_id` yinelenen isteği aynı kurala çevirir, okunamayan kural `WorkflowRuleInfo.broken` ile döner) dışında **salt-okunur** (Temporal'ın `adminservice DescribeCluster/ListClusterMembers`'ına benzer; arayüzün
 küme sayfası kullanır). İşi `ClusterDescriber` yapar ([:52](../../src/Seyir.Features/WorkflowApi/AdminServiceEndpoint.cs#L87)):
 
 ```mermaid

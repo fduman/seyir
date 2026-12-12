@@ -38,19 +38,27 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
-    /// <summary>Kayıtlı kurallar (süresi dolanlar hariç); hiç yazılmadıysa sürüm 0.</summary>
+    /// <summary>
+    /// Kayıtlı kurallar (süresi dolanlar hariç); hiç yazılmadıysa sürüm 0. Çözülemeyen kural girdileri atlanır ve
+    /// <see cref="WorkflowRuleSet.BrokenRules"/>'a konur; kaydın kendisi okunamazsa hata fırlar.
+    /// </summary>
     public async ValueTask<WorkflowRuleSet> LoadAsync(CancellationToken ct) => Live(Decode(await settings.GetAsync(SettingName, ct)));
 
-    /// <summary>Kural ekler. <paramref name="id"/> boşsa üretilir.</summary>
-    public async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> CreateAsync(RealmId realm, string id, string query, bool hold, bool blockStart,
-        TimeSpan ttl, string reason, string createdBy, CancellationToken ct)
+    /// <summary>
+    /// Kural ekler. <paramref name="id"/> boşsa üretilir. <paramref name="requestId"/> verilmişse ve aynı namespace'te bu
+    /// istekle konmuş canlı bir kural varsa (kimlik verilmişse aynı kimlikte) yazmadan o döner.
+    /// </summary>
+    public async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> CreateAsync(RealmId realm, string id, string requestId, string query,
+        bool hold, bool blockStart, TimeSpan ttl, string reason, string createdBy, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(requestId);
         ArgumentNullException.ThrowIfNull(query);
         ArgumentNullException.ThrowIfNull(reason);
         ArgumentNullException.ThrowIfNull(createdBy);
         var now = _time.GetUtcNow();
         Validate(id, query, reason, createdBy, hold || blockStart, ttl);
+        CheckLength("Request ID", requestId, MaxIdLength);
         RuleMatcher.Compile(query, now);
         var rule = new WorkflowRule
         {
@@ -63,54 +71,94 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
             CreatedBy = createdBy,
             ExpiresAt = Timestamp.FromDateTimeOffset(now + ttl),
             Reason = reason,
+            RequestId = requestId,
         };
-        var set = await ChangeAsync(s =>
+        WorkflowRule? repeated = null;
+        var set = await ChangeAsync((s, version) =>
         {
-            if (s.Rules.Any(r => r.Id == rule.Id))
+            repeated = requestId.Length == 0 ? null
+                : s.Rules.FirstOrDefault(r => r.RequestId == requestId && r.RealmId == rule.RealmId && (id.Length == 0 || r.Id == id));
+            if (repeated is not null)
+            {
+                return false; // aynı istek yinelendi
+            }
+            if (s.Rules.Any(r => r.Id == rule.Id) || s.BrokenRules.Any(r => r.Id == rule.Id))
             {
                 throw new WorkflowRuleExistsException(rule.Id);
             }
-            if (s.Rules.Count >= MaxRules)
+            if (s.Rules.Count + s.BrokenRules.Count >= MaxRules)
             {
                 throw new WorkflowRuleRequestException($"The cluster already has {MaxRules} workflow rules; delete one first.");
             }
-            rule.Version = s.Version;
+            rule.Version = version;
             s.Rules.Add(rule);
+            return true;
         }, ct);
-        return (rule, set);
+        return (repeated ?? rule, set);
     }
 
-    public async ValueTask<WorkflowRuleSet> DeleteAsync(string id, CancellationToken ct) =>
-        await ChangeAsync(s => s.Rules.Remove(Find(s, id)), ct);
+    /// <summary>Kuralı siler; çözülemeyen kural da silinebilir (namespace'i okunamadıysa her namespace'ten).</summary>
+    public async ValueTask<WorkflowRuleSet> DeleteAsync(RealmId realm, string id, CancellationToken ct) =>
+        await ChangeAsync((s, _) =>
+        {
+            if (FindBroken(s, realm, id) is { } broken)
+            {
+                s.BrokenRules.Remove(broken);
+            }
+            else
+            {
+                s.Rules.Remove(Find(s, realm, id));
+            }
+            return true;
+        }, ct);
 
     /// <summary>Kuralın bitişini şimdi + <paramref name="ttl"/> yapar.</summary>
-    public async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> ExtendAsync(string id, TimeSpan ttl, CancellationToken ct)
+    public async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> ExtendAsync(RealmId realm, string id, TimeSpan ttl, CancellationToken ct)
     {
         ValidateTtl(ttl);
-        var set = await ChangeAsync(s =>
+        var set = await ChangeAsync((s, version) =>
         {
-            var rule = Find(s, id);
+            if (FindBroken(s, realm, id) is not null)
+            {
+                throw new WorkflowRuleRequestException($"Workflow rule {id} cannot be read; it can only be deleted.");
+            }
+            var rule = Find(s, realm, id);
             rule.ExpiresAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow() + ttl);
-            rule.Version = s.Version;
+            rule.Version = version;
+            return true;
         }, ct);
-        return (Find(set, id), set);
+        return (Find(set, realm, id), set);
     }
 
-    public static WorkflowRule Find(WorkflowRuleSet set, string id)
+    /// <summary>Namespace'in kuralı; başka namespace'in kuralı yok sayılır.</summary>
+    public static WorkflowRule Find(WorkflowRuleSet set, RealmId realm, string id)
     {
         ArgumentNullException.ThrowIfNull(set);
-        return set.Rules.FirstOrDefault(r => r.Id == id) ?? throw new WorkflowRuleNotFoundException(id);
+        string realmId = realm.ToString();
+        return set.Rules.FirstOrDefault(r => r.Id == id && r.RealmId == realmId) ?? throw new WorkflowRuleNotFoundException(id);
     }
 
-    private async ValueTask<WorkflowRuleSet> ChangeAsync(Action<WorkflowRuleSet> change, CancellationToken ct)
+    /// <summary>Çözülemeyen kural: namespace'i okunabildiyse yalnızca o namespace'ten görünür.</summary>
+    public static BrokenWorkflowRule? FindBroken(WorkflowRuleSet set, RealmId realm, string id)
+    {
+        ArgumentNullException.ThrowIfNull(set);
+        string realmId = realm.ToString();
+        return set.BrokenRules.FirstOrDefault(r => r.Id == id && (r.RealmId.Length == 0 || r.RealmId == realmId));
+    }
+
+    /// <param name="change">Kümeyi bir sonraki sürümle değiştirir; false dönerse hiçbir şey yazılmaz.</param>
+    private async ValueTask<WorkflowRuleSet> ChangeAsync(Func<WorkflowRuleSet, long, bool> change, CancellationToken ct)
     {
         for (int attempt = 1; attempt <= MaxAttempts; attempt++)
         {
             string? stored = await settings.GetAsync(SettingName, ct);
             var set = Live(Decode(stored));
+            if (!change(set, set.Version + 1))
+            {
+                return set;
+            }
             set.Version++;
-            change(set);
-            if (await settings.CompareAndSetAsync(SettingName, stored, Convert.ToBase64String(set.ToByteArray()), ct))
+            if (await settings.CompareAndSetAsync(SettingName, stored, Encode(set), ct))
             {
                 return set;
             }
@@ -131,8 +179,135 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
         return set;
     }
 
-    private static WorkflowRuleSet Decode(string? stored) =>
-        stored is null ? new WorkflowRuleSet() : WorkflowRuleSet.Parser.ParseFrom(Convert.FromBase64String(stored));
+    /// <summary>
+    /// Kaydı protobuf alanlarını tek tek yürüyerek çözer: her kural girdisi ayrı çözülür ve denetlenir, çözülemeyen
+    /// <see cref="WorkflowRuleSet.BrokenRules"/>'a gider (tek bozuk kural kümeyi durdurmasın). Kaydın çerçevesi bozuksa
+    /// (base64 ya da üst düzey alanlar) hata fırlar.
+    /// </summary>
+    public static WorkflowRuleSet Decode(string? stored)
+    {
+        var set = new WorkflowRuleSet();
+        if (stored is null)
+        {
+            return set;
+        }
+        var input = new CodedInputStream(Convert.FromBase64String(stored));
+        uint tag;
+        while ((tag = input.ReadTag()) != 0)
+        {
+            switch (WireFormat.GetTagFieldNumber(tag))
+            {
+                case WorkflowRuleSet.VersionFieldNumber when WireFormat.GetTagWireType(tag) == WireFormat.WireType.Varint:
+                    set.Version = input.ReadInt64();
+                    break;
+                case WorkflowRuleSet.RulesFieldNumber when WireFormat.GetTagWireType(tag) == WireFormat.WireType.LengthDelimited:
+                    var raw = input.ReadBytes();
+                    if (DecodeRule(raw, out var error) is { } rule)
+                    {
+                        set.Rules.Add(rule);
+                    }
+                    else
+                    {
+                        set.BrokenRules.Add(Broken(raw, error));
+                    }
+                    break;
+                default:
+                    input.SkipLastField();
+                    break;
+            }
+        }
+        return set;
+    }
+
+    /// <summary>Kaydı yazar: çözülemeyen girdiler ham hâlleriyle kural girdisi olarak geri yazılır.</summary>
+    public static string Encode(WorkflowRuleSet set)
+    {
+        var copy = set.Clone();
+        copy.BrokenRules.Clear();
+        using var buffer = new MemoryStream();
+        var output = new CodedOutputStream(buffer);
+        copy.WriteTo(output);
+        foreach (var broken in set.BrokenRules)
+        {
+            output.WriteTag(WorkflowRuleSet.RulesFieldNumber, WireFormat.WireType.LengthDelimited);
+            output.WriteBytes(broken.Raw);
+        }
+        output.Flush();
+        return Convert.ToBase64String(buffer.ToArray());
+    }
+
+    private static WorkflowRule? DecodeRule(ByteString raw, out string error)
+    {
+        try
+        {
+            var rule = WorkflowRule.Parser.ParseFrom(raw);
+            if (rule.Id.Length == 0)
+            {
+                error = "the rule has no ID";
+                return null;
+            }
+            if (!Guid.TryParseExact(rule.RealmId, "N", out _))
+            {
+                error = "the namespace ID is not valid";
+                return null;
+            }
+            if (rule.CreatedAt is null || rule.ExpiresAt is null)
+            {
+                error = "the creation or expiry time is missing";
+                return null;
+            }
+            RuleMatcher.Compile(rule.Query, rule.CreatedAt.ToDateTimeOffset()); // bu sürüm değerlendirebiliyor mu
+            error = "";
+            return rule;
+        }
+        catch (Exception ex) when (ex is InvalidProtocolBufferException or InvalidOperationException or ArgumentException
+            or Visibility.VisibilityQueryException)
+        {
+            error = ex.Message;
+            return null;
+        }
+    }
+
+    /// <summary>Çözülemeyen girdiden okunabilen kimlik ve namespace (alan alan, hataya kadar).</summary>
+    private static BrokenWorkflowRule Broken(ByteString raw, string error)
+    {
+        var broken = new BrokenWorkflowRule { Error = error, Raw = raw };
+        try
+        {
+            var input = raw.CreateCodedInput();
+            uint tag;
+            while ((tag = input.ReadTag()) != 0)
+            {
+                int field = WireFormat.GetTagFieldNumber(tag);
+                if (field is WorkflowRule.IdFieldNumber or WorkflowRule.RealmIdFieldNumber
+                    && WireFormat.GetTagWireType(tag) == WireFormat.WireType.LengthDelimited)
+                {
+                    string value = input.ReadString();
+                    if (field == WorkflowRule.IdFieldNumber)
+                    {
+                        broken.Id = value.Length <= MaxIdLength ? value : "";
+                    }
+                    else if (Guid.TryParseExact(value, "N", out _))
+                    {
+                        broken.RealmId = value;
+                    }
+                }
+                else
+                {
+                    input.SkipLastField();
+                }
+            }
+        }
+        catch (InvalidProtocolBufferException)
+        {
+            // okunabilen kadarı
+        }
+        if (broken.Id.Length == 0)
+        {
+            broken.Id = "broken-" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(raw.Span))[..16];
+        }
+        return broken;
+    }
 
     private static void Validate(string id, string query, string reason, string createdBy, bool hasAction, TimeSpan ttl)
     {

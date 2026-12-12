@@ -47,7 +47,7 @@ public sealed class UiRulesTests
             Assert.Equal("Arayüzden toplu sonlandırma.", rule.Reason);
             var spread = await rules.SpreadAsync(rule.Version, Ct);
             Assert.True(spread.Complete, RuleText.Spread(spread));
-            Assert.Equal(3, (await rules.DescribeAsync(rule.Id, Ct)).Running);
+            Assert.Equal(3, (await rules.DescribeAsync("default", rule.Id, Ct)).Running);
             Assert.Equal(rule.Id, Assert.Single((await rules.ListAsync("default", Ct)).Rules).Id);
 
             var blocked = await Assert.ThrowsAsync<RpcException>(async () => await service.StartWorkflowExecutionAsync(Start($"{type}-new"), cancellationToken: Ct));
@@ -58,9 +58,9 @@ public sealed class UiRulesTests
             await api.StartBatchAsync("default", new BatchDraft(BatchKind.Terminate, RuleText.RunningQuery(rule.Query), "kural"), Guid.NewGuid().ToString(), Ct);
             await Until(async () => await api.CountWorkflowsAsync("default", RuleText.RunningQuery(filter), Ct) == 0);
 
-            var extended = await rules.ExtendAsync(rule.Id, TimeSpan.FromHours(2), Ct);
+            var extended = await rules.ExtendAsync("default", rule.Id, TimeSpan.FromHours(2), Ct);
             Assert.True(extended.ExpiresAt.ToDateTimeOffset() > rule.ExpiresAt.ToDateTimeOffset());
-            await rules.DeleteAsync(rule.Id, Ct);
+            await rules.DeleteAsync("default", rule.Id, Ct);
             Assert.Empty((await rules.ListAsync("default", Ct)).Rules);
             await service.StartWorkflowExecutionAsync(Start($"{type}-after"), cancellationToken: Ct); // kural kalkınca başlatma geçer
         });
@@ -76,8 +76,8 @@ public sealed class UiRulesTests
         Assert.Empty((await rules.ListAsync("default", Ct)).Rules);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             rules.CreateAsync("default", "x", new RuleDraft("WorkflowType = 'A'", true, false, TimeSpan.FromHours(1), ""), Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => rules.DeleteAsync("x", Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => rules.ExtendAsync("x", TimeSpan.FromHours(1), Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rules.DeleteAsync("default", "x", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => rules.ExtendAsync("default", "x", TimeSpan.FromHours(1), Ct));
     }
 
     [Fact]

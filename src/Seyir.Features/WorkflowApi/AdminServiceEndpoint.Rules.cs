@@ -5,6 +5,7 @@ using Seyir.Core.Visibility;
 using Seyir.Protocol.Admin;
 using StoredRule = Seyir.Protocol.Persistence.WorkflowRule;
 using StoredRules = Seyir.Protocol.Persistence.WorkflowRuleSet;
+using BrokenWorkflowRule = Seyir.Protocol.Persistence.BrokenWorkflowRule;
 
 namespace Seyir.Features.WorkflowApi;
 
@@ -23,7 +24,7 @@ public sealed partial class AdminServiceEndpoint
                 throw new WorkflowRuleRequestException("Unknown workflow rule action.");
             }
             var realm = await RealmOfAsync(request.Namespace, ct);
-            var (rule, set) = await node.RuleStore.CreateAsync(realm, request.Id, request.Query, request.Actions.Contains(WorkflowRuleAction.Hold),
+            var (rule, set) = await node.RuleStore.CreateAsync(realm, request.Id, request.RequestId, request.Query, request.Actions.Contains(WorkflowRuleAction.Hold),
                 request.Actions.Contains(WorkflowRuleAction.BlockStart), TtlOf(request.Ttl), request.Reason, request.Identity, ct);
             await node.RulesChangedAsync(set);
             return new CreateWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
@@ -43,6 +44,11 @@ public sealed partial class AdminServiceEndpoint
             {
                 response.Rules.Add(await ToWireAsync(rule, ct));
             }
+            // Namespace'i okunamayan bozuk kural her namespace'in listesinde görünür: silinebilsin.
+            foreach (var broken in set.BrokenRules.Where(r => realm is null || r.RealmId.Length == 0 || r.RealmId == realm))
+            {
+                response.Rules.Add(await ToWireAsync(broken, ct));
+            }
             return response;
         });
     }
@@ -53,8 +59,13 @@ public sealed partial class AdminServiceEndpoint
         ArgumentNullException.ThrowIfNull(context);
         return RunAsync(context, async ct =>
         {
+            var realm = await RealmOfAsync(request.Namespace, ct);
             StoredRules set = await node.RuleStore.LoadAsync(ct);
-            var rule = WorkflowRuleStore.Find(set, request.Id);
+            if (WorkflowRuleStore.FindBroken(set, realm, request.Id) is { } broken)
+            {
+                return new DescribeWorkflowRuleResponse { Rule = await ToWireAsync(broken, ct) };
+            }
+            var rule = WorkflowRuleStore.Find(set, realm, request.Id);
             var response = new DescribeWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
             if (await node.CountRunningAsync(rule, ct) is { } running)
             {
@@ -70,7 +81,7 @@ public sealed partial class AdminServiceEndpoint
         ArgumentNullException.ThrowIfNull(context);
         return RunAsync(context, async ct =>
         {
-            var set = await node.RuleStore.DeleteAsync(request.Id, ct);
+            var set = await node.RuleStore.DeleteAsync(await RealmOfAsync(request.Namespace, ct), request.Id, ct);
             await node.RulesChangedAsync(set);
             return new DeleteWorkflowRuleResponse { Version = set.Version };
         });
@@ -82,7 +93,8 @@ public sealed partial class AdminServiceEndpoint
         ArgumentNullException.ThrowIfNull(context);
         return RunAsync(context, async ct =>
         {
-            var (rule, set) = await node.RuleStore.ExtendAsync(request.Id, TtlOf(request.Ttl), ct);
+            var realm = await RealmOfAsync(request.Namespace, ct);
+            var (rule, set) = await node.RuleStore.ExtendAsync(realm, request.Id, TtlOf(request.Ttl), ct);
             await node.RulesChangedAsync(set);
             return new ExtendWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
         });
@@ -135,6 +147,15 @@ public sealed partial class AdminServiceEndpoint
             throw new WorkflowRuleRequestException("TTL is not a valid duration.");
         }
     }
+
+    private async ValueTask<WorkflowRuleInfo> ToWireAsync(BrokenWorkflowRule rule, CancellationToken ct) => new()
+    {
+        Id = rule.Id,
+        Namespace = rule.RealmId.Length == 0 ? ""
+            : (await node.Namespaces.FindAsync(new RealmId(Guid.ParseExact(rule.RealmId, "N")), ct))?.Name ?? rule.RealmId,
+        Broken = true,
+        BrokenReason = rule.Error,
+    };
 
     private async ValueTask<WorkflowRuleInfo> ToWireAsync(StoredRule rule, CancellationToken ct)
     {

@@ -2,6 +2,7 @@ extern alias protocol;
 using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Grpc.Net.Client;
+using Microsoft.Extensions.DependencyInjection;
 using Seyir.Protocol.Admin;
 using Temporalio.Client;
 using Temporalio.Worker;
@@ -55,6 +56,67 @@ public sealed class WorkflowRuleApiTests
         var deleted = await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = created.Id }, cancellationToken: Ct);
         Assert.Equal(extended.Version + 1, deleted.Version);
         Assert.Empty((await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest(), cancellationToken: Ct)).Rules);
+    }
+
+    [Fact]
+    public async Task Rule_calls_stay_inside_their_namespace_and_a_repeated_create_returns_the_same_rule()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        string other = $"rules-{Guid.NewGuid():N}";
+        var client = await TemporalClient.ConnectAsync(new TemporalClientConnectOptions($"localhost:{server.Port}") { Namespace = other });
+        await Operator.RegisterNamespaceAsync(client, other);
+
+        var request = Request();
+        request.RequestId = "req-1";
+        var created = (await admin.CreateWorkflowRuleAsync(request, cancellationToken: Ct)).Rule;
+        Assert.Equal(created, (await admin.CreateWorkflowRuleAsync(request, cancellationToken: Ct)).Rule); // yinelenen istek
+        Assert.Single((await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest(), cancellationToken: Ct)).Rules);
+
+        // Başka namespace'ten kural görünmez, uzatılamaz, silinemez.
+        var describe = await Assert.ThrowsAsync<RpcException>(() =>
+            admin.DescribeWorkflowRuleAsync(new DescribeWorkflowRuleRequest { Namespace = other, Id = created.Id }, cancellationToken: Ct).ResponseAsync);
+        Assert.Equal(StatusCode.NotFound, describe.StatusCode);
+        var extend = await Assert.ThrowsAsync<RpcException>(() => admin.ExtendWorkflowRuleAsync(
+            new ExtendWorkflowRuleRequest { Namespace = other, Id = created.Id, Ttl = Duration.FromTimeSpan(TimeSpan.FromHours(1)) }, cancellationToken: Ct).ResponseAsync);
+        Assert.Equal(StatusCode.NotFound, extend.StatusCode);
+        var delete = await Assert.ThrowsAsync<RpcException>(() =>
+            admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Namespace = other, Id = created.Id }, cancellationToken: Ct).ResponseAsync);
+        Assert.Equal(StatusCode.NotFound, delete.StatusCode);
+        Assert.Empty((await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest { Namespace = other }, cancellationToken: Ct)).Rules);
+
+        await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Namespace = "default", Id = created.Id }, cancellationToken: Ct);
+        Assert.Empty((await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest(), cancellationToken: Ct)).Rules);
+    }
+
+    [Fact]
+    public async Task An_undecodable_rule_is_listed_as_broken_and_can_be_deleted()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        var created = (await admin.CreateWorkflowRuleAsync(Request("good"), cancellationToken: Ct)).Rule;
+
+        // Kayda bu sürümün okuyamadığı bir kural girdisi eklenir (ör. bozulma ya da yeni sürümün yazdığı kural).
+        var settings = server.Services.GetRequiredService<Core.Ports.IClusterSettingsStore>();
+        string? stored = await settings.GetAsync(Core.Rules.WorkflowRuleStore.SettingName, Ct);
+        var set = Core.Rules.WorkflowRuleStore.Decode(stored);
+        set.Version++;
+        set.BrokenRules.Add(new protocol::Seyir.Protocol.Persistence.BrokenWorkflowRule { Raw = Google.Protobuf.ByteString.CopyFrom(0xFF, 0xFF) });
+        Assert.True(await settings.CompareAndSetAsync(Core.Rules.WorkflowRuleStore.SettingName, stored, Core.Rules.WorkflowRuleStore.Encode(set), Ct));
+
+        var list = (await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest { Namespace = "default" }, cancellationToken: Ct)).Rules;
+        Assert.Equal(2, list.Count);
+        var broken = Assert.Single(list, r => r.Broken);
+        Assert.NotEmpty(broken.BrokenReason);
+        Assert.Equal(broken, (await admin.DescribeWorkflowRuleAsync(new DescribeWorkflowRuleRequest { Id = broken.Id }, cancellationToken: Ct)).Rule);
+        var extend = await Assert.ThrowsAsync<RpcException>(() => admin.ExtendWorkflowRuleAsync(
+            new ExtendWorkflowRuleRequest { Id = broken.Id, Ttl = Duration.FromTimeSpan(TimeSpan.FromHours(1)) }, cancellationToken: Ct).ResponseAsync);
+        Assert.Equal(StatusCode.InvalidArgument, extend.StatusCode);
+
+        await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = broken.Id }, cancellationToken: Ct);
+        Assert.Equal(created.Id, Assert.Single((await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest(), cancellationToken: Ct)).Rules).Id);
     }
 
     [Fact]

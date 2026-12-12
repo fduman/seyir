@@ -70,6 +70,10 @@ message WorkflowRuleInfo {
   string reason = 8;
   // Kuralın son değiştiği küme sürümü: düğümün rules_version'ı buna ulaşınca kural o düğümde etkindir.
   int64 version = 9;
+  // Kayıt çözülemedi (bozuk ya da bu sunucu sürümünün değerlendiremediği): hiçbir workflow'a uygulanmaz, süresi dolmaz;
+  // yalnızca silinebilir. Diğer alanlar okunabildiği kadardır.
+  bool broken = 10;
+  string broken_reason = 11;
 }
 
 message CreateWorkflowRuleRequest {
@@ -84,6 +88,9 @@ message CreateWorkflowRuleRequest {
   string reason = 6;
   // Kuralı koyan (created_by).
   string identity = 7;
+  // Verilirse aynı isteğin yinelenmesi (id boş olsa da) ikinci kural yaratmaz: aynı namespace'te bu request_id'li canlı kural
+  // döner.
+  string request_id = 8;
 }
 
 message CreateWorkflowRuleResponse {
@@ -103,6 +110,8 @@ message ListWorkflowRulesResponse {
 
 message DescribeWorkflowRuleRequest {
   string id = 1;
+  // Kuralın namespace'i (boşsa default): başka namespace'in kuralı NotFound döner.
+  string namespace = 2;
 }
 
 message DescribeWorkflowRuleResponse {
@@ -114,6 +123,8 @@ message DescribeWorkflowRuleResponse {
 
 message DeleteWorkflowRuleRequest {
   string id = 1;
+  // Kuralın namespace'i (boşsa default): başka namespace'in kuralı NotFound döner.
+  string namespace = 2;
 }
 
 message DeleteWorkflowRuleResponse {
@@ -124,6 +135,8 @@ message DeleteWorkflowRuleResponse {
 message ExtendWorkflowRuleRequest {
   string id = 1;
   google.protobuf.Duration ttl = 2;
+  // Kuralın namespace'i (boşsa default): başka namespace'in kuralı NotFound döner.
+  string namespace = 3;
 }
 
 message ExtendWorkflowRuleResponse {

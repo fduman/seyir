@@ -42,15 +42,16 @@ public sealed class RulesApi(AdminService.AdminServiceClient admin, UiOptions? o
         await admin.ListWorkflowRulesAsync(new ListWorkflowRulesRequest { Namespace = ns }, deadline: Deadline, cancellationToken: ct);
 
     /// <summary>Kural ve ona uyan çalışan workflow sayısı (görünürlükten; yoksa null).</summary>
-    public async Task<(WorkflowRuleInfo Rule, long? Running)> DescribeAsync(string id, CancellationToken ct)
+    public async Task<(WorkflowRuleInfo Rule, long? Running)> DescribeAsync(string ns, string id, CancellationToken ct)
     {
-        var response = await admin.DescribeWorkflowRuleAsync(new DescribeWorkflowRuleRequest { Id = id }, deadline: Deadline, cancellationToken: ct);
+        var response = await admin.DescribeWorkflowRuleAsync(new DescribeWorkflowRuleRequest { Namespace = ns, Id = id }, deadline: Deadline,
+            cancellationToken: ct);
         return (response.Rule, response.HasRunningWorkflows ? response.RunningWorkflows : null);
     }
 
     /// <summary>
-    /// Kural koyar. <paramref name="id"/> diyalog başına bir kez üretilir: yeniden deneme ikinci kural yaratmaz (aynı kimlik
-    /// <c>AlreadyExists</c> döner).
+    /// Kural koyar. <paramref name="id"/> diyalog başına bir kez üretilir ve istek kimliği olarak da gider: yeniden deneme
+    /// ikinci kural yaratmaz, aynı kural döner.
     /// </summary>
     public async Task<WorkflowRuleInfo> CreateAsync(string ns, string id, RuleDraft draft, CancellationToken ct)
     {
@@ -60,6 +61,7 @@ public sealed class RulesApi(AdminService.AdminServiceClient admin, UiOptions? o
         {
             Namespace = ns,
             Id = id,
+            RequestId = id,
             Query = draft.Query.Trim(),
             Ttl = Duration.FromTimeSpan(draft.Ttl),
             Reason = string.IsNullOrWhiteSpace(draft.Reason) ? "Arayüzden toplu sonlandırma." : draft.Reason.Trim(),
@@ -77,17 +79,17 @@ public sealed class RulesApi(AdminService.AdminServiceClient admin, UiOptions? o
     }
 
     /// <summary>Kuralı kaldırır: durdurulan workflow'lar sürer, yeni başlatmalar kabul edilir.</summary>
-    public async Task DeleteAsync(string id, CancellationToken ct)
+    public async Task DeleteAsync(string ns, string id, CancellationToken ct)
     {
         RequireWritable();
-        await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = id }, deadline: Deadline, cancellationToken: ct);
+        await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Namespace = ns, Id = id }, deadline: Deadline, cancellationToken: ct);
     }
 
     /// <summary>Kuralın bitişini şimdiden <paramref name="ttl"/> sonraya taşır.</summary>
-    public async Task<WorkflowRuleInfo> ExtendAsync(string id, TimeSpan ttl, CancellationToken ct)
+    public async Task<WorkflowRuleInfo> ExtendAsync(string ns, string id, TimeSpan ttl, CancellationToken ct)
     {
         RequireWritable();
-        return (await admin.ExtendWorkflowRuleAsync(new ExtendWorkflowRuleRequest { Id = id, Ttl = Duration.FromTimeSpan(ttl) },
+        return (await admin.ExtendWorkflowRuleAsync(new ExtendWorkflowRuleRequest { Namespace = ns, Id = id, Ttl = Duration.FromTimeSpan(ttl) },
             deadline: Deadline, cancellationToken: ct)).Rule;
     }
 

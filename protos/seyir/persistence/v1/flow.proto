@@ -557,6 +557,18 @@ message WorkflowRuleSet {
   // Her değişiklikte bir artar; düğümler uyguladıkları sürümü bildirir.
   int64 version = 1;
   repeated WorkflowRule rules = 2;
+  // Çözülemeyen kural girdileri (bozuk ya da bu sürümün değerlendiremediği). Depoda yoktur: okunurken doldurulur, yazılırken
+  // ham hâlleriyle yeniden rules (2) girdisi olarak yazılır. Silinene kadar kalır.
+  repeated BrokenWorkflowRule broken_rules = 3;
+}
+
+message BrokenWorkflowRule {
+  // Girdiden okunabildiyse kuralın kimliği, okunamadıysa "broken-" + ham baytların özeti.
+  string id = 1;
+  // Okunabildiyse namespace kimliği.
+  string realm_id = 2;
+  string error = 3;
+  bytes raw = 4;
 }
 
 // Bir workflow kuralı: koşula uyan çalışan workflow'lara uygulanan eylemler, süresi dolana ya da silinene kadar.
@@ -588,4 +600,6 @@ message WorkflowRule {
   string reason = 9;
   // Kuralın son değiştiği küme sürümü (WorkflowRuleSet.version).
   int64 version = 10;
+  // Oluşturma isteğinin kimliği: aynı istek yinelenirse ikinci kural yaratılmaz, bu kural döner.
+  string request_id = 11;
 }

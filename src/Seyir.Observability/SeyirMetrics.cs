@@ -110,6 +110,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     private readonly Counter<long> _taskTerminalFailures;
     private readonly Counter<long> _membershipChanged;
     private readonly Counter<long> _membershipFailures;
+    private readonly Counter<long> _ruleDecodeFailures;
     private volatile int _liveMembers;
 
     private readonly Counter<long>[] _workflowClosed;
@@ -157,6 +158,8 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _taskTerminalFailures = _meter.CreateCounter<long>("task_terminal_failures", description: "Park kuyruğuna taşınan, elle inceleme bekleyen task'lar.");
         _membershipChanged = _meter.CreateCounter<long>("membership_changed_count", description: "Canlı üye kümesinin değiştiği heartbeat'ler.");
         _membershipFailures = _meter.CreateCounter<long>("seyir_membership_heartbeat_failures", description: "Başarısız üyelik heartbeat'leri.");
+        _ruleDecodeFailures = _meter.CreateCounter<long>("seyir_rule_decode_failures",
+            description: "Bu düğümün okuyup çözemediği (atladığı) workflow kuralı kayıtları; her kural bir kez sayılır.");
         _meter.CreateObservableGauge("seyir_cluster_live_members", () => _liveMembers, description: "Bu düğümün gördüğü canlı üye sayısı.");
         _meter.CreateObservableGauge("seyir_held_workflows", ObserveHeldWorkflows,
             description: "Çalışan ve bir Hold kuralına uyan workflow'lar (görünürlük deposundan, dakikada bir; yalnızca sayan düğüm yazar).");
@@ -547,6 +550,8 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     }
 
     public void RecordMembershipFailure() => _membershipFailures.Add(1, new KeyValuePair<string, object?>("service_name", History));
+
+    public void RecordRuleDecodeFailure() => _ruleDecodeFailures.Add(1, new KeyValuePair<string, object?>("service_name", History));
 
     public void Dispose() => _meter.Dispose();
 }

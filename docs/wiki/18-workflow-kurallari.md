@@ -58,6 +58,27 @@ kaydı okur, sürümü bir artırır ve `IClusterSettingsStore.CompareAndSetAsyn
 baştan dener. Sınırlar: 100 kural, 4096 karakter sorgu, 1 sn – 30 gün süre. **Süre zorunludur:** unutulan bir kural
 kümeyi sonsuza dek durdurmasın. Süresi dolan kural okunurken görünmez, bir sonraki yazıda kayıttan düşer.
 
+**Çözülemeyen kural kümeyi durdurmaz.** [`Decode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L187) kaydı protobuf
+alanlarını tek tek yürüyerek okur: her kural girdisi ayrı çözülür ve denetlenir (kimlik, namespace kimliği, oluşturma ve
+bitiş zamanı, bu sürümün derleyebildiği sorgu). Çözülemeyen girdi (bozulma ya da daha yeni bir sürümün yazdığı kural)
+atlanır ve `WorkflowRuleSet.broken_rules`'a konur: kimliği okunabildiyse o, okunamadıysa `broken-` + baytların özeti.
+Diğer kurallar yürürlüğe girer, düğüm cell almaya devam eder. Bozuk girdi hiçbir workflow'a uygulanmaz, süresi dolmaz;
+[`Encode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L223) onu sonraki yazılarda ham baytlarıyla geri yazar (yeni
+sürümün kuralı kaybolmasın). Yalnızca silinebilir; uzatma `InvalidArgument` döner, aynı kimlikte yeni kural `AlreadyExists`.
+100 kural sınırına sayılır. Düğüm her bozuk girdiyi bir kez bildirir
+([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L295)): `Error` log (olay 1306) ve
+`seyir_rule_decode_failures` sayacı. Kaydın kendisi okunamazsa (depo hatası, base64 ya da üst düzey alanlar bozuk) eski
+davranış sürer: okuma hata verir, son bilinen kurallar yürürlükte kalır ve düğüm yeniden dener; hiç okuyamamış düğüm cell
+almaz.
+
+**Yinelenen oluşturma:** [`CreateAsync`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L51) `request_id` alır. Aynı
+namespace'te bu istek kimliğiyle konmuş canlı bir kural varsa (kimlik verilmişse aynı kimlikte) hiçbir şey yazmadan o kural
+döner; kimliksiz istek yinelense de ikinci kural doğmaz.
+
+**Namespace denetimi:** `Describe`, `Delete` ve `Extend` isteğin namespace'indeki (boşsa `default`) kuralı arar
+(`Find(set, realm, id)`). Başka namespace'in kuralı `NotFound` döner. Namespace'i okunamayan bozuk kural her
+namespace'ten görünür ve silinir.
+
 ## Yayılma
 
 ```mermaid
@@ -239,12 +260,13 @@ activity retry politikasına göre yeniden denenir.
 ### Gözlem
 
 - `seyir_held_tasks`: düğümün lane'lerinde park edilmiş task'lar.
+- `seyir_rule_decode_failures`: düğümün çözemeyip atladığı kural girdileri (her biri bir kez; yukarıda).
 - `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
   başlamış olanlar: `StartTime > CreatedAt`, kural kitabıyla aynı sınır). İlk cell'in sahibi dakikada bir görünürlük
-  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L360)); diğer düğümler yazmaz.
+  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L370)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
-  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L407)).
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L417)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
 
 ## Yeni başlatmayı engelleme (BLOCK_START)
@@ -278,8 +300,8 @@ sonlandırma ve silme RPC'lerinden fazla yetki vermez.
 
 | Hata | Durum |
 | --- | --- |
-| Geçersiz sorgu, süre, eylem | `InvalidArgument` |
-| Kayıtsız namespace, olmayan ya da süresi dolmuş kural | `NotFound` |
+| Geçersiz sorgu, süre, eylem; bozuk kuralı uzatma | `InvalidArgument` |
+| Kayıtsız namespace, olmayan, süresi dolmuş ya da başka namespace'in kuralı | `NotFound` |
 | Var olan kimlik | `AlreadyExists` |
 | Eşzamanlı değişiklik yarışı bitmedi | `Unavailable` |
 
@@ -295,14 +317,20 @@ Arayüz kuralları `AdminService` üzerinden yönetir ([RulesApi](../../src/Seyi
 3. Bütün düğümler uygulayınca **Hepsini sonlandır** aynı sorguyla bir terminate batch'i başlatır ve işin sayfasına gider.
    Sonlandırma kuralı deler. Kural kendiliğinden kalkmaz: süresi dolana ya da sayfadan kaldırılana kadar durur.
 
-Diyalog kural ve iş kimliğini açılışta bir kez üretir: yeniden denemede `AlreadyExists` aynı kurala ya da işe gider.
+Diyalog kural ve iş kimliğini açılışta bir kez üretir; kural kimliği `request_id` olarak da gider: yeniden deneme aynı
+kuralı döner (iş için `AlreadyExists` aynı işe gider). Okunamayan kural her sayfada kalıcı bir hata şeridiyle
+([MainLayout](../../src/Seyir.Ui/Components/Layout/MainLayout.razor)) ve kurallar sayfasında "bozuk" rozetli, yalnızca
+**Kaldır** düğmeli bir kartla görünür.
 Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
 
 ## Testler
 
 - [WorkflowRuleTests](../../tests/Seyir.Engine.Tests/WorkflowRuleTests.cs): koşul dili, görüntü ve bitiş, saklama ve
-  yarış, düğümlere yayılma, yeniden başlama, kural okunmadan cell sahiplenmeme.
-- [WorkflowRuleApiTests](../../tests/Seyir.Sdk.Tests/WorkflowRuleApiTests.cs): RPC'ler ve hata durumları; SDK
+  yarış, düğümlere yayılma, yeniden başlama, kural okunmadan cell sahiplenmeme; çözülemeyen kural girdisinin atlanması,
+  korunması ve silinmesi (düğüm cell alır, bir kez bildirir), kaydın çerçevesi bozuksa okumanın hata vermesi, `request_id`
+  ile yinelenen oluşturma, başka namespace'in kuralına erişilememesi.
+- [WorkflowRuleApiTests](../../tests/Seyir.Sdk.Tests/WorkflowRuleApiTests.cs): RPC'ler ve hata durumları, namespace
+  denetimi, yinelenen `CreateWorkflowRule`, bozuk kuralın listede görünmesi ve silinmesi; SDK
   worker'ıyla uçtan uca durdurma (signal bekler, update ve query `FailedPrecondition`, kural kalkınca biter).
 - [WorkflowHoldTests](../../tests/Seyir.Engine.Tests/WorkflowHoldTests.cs): kayıt bilgisi, ertelenen turn, update/query
   reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme (silinen aralık ertelenen alarmı kapsamaz), lane'de park

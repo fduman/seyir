@@ -298,7 +298,17 @@ public sealed class SeyirNode(
         {
             _events.WorkflowRulesFailed(options.NodeId, new FormatException($"Workflow rule cannot be evaluated: {invalid}"));
         }
+        // Çözülemeyen kural atlanır (diğerleri yürürlükte, düğüm cell almaya devam eder); her biri bir kez bildirilir.
+        foreach (var broken in set.BrokenRules)
+        {
+            if (_reportedBrokenRules.TryAdd(broken.Id + "\n" + broken.Error, 0))
+            {
+                _events.WorkflowRuleUndecodable(options.NodeId, broken.Id, broken.Error);
+            }
+        }
     }
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, byte> _reportedBrokenRules = new(StringComparer.Ordinal);
 
     /// <summary>Kuralları düzenli ve dürtüldükçe okur, süresi dolanları düşürür. Hatada son okunanlar yürürlükte kalır.</summary>
     private async Task WatchRulesAsync(CancellationToken ct)

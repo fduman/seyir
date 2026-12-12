@@ -65,6 +65,13 @@ public interface INodeEvents
     {
     }
 
+    /// <summary>
+    /// Bir workflow kuralı kaydı çözülemedi: atlandı (diğer kurallar yürürlükte), silinene kadar kalır. Düğüm başına bir kez.
+    /// </summary>
+    void WorkflowRuleUndecodable(string nodeId, string ruleId, string error)
+    {
+    }
+
     /// <summary>Silinen namespace'in bütün kayıtları temizlendi.</summary>
     void NamespacePurged(string name)
     {

@@ -184,7 +184,7 @@
             }
             catch (RpcException e) when (e.StatusCode == StatusCode.AlreadyExists)
             {
-                _rule = (await Rules.DescribeAsync(_ruleId, CancellationToken.None)).Rule; // aynı diyalogdan yeniden deneme
+                _rule = (await Rules.DescribeAsync(Namespace, _ruleId, CancellationToken.None)).Rule; // aynı diyalogdan yeniden deneme
             }
             StartWatching(_rule);
         }

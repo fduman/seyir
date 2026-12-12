@@ -68,7 +68,15 @@
     </aside>
 
     <main class="sy-main">
-        @if (_activeRules is { Count: > 0 } rules && _section != Section.Rules)
+        @if (_activeRules?.Where(r => r.Broken).ToList() is { Count: > 0 } broken)
+        {
+            @* Kalıcı uyarı: çözülemeyen kural hiçbir workflow'a uygulanmaz ve süresi dolmaz; silinene kadar kalır. *@
+            <Banner Kind="error" Title="@($"{broken.Count} workflow kuralı okunamıyor")">
+                Bu kurallar hiçbir workflow'a uygulanmıyor (diğer kurallar etkin): @string.Join(" · ", broken.Take(3).Select(r => $"{r.Id}: {r.BrokenReason}"))
+                <a class="sy-above" href="@Links.Rules(_namespace)"> Kurallar sayfasında silin</a>
+            </Banner>
+        }
+        @if (_activeRules?.Where(r => !r.Broken).ToList() is { Count: > 0 } rules && _section != Section.Rules)
         {
             @* Kalıcı uyarı: askıdaki workflow'lar ve engellenen başlatmalar kendiliğinden düzelmez; kural unutulmasın. *@
             <Banner Kind="warn" Title="@($"Bu namespace'te {rules.Count} workflow kuralı etkin")">

@@ -325,6 +325,8 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `IClusterSettingsStore.GetOrInitAsync(name, proposed)`: yarışta ilk yazan kazanır (ör. `Seyir:CellCount`).
   `CompareAndSetAsync(name, expected, value)`: kayıtlı değer `expected` ise (null: kayıt yok) yazar; çalışırken değişen
   ayarlar (`workflow_rules`, [18](18-workflow-kurallari.md)) yalnızca böyle yazılır. `GetAsync`: kayıt yoksa null.
+  `workflow_rules` kaydı kural girdisi başına ayrı çözülür: çözülemeyen girdi `WorkflowRuleSet.broken_rules`'a gider
+  (depoda bu alan yoktur) ve sonraki yazılarda ham baytlarıyla `rules` girdisi olarak geri yazılır.
 - Üyelik tavsiyedir; asıl güvenlik cell epoch fence'idir.
 
 ### 4.8 `ICatalogStore` (Temporal: VisibilityStore + MetadataStore'un namespace kısmı)

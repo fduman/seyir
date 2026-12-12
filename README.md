@@ -127,7 +127,8 @@ kalıcılık çağrıları `namespace="_unknown_"`; boş namespace uç noktalard
 Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
 `seyir_cluster_live_members`, `seyir_speculative_workflow_task_lost` (spekülatif turn yazılamadan kayboldu; bekleyen
 update ve query'ler yeniden denenir), `seyir_held_workflows` (çalışan ve bir durdurma kuralına uyan workflow'lar; ilk
-cell'in sahibi dakikada bir sayar), `seyir_held_tasks` (düğümün lane'lerinde durdurulmuş task'lar). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
+cell'in sahibi dakikada bir sayar), `seyir_held_tasks` (düğümün lane'lerinde durdurulmuş task'lar),
+`seyir_rule_decode_failures` (düğümün okuyamayıp atladığı workflow kuralları, her biri bir kez). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
 belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
@@ -521,7 +522,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   bir görünürlük sorgusuna (`WorkflowType`, `WorkflowId`, `StartTime`, `TaskQueue`, `ExecutionStatus`) uyan çalışan
   workflow'ları **durdurur** (`HOLD`): workflow ve activity task'ları worker'lara verilmez, timer'lar, yeniden denemeler ve
   kuyrukta bekleme süreleri bekler; signal'lar geçmişe yazılır ama işlenmez; update ve query `FailedPrecondition` alır;
-  çalışan activity'nin heartbeat'i `activity_paused` döner. Terminate, cancel ve delete kuralı deler; run süresi
+  çalışan activity'nin heartbeat'i `activity_paused` döner; durdurulmuşken biten activity denemesi (hata ya da
+  `StartToClose`/heartbeat zaman aşımı) deneme hakkı tüketmez, yeniden denemesi kural kalkınca başlar. Terminate, cancel ve delete kuralı deler; run süresi
   (`WorkflowRunTimeout`) işlemeye devam eder. Continue-as-new, retry ve cron ardılları da durur (`StartTime` zincirin ilk
   run'ınınki). Kural workflow'lara hiçbir şey yazmaz (tek bir küme ayarı yazısı), süresi zorunludur (1 sn–30 gün) ve kalkınca
   workflow'lar kaldıkları yerden sürer. Toplu sonlandırmadan önce kümeyi rahatlatmak içindir: önce durdur, sonra batch ile
@@ -530,7 +532,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   signal-with-start, update-with-start, `TerminateExisting` ile yerine başlatma) `FailedPrecondition` alır, mesajda kural
   kimliği yazar; çalışan workflow'a signal-with-start geçer. Schedule o çalışmayı atlar (kural kalkınca telafi etmez).
   Child, continue-as-new, cron ve retry run'ları reddedilmez, durdurulmuş doğar. Arayüzde workflow listesinin "Askıya al"
-  düğmesi ve "Workflow kuralları" sayfası aynı işi yapar (aşağıda).
+  düğmesi ve "Workflow kuralları" sayfası aynı işi yapar (aşağıda). `Describe`/`Delete`/`Extend` isteğin namespace'indeki
+  (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
+  Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
+  bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
 - **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; Temporal'ın workflow rule RPC'leri;
   workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.

@@ -89,6 +89,12 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     public void WorkflowRulesFailed(string nodeId, Exception error) => LogWorkflowRulesFailed(error, nodeId);
 
+    public void WorkflowRuleUndecodable(string nodeId, string ruleId, string error)
+    {
+        metrics.RecordRuleDecodeFailure();
+        LogWorkflowRuleUndecodable(nodeId, ruleId, error);
+    }
+
     public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
 
     public void CellReleased(CellId cell, Epoch epoch) => LogCellReleased(cell.Value, epoch.Value);
@@ -144,6 +150,10 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1305, Level = LogLevel.Warning, Message = "Node {NodeId} could not load workflow rules; the last known rules stay in effect.")]
     private partial void LogWorkflowRulesFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1306, Level = LogLevel.Error,
+        Message = "Node {NodeId} skipped workflow rule {RuleId}: it cannot be read ({Error}). The other rules are in effect; delete the rule.")]
+    private partial void LogWorkflowRuleUndecodable(string nodeId, string ruleId, string error);
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);
