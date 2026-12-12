@@ -309,10 +309,10 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3729) → `TimerStarted` + Alarm görevi (`fire_at`) |
+| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3734) → `TimerStarted` + Alarm görevi (`fire_at`) |
 | İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L574): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
 | Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1546) → `engine.UpdateAsync(machine.FireAlarm)` |
-| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1265) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
+| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1270) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
 
 İptal edilen timer'ın alarmı kuyruktan silinmez. Ateşlendiğinde kendini bayat bulur (olay kimliği/zaman karşılaştırması)
 ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow-cekirdek.md)).
@@ -343,7 +343,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [10](10-persistence.md).
 
 1. Görünürlüğü etkileyen her değişiklikte (başlama, kapanma, search attribute ya da memo değişimi) makine
    `_catalogChanged` işaretini koyar ([FlowMachine.cs:625](../../src/Seyir.Core/Flows/FlowMachine.cs#L642)).
-2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1305](../../src/Seyir.Core/Flows/FlowMachine.cs#L1332)).
+2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1305](../../src/Seyir.Core/Flows/FlowMachine.cs#L1337)).
 3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L380) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2141)
    run'ın **o anki** durumunu okur, `CatalogEntries.Of` ile kayıt üretir ve sürüm korumalı yazar. Sayfanın farklı run'ları
    önce `PrepareAsync`'te tek commit'te yazılır (`ICatalogStore.UpsertManyAsync`); task başına yol yalnızca yazılmamış
@@ -359,7 +359,7 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3386) |
+| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3391) |
 | Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:870–823](../../src/Seyir.Core/Flows/FlowEngine.cs#L923)) |
 | Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1596–1561](../../src/Seyir.Core/Flows/FlowEngine.cs#L1660)): kapanan run ve ardılı aynı transaction'da |
 
@@ -386,11 +386,11 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| Komut | `SignalExternal` ([FlowMachine.cs:1817](../../src/Seyir.Core/Flows/FlowMachine.cs#L1848)) → `AddLink` (L1953) |
+| Komut | `SignalExternal` ([FlowMachine.cs:1817](../../src/Seyir.Core/Flows/FlowMachine.cs#L1853)) → `AddLink` (L1953) |
 | Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1693) |
 | Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L618) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L110) |
 | Hedef | [`RelayTarget.ApplyAsync`](../../src/Seyir.Core/Flows/FlowRelay.cs#L38) |
-| Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1861](../../src/Seyir.Core/Flows/FlowMachine.cs#L1892)) |
+| Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1861](../../src/Seyir.Core/Flows/FlowMachine.cs#L1897)) |
 
 Child zinciri kapanınca `AddCloseLink` bir kapanış bağlantısı ekler. Relay bunu ebeveyne iletir ve ebeveyne
 `ChildWorkflowExecutionCompleted` vb. yazılır. Ebeveyn kapanırsa child'lara `ParentClosePolicy` uygulanır
@@ -442,7 +442,7 @@ Ayrıntı: [06](06-flow-ozellikler.md) (Reset, Rebuild).
 Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
-   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3952)).
+   (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3957)).
 2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.

@@ -187,6 +187,26 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Signal_with_start_after_release_keeps_the_start_time_of_a_run_whose_turn_the_rule_deferred()
+    {
+        // Kuraldan önce çalışmış run'a signal: ilk-turn alarmı kurulur. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden
+        // gelen signal-with-start bunu başlatma gecikmesi sanıp ExecutionTime'ı bozmamalı.
+        var engine = NewEngine();
+        var flow = await StartIdleAsync(engine, Request());
+        var started = await engine.ReadAsync(flow, m => m.Info.ExecutionTime.ToDateTimeOffset(), Ct);
+        _time.Advance(TimeSpan.FromMinutes(5));
+        Hold();
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("go", null, null, "client", "s-1", now), Ct)).Status);
+        Release();
+        _time.Advance(TimeSpan.FromSeconds(1));
+
+        var result = await engine.UpdateAsync(flow, (m, now) => m.SignalFromStart(new FlowSignal("go", null, null, "client", "s-2"), now), Ct);
+        Assert.Equal(FlowCallStatus.Ok, result.Status);
+        Assert.Equal(started, await engine.ReadAsync(flow, m => m.Info.ExecutionTime.ToDateTimeOffset(), Ct));
+        Assert.NotNull(await engine.ReadAsync(flow, m => m.Info.Turn, Ct)); // turn açıldı
+    }
+
+    [Fact]
     public async Task Updates_and_queries_of_a_held_workflow_are_rejected()
     {
         var engine = NewEngine();

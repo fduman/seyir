@@ -199,7 +199,10 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 - Boştaki durdurulan run'a dış olay (signal, child kapanışı vb.) gelince turn açılmaz:
   [`DeferTurnWhileHeld`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L60) `FirstTurnTime`'ı şimdiye kurar ve hemen
   ateşlenen bir `FirstTurn` alarmı yazar. Bu başlatma gecikmesinin yoludur; alarm ertelenir, kural kalkınca turn'ü açar.
-  Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz.
+  Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
+  signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
+  ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1161)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
   ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1349)); `PlanQuery` `NotReady` döner (#L1427).

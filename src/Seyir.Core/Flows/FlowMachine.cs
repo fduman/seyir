@@ -1165,8 +1165,13 @@ public sealed partial class FlowMachine
         bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
         if (result == FlowOpResult.Ok && IsRunning && startDelay && HeldBy is null) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
-            Info.ExecutionTime = Timestamp.FromDateTimeOffset(now); // run fiilen şimdi başlıyor
-            _catalogChanged = true;
+            // Run fiilen şimdi başlıyor (başlatma gecikmesi kısaldı). Kuralla ertelenen ilk turn'de (ör. kuraldan önce çalışmış
+            // run'a signal) başlangıç geçmişte kalmıştır: değişmez.
+            if (Info.ExecutionTime is null || Info.ExecutionTime.ToDateTimeOffset() > now)
+            {
+                Info.ExecutionTime = Timestamp.FromDateTimeOffset(now);
+                _catalogChanged = true;
+            }
             StartFirstTurn(now);
         }
         return result;
