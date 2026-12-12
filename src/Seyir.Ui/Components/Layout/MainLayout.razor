@@ -80,7 +80,7 @@
         {
             @* Kalıcı uyarı: askıdaki workflow'lar ve engellenen başlatmalar kendiliğinden düzelmez; kural unutulmasın. *@
             <Banner Kind="warn" Title="@($"Bu namespace'te {rules.Count} workflow kuralı etkin")">
-                @string.Join(" · ", rules.Take(3).Select(r => $"{r.Id}: {RuleText.Actions(r)} ({RuleText.Remaining(r, Clock.Now)} kaldı)"))
+                @string.Join(" · ", rules.Take(3).Select(r => $"{r.Id}: {RuleText.Actions(r)} ({RuleText.RemainingText(r, Clock.Now)})"))
                 <a class="sy-above" href="@Links.Rules(_namespace)"> Kurallar</a>
             </Banner>
         }

@@ -134,7 +134,8 @@ Tuttuğu durum:
 - `HandOffAsync(ct)` ([SeyirNode.cs:257](../../src/Seyir.Features/Node/SeyirNode.cs#L440)) / `StoppingAsync`: düzgün kapanış; boşalt, cell'leri bırak, üyelikten çık, diğerlerine haber ver, `ShutdownLameDuck` kadar iletmeye devam et.
 - `RefreshMembership()`: kapanan ya da katılan bir düğümün iç RPC'si üzerine `MembershipAgent.Nudge()` çağırır ve workflow kurallarını yeniden okutur.
 - `Rules` / `RuleStore` / `RulesChangedAsync`: yürürlükteki ve kayıtlı workflow kuralları, değişikliğin diğer düğümlere bildirilmesi ([18](18-workflow-kurallari.md)). `WatchRulesAsync` kuralları her `RulePollInterval`'de ve dürtüldükçe okur. `Rules`, motorlara (`FlowMachineLimits.Rules`, `EngineOptions()`) ve lane'lere (`LaneOptions.Rules`) verilir: durdurma oralarda uygulanır.
-- `HeldWorkflows` / `ParkedTasks` / `CountRunningAsync`: durdurma gözlemi. İlk cell'in (`CellId(1)`) sahibi `CountHeldWorkflowsAsync` ile dakikada bir görünürlük deposunda sayar; diğer düğümlerde `HeldWorkflows` null'dır.
+- `HeldWorkflows` / `ParkedTasks` / `CountRunningAsync`: durdurma gözlemi (`CountRunningAsync` açık, yani çalışan ya da
+  duraklatılmış workflow'ları sayar). İlk cell'in (`CellId(1)`) sahibi `CountHeldWorkflowsAsync` ile dakikada bir görünürlük deposunda sayar; diğer düğümlerde `HeldWorkflows` null'dır.
 - `AnnounceJoinAsync` ([SeyirNode.cs:574](../../src/Seyir.Features/Node/SeyirNode.cs#L763)): düğüm ilk kez canlı görülünce diğerlerine `RefreshMembership` gönderir; halkada bu düğüme düşen cell'leri bir sonraki heartbeat'i beklemeden bırakırlar (aynı adla yeniden başlayan düğüm cell'leri geri alırken sahipsiz kalma kısalır).
 - `ClusterIdAsync`: `cluster_id` küme ayarı (ilk soran yazar).
 - `Snapshot()` / `HostedCells` / `LiveAddresses`: yönetim servisi ve `PeerClients` için salt okunur görüntüler.

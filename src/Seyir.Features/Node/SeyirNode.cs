@@ -427,7 +427,7 @@ public sealed class SeyirNode(
         string born = bornAfterRule
             ? string.Create(CultureInfo.InvariantCulture, $" AND StartTime > '{rule.CreatedAt.ToDateTimeOffset().UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'}'")
             : "";
-        var query = VisibilityQueries.Parse($"ExecutionStatus = 'Running' AND ({rule.Query}){born}", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
+        var query = VisibilityQueries.Parse($"ExecutionStatus IN ('Running', 'Paused') AND ({rule.Query}){born}", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
         return (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter), ct)).Count;
     }
 

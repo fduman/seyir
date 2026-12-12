@@ -327,6 +327,8 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   ayarlar (`workflow_rules`, [18](18-workflow-kurallari.md)) yalnızca böyle yazılır. `GetAsync`: kayıt yoksa null.
   `workflow_rules` kaydı kural girdisi başına ayrı çözülür: çözülemeyen girdi `WorkflowRuleSet.broken_rules`'a gider
   (depoda bu alan yoktur) ve sonraki yazılarda ham baytlarıyla `rules` girdisi olarak geri yazılır.
+  `WorkflowRule` hem Seyir kurallarını (`hold`, `block_start`) hem Temporal workflow rule'larını (`activity_pause`,
+  `activity_predicate`; bitişi boş olabilir) taşır; bir girdi ikisinden yalnızca birine ait olabilir.
 - Üyelik tavsiyedir; asıl güvenlik cell epoch fence'idir.
 
 ### 4.8 `ICatalogStore` (Temporal: VisibilityStore + MetadataStore'un namespace kısmı)
@@ -585,7 +587,8 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 
 | Sütun | Mesaj |
 | --- | --- |
-| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`; sorgulu terminate'in yeniden tarama sayısı `rescans`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`) |
+| `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`; sorgulu terminate'in yeniden tarama sayısı `rescans`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`); workflow duraklatması
+(`pause` = `FlowPause`: zaman, kimlik, gerekçe, istek kimliği; [06 §10](06-flow-ozellikler.md)) |
 | `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |

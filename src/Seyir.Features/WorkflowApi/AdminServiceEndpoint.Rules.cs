@@ -67,7 +67,7 @@ public sealed partial class AdminServiceEndpoint
             }
             var rule = WorkflowRuleStore.Find(set, realm, request.Id);
             var response = new DescribeWorkflowRuleResponse { Rule = await ToWireAsync(rule, ct) };
-            if (await node.CountRunningAsync(rule, ct) is { } running)
+            if (!rule.ActivityPause && await node.CountRunningAsync(rule, ct) is { } running)
             {
                 response.RunningWorkflows = running;
             }
@@ -178,6 +178,11 @@ public sealed partial class AdminServiceEndpoint
         if (rule.BlockStart)
         {
             info.Actions.Add(WorkflowRuleAction.BlockStart);
+        }
+        if (rule.ActivityPause)
+        {
+            info.Actions.Add(WorkflowRuleAction.ActivityPause);
+            info.ActivityPredicate = rule.ActivityPredicate;
         }
         return info;
     }

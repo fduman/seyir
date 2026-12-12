@@ -79,8 +79,12 @@ public static class StatusText
         WorkflowExecutionStatus.Terminated => "Sonlandırıldı",
         WorkflowExecutionStatus.ContinuedAsNew => "Yeni run'la sürdü",
         WorkflowExecutionStatus.TimedOut => "Zaman aşımı",
+        WorkflowExecutionStatus.Paused => "Duraklatıldı",
         _ => "Bilinmiyor",
     };
+
+    /// <summary>Run kapanmamış: çalışıyor ya da duraklatılmış (Temporal: PAUSED da açık bir run'dır).</summary>
+    public static bool IsOpen(WorkflowExecutionStatus? status) => status is WorkflowExecutionStatus.Running or WorkflowExecutionStatus.Paused;
 
     /// <summary>CSS renk sınıfının eki (<c>sy-pill--…</c>, <c>sy-chip</c> rengi).</summary>
     public static string Tone(WorkflowExecutionStatus status) => status switch
@@ -88,7 +92,7 @@ public static class StatusText
         WorkflowExecutionStatus.Running => "running",
         WorkflowExecutionStatus.Completed => "ok",
         WorkflowExecutionStatus.Failed or WorkflowExecutionStatus.TimedOut => "fail",
-        WorkflowExecutionStatus.Canceled or WorkflowExecutionStatus.Terminated => "warn",
+        WorkflowExecutionStatus.Canceled or WorkflowExecutionStatus.Terminated or WorkflowExecutionStatus.Paused => "warn",
         WorkflowExecutionStatus.ContinuedAsNew => "violet",
         _ => "muted",
     };

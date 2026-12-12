@@ -73,10 +73,22 @@ else if (_rules is { } rules)
                     <span class="sy-badge sy-badge--warn">@RuleText.Label(action)</span>
                 }
                 <span class="sy-spacer"></span>
-                <span class="sy-dim" title="@r.ExpiresAt.ToDateTimeOffset().ToString("u", System.Globalization.CultureInfo.InvariantCulture)">@RuleText.Remaining(r, Clock.Now) kaldı</span>
+                <span class="sy-dim" title="@(r.ExpiresAt?.ToDateTimeOffset().ToString("u", System.Globalization.CultureInfo.InvariantCulture) ?? "Bitişi yok")">@RuleText.RemainingText(r, Clock.Now)</span>
             </div>
             <div class="sy-card__body">
-                <div class="sy-query-line"><span>Sorgu</span><code>@r.Query</code><CopyButton Text="@r.Query" Title="Sorguyu kopyala" /></div>
+                <div class="sy-query-line"><span>Sorgu</span><code>@(r.Query.Length > 0 ? r.Query : "(bütün workflow'lar)")</code><CopyButton Text="@r.Query" Title="Sorguyu kopyala" /></div>
+                @if (RuleText.PausesActivities(r))
+                {
+                    <div class="sy-query-line"><span>Activity</span><code>@(r.ActivityPredicate.Length > 0 ? r.ActivityPredicate : "(boş: hiçbir activity)")</code></div>
+                    <p class="sy-hint">
+                        Temporal API'siyle (CreateWorkflowRule) konmuş kural: uyan workflow'ların koşula uyan activity'leri başlarken ya da yeniden
+                        denenirken duraklatılır (activity bekleyenler listesinde "kural" ile duraklatılmış görünür; UnpauseActivity ile sürer).
+                        Koyan <span>@r.CreatedBy</span>, <Time Value="r.CreatedAt.ToDateTimeOffset()" />
+                        @if (!string.IsNullOrEmpty(r.Reason)) { <span> · @r.Reason</span> }
+                    </p>
+                }
+                else
+                {
                 <p class="sy-hint">
                     <b class="sy-num">@(_running.TryGetValue(r.Id, out var n) && n is { } count ? count.ToString(System.Globalization.CultureInfo.CurrentCulture) : "?")</b>
                     çalışan workflow kurala uyuyor ·
@@ -84,6 +96,7 @@ else if (_rules is { } rules)
                     koyan <span>@r.CreatedBy</span>, <Time Value="r.CreatedAt.ToDateTimeOffset()" />
                     @if (!string.IsNullOrEmpty(r.Reason)) { <span> · @r.Reason</span> }
                 </p>
+                }
                 @if (!Rules.ReadOnly)
                 {
                     <div class="sy-actions">
@@ -92,7 +105,10 @@ else if (_rules is { } rules)
                             <button type="button" class="sy-btn sy-btn--danger" disabled="@(_busy || _spread is not { Complete: true })" @onclick="() => AskFor(r, Ask.Terminate)"
                                     title="@(_spread is { Complete: true } ? "Kurala uyan çalışan bütün workflow'ları sonlandır (batch işi)" : "Önce bütün düğümler kuralları uygulamalı")">Hepsini sonlandır</button>
                         }
-                        <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => ExtendAsync(r)" title="Bitişi 1 saat ileri al">+1 saat</button>
+                        @if (r.ExpiresAt is not null)
+                        {
+                            <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => ExtendAsync(r)" title="Bitişi 1 saat ileri al">+1 saat</button>
+                        }
                         <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => AskFor(r, Ask.Delete)"
                                 title="Kuralı kaldır: askıdaki workflow'lar sürer, yeni başlatmalar kabul edilir">Kaldır</button>
                     </div>

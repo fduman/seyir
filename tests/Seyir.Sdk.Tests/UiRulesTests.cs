@@ -83,7 +83,7 @@ public sealed class UiRulesTests
     [Fact]
     public void Rule_texts_and_estimates()
     {
-        Assert.Equal("ExecutionStatus = 'Running' AND (WorkflowType = 'A')", RuleText.RunningQuery(" WorkflowType = 'A' "));
+        Assert.Equal("ExecutionStatus IN ('Running', 'Paused') AND (WorkflowType = 'A')", RuleText.RunningQuery(" WorkflowType = 'A' "));
         Assert.Equal("hemen", RuleText.Estimate(0));
         Assert.Null(RuleText.Estimate(null));
         Assert.Equal(UiClock.Brief(TimeSpan.FromSeconds(273)), RuleText.Estimate(1_500_000)); // tavansız: 1,5 M / 5500 ≈ 273 sn

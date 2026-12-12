@@ -166,6 +166,9 @@ Karışık sürümde eski düğüm `Unimplemented` döner; bunu ele al ([03](03-
 - Workflow kuralıyla park edilen iş bellekte tutulmaz; okuma konumunu geri alan her yol `_releases`'i artırmalı (süren
   okuma park bilgisini ezmesin). Yeni dispatch kaydı yolları `AddDispatchTask`'tan geçmeli (`HoldFacts` orada yazılır;
   [18](18-workflow-kurallari.md)).
+- Workflow duraklatma (`PauseWorkflowExecution`) lane'de değil makinede uygulanır: turn ya da step dağıtan, turn açan yeni
+  bir makine yolu `IsPaused`'a bakmalı ya da `ScheduleTurn`/`AddTurnDispatch`/`AddStepDispatch`/`DispatchStep`'ten
+  geçmeli; `UnpauseWorkflow` bekletilen işi yeniden dağıtmalı ([06 §10](06-flow-ozellikler.md)).
 
 ### Schedule ya da takvim motoru
 

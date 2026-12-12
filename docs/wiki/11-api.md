@@ -46,8 +46,8 @@ sahibi düğüme iletir**, `FlowEngine`'in işlemini çağırır ve sonucu (`Flo
 hata ayrıntısına çevirir. Kendisi durum tutmaz; bütün durum `SeyirNode` (motorlar, lane'ler, namespace/attribute kayıtları, worker
 kaydı) ve `ICatalogStore` (görünürlük) içindedir. `OperatorServiceEndpoint` search attribute kaydını ve namespace silmeyi,
 `AdminServiceEndpoint` Seyir'e özgü salt-okunur küme görüntüsünü, `NodeServiceEndpoint` ise yalnızca iç porttan çağrılan düğümler
-arası iç servisi sunar. Toplam 70 WorkflowService RPC'si uygulanmıştır; uygulanmayanlar (Nexus, worker deployment/versioning,
-batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sınıfın `Unimplemented` yanıtını döner.
+arası iç servisi sunar. Toplam 81 WorkflowService RPC'si uygulanmıştır; uygulanmayanlar (Nexus, worker deployment/versioning,
+`UpdateWorkflowExecutionOptions`, eski List* RPC'leri…) taban sınıfın `Unimplemented` yanıtını döner.
 
 ## Dosya haritası
 
@@ -60,6 +60,8 @@ batch, workflow rule'ları, workflow pause, eski List* RPC'leri…) taban sını
 | [….MultiOperation.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.MultiOperation.cs) | 236 | `ExecuteMultiOperation` (update-with-start), `MultiOperationExecutionFailure`. |
 | [….ActivityById.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityById.cs) | 100 | `RespondActivityTask*ById`, `RecordActivityTaskHeartbeatById`. |
 | [….ActivityOperations.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityOperations.cs) | 117 | `PauseActivity`, `UnpauseActivity`, `ResetActivity`, `UpdateActivityOptions`. |
+| [….Pause.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Pause.cs) | 64 | `PauseWorkflowExecution`, `UnpauseWorkflowExecution` ([06 §10](06-flow-ozellikler.md)). |
+| [….Rules.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs) | 228 | Temporal workflow rule RPC'leri ([18](18-workflow-kurallari.md)). |
 | [….StandaloneActivity.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs) | 497 | `StartActivityExecution` ve standalone activity RPC'leri. |
 | [….Schedules.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Schedules.cs) | 380 | Schedule RPC'leri ([09-schedule.md](09-schedule.md)). |
 | [….TaskQueues.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs) | 240 | `DescribeTaskQueue` (bölüm başına sahibine iletip birleştirme), `ListTaskQueuePartitions`. |
@@ -352,6 +354,8 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | `DeleteWorkflowExecution` | [:407](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L409) | `DeleteFlowAsync` → `FlowMachine.RequestDeletion` | C | Beklemeden döner; silme alarmla. |
 | `ResetWorkflowExecution` | [:440](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L442) | `FlowEngine.ResetAsync(FlowResetRequest)` | C | `RequestId` zorunlu; `PostResetOperations` → `Unimplemented`. |
 | `DescribeWorkflowExecution` | [:478](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L480) | `ResolveRunAsync` + `ReadAsync(FlowDescription.Of)` | C | |
+| `PauseWorkflowExecution` | [Pause.cs:20](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Pause.cs#L20) | `UpdateExecutionAsync` → `FlowMachine.PauseWorkflow` | C | İkinci duraklatma (başka `request_id`) `FailedPrecondition` "workflow is already paused."; kapalı/olmayan run `NotFound`; 1000 bayttan uzun alan `InvalidArgument`. Ayrıntı [06 §10](06-flow-ozellikler.md). |
+| `UnpauseWorkflowExecution` | [Pause.cs:39](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Pause.cs#L39) | `UpdateExecutionAsync` → `FlowMachine.UnpauseWorkflow` | C | Duraklatılmamış run `FailedPrecondition` "workflow is not paused.". |
 | `ResetStickyTaskQueue` | [:1190](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1203) | `FlowMachine.ResetSticky` | C | Sticky yoksa da başarı. |
 
 ### History
@@ -401,6 +405,19 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | `UnpauseActivity` | [ActivityOperations.cs:31](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityOperations.cs#L31) | `FlowMachine.UnpauseSteps` | C |
 | `ResetActivity` | [ActivityOperations.cs:51](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityOperations.cs#L51) | `FlowMachine.ResetSteps` | C |
 | `UpdateActivityOptions` | [ActivityOperations.cs:71](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityOperations.cs#L71) | `FlowMachine.UpdateStepOptions` | C |
+
+### Workflow rule'ları ([18](18-workflow-kurallari.md))
+
+| RPC | İşleyici | Core API | Yön. |
+| --- | --- | --- | --- |
+| `CreateWorkflowRule` | [Rules.cs:22](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L22) | `WorkflowRuleStore.CreateActivityPauseAsync`, `SeyirNode.RulesChangedAsync` | — |
+| `DescribeWorkflowRule` | [Rules.cs:43](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L43) | `WorkflowRuleStore` okuması | — |
+| `DeleteWorkflowRule` | [Rules.cs:60](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L60) | `WorkflowRuleStore.DeleteAsync` | — |
+| `ListWorkflowRules` | [Rules.cs:75](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L75) | `WorkflowRuleStore` okuması (sayfalama yok, Temporal'daki gibi) | — |
+| `TriggerWorkflowRule` | [Rules.cs:94](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L94) | `UpdateExecutionAsync` → `FlowMachine.TriggerActivityRule` | C |
+
+Hata eşlemesi Temporal'ınkidir: olmayan ya da var olan kimlik, geçersiz spec/sorgu/koşul `InvalidArgument`; ayar yazısı
+yarışı bitmezse `Unavailable`.
 
 ### Standalone activity
 
@@ -460,14 +477,13 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 Taban sınıf, override edilmeyen her RPC için `Unimplemented` döner. Aşağıdaki liste, Seyir'in kopyaladığı API
 sürümündeki (`protos/TEMPORAL_API_VERSION` = `v1.64.3`, `protos/temporal/temporal/api/workflowservice/v1/service.proto`)
-123 `WorkflowService` RPC'si ile Seyir'deki 74 `override` arasındaki farktır (123 − 74 = 49).
+123 `WorkflowService` RPC'si ile Seyir'deki 81 `override` arasındaki farktır (123 − 81 = 42).
 
 | Grup | RPC'ler |
 | --- | --- |
 | Nexus | `PollNexusTaskQueue`, `RespondNexusTaskCompleted`, `RespondNexusTaskFailed`, `StartNexusOperationExecution`, `DescribeNexusOperationExecution`, `PollNexusOperationExecution`, `ListNexusOperationExecutions`, `CountNexusOperationExecutions`, `RequestCancelNexusOperationExecution`, `TerminateNexusOperationExecution`, `DeleteNexusOperationExecution` |
 | Worker deployment / versioning | `CreateWorkerDeployment`, `CreateWorkerDeploymentVersion`, `DeleteWorkerDeployment`, `DeleteWorkerDeploymentVersion`, `DescribeWorkerDeployment`, `DescribeWorkerDeploymentVersion`, `ListWorkerDeployments`, `SetWorkerDeploymentCurrentVersion`, `SetWorkerDeploymentRampingVersion`, `SetWorkerDeploymentManager`, `UpdateWorkerDeploymentVersionMetadata`, `UpdateWorkerDeploymentVersionComputeConfig`, `ValidateWorkerDeploymentVersionComputeConfig`, `DescribeDeployment`, `ListDeployments`, `GetCurrentDeployment`, `SetCurrentDeployment`, `GetDeploymentReachability`, `GetWorkerBuildIdCompatibility`, `UpdateWorkerBuildIdCompatibility`, `GetWorkerVersioningRules`, `UpdateWorkerVersioningRules`, `GetWorkerTaskReachability` |
-| Workflow rule'ları | `CreateWorkflowRule`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ListWorkflowRules`, `TriggerWorkflowRule` |
-| Workflow pause / seçenekler | `PauseWorkflowExecution`, `UnpauseWorkflowExecution`, `UpdateWorkflowExecutionOptions` |
+| Workflow seçenekleri | `UpdateWorkflowExecutionOptions` |
 | Eski görünürlük / arşiv | `ListOpenWorkflowExecutions`, `ListClosedWorkflowExecutions`, `ListArchivedWorkflowExecutions` |
 | Worker/task queue yapılandırması | `FetchWorkerConfig`, `UpdateWorkerConfig`, `UpdateTaskQueueConfig` |
 | Diğer | `PollWorkflowExecutionTimeSkipping` |
@@ -565,6 +581,7 @@ Tek bir run'ın "neden takıldı?" teşhisi (plan F3). Kapanmış run'da bulgu y
 | `workflow.activity_retrying` | uyarı, ≥ 10. denemede kritik | activity ≥ 3. denemede ve son hatası var (tip, mesaj, sonraki deneme; kalıcı hatada nonRetryable/MaximumAttempts önerisi) |
 | `workflow.activity_heartbeat_old` | bilgi | çalışan activity'nin son heartbeat'i > 5 dk önce |
 | `workflow.cancel_requested` | bilgi, > 1 dk ise uyarı | iptal istendi, run sürüyor |
+| `workflow.paused` | uyarı | run duraklatılmış (`PauseWorkflowExecution`; kim, ne zaman, neden). Durum `Paused` iken tek bulgu budur ([06 §10](06-flow-ozellikler.md)) |
 | `workflow.held` | uyarı | run bir `HOLD` workflow kuralına uyuyor (`WorkflowDiagnostics.HeldByAsync`; `StartTime` olarak bu run'ınki kullanılır, zincirin ilk run'ınınki değil: ardıl run'larda yaklaşıktır; aynı değer `BLOCK_START` kuralının "kuraldan sonra doğmuş" ayrımı için `RunStart` olarak da verilir). Bulgu en başa konur, task queue denetimleri yapılmaz ([18](18-workflow-kurallari.md)) |
 | `workflow.waiting_timer` | bilgi | bekleyen iş yok, açık timer var (son olaylarda başlayıp dolmayan/iptal edilmeyen; ilki ve dolma anı) |
 | `workflow.waiting_external` | bilgi | bekleyen iş (workflow task, activity, child, Nexus) ve açık timer yok: workflow kendiliğinden ilerleyemez, ancak signal, update ya da iptal isteğiyle devam eder. Okunan olaylar geçmişin başını (olay 1) da içeriyorsa kesin dille ("bir signal ya da update bekliyor"), içermiyorsa "büyük olasılıkla" ile söylenir; son olay `WorkflowTaskCompleted` ise (son workflow task komutsuz bitti) bu olaya bağlanır ve kanıta eklenir |

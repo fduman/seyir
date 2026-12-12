@@ -241,6 +241,12 @@ public enum FlowOpResult : byte
 
     /// <summary>Bir sınır aşıldı (ör. turn çalışırken biriken sinyal sayısı); hiçbir şey değişmedi.</summary>
     LimitExceeded = 6,
+
+    /// <summary>
+    /// Workflow duraklatılmış ve istek yeni bir turn istiyor (turn heartbeat'i, ForceCreateNewWorkflowTask); hiçbir şey
+    /// değişmedi (Temporal: FailedPrecondition).
+    /// </summary>
+    Paused = 7,
 }
 
 /// <summary>Bekleyen iş sayısı sınırları (kural 6). Aşan turn, Temporal'daki gibi ilgili nedenle başarısız olur.</summary>
@@ -695,6 +701,10 @@ public sealed partial class FlowMachine
         {
             return turn.RequestId == requestId ? FlowOpResult.Ok : FlowOpResult.Stale;
         }
+        if (IsPaused)
+        {
+            return FlowOpResult.Stale; // duraklatıldı: kuyruktaki görev bayatlar, duraklatma kalkınca yeniden dağıtılır
+        }
         if (!string.IsNullOrEmpty(stickyQueue) && (!turn.Sticky || !IsSticky))
         {
             // Turn normal kuyruğa geçmiş ya da sticky sıfırlanmış (worker run'ı önbellekten attı): sticky poller'a
@@ -762,6 +772,10 @@ public sealed partial class FlowMachine
         if (!IsRunning)
         {
             return FlowOpResult.Closed;
+        }
+        if (IsPaused && completion.ForceNewTurn)
+        {
+            return FlowOpResult.Paused; // Temporal: durum değişmeden reddedilir
         }
         var turn = Info.Turn;
         LastTurnDiscarded = false;
@@ -832,7 +846,7 @@ public sealed partial class FlowMachine
 
         _turnNeededAfterCommands = false;
         // Durdurulan run: eager activity ve aynı yazıda başlatılan turn yok (işleri kuyrukta bekler).
-        bool held = HeldBy is not null;
+        bool held = HeldBy is not null || IsPaused; // duraklatılmış run da aynı: işler duraklatma kalkınca dağıtılır
         _eagerTurn = completion.EagerActivities && !held;
         var messages = new MessageQueue(completion.Messages);
         foreach (var command in commands)
@@ -866,7 +880,7 @@ public sealed partial class FlowMachine
                 StartTurnInline(completion.Identity, now);
             }
         }
-        else if (IsRunning && completion.HasPendingUpdates)
+        else if (IsRunning && completion.HasPendingUpdates && !IsPaused)
         {
             // Yalnızca gönderilmemiş update'ler için: yazıdan sonra spekülatif turn (Temporal ile aynı). Temporal bunu da
             // cevapta döner; burada kuyruktan (sticky'de doğrudan) gider: bir gidiş-dönüş fazla.
@@ -912,6 +926,17 @@ public sealed partial class FlowMachine
         if (step.StartedTime is not null)
         {
             return step.RequestId == requestId ? FlowOpResult.Ok : FlowOpResult.Stale;
+        }
+        if (IsPaused)
+        {
+            return FlowOpResult.Stale; // workflow duraklatıldı: görev bayatlar, duraklatma kalkınca yeniden dağıtılır
+        }
+        if (step.Attempt <= 1 && PauseByActivityRule(step, "Scheduled", now))
+        {
+            UpdateWaitReasons(now);
+            // Activity kuralı duraklattı (Temporal: görev NotFound ile düşer). Duraklatma yazılmalı: Ok döner ama step
+            // başlamaz (StartedTime boş); çağıran başlamayı StartedTime'a bakarak anlar.
+            return FlowOpResult.Ok;
         }
 
         step.StartedTime = Timestamp.FromDateTimeOffset(now);
@@ -1167,7 +1192,7 @@ public sealed partial class FlowMachine
         ArgumentNullException.ThrowIfNull(signal);
         var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now);
         bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
-        if (result == FlowOpResult.Ok && IsRunning && startDelay && HeldBy is null) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
+        if (result == FlowOpResult.Ok && IsRunning && startDelay && HeldBy is null && !IsPaused) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
             // Run fiilen şimdi başlıyor (başlatma gecikmesi kısaldı). Kuralla ertelenen ilk turn'de (ör. kuraldan önce çalışmış
             // run'a signal) başlangıç geçmişte kalmıştır: değişmez.
@@ -1488,7 +1513,8 @@ public sealed partial class FlowMachine
         {
             type = TimeoutType.ScheduleToStart;
         }
-        // Duraklatılmış step'in ScheduleToStart'ı işlemez: duraklatma kalkınca yeniden kurulur.
+        // Duraklatılmış step'in ScheduleToStart'ı işlemez: duraklatma kalkınca yeniden kurulur. Workflow duraklatması
+        // onu durdurmaz (Temporal: activity zaman aşımı görevinde workflow duraklatması denetlenmez).
         if ((type == TimeoutType.ScheduleToStart && (started || step.RetryAt is not null || step.Paused))
             || (type is TimeoutType.StartToClose or TimeoutType.Heartbeat && !started)
             || (type == TimeoutType.Heartbeat && Positive(step.Scheduled.HeartbeatTimeout) is null))
@@ -1579,9 +1605,11 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Stale;
         }
+        // Temporal: yeniden deneme zamanlayıcısında kural değerlendirilir (BackoffInterval için RetryAt gerekli: önce).
+        bool ruled = PauseByActivityRule(step, "Scheduled", now);
         LeaveBackoff(step);
         Pending.UpsertSteps.Add(step.ScheduledEventId);
-        if (!step.Paused)
+        if (!ruled && !step.Paused)
         {
             DispatchStep(step, now); // duraklatılmışsa deneme bekler; duraklatma kalkınca dağıtılır
         }
@@ -1607,6 +1635,12 @@ public sealed partial class FlowMachine
         if (!IsRetryable(failure) || policy.NonRetryableErrorTypes.Contains(FailureTypeOf(failure)))
         {
             return RetryState.NonRetryableFailure;
+        }
+        // Temporal (RetryActivity): activity kuralı deneme artmadan, durum Started iken ve deneme hakkı/süre denetiminden
+        // önce değerlendirilir; uyarsa activity başarısız olmaz, duraklatılır ve sonraki deneme duraklatma kalkınca başlar.
+        if (PauseByActivityRule(step, "Started", now))
+        {
+            return RetryState.InProgress; // backoff 0: alarm hemen ateşlenir, duraklatılmış step dağıtılmaz
         }
         if (policy.MaximumAttempts > 0 && step.Attempt - step.HeldAttempts >= policy.MaximumAttempts)
         {
@@ -1673,6 +1707,8 @@ public sealed partial class FlowMachine
         ActivityResult result, TimeoutType timer = TimeoutType.Unspecified)
     {
         ObserveStep(FlowObservationKind.ActivityAttemptFailed, step, result, timer, now);
+        // Activity kuralı RetryStateFor'da değerlendirildi; duraklatılan step'in geri çekilme alarmı ateşlenince dağıtılmaz.
+        step.LastAttemptCompleteTime = Timestamp.FromDateTimeOffset(now);
         // Sonraki denemeye taşınan hata kırpılır: nedeni ve heartbeat ayrıntısı (ayrıca tutulur) her denemede
         // iç içe büyümesin.
         var last = failure.Clone();
@@ -2487,7 +2523,7 @@ public sealed partial class FlowMachine
         {
             Append(events);
             // İlk turn geri çekilmedeyse olaylar journal'da bekler; turn gecikme bitince açılır. Standalone activity'de turn yok.
-            if (!TurnPending && Info.FirstTurnTime is null && HasTurns)
+            if (!TurnPending && Info.FirstTurnTime is null && HasTurns && !IsPaused) // duraklatılmış run'da turn duraklatma kalkınca
             {
                 if (HeldBy is not null)
                 {
@@ -2654,6 +2690,10 @@ public sealed partial class FlowMachine
     /// </summary>
     private void ScheduleTurn(DateTimeOffset now, int attempt, DateTimeOffset? originalScheduledTime = null, bool dispatch = true)
     {
+        if (IsPaused)
+        {
+            return; // Temporal: duraklatılmış workflow'a workflow task zamanlanmaz; duraklatma kalkınca açılır
+        }
         bool sticky = IsSticky;
         var scheduled = NewEvent(EventType.WorkflowTaskScheduled, now);
         scheduled.WorkflowTaskScheduledEventAttributes = new WorkflowTaskScheduledEventAttributes
@@ -2741,16 +2781,23 @@ public sealed partial class FlowMachine
         return backoff < MaxTurnBackoff ? backoff : MaxTurnBackoff;
     }
 
-    private void AddTurnDispatch(TurnInfo turn, DateTimeOffset now) => AddDispatchTask(now, new DispatchRecord
+    private void AddTurnDispatch(TurnInfo turn, DateTimeOffset now)
     {
-        RealmId = Info.RealmId,
-        FlowId = Info.FlowId,
-        RunId = Info.RunId,
-        TaskQueue = turn.TaskQueue,
-        Sticky = turn.Sticky,
-        NormalTaskQueue = Info.TaskQueue,
-        Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
-    });
+        if (IsPaused)
+        {
+            return; // duraklatma kalkınca dağıtılır (UnpauseWorkflow)
+        }
+        AddDispatchTask(now, new DispatchRecord
+        {
+            RealmId = Info.RealmId,
+            FlowId = Info.FlowId,
+            RunId = Info.RunId,
+            TaskQueue = turn.TaskQueue,
+            Sticky = turn.Sticky,
+            NormalTaskQueue = Info.TaskQueue,
+            Turn = new TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+        });
+    }
 
     private FlowOpResult Reject(TurnInfo turn, TurnRejection rejection, string identity, DateTimeOffset now)
     {
@@ -3551,13 +3598,16 @@ public sealed partial class FlowMachine
             {
                 continue; // olmamalı: aynı turn'de zamanlanan step o turn'de iptal edilemez (doğrulama reddeder)
             }
-            if (RecordStepStarted(id, EagerStepRequestId, identity, now) == FlowOpResult.Ok)
+            if (RecordStepStarted(id, EagerStepRequestId, identity, now) == FlowOpResult.Ok && step.StartedTime is not null)
             {
                 (started ??= []).Add(step.Clone());
             }
             else
             {
-                AddStepDispatch(step, now); // olmamalı; olursa kuyruktan gider (ScheduleToClose süresi zaten kuruldu)
+                if (!step.Paused)
+                {
+                    AddStepDispatch(step, now); // olmamalı; olursa kuyruktan gider (ScheduleToClose süresi zaten kuruldu)
+                }
             }
         }
         LastEagerSteps = started ?? [];
@@ -3590,19 +3640,31 @@ public sealed partial class FlowMachine
     /// <summary>Başlamamış step'in dağıtımı ve ScheduleToStart süresi.</summary>
     private void AddStepDispatch(StepInfo step, DateTimeOffset now)
     {
-        var attrs = step.Scheduled;
+        AddStepDispatchTask(step, now);
+        if (Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart)
+        {
+            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
+        }
+    }
+
+    /// <summary>
+    /// Step'in dispatch kaydı. Workflow duraklatılmışsa yazılmaz: <c>UnpauseWorkflow</c> başlamamış denemeleri yeniden
+    /// verir (süreleri yeniden kurmadan).
+    /// </summary>
+    private void AddStepDispatchTask(StepInfo step, DateTimeOffset now)
+    {
+        if (IsPaused)
+        {
+            return;
+        }
         AddDispatchTask(now, new DispatchRecord
         {
             RealmId = Info.RealmId,
             FlowId = Info.FlowId,
             RunId = Info.RunId,
-            TaskQueue = attrs.TaskQueue.Name,
+            TaskQueue = step.Scheduled.TaskQueue.Name,
             Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
         });
-        if (Positive(attrs.ScheduleToStartTimeout) is { } toStart)
-        {
-            AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);
-        }
     }
 
     /// <summary>
@@ -3917,6 +3979,10 @@ public sealed partial class FlowMachine
         var reasons = WaitReason.None;
         if (IsRunning)
         {
+            if (IsPaused)
+            {
+                reasons |= WaitReason.Paused;
+            }
             if (Info.Turn is { StartedEventId: 0 } turn)
             {
                 reasons |= turn.RetryAt is null ? WaitReason.WorkflowTaskInLane : WaitReason.RetryBackoff;

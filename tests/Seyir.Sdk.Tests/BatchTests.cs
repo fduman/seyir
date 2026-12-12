@@ -274,7 +274,7 @@ public sealed class BatchTests
             await Eventually(async () => (await service.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = Ns, Query = running },
                 cancellationToken: Ct)).Count, c => c == 0);
         });
-        Assert.Equal("(A) AND ExecutionStatus = 'Running'", Features.Batch.BatchRunner.RescanQueryOf("A", 1));
+        Assert.Equal("(A) AND ExecutionStatus IN ('Running', 'Paused')", Features.Batch.BatchRunner.RescanQueryOf("A", 1));
         Assert.Equal("A", Features.Batch.BatchRunner.RescanQueryOf("A", 0));
     }
 

@@ -34,6 +34,9 @@ public static class CliCommands
                 "Tamamlanana kadar bekler; <update-adı> ve girdiyi doldurun."));
             list.Add(new("Signal gönder", Build(options, ns, "workflow signal", $"--workflow-id {Quote(workflowId)} --name <signal-adı> --input '{{}}'"),
                 "<signal-adı> ve girdiyi doldurun."));
+            list.Add(new("Duraklat", Build(options, ns, "workflow pause", target + " --reason " + Quote("arayüzden")),
+                "Temporal CLI'da deneysel; duraklatılmış workflow'u devam ettirmek için: workflow unpause."));
+            list.Add(new("Devam ettir", Build(options, ns, "workflow unpause", target + " --reason " + Quote("arayüzden"))));
             list.Add(new("İptal iste", Build(options, ns, "workflow cancel", target)));
             list.Add(new("Sonlandır", Build(options, ns, "workflow terminate", target + " --reason " + Quote("arayüzden"))));
         }

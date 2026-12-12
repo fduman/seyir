@@ -67,6 +67,9 @@ public enum UpdateAdmissionKind : byte
 
     /// <summary>Run bir workflow kuralıyla durduruldu (<see cref="UpdateAdmission.HeldBy"/>): yeni update kabul edilmez.</summary>
     Held,
+
+    /// <summary>Run duraklatıldı (Temporal: PauseWorkflowExecution, FailedPrecondition): yeni update kabul edilmez.</summary>
+    Paused,
 }
 
 /// <summary>Update isteğinin ya da aramasının sonucu.</summary>

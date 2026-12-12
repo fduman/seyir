@@ -34,19 +34,23 @@
         <h1 class="sy-mono">@info.Execution.WorkflowId</h1>
         <CopyButton Text="@info.Execution.WorkflowId" Title="Workflow ID'yi kopyala" />
         <StatusPill Status="status" />
+        @if (status == WorkflowExecutionStatus.Paused && d.WorkflowExtendedInfo?.PauseInfo is { } pause)
+        {
+            <span class="sy-badge sy-badge--warn" title="@PauseTitle(pause)">Duraklatıldı</span>
+        }
         @if (status == WorkflowExecutionStatus.Running && HeldBy() is { } heldBy)
         {
             <a class="sy-badge sy-badge--warn" href="@Links.Rules(Namespace)" title="Bir workflow kuralı bu workflow'u askıya aldı: işleri worker'lara verilmiyor">
                 Askıda (kural @heldBy)</a>
         }
         <span class="sy-spacer"></span>
-        <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, status == WorkflowExecutionStatus.Running)" />
+        <CliMenu Commands="@CliCommands.ForWorkflow(Options, Namespace, info.Execution.WorkflowId, info.Execution.RunId, StatusText.IsOpen(status))" />
         <a class="sy-btn" href="@Links.Start(Namespace, info.Execution.WorkflowId, info.Execution.RunId)"
            title="Aynı tip, task queue, girdi ve zaman aşımlarıyla yeni bir workflow başlatma formu">Benzerini başlat</a>
         <WorkflowActions @ref="_actions" Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
-                         Running="status == WorkflowExecutionStatus.Running" ResetPoints="_resetPoints"
+                         Running="StatusText.IsOpen(status)" Paused="status == WorkflowExecutionStatus.Paused" ResetPoints="_resetPoints"
                          ResetPointsTruncated="_truncated" Changed="LoadAsync" />
-        @if (status == WorkflowExecutionStatus.Running && !_truncated)
+        @if (StatusText.IsOpen(status) && !_truncated)
         {
             <button type="button" class="sy-btn @(_following ? "is-on" : "")" @onclick="ToggleLiveAsync"
                     title="@(_following ? "Canlı: yeni olaylar ve bekleyen işler kendiliğinden güncellenir. Durdurmak için tıklayın." : "Canlı izlemeyi başlat")">
@@ -89,7 +93,7 @@
             <Banner Kind="warn" Title="Workflow iptal edildi" />
             break;
     }
-    @if (status == WorkflowExecutionStatus.Running)
+    @if (StatusText.IsOpen(status))
     {
         @* "Neden takıldı?": kurallar sunucuda (AdminService/DiagnoseWorkflow); bulgu yoksa kısa bir "sorun yok" satırı. *@
         <Findings Items="_findings" Namespace="@Namespace" Healthy="Teşhis: workflow ilerliyor, belirgin bir sorun yok." Extra="WaitExtra"
@@ -124,7 +128,7 @@
         case "timeline":
             <Timeline Items="@HistoryGroups.Build(_events, WorkflowTasksParameter == "1")" Loading="_loadingHistory"
                       Start="@(info.StartTime?.ToDateTimeOffset() ?? Clock.Now)" End="@(info.CloseTime?.ToDateTimeOffset() ?? Clock.Now)" Now="@Clock.Now"
-                      Running="status == WorkflowExecutionStatus.Running" ShowWorkflowTasks="@(WorkflowTasksParameter == "1")"
+                      Running="StatusText.IsOpen(status)" ShowWorkflowTasks="@(WorkflowTasksParameter == "1")"
                       EventLink="@(id => Navigation.GetUriWithQueryParameters(new Dictionary<string, object?> { ["tab"] = "history", ["view"] = "all", ["event"] = id }))"
                       WorkflowTasksLink="@(on => Navigation.GetUriWithQueryParameter("wft", on ? "1" : null))" />
             @if (_truncated) { <div class="sy-dim" style="margin-top: 6px">Geçmiş çok uzun: yalnızca ilk @MaxEvents olay çizildi.</div> }
@@ -138,7 +142,7 @@
 
         case "query":
             <QueryPanel Namespace="@Namespace" WorkflowId="@info.Execution.WorkflowId" RunId="@info.Execution.RunId"
-                        Running="status == WorkflowExecutionStatus.Running" />
+                        Running="StatusText.IsOpen(status)" />
             break;
 
         case "pending":
@@ -254,9 +258,9 @@
                     <CodeBlock Text="@_input" Empty="@(_loadingHistory ? "yükleniyor…" : "girdi yok")" />
                 </div>
                 <div id="outcome">
-                    <div class="sy-section-title">@(status == WorkflowExecutionStatus.Running ? "Sonuç" : _outcome.Label)</div>
+                    <div class="sy-section-title">@(StatusText.IsOpen(status) ? "Sonuç" : _outcome.Label)</div>
                     <CodeBlock Text="@_outcome.Text" Failure="@(status is WorkflowExecutionStatus.Failed or WorkflowExecutionStatus.TimedOut)"
-                               Empty="@(status == WorkflowExecutionStatus.Running ? "workflow çalışıyor" : _loadingHistory ? "yükleniyor…" : "sonuç yok")" />
+                               Empty="@(StatusText.IsOpen(status) ? "workflow çalışıyor" : _loadingHistory ? "yükleniyor…" : "sonuç yok")" />
                     @if (_outcome.NextRunId is { } nextRun)
                     {
                         <p style="margin: 8px 0 0"><a href="@Links.Workflow(Namespace, info.Execution.WorkflowId, nextRun)">Sonraki run → <span class="sy-mono">@Short(nextRun)</span></a></p>
@@ -499,7 +503,7 @@ else if (_error is null)
             _loadingHistory = true;
             _findings = null;
             StateHasChanged();
-            if (describe.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Running)
+            if (StatusText.IsOpen(describe.WorkflowExecutionInfo.Status))
             {
                 _ = DiagnoseAsync(describe.WorkflowExecutionInfo.Execution.RunId, generation, ct);
             }
@@ -512,7 +516,7 @@ else if (_error is null)
             bool truncated = events.Count > MaxEvents;
             var shown = truncated ? events.Take(MaxEvents).ToList() : events.ToList();
             var close = shown.Count > 0 && IsClose(shown[^1].EventType) ? shown[^1]
-                : truncated && describe.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running ? await Api.CloseEventAsync(Namespace, WorkflowId, run, ct)
+                : truncated && !StatusText.IsOpen(describe.WorkflowExecutionInfo.Status) ? await Api.CloseEventAsync(Namespace, WorkflowId, run, ct)
                 : null;
             if (generation != _generation)
             {
@@ -521,7 +525,7 @@ else if (_error is null)
             (_events, _truncated) = (shown, truncated);
             _version++;
             Summarize(shown, close);
-            if (!truncated && describe.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Running && _follow)
+            if (!truncated && StatusText.IsOpen(describe.WorkflowExecutionInfo.Status) && _follow)
             {
                 StartLive(run, read.LastPageToken, generation);
             }
@@ -644,7 +648,7 @@ else if (_error is null)
                     _ = DiagnoseAsync(run, generation, ct, force: false); // yoğun workflow'da en çok DiagnoseEvery'de bir
                 }
                 _liveError = null;
-                if (token.IsEmpty || _describe?.WorkflowExecutionInfo.Status != WorkflowExecutionStatus.Running)
+                if (token.IsEmpty || !StatusText.IsOpen(_describe?.WorkflowExecutionInfo.Status))
                 {
                     break; // run kapandı: son olaylar bu sayfadaydı
                 }
@@ -813,6 +817,12 @@ else if (_error is null)
         _wait = new WaitProbe(key, Busy: false, WaitPoint.Find(stack), meta, note);
         StateHasChanged();
     }
+
+    private static string PauseTitle(Temporalio.Api.Workflow.V1.WorkflowExecutionPauseInfo pause) =>
+        "Workflow duraklatıldı: yeni workflow task ve activity worker'lara verilmiyor."
+        + (pause.Identity.Length > 0 ? $" Duraklatan: {pause.Identity}." : "")
+        + (pause.Reason.Length > 0 ? $" Neden: {pause.Reason}." : "")
+        + (pause.PausedTime is { } at ? $" Zaman: {at.ToDateTimeOffset().ToString("u", System.Globalization.CultureInfo.InvariantCulture)}." : "");
 
     /// <summary>Çalışan run'da hiçbir iş yok: ilerlemesi bir timer'a ya da dışarıdan gelecek signal/update'e bağlı.</summary>
     private static bool Idle(DescribeWorkflowExecutionResponse d) => d.WorkflowExecutionInfo.Status == WorkflowExecutionStatus.Running

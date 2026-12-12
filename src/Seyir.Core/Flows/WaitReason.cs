@@ -28,4 +28,7 @@ public enum WaitReason : ushort
     /// yalnızca okurken eklenir (<see cref="FlowMachine.CurrentWaitReasons"/>).
     /// </summary>
     Held = 1 << 9,
+
+    /// <summary>Workflow duraklatıldı (Temporal: PauseWorkflowExecution); duraklatma kalkana kadar turn ve activity dağıtılmaz.</summary>
+    Paused = 1 << 10,
 }

@@ -69,6 +69,7 @@ public sealed partial class FlowMachine
         info.SignalCount = 0;
         info.SignalRequestIds.Clear();
         info.CancelRequested = false;
+        info.Pause = null; // Temporal: reset run'ı duraklatmayı devralmaz
         // Tabanın silme isteği yeni run'a geçmez: geçseydi yeni run kapanınca saklama alarmı kurulmaz, hiç silinmezdi.
         info.DeletionRequested = false;
         info.Updates.Clear();

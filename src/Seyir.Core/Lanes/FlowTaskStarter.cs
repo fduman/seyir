@@ -257,7 +257,8 @@ public sealed class FlowTaskStarter(
             result = await engine.UpdateAsync(flow, (m, now) =>
             {
                 var r = m.RecordStepStarted(dispatch.ScheduledEventId, poll.RequestId, poll.Identity, now, dispatch.Attempt);
-                if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step))
+                // Ok ama StartedTime boş: activity kuralı step'i duraklattı (yazılır, görev düşer).
+                if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step) && step.StartedTime is not null)
                 {
                     started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset());
                 }

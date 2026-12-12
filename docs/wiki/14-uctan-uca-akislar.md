@@ -137,7 +137,7 @@ sequenceDiagram
 | --- | --- |
 | RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L94) |
 | Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L546) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
-| Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L484) |
+| Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L493) |
 | Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L807) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L242) → `IFlowStore.CreateAsync` ([FlowEngine.cs:790](../../src/Seyir.Core/Flows/FlowEngine.cs#L835)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L312) |
 
 Önemli noktalar:
@@ -243,7 +243,7 @@ Ayrıntı: [05 §4.3–4.5](05-flow-cekirdek.md), [06](06-flow-ozellikler.md).
 | --- | --- |
 | RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L664): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
 | Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1226) |
-| Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L751): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
+| Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L762): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
 | Yazı | `WriteAsync` ([FlowEngine.cs:1562](../../src/Seyir.Core/Flows/FlowEngine.cs#L1624)) |
 
 `CompleteTurn` bir transaction'ın içinde şunları üretir:
@@ -294,9 +294,9 @@ yeniden denemeler her zaman normal kuyruktan gider.
 
 | Adım | Kod |
 | --- | --- |
-| Başlatma | `FlowTaskStarter.StartStepAsync` → [`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L901) |
+| Başlatma | `FlowTaskStarter.StartStepAsync` → [`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L915) |
 | Poll RPC | [`PollActivityTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L753) |
-| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L804) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L940) |
+| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L804) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L965) |
 | Hata | [`FailStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L983) |
 
 `ActivityTaskStarted` olayı sonuç olayıyla birlikte yazılır. Ara denemeler history'ye girmez (Temporal ile aynı).
@@ -309,10 +309,10 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3742) → `TimerStarted` + Alarm görevi (`fire_at`) |
+| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3805) → `TimerStarted` + Alarm görevi (`fire_at`) |
 | İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L574): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
 | Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1546) → `engine.UpdateAsync(machine.FireAlarm)` |
-| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1274) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
+| Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1299) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
 
 İptal edilen timer'ın alarmı kuyruktan silinmez. Ateşlendiğinde kendini bayat bulur (olay kimliği/zaman karşılaştırması)
 ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow-cekirdek.md)).
@@ -322,7 +322,7 @@ ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow
 | Adım | Kod |
 | --- | --- |
 | RPC | [`SignalWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L333) → `RoutedAsync` (bölüm 2) |
-| Makine | [`FlowMachine.Signal`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1078): `RequestId` ile tekilleştirme, sınırlar |
+| Makine | [`FlowMachine.Signal`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1103): `RequestId` ile tekilleştirme, sınırlar |
 | Olay | Turn çalışmıyorsa `WorkflowExecutionSignaled` hemen yazılır ve turn zamanlanır. Çalışıyorsa olay gelen kutusuna (inbox) girer ve turn bitince yazılır. Run bir workflow kuralıyla durduruluyorsa olay yazılır ama turn kural kalkana kadar ertelenir ([18](18-workflow-kurallari.md)). |
 
 ## 10. Sonucu bekleme (history long-poll)
@@ -359,7 +359,7 @@ Bu yüzden listeye yansıma eşzamansızdır ve kısa bir gecikme olur.
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3399) |
+| Komut | [`ContinueAsNew`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3454) |
 | Ardıl kurulumu | `UpdateAsync` içinde ([FlowEngine.cs:870–823](../../src/Seyir.Core/Flows/FlowEngine.cs#L923)) |
 | Tek yazı | `WriteAsync` `NewRun` dalı ([FlowEngine.cs:1596–1561](../../src/Seyir.Core/Flows/FlowEngine.cs#L1660)): kapanan run ve ardılı aynı transaction'da |
 
@@ -443,7 +443,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
    (`AddRetentionAlarm`, [FlowMachine.cs:3922](../../src/Seyir.Core/Flows/FlowMachine.cs#L3965)).
-2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1755) kapanış işlerine
+2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1764) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.
 3. Journal ağacı sınırlı transaction'larla ayrıca silinir. Büyük ağacın kalanı için yeni bir alarm kurulur, böylece

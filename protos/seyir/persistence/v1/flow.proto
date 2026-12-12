@@ -148,6 +148,9 @@ message FlowInfo {
   // Zincirin ilk run'ının başlangıcı (continue-as-new, retry, cron ve reset run'larında; workflow kuralları bununla
   // eşleşir). Yoksa start_time.
   google.protobuf.Timestamp chain_start_time = 64;
+  // Workflow duraklatıldı (Temporal: PauseWorkflowExecution); boşsa çalışıyor. Dışarıya status PAUSED olarak görünür, iç
+  // status Running kalır.
+  FlowPause pause = 65;
 }
 
 message JournalAncestor {
@@ -238,6 +241,9 @@ message StepInfo {
   // Run bir workflow kuralıyla durdurulmuşken biten (hata, zaman aşımı) denemelerin sayısı: retry politikasının en çok
   // deneme sınırına sayılmaz (deneme hakkı tüketmez).
   int32 held_attempts = 25;
+  // Son başarısız denemenin bittiği an (Temporal: ActivityInfo.last_attempt_complete_time); activity kuralındaki
+  // BackoffInterval = denemenin zamanlandığı an − bu an.
+  google.protobuf.Timestamp last_attempt_complete_time = 26;
 }
 
 // Bekleyen bir alarm (timer) — flow_part, kind = Alarm, key = timer_id.
@@ -551,6 +557,14 @@ message BatchWake {
   int64 progress_version = 1;
 }
 
+// Workflow'un duraklatılması (Temporal: WorkflowPauseInfo).
+message FlowPause {
+  google.protobuf.Timestamp paused_time = 1;
+  string identity = 2;
+  string reason = 3;
+  string request_id = 4;
+}
+
 // Kümenin workflow kuralları (küme ayarı "workflow_rules"; base64). Hepsi tek kayıttadır: sürüm ve kurallar birlikte,
 // karşılaştır-ve-yaz ile değişir.
 message WorkflowRuleSet {
@@ -602,4 +616,10 @@ message WorkflowRule {
   int64 version = 10;
   // Oluşturma isteğinin kimliği: aynı istek yinelenirse ikinci kural yaratılmaz, bu kural döner.
   string request_id = 11;
+  // Temporal workflow rule'u (CreateWorkflowRule, activity_start tetikleyicisi + activity_pause eylemi): uyan workflow'ların
+  // koşula (activity_predicate) uyan activity'leri başlarken ya da yeniden denenirken duraklatılır. Böyle kuralda
+  // expires_at isteğe bağlıdır ve query boş olabilir (namespace'in bütün workflow'ları).
+  bool activity_pause = 12;
+  // Activity koşulu (Temporal: ActivityStartingTrigger.predicate); boşsa hiçbir activity (Temporal).
+  string activity_predicate = 13;
 }

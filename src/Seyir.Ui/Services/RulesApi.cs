@@ -123,9 +123,13 @@ public static class RuleText
     /// <summary>Onay için yazılması gereken metin.</summary>
     public const string ConfirmWord = "onayla";
 
-    /// <summary>Kurala uyan çalışan workflow'lar: sayma ve toplu sonlandırma bu sorguyla yapılır.</summary>
+    /// <summary>
+    /// Kurala uyan açık (çalışan ya da duraklatılmış) workflow'lar: sayma ve toplu sonlandırma bu sorguyla yapılır.
+    /// </summary>
     public static string RunningQuery(string query) =>
-        string.IsNullOrWhiteSpace(query) ? "ExecutionStatus = 'Running'" : $"ExecutionStatus = 'Running' AND ({query.Trim()})";
+        string.IsNullOrWhiteSpace(query) ? OpenStatus : $"{OpenStatus} AND ({query.Trim()})";
+
+    private const string OpenStatus = "ExecutionStatus IN ('Running', 'Paused')";
 
     public static string Actions(WorkflowRuleInfo rule)
     {
@@ -137,6 +141,7 @@ public static class RuleText
     {
         WorkflowRuleAction.Hold => "Askıya al",
         WorkflowRuleAction.BlockStart => "Yeni başlatmayı engelle",
+        WorkflowRuleAction.ActivityPause => "Activity'leri duraklat",
         _ => action.ToString(),
     };
 
@@ -144,10 +149,24 @@ public static class RuleText
 
     public static bool Blocks(WorkflowRuleInfo rule) => rule?.Actions.Contains(WorkflowRuleAction.BlockStart) == true;
 
-    /// <summary>Kalan süre ("2 sa 5 dk"); dolmuşsa "doldu".</summary>
+    /// <summary>Temporal API'siyle konmuş activity kuralı (activity başlarken duraklatır; süresiz olabilir).</summary>
+    public static bool PausesActivities(WorkflowRuleInfo rule) => rule?.Actions.Contains(WorkflowRuleAction.ActivityPause) == true;
+
+    /// <summary>Kalan süre metni ("2 sa 5 dk kaldı", "doldu", süresiz kuralda "süresiz").</summary>
+    public static string RemainingText(WorkflowRuleInfo rule, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        return rule.ExpiresAt is null ? "süresiz" : Remaining(rule, now) is var left && left == "doldu" ? left : left + " kaldı";
+    }
+
+    /// <summary>Kalan süre ("2 sa 5 dk"); dolmuşsa "doldu", süresizse "süresiz".</summary>
     public static string Remaining(WorkflowRuleInfo rule, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(rule);
+        if (rule.ExpiresAt is null)
+        {
+            return "süresiz";
+        }
         var left = rule.ExpiresAt.ToDateTimeOffset() - now;
         return left <= TimeSpan.Zero ? "doldu" : UiClock.Brief(left);
     }

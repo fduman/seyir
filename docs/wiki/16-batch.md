@@ -143,7 +143,8 @@ sequenceDiagram
   trafik ağırlaşınca geri çekilmek. Temporal'ın batcher'ı hedefleri sabit eşzamanlılıkla işler. İşlemlerden biri beklenmeyen
   bir istisnayla biterse (RPC hatası değil) sayfa bırakılır ve yeniden işlenir; hedef sayılmadan atlanmaz.
 - **Yeniden tarama:** yalnızca sorgulu **terminate** işinde. Son sayfa işlenince `RescanDelay` (2 sn, kapanışlar görünürlüğe
-  yansısın) beklenir ve `(sorgu) AND ExecutionStatus = 'Running'` sayılır. Sıfırdan büyükse iş bitmez: sayfa jetonu boş,
+  yansısın) beklenir ve `(sorgu) AND ExecutionStatus IN ('Running', 'Paused')` sayılır (duraklatılmış workflow da açıktır,
+görünürlükte `Paused`'tır, [06 §10](06-flow-ozellikler.md)). Sıfırdan büyükse iş bitmez: sayfa jetonu boş,
   `BatchState.rescans` bir artmış olarak checkpoint yazılır ve sorgu bu daraltılmış hâliyle baştan taranır (en çok
   `MaxRescans` = 3 kez; bir yeniden tarama hiç hedef bulamazsa durulur). İlk geçişte kaçanlar yakalanır: listeden sonra
   continue-as-new ile yeni run'a geçenler (eski run'a sonlandırma `NotFound`, ilk geçişte hatalı sayılır), sayfalar

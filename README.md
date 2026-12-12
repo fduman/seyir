@@ -309,7 +309,7 @@ oradan da toplu sonlandırılır, süre bir saat uzatılır ya da kural kaldır�
 uyarı durur; askıdaki workflow'un sayfasında "Askıda (kural …)" rozeti görünür.
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
-İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update; schedule'larda duraklat/devam, şimdi çalıştır,
+İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update, duraklatma/devam ettirme; schedule'larda duraklat/devam, şimdi çalıştır,
 backfill, silme, oluşturma ve düzenleme) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
 kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalı ve `AllowedHosts`
 ile host adı sınırlanmalıdır (açılışta uyarı yazılır). Salt-okunur ayarda değiştiren çağrılar arayüzün servis katmanında da
@@ -489,6 +489,27 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   geçerli kalır). Seçenek değişikliği (zaman aşımları, retry politikası, task queue, öncelik) süren zaman aşımlarına ve
   sonraki dağıtımlara uygulanır; `restore_original` zamanlamadaki hâle döndürür. Describe `paused`, `pause_info`,
   `PAUSED`/`PAUSE_REQUESTED` durumlarını ve güncel `activity_options`'ı verir.
+- **Workflow duraklatma:** `PauseWorkflowExecution`, `UnpauseWorkflowExecution` (Temporal CLI: `temporal workflow
+  pause`/`unpause`). Geçmişe `WorkflowExecutionPaused`/`Unpaused` yazılır; durum describe'da, listede ve görünürlükte
+  `PAUSED`'dır (`ExecutionStatus = 'Paused'`), `pause_info` kim, ne zaman, neden bilgisini verir. Duraklatılmışken workflow
+  task açılmaz, bekleyen activity'ler dağıtılmaz; sürmekte olan workflow task ve activity denemeleri biter. Timer'lar
+  ateşlenir, signal ve iptal istekleri geçmişe yazılır ve devam ettirilince işlenir; activity zaman aşımları işlemeye
+  devam eder. Turn heartbeat'i (`ForceCreateNewWorkflowTask`) `FailedPrecondition` alır. Update `FailedPrecondition`, query
+  `QueryRejected` (`PAUSED`) alır; sonlandırma ve run zaman aşımı çalışır. Aynı `request_id` ile yinelenen duraklatma
+  işlemsizdir, başka bir duraklatma ve duraklatılmamış workflow'a devam `FailedPrecondition` döner. Temporal'dan farklar:
+  zamanlanmış ama başlamamış workflow task başarısız yazılmaz, devam edince dağıtılır; duraklatılmışken başarısız olan
+  activity'nin yeniden denemesi de devam edince dağıtılır; `TemporalPauseInfo` arama özniteliği doldurulmaz. Temporal'da
+  toplu duraklatma yoktur, Seyir'de de yoktur.
+- **Temporal workflow rule'ları:** `CreateWorkflowRule`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ListWorkflowRules`,
+  `TriggerWorkflowRule` (`WorkflowService`). Kural, görünürlük sorgusuna uyan workflow'larda koşula uyan activity'yi
+  başlarken (ilk deneme ya da yeniden deneme) duraklatır; deneme hakkı bitmiş activity'yi de başarısız etmek yerine
+  duraklatır; olay yazılmaz, activity `UnpauseActivity` ile sürer (kural durdukça ilk deneme yeniden duraklatılır). Koşul
+  alanları `ActivityId`, `ActivityType`, `TaskQueue`, `ActivityState`, `Attempts`, `BackoffInterval`; boş koşul hiçbir
+  activity'ye uymaz. Kurallar aşağıdaki Seyir kurallarıyla aynı yerde saklanır; Seyir'in `HOLD`/`BLOCK_START` kuralları
+  Temporal listesinde eylemsiz ve `[Seyir workflow rule: …]` açıklamasıyla görünür. Temporal'dan farklar:
+  `TriggerWorkflowRule` çalışır (Temporal'da `Unimplemented`); koşul ve sorgu oluştururken denetlenir; `LastFailure` ve
+  `StartedTime` alanları yok; `request_id` yinelenen isteği aynı kurala çevirir; eager activity'lerde de değerlendirilir;
+  kural sayısı sınırı (100) kümenin bütün kurallarına ortaktır.
 - **Worker heartbeat:** `RecordWorkerHeartbeat`, `ListWorkers`, `DescribeWorker`, `CountWorkers` (namespace yeteneği
   `worker_heartbeats` açık; SDK'lar buna bakıp heartbeat gönderir). Kayıt Temporal gibi bellekte ve namespace başına tek
   düğümde (namespace'in ayrılmış worker anahtarının sahibi); diğer düğümler oraya iletir. 5 dakika heartbeat
@@ -527,7 +548,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (`WorkflowRunTimeout`) işlemeye devam eder. Continue-as-new, retry ve cron ardılları da durur (`StartTime` zincirin ilk
   run'ınınki). Kural workflow'lara hiçbir şey yazmaz (tek bir küme ayarı yazısı), süresi zorunludur (1 sn–30 gün) ve kalkınca
   workflow'lar kaldıkları yerden sürer. Toplu sonlandırmadan önce kümeyi rahatlatmak içindir: önce durdur, sonra batch ile
-  sonlandır. `DescribeWorkflowRule` kurala uyan çalışan workflow sayısını verir; metrikler `seyir_held_workflows` ve
+  sonlandır. `DescribeWorkflowRule` kurala uyan açık (çalışan ya da duraklatılmış) workflow sayısını verir; metrikler `seyir_held_workflows` ve
   `seyir_held_tasks`. İkinci eylem `BLOCK_START`: uyan yeni başlatmalar (`StartWorkflowExecution`, workflow yoksa
   signal-with-start, update-with-start, `TerminateExisting` ile yerine başlatma) `FailedPrecondition` alır, mesajda kural
   kimliği yazar; çalışan workflow'a signal-with-start geçer. Schedule o çalışmayı atlar (kural kalkınca telafi etmez).
@@ -536,8 +557,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; Temporal'ın workflow rule RPC'leri;
-  workflow pause/unpause. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği

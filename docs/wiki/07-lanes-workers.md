@@ -414,7 +414,9 @@ sequenceDiagram
   query'ler ve update mesajları ölü turn'e bağlanmaz.
 - Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L251)): `RecordStepStarted(scheduledEventId,
   requestId, identity, now, attempt)`; deneme numarası tutmazsa (önceki denemenin geç dağıtımı), step geri çekilmedeyse
-  ya da duraklatılmışsa `Stale` ([FlowMachine.cs:881](../../src/Seyir.Core/Flows/FlowMachine.cs#L901)).
+  ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:915](../../src/Seyir.Core/Flows/FlowMachine.cs#L915)).
+  Temporal workflow rule'u step'i bu anda duraklatırsa sonuç `Ok` döner (duraklatma yazılsın) ama `StartedTime` boş kalır:
+  `StartStepAsync` bunu başlamamış sayar ve iş atılır ([18](18-workflow-kurallari.md)).
 - Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L275)): `Stale`, `Closed`, `NotFound`, `Invalid`
   → `null` (iş atılır, backlog'dan silinir). `CellLost`, `Conflict`, `LimitExceeded` ve `CellLostException` →
   `TaskStartUnavailableException` (geçici, iş kalır).

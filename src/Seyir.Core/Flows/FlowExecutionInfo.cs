@@ -30,7 +30,10 @@ public static class FlowExecutionInfo
             StartTime = info.StartTime,
             ExecutionTime = info.ExecutionTime ?? info.StartTime,
             CloseTime = info.CloseTime,
-            Status = (WorkflowExecutionStatus)info.Status,
+            // Duraklatılmış run içeride çalışıyor sayılır; dışarıya (describe, görünürlük) PAUSED görünür (Temporal ile aynı).
+            Status = info.Pause is not null && info.Status == (int)WorkflowExecutionStatus.Running
+                ? WorkflowExecutionStatus.Paused
+                : (WorkflowExecutionStatus)info.Status,
             HistoryLength = nextEventId - 1,
             HistorySizeBytes = info.HistorySizeBytes,
             StateTransitionCount = info.StateTransitionCount,

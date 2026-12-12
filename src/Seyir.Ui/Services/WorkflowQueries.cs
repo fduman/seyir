@@ -15,6 +15,7 @@ public static class WorkflowQueries
         WorkflowExecutionStatus.Terminated,
         WorkflowExecutionStatus.ContinuedAsNew,
         WorkflowExecutionStatus.TimedOut,
+        WorkflowExecutionStatus.Paused,
     ];
 
     /// <summary>Durumun sorgudaki adı (ör. <c>Running</c>, <c>ContinuedAsNew</c>).</summary>
@@ -27,6 +28,7 @@ public static class WorkflowQueries
         WorkflowExecutionStatus.Terminated => "Terminated",
         WorkflowExecutionStatus.ContinuedAsNew => "ContinuedAsNew",
         WorkflowExecutionStatus.TimedOut => "TimedOut",
+        WorkflowExecutionStatus.Paused => "Paused",
         _ => "Unspecified",
     };
 

@@ -36,7 +36,14 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
 
     private static readonly TimeSpan EndedHoldMemory = TimeSpan.FromDays(7);
 
-    private sealed record Snapshot(long Version, Rule[] Rules);
+    /// <summary>
+    /// Yürürlükteki bir activity kuralı (Temporal workflow rule'u: activity başlarken koşula uyan activity duraklatılır).
+    /// </summary>
+    /// <param name="ExpiresAt">Süresiz kuralda null.</param>
+    public sealed record ActivityRule(string Id, RealmId Realm, string CreatedBy, string Reason, DateTimeOffset? ExpiresAt,
+        Func<RuleSubject, bool> MatchesWorkflow, Func<ActivitySubject, bool> MatchesActivity);
+
+    private sealed record Snapshot(long Version, Rule[] Rules, ActivityRule[] Activities);
 
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _lock = new(); // yalnızca yazanlar
@@ -55,6 +62,38 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
     /// run'ları durdurur.
     /// </summary>
     public bool HasHolds => _snapshot is { Rules.Length: > 0 };
+
+    /// <summary>Activity'leri duraklatan (Temporal workflow rule'u) bir kural var mı.</summary>
+    public bool HasActivityRules => _snapshot is { Activities.Length: > 0 };
+
+    /// <summary>
+    /// Workflow'un (<paramref name="workflow"/>) activity'sini (<paramref name="activity"/>) duraklatan ilk activity kuralı;
+    /// yoksa null. Süresi dolan kural uymaz.
+    /// </summary>
+    public ActivityRule? ActivityPauseOf(in RuleSubject workflow, in ActivitySubject activity)
+    {
+        if (_snapshot is not { Activities: { Length: > 0 } rules })
+        {
+            return null;
+        }
+        var now = _time.GetUtcNow();
+        foreach (var rule in rules)
+        {
+            if (rule.Realm == workflow.Realm && (rule.ExpiresAt is not { } end || now < end) && rule.MatchesWorkflow(workflow)
+                && rule.MatchesActivity(activity))
+            {
+                return rule;
+            }
+        }
+        return null;
+    }
+
+    /// <summary>Kimliğiyle activity kuralı (TriggerWorkflowRule); yoksa ya da süresi dolduysa null.</summary>
+    public ActivityRule? FindActivityRule(RealmId realm, string id)
+    {
+        var now = _time.GetUtcNow();
+        return _snapshot?.Activities.FirstOrDefault(r => r.Id == id && r.Realm == realm && (r.ExpiresAt is not { } end || now < end));
+    }
 
     /// <summary>Başlatmayı engelleyen bir kural var mı.</summary>
     public bool HasBlocks => _snapshot is { Rules: { Length: > 0 } rules } && rules.Any(r => r.BlockStart);
@@ -224,7 +263,19 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
         }
         var now = _time.GetUtcNow();
         var rules = new List<Rule>();
+        var activities = new List<ActivityRule>();
         List<string> invalid = [];
+        foreach (var rule in set.Rules.Where(r => r.ActivityPause && (r.ExpiresAt is null || now < r.ExpiresAt.ToDateTimeOffset())))
+        {
+            try
+            {
+                activities.Add(ToActivityRule(rule));
+            }
+            catch (Exception ex) when (ex is VisibilityQueryException or FormatException)
+            {
+                invalid.Add(string.Create(CultureInfo.InvariantCulture, $"{rule.Id}: {ex.Message}"));
+            }
+        }
         foreach (var rule in set.Rules.Where(r => (r.Hold || r.BlockStart) && now < r.ExpiresAt.ToDateTimeOffset()))
         {
             try
@@ -237,8 +288,17 @@ public sealed class WorkflowRuleBook(TimeProvider? time = null)
                 invalid.Add(string.Create(CultureInfo.InvariantCulture, $"{rule.Id}: {ex.Message}"));
             }
         }
-        Publish(current => current is not null && current.Version > set.Version ? null : new Snapshot(set.Version, [.. rules]));
+        Publish(current => current is not null && current.Version > set.Version ? null : new Snapshot(set.Version, [.. rules], [.. activities]));
         return invalid;
+    }
+
+    /// <summary>Saklanan activity kuralının bellekteki hâli (TriggerWorkflowRule'un verdiği kural da buradan geçer).</summary>
+    public static ActivityRule ToActivityRule(WorkflowRule rule)
+    {
+        ArgumentNullException.ThrowIfNull(rule);
+        var created = rule.CreatedAt?.ToDateTimeOffset() ?? DateTimeOffset.UtcNow;
+        return new ActivityRule(rule.Id, new RealmId(Guid.ParseExact(rule.RealmId, "N")), rule.CreatedBy, rule.Reason,
+            rule.ExpiresAt?.ToDateTimeOffset(), RuleMatcher.CompileOptional(rule.Query, created), ActivityRuleMatcher.Compile(rule.ActivityPredicate));
     }
 
     /// <summary>Süresi dolan kuralları düşürür (düğüm <see cref="NextExpiry"/>'de çağırır).</summary>

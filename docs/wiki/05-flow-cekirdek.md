@@ -63,7 +63,8 @@ PostgreSQL adapter'ları vardır.
 | [`Flows/FlowQueries.cs`](../../src/Seyir.Core/Flows/FlowQueries.cs) | 221 | Query planı tipleri ve turn'ü bekleyen query tamponu (`FlowQueryBuffer`, bellekte). |
 | [`Flows/FlowExecutionInfo.cs`](../../src/Seyir.Core/Flows/FlowExecutionInfo.cs) | 58 | `FlowInfo` → Temporal `WorkflowExecutionInfo` (Describe ve görünürlük). |
 | [`Flows/FlowObservation.cs`](../../src/Seyir.Core/Flows/FlowObservation.cs) | 50 | Makinenin ürettiği, commit sonrası metriğe dönüşen gözlemler. |
-| [`Flows/WaitReason.cs`](../../src/Seyir.Core/Flows/WaitReason.cs) | 31 | Flow'un neyi beklediği (bayrak kümesi; UI ve catalog). `Held` kalıcı yazılmaz, `CurrentWaitReasons` okurken ekler. |
+| [`Flows/FlowMachine.Pause.cs`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs) | 216 | Workflow duraklatma (`PauseWorkflow`/`UnpauseWorkflow`, [06 §10](06-flow-ozellikler.md)) ve Temporal workflow rule'unun activity duraklatması ([18](18-workflow-kurallari.md)). |
+| [`Flows/WaitReason.cs`](../../src/Seyir.Core/Flows/WaitReason.cs) | 34 | Flow'un neyi beklediği (bayrak kümesi; UI ve catalog). `Held` kalıcı yazılmaz, `CurrentWaitReasons` okurken ekler. `Paused` duraklatılmış workflow'da yazılır. |
 | [`Ports/FlowStore.cs`](../../src/Seyir.Core/Ports/FlowStore.cs) | 254 | `IFlowStore` portu ve kayıt tipleri (`FlowSnapshot`, `FlowMutation`, `CurrentRun`, `FlowWriteOutcome`…). |
 | [`Ports/JournalStore.cs`](../../src/Seyir.Core/Ports/JournalStore.cs) | 174 | `IJournalStore` portu, zincir seçimi (`JournalChain`) ve adapter'ların ortak sayfalama mantığı (`JournalPaging`). |
 | [`Ports/FlowParts.cs`](../../src/Seyir.Core/Ports/FlowParts.cs) | 66 | Snapshot/mutation haritalarını `flow_part` satırlarına çeviren yardımcı (`FlowPartKind`). |
@@ -148,9 +149,9 @@ Kalıcı durum `FlowInfo` protobuf mesajında ve üç haritada durur (şema: `pr
 
 | Alan | Anlamı |
 | --- | --- |
-| `Info` (`FlowInfo`) | Run'ın özeti: kimlik, tip, task queue, süreler, `Status` (Temporal `WorkflowExecutionStatus`), `Turn` (bekleyen/çalışan turn, yoksa null), `LastCompletedTurnStartedId`, sticky kuyruğu, `SignalCount` + `SignalRequestIds` (signal tekilleştirme), `CancelRequested`, zincir bilgisi (`FirstRunId`, `Attempt`, `ExecutionExpirationTime`, `RetryPolicy`, `CronSchedule`), ebeveyn/kök, journal yeri (`JournalTreeId`, `JournalBranchId`, `JournalAncestors`, `LastJournalNodeId`, `LastJournalTxnId`), `HistorySizeBytes`, `StateTransitionCount`, `WaitReasons`, `Updates` (update kayıtları), `FirstTurnTime` (ilk turn gecikmesi), `DeletionRequested`, `Kind` (0 = workflow; standalone activity / schedule). |
+| `Info` (`FlowInfo`) | Run'ın özeti: kimlik, tip, task queue, süreler, `Status` (Temporal `WorkflowExecutionStatus`), `Turn` (bekleyen/çalışan turn, yoksa null), `LastCompletedTurnStartedId`, sticky kuyruğu, `SignalCount` + `SignalRequestIds` (signal tekilleştirme), `CancelRequested`, zincir bilgisi (`FirstRunId`, `Attempt`, `ExecutionExpirationTime`, `RetryPolicy`, `CronSchedule`), ebeveyn/kök, journal yeri (`JournalTreeId`, `JournalBranchId`, `JournalAncestors`, `LastJournalNodeId`, `LastJournalTxnId`), `HistorySizeBytes`, `StateTransitionCount`, `WaitReasons`, `Updates` (update kayıtları), `FirstTurnTime` (ilk turn gecikmesi), `DeletionRequested`, `Kind` (0 = workflow; standalone activity / schedule), `Pause` (`FlowPause`; workflow duraklatıldıysa dolu, `Status` `Running` kalır, dışarıda `Paused` görünür, [06 §10](06-flow-ozellikler.md)). |
 | `NextEventId` | Bir sonraki olayın ID'si; history uzunluğu = `NextEventId - 1`. Kayıtta `next_entry_id`. Journal okumalarının **üst sınırı** budur: commit edilmemiş düğüm okunmaz. |
-| `_steps` (`StepInfo`, anahtar `ScheduledEventId`) | Bekleyen activity'ler: deneme, başlama zamanı, iptal isteği, son hata, heartbeat, `RetryAt` (geri çekilmede), pause/reset bayrakları, `held_attempts` (workflow kuralıyla durdurulmuşken biten, en çok deneme sınırına sayılmayan denemeler, [18](18-workflow-kurallari.md)). `Scheduled` (input dahil zamanlama öznitelikleri) ayrı parçada saklanır. |
+| `_steps` (`StepInfo`, anahtar `ScheduledEventId`) | Bekleyen activity'ler: deneme, başlama zamanı, iptal isteği, son hata, heartbeat, `RetryAt` (geri çekilmede), pause/reset bayrakları, `held_attempts` (workflow kuralıyla durdurulmuşken biten, en çok deneme sınırına sayılmayan denemeler, [18](18-workflow-kurallari.md)), `last_attempt_complete_time` (son başarısız denemenin bittiği an; Temporal workflow rule'unun `BackoffInterval`'ı, [18](18-workflow-kurallari.md)). `Scheduled` (input dahil zamanlama öznitelikleri) ayrı parçada saklanır. |
 | `_alarms` (`AlarmInfo`, anahtar `TimerId`) | Bekleyen kullanıcı timer'ları (`StartedEventId`, `FireTime`). |
 | `_links` (`LinkInfo`, anahtar başlatan olay ID'si) | Başka flow'a yönelik, sonucu beklenen işler: `Signal`, `Cancel` (dış), `Child`, `Close` (kapanış işleri: ebeveyne bildirim, child'lara kapanış politikası). |
 | `_inbox` | **Gelen kutusu** (Temporal: buffered events): turn çalışırken gelen olaylar; ID'siz, kalıcı. |
@@ -549,7 +550,9 @@ makineye gelmez; `QueueProcessors` doğrudan `DeleteRunAsync` / `PurgeJournalTre
 ilk turn hemen açılır (zincir geri çekilmeleri kalkmaz). Run bir workflow kuralıyla durduruluyorsa gecikme kalkmaz.
 
 Durdurulan run'a gelen dış olay turn açmaz: `AddExternal`, `ScheduleTurn` yerine `DeferTurnWhileHeld`'i çağırır (hemen
-ateşlenen, kural kalkana kadar ertelenen bir `FirstTurn` alarmı; [18](18-workflow-kurallari.md)).
+ateşlenen, kural kalkana kadar ertelenen bir `FirstTurn` alarmı; [18](18-workflow-kurallari.md)). Duraklatılmış
+(`PauseWorkflowExecution`) run'da olay yazılır ama turn hiç açılmaz; duraklatma kalkınca `UnpauseWorkflow` açar
+([06 §10](06-flow-ozellikler.md)).
 
 ### 4.9 Cancel ve terminate
 

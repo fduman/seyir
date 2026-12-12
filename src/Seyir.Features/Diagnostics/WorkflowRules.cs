@@ -45,6 +45,22 @@ public static class WorkflowRules
             evidence: [("kural", rule.Id, ""), ("sorgu", rule.Query, "")]);
     }
 
+    /// <summary>Workflow duraklatıldı (Temporal: PauseWorkflowExecution).</summary>
+    public static Finding Paused(WorkflowExecutionPauseInfo? pause)
+    {
+        string who = pause is { Identity.Length: > 0 } ? $" ({pause.Identity})" : "";
+        return Make("workflow.paused", FindingSeverity.Warning, "Workflow",
+            "Workflow duraklatıldı",
+            $"Workflow elle duraklatıldı{who}: yeni workflow task açılmaz, workflow ve activity görevleri worker'lara verilmez; update ve "
+            + "query reddedilir. Signal, timer ve activity sonuçları geçmişe yazılır, duraklatma kalkınca işlenir."
+            + (pause is { Reason.Length: > 0 } ? $" Neden: {pause.Reason.TrimEnd('.')}." : ""),
+            "Duraklatmayı kaldırın (Unpause); workflow kaldığı yerden devam eder. Sonlandırma ve run zaman aşımı duraklatılmış "
+            + "workflow'da da işler.",
+            evidence: pause?.PausedTime is { } at
+                ? [("duraklatıldı", at.ToDateTimeOffset().ToString("u", CultureInfo.InvariantCulture), "")]
+                : []);
+    }
+
     public static (IReadOnlyList<Finding> Findings, IReadOnlyList<TaskQueueCheck> Checks) Evaluate(DescribeWorkflowExecutionResponse d,
         IReadOnlyList<HistoryEvent> recentNewestFirst, DateTimeOffset now)
     {
@@ -53,6 +69,12 @@ public static class WorkflowRules
         var findings = new List<Finding>();
         var checks = new List<TaskQueueCheck>();
         var info = d.WorkflowExecutionInfo;
+        if (info?.Status == WorkflowExecutionStatus.Paused)
+        {
+            // İşler bilerek verilmiyor: "alınmadı" teşhisleri yanıltır.
+            findings.Add(Paused(d.WorkflowExtendedInfo?.PauseInfo));
+            return (findings, checks);
+        }
         if (info is null || info.Status != WorkflowExecutionStatus.Running)
         {
             return (findings, checks);

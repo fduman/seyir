@@ -86,7 +86,7 @@ public static class CatalogEntries
             version,
             info.WorkflowType,
             info.TaskQueue,
-            info.Status,
+            (int)execution.Status, // duraklatılmış koşu görünürlükte Paused (Temporal); iç durum Running kalır
             start,
             (info.ExecutionTime ?? info.StartTime).ToDateTimeOffset(),
             close,

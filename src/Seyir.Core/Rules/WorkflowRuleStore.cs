@@ -73,6 +73,58 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
             Reason = reason,
             RequestId = requestId,
         };
+        return await AddAsync(rule, id, requestId, ct);
+    }
+
+    /// <summary>
+    /// Temporal workflow rule'u ekler (activity_start tetikleyicisi + activity_pause eylemi). <paramref name="query"/> boşsa
+    /// namespace'in bütün workflow'ları, <paramref name="predicate"/> boşsa hiçbir activity (Temporal); <paramref name="expiresAt"/> null ise
+    /// kural süresizdir. Kimlik zorunludur (Temporal).
+    /// </summary>
+    public async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> CreateActivityPauseAsync(RealmId realm, string id, string requestId,
+        string query, string predicate, DateTimeOffset? expiresAt, string description, string createdBy, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+        ArgumentNullException.ThrowIfNull(requestId);
+        ArgumentNullException.ThrowIfNull(query);
+        ArgumentNullException.ThrowIfNull(predicate);
+        ArgumentNullException.ThrowIfNull(description);
+        ArgumentNullException.ThrowIfNull(createdBy);
+        var now = _time.GetUtcNow();
+        if (id.Length == 0)
+        {
+            throw new WorkflowRuleRequestException("Workflow Rule ID is not set.");
+        }
+        CheckLength("Rule ID", id, MaxIdLength);
+        CheckLength("Query", query, MaxQueryLength);
+        CheckLength("Predicate", predicate, MaxQueryLength);
+        CheckLength("Description", description, MaxReasonLength);
+        CheckLength("Identity", createdBy, MaxReasonLength);
+        CheckLength("Request ID", requestId, MaxIdLength);
+        if (expiresAt is { } end && end <= now)
+        {
+            throw new WorkflowRuleRequestException("Expiration time must be in the future.");
+        }
+        RuleMatcher.CompileOptional(query, now);
+        ActivityRuleMatcher.Compile(predicate);
+        var rule = new WorkflowRule
+        {
+            Id = id,
+            RealmId = realm.ToString(),
+            Query = query,
+            ActivityPause = true,
+            ActivityPredicate = predicate,
+            CreatedAt = Timestamp.FromDateTimeOffset(now),
+            CreatedBy = createdBy,
+            ExpiresAt = expiresAt is { } e ? Timestamp.FromDateTimeOffset(e) : null,
+            Reason = description,
+            RequestId = requestId,
+        };
+        return await AddAsync(rule, id, requestId, ct);
+    }
+
+    private async ValueTask<(WorkflowRule Rule, WorkflowRuleSet Set)> AddAsync(WorkflowRule rule, string id, string requestId, CancellationToken ct)
+    {
         WorkflowRule? repeated = null;
         var set = await ChangeAsync((s, version) =>
         {
@@ -82,7 +134,10 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
             {
                 return false; // aynı istek yinelendi
             }
-            if (s.Rules.Any(r => r.Id == rule.Id) || s.BrokenRules.Any(r => r.Id == rule.Id))
+            // Kimlik namespace içinde tekildir (Temporal: kural namespace kaydında tutulur); namespace'i okunamayan bozuk kural
+            // her namespace'te sayılır.
+            if (s.Rules.Any(r => r.Id == rule.Id && r.RealmId == rule.RealmId)
+                || s.BrokenRules.Any(r => r.Id == rule.Id && (r.RealmId.Length == 0 || r.RealmId == rule.RealmId)))
             {
                 throw new WorkflowRuleExistsException(rule.Id);
             }
@@ -123,6 +178,11 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
                 throw new WorkflowRuleRequestException($"Workflow rule {id} cannot be read; it can only be deleted.");
             }
             var rule = Find(s, realm, id);
+            if (rule.ExpiresAt is null)
+            {
+                // Süresiz kural yalnızca Temporal API'siyle (activity kuralı) konabilir; uzatmak ona bitiş koyardı.
+                throw new WorkflowRuleRequestException($"Workflow rule {id} has no expiration; it cannot be extended.");
+            }
             rule.ExpiresAt = Timestamp.FromDateTimeOffset(_time.GetUtcNow() + ttl);
             rule.Version = version;
             return true;
@@ -171,7 +231,7 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
         var now = _time.GetUtcNow();
         for (int i = set.Rules.Count - 1; i >= 0; i--)
         {
-            if (set.Rules[i].ExpiresAt.ToDateTimeOffset() <= now)
+            if (set.Rules[i].ExpiresAt is { } expiresAt && expiresAt.ToDateTimeOffset() <= now)
             {
                 set.Rules.RemoveAt(i);
             }
@@ -251,12 +311,26 @@ public sealed class WorkflowRuleStore(IClusterSettingsStore settings, TimeProvid
                 error = "the namespace ID is not valid";
                 return null;
             }
-            if (rule.CreatedAt is null || rule.ExpiresAt is null)
+            if (rule.CreatedAt is null || (rule.ExpiresAt is null && !rule.ActivityPause))
             {
                 error = "the creation or expiry time is missing";
                 return null;
             }
-            RuleMatcher.Compile(rule.Query, rule.CreatedAt.ToDateTimeOffset()); // bu sürüm değerlendirebiliyor mu
+            if (rule.ActivityPause == (rule.Hold || rule.BlockStart))
+            {
+                error = "the rule has no action or mixes activity and workflow actions";
+                return null;
+            }
+            // bu sürüm değerlendirebiliyor mu
+            if (rule.ActivityPause)
+            {
+                RuleMatcher.CompileOptional(rule.Query, rule.CreatedAt.ToDateTimeOffset());
+                ActivityRuleMatcher.Compile(rule.ActivityPredicate);
+            }
+            else
+            {
+                RuleMatcher.Compile(rule.Query, rule.CreatedAt.ToDateTimeOffset());
+            }
             error = "";
             return rule;
         }

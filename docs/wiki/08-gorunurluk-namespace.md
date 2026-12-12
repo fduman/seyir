@@ -218,7 +218,8 @@ sırasını izler: önce sütun çözülür, sonra değer tipi, sonra operatör 
 **Sütun çözümü** ([Resolver.Column](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L217)), sırayla:
 
 1. Sistem alanları (`SystemColumns`): `WorkflowId`, `RunId`, `WorkflowType`, `StartTime`, `ExecutionTime`, `CloseTime`,
-   `ExecutionStatus` (sütun `status`, Int), `TaskQueue`, `HistoryLength`, `ExecutionDuration`, `StateTransitionCount`,
+   `ExecutionStatus` (sütun `status`, Int; duraklatılmış workflow'da `Paused`, iç durum `Running` kalsa da,
+   [06 §10](06-flow-ozellikler.md)), `TaskQueue`, `HistoryLength`, `ExecutionDuration`, `StateTransitionCount`,
    `HistorySizeBytes`, `ParentWorkflowId`, `ParentRunId`, `RootWorkflowId`, `RootRunId`.
 2. Önceden tanımlı (`PredefinedColumns`): `TemporalChangeVersion`, `BinaryChecksums`, `BuildIds` (KeywordList),
    `BatcherUser`, `TemporalScheduledStartTime`, `TemporalScheduledById`, `TemporalSchedulePaused`,

@@ -128,6 +128,9 @@ public enum FlowCallStatus : byte
 
     /// <summary>Yeni başlatmayı bir workflow kuralı engelliyor (<see cref="FlowCallResult.BlockedBy"/>); hiçbir şey yazılmadı.</summary>
     Blocked = 12,
+
+    /// <summary>Workflow duraklatılmış; istek (turn heartbeat'i) kabul edilmedi, hiçbir şey yazılmadı.</summary>
+    Paused = 13,
 }
 
 /// <summary>
@@ -1346,6 +1349,10 @@ public sealed partial class FlowEngine
         {
             return new UpdateAdmission(UpdateAdmissionKind.Closed);
         }
+        if (m.IsPaused)
+        {
+            return new UpdateAdmission(UpdateAdmissionKind.Paused); // Temporal: "Workflow is paused. Cannot update the workflow."
+        }
         if (m.HeldBy is { } rule)
         {
             return new UpdateAdmission(UpdateAdmissionKind.Held) { HeldBy = rule }; // turn açılmayacak: update beklemesin
@@ -1448,6 +1455,11 @@ public sealed partial class FlowEngine
         if (!running && (reject == QueryRejectCondition.NotOpen || (reject == QueryRejectCondition.NotCompletedCleanly && status != WorkflowExecutionStatus.Completed)))
         {
             return new QueryPlan(QueryPlanKind.Rejected, Status: status);
+        }
+        if (m.IsPaused)
+        {
+            // Temporal: duraklatılmış workflow'un query'si hata değil, QueryRejected (status PAUSED) döner.
+            return new QueryPlan(QueryPlanKind.Rejected, Status: WorkflowExecutionStatus.Paused);
         }
         if (m.HeldBy is { } rule)
         {
@@ -1740,6 +1752,7 @@ public sealed partial class FlowEngine
         FlowOpResult.Closed => FlowCallStatus.Closed,
         FlowOpResult.Rejected => FlowCallStatus.Rejected,
         FlowOpResult.LimitExceeded => FlowCallStatus.LimitExceeded,
+        FlowOpResult.Paused => FlowCallStatus.Paused,
         _ => FlowCallStatus.Invalid,
     };
 

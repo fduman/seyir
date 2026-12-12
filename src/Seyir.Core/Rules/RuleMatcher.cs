@@ -37,6 +37,16 @@ public static class RuleMatcher
             : Compile(parsed.Where);
     }
 
+    /// <summary>
+    /// Activity kuralının workflow koşulu: boş sorgu namespace'in bütün workflow'larına uyar (Temporal workflow rule'unun
+    /// <c>visibility_query</c>'si boş olabilir).
+    /// </summary>
+    public static Func<RuleSubject, bool> CompileOptional(string query, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(query);
+        return string.IsNullOrWhiteSpace(query) ? static _ => true : Compile(query, now);
+    }
+
     private static VisibilityQueryException Unsupported(string detail) =>
         new($"{VisibilityQueryException.NotSupported}: workflow rules do not support {detail}");
 

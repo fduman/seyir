@@ -103,7 +103,7 @@ public sealed partial class FlowMachine
     /// Spekülatif turn açılabilir: run çalışıyor, turn yok, ilk turn tamamlanmış, işlenmemiş olay ya da bekleyen yazı
     /// yok (Temporal: yeni olay geldiyse workflow task spekülatif olamaz).
     /// </summary>
-    private bool CanOpenSpeculative => IsRunning && Info.Turn is null && !IsWaitingFirstTurn && Info.LastCompletedTurnStartedId > 0
+    private bool CanOpenSpeculative => IsRunning && !IsPaused && Info.Turn is null && !IsWaitingFirstTurn && Info.LastCompletedTurnStartedId > 0
         && _inbox.Count == 0 && !HasPendingChanges
         && AdmittedInHistoryCount == 0; // geçmişteki update'in reddi (kayıt silinir) atılabilecek turn'de kalmamalı
 

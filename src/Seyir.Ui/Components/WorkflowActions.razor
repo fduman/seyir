@@ -8,6 +8,16 @@
 {
     <MudButtonGroup Variant="Variant.Outlined" Size="Size.Small">
         <MudButton OnClick="@(() => Open(Action.Signal))" Disabled="@(!Running || _busy)">Signal gönder</MudButton>
+        @if (Paused)
+        {
+            <MudButton OnClick="@(() => Open(Action.Unpause))" Disabled="@(!Running || _busy)" Color="Color.Primary"
+                       title="Duraklatmayı kaldır: bekleyen workflow task ve activity'ler worker'lara verilir">Devam ettir</MudButton>
+        }
+        else
+        {
+            <MudButton OnClick="@(() => Open(Action.Pause))" Disabled="@(!Running || _busy)"
+                       title="Yeni workflow task ve activity dağıtımını durdur (Temporal: PauseWorkflowExecution)">Duraklat</MudButton>
+        }
         <MudButton OnClick="@(() => Open(Action.Cancel))" Disabled="@(!Running || _busy)">İptal iste</MudButton>
         <MudButton OnClick="@(() => Open(Action.Terminate))" Disabled="@(!Running || _busy)" Color="Color.Warning">Sonlandır</MudButton>
         <MudButton OnClick="@(() => Open(Action.Reset))" Disabled="@(ResetPoints.Count == 0 || _busy)">Reset</MudButton>
@@ -41,6 +51,10 @@
                     <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" MaxLength="MaxReason" />
                     <MudText Typo="Typo.body2" Class="mt-3">Seçilen noktadan yeni bir run başlar. Workflow'un güncel run'ı çalışıyorsa (gösterilen run eski olsa bile) sonlandırılır.</MudText>
                     break;
+                case Action.Pause:
+                    <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" MaxLength="MaxReason" />
+                    <MudText Typo="Typo.body2" Class="mt-3">Workflow'a yeni workflow task açılmaz, workflow ve activity görevleri worker'lara verilmez; update ve query reddedilir. Çalışan activity'ler ve signal, timer gibi olaylar sürer; geçmişe yazılır, devam ettirilince işlenir. Sonlandırma ve run zaman aşımı duraklatılmış workflow'da da işler.</MudText>
+                    break;
                 case Action.Delete:
                     <MudText>Bu run çalışıyorsa önce sonlandırılır; durumu, geçmişi ve görünürlük kaydı kalıcı olarak silinir. Zincirdeki diğer run'lar kalır. Silme birkaç saniye içinde tamamlanır; liste o ana kadar run'ı göstermeye devam edebilir.</MudText>
                     break;
@@ -72,6 +86,8 @@
         Terminate,
         Reset,
         Delete,
+        Pause,
+        Unpause,
     }
 
     /// <summary>Neden metninin arayüzdeki üst sınırı (sunucunun bayt sınırının çok altında).</summary>
@@ -84,6 +100,9 @@
     [Parameter, EditorRequired] public string WorkflowId { get; set; } = "";
     [Parameter, EditorRequired] public string RunId { get; set; } = "";
     [Parameter] public bool Running { get; set; }
+
+    /// <summary>Run duraklatılmış (Temporal: PAUSED): "Duraklat" yerine "Devam ettir" gösterilir.</summary>
+    [Parameter] public bool Paused { get; set; }
     [Parameter] public IReadOnlyList<ResetPoint> ResetPoints { get; set; } = [];
 
     /// <summary>Reset noktaları kesilmiş bir geçmişten mi (son nokta eksik olabilir).</summary>
@@ -115,6 +134,8 @@
         Action.Cancel => "İptal iste",
         Action.Terminate => "Sonlandır",
         Action.Reset => "Reset",
+        Action.Pause => "Duraklat",
+        Action.Unpause => "Devam ettir",
         _ => "Sil",
     };
 
@@ -124,6 +145,8 @@
         Action.Cancel => "İptal istendi.",
         Action.Terminate => "Sonlandırıldı.",
         Action.Reset => "Reset yapıldı; yeni run açılıyor.",
+        Action.Pause => "Workflow duraklatıldı.",
+        Action.Unpause => "Workflow devam ediyor.",
         _ => "Silme istendi.",
     };
 
@@ -184,6 +207,12 @@
                     string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", _reapplySignals, _requestId,
                         CancellationToken.None);
                     navigateTo = Links.Workflow(Namespace, WorkflowId, newRun);
+                    break;
+                case Action.Pause:
+                    await Api.PauseAsync(Namespace, WorkflowId, RunId, _reason ?? "", _requestId, CancellationToken.None);
+                    break;
+                case Action.Unpause:
+                    await Api.UnpauseAsync(Namespace, WorkflowId, RunId, _reason ?? "", _requestId, CancellationToken.None);
                     break;
                 case Action.Delete:
                     await Api.DeleteAsync(Namespace, WorkflowId, RunId, CancellationToken.None);

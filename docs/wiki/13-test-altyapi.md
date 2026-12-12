@@ -52,6 +52,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineTests.cs` | 930 | Durum makinesinin olay ve task üretimi; saf, saat dışarıdan. |
 | `FlowMachineRetryTests.cs` | 513 | Activity yeniden denemeleri ve dört zaman aşımı; denemeler journal'a yazılmaz. |
 | `FlowMachineStepOperationTests.cs` | 388 | Pause/Unpause/Reset/UpdateActivityOptions. |
+| `FlowMachinePauseTests.cs` | 430 | Workflow duraklatma kapıları ve Temporal workflow rule'unun activity duraklatması (başlama, yeniden deneme, hak bitince, `BackoffInterval`, tetikleme), koşul dili. |
 | `FlowMachineSpeculativeTests.cs` | 370 | Spekülatif turn: bellekte açılır, retle atılır, gerekince normal turn'e çevrilir. |
 | `FlowMachineScheduleTests.cs` | 372 | Schedule flow'u: alarm, relay ile başlatma (workflow kuralının engellediği çalışma dahil), kapanış izleme. |
 | `FlowMachineBatchTests.cs` | 110 | Batch flow'u: uyanma alarmı, checkpoint, bayat uyanma/checkpoint, kapanış. |
@@ -115,6 +116,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
+| `WorkflowPauseApiTests.cs` | 353 | `PauseWorkflowExecution`/`UnpauseWorkflowExecution` ve Temporal workflow rule RPC'leri SDK worker'ı ve ham gRPC ile (eager açık ve kapalıyken kuralın activity'yi duraklatması dahil). |
 | `EagerActivityTests.cs` | 82 | Eager activity SDK ile: varsayılan açık (`ActivityTaskStarted.RequestId` = `eager-from-RespondWorkflowTaskCompleted`), `--Seyir:EagerActivityExecution=false` ya da worker'da `DisableEagerActivityExecution` ile normal kuyruk. `TaskQueueTests`'teki istatistik testi eager'ı kapatır: eager activity task queue'ya girmez. |
 | `MultiNodeTests.cs` | 895 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |

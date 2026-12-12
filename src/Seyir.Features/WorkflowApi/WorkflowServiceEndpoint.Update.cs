@@ -102,6 +102,8 @@ public sealed partial class WorkflowServiceEndpoint
                 throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
             case UpdateAdmissionKind.Closed:
                 throw new RpcException(new Status(StatusCode.NotFound, "workflow execution already completed"));
+            case UpdateAdmissionKind.Paused:
+                throw new RpcException(new Status(StatusCode.FailedPrecondition, "Workflow is paused. Cannot update the workflow."));
             case UpdateAdmissionKind.Held:
                 throw Detailed(StatusCode.FailedPrecondition,
                     $"Workflow is held by workflow rule '{admission.HeldBy}'; updates are rejected until the rule is removed.", new WorkflowNotReadyFailure());

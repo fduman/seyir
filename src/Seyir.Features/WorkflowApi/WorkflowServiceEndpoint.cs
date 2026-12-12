@@ -709,6 +709,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             // sdk-core "UnhandledCommand" metnini sessiz yola sokar (bekleyen olaylar var: yeniden çalış); diğerleri uyarıyla.
             FlowCallStatus.Rejected when result.Rejection is { HeartbeatTimedOut: true } =>
                 throw new RpcException(new Status(StatusCode.NotFound, "workflow task heartbeat timeout")),
+            FlowCallStatus.Paused => throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                "Workflow is paused and force create new workflow task is not allowed.")),
             FlowCallStatus.Rejected => throw new RpcException(new Status(StatusCode.InvalidArgument,
                 result.Rejection is { Cause: WorkflowTaskFailedCause.UnhandledCommand } ? "UnhandledCommand" : result.Rejection?.Message ?? "Workflow task rejected.")),
             _ => throw TaskFailure(result.Status, "Workflow task"),

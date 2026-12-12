@@ -122,6 +122,6 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
         {
             return null;
         }
-        return (await node.RuleStore.LoadAsync(ct)).Rules.FirstOrDefault(r => r.Id == id) ?? new Protocol.Persistence.WorkflowRule { Id = id };
+        return (await node.RuleStore.LoadAsync(ct)).Rules.FirstOrDefault(r => r.Id == id && r.RealmId == realm.Id.ToString()) ?? new Protocol.Persistence.WorkflowRule { Id = id };
     }
 }

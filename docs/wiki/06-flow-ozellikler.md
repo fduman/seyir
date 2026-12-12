@@ -1,4 +1,4 @@
-# 06 — Flow özellikleri: update, sticky, reset, standalone activity, step operasyonları, dispatch retry, relay, cron
+# 06 — Flow özellikleri: update, sticky, reset, standalone activity, step operasyonları, dispatch retry, relay, cron, workflow duraklatma
 
 ## Özet
 
@@ -50,6 +50,7 @@ sayfada ayrıca işaretlenmiştir; kalıcılık sınırının nerede olduğu bu 
 | [FlowMachine.DispatchRetry.cs](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs) | 57 | Task queue sahibine ulaşılamayan dağıtımı alarmla erteleme |
 | [FlowUpdates.cs](../../src/Seyir.Core/Flows/FlowUpdates.cs) | 447 | Motorun bellekteki update kaydı (`FlowUpdates`), tek update'in bekleme nesnesi (`FlowUpdate`), aşamalar ve iptal nedenleri |
 | [FlowRelay.cs](../../src/Seyir.Core/Flows/FlowRelay.cs) | 362 | Relay'in **hedef** tarafı: `RelayTarget.ApplyAsync` (signal, cancel, terminate, child başlatma/kapanış, geç signal tekilleştirmesi) ve `IRelayTransport` portu |
+| [FlowMachine.Pause.cs](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs) | 216 | Workflow duraklatma (`PauseWorkflow`/`UnpauseWorkflow`) ve Temporal workflow rule'unun activity duraklatması ([18](18-workflow-kurallari.md)) |
 | [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` ifadesinin (robfig kuralları) Cronos üzerinde ayrıştırılması ve sonraki zamanın hesabı |
 
 Bu sayfayı anlamak için gereken ama başka sayfalarda ayrıntılanan yerler: relay'in **gönderen** tarafı
@@ -583,8 +584,8 @@ sonrası da gerçek deneme numarasını taşır (`attempt0`). Kimlikle tamamlama
 step'i de tamamlar (Temporal yalnızca başlamış olmasına bakar). Standalone activity uçları aynı metotları
 `StepSelector(All: true)` ile çağırır.
 
-**Bilinen eksikler.** Bu partial'a özgü README eksikliği yok. Workflow düzeyinde `UpdateWorkflowExecutionOptions` ve
-workflow pause/unpause yok (README "Eksik özellikler").
+**Bilinen eksikler.** Bu partial'a özgü README eksikliği yok. Workflow düzeyinde `UpdateWorkflowExecutionOptions` yok
+(README "Eksik özellikler"). Workflow pause/unpause için bkz. §10.
 
 ---
 
@@ -813,6 +814,62 @@ birlikte kullanılamaz.
 
 ---
 
+### 10. Workflow duraklatma (pause/unpause)
+
+**Temporal'da.** `PauseWorkflowExecution` çalışan bir workflow'u duraklatır: yeni workflow task açılmaz, bekleyen
+activity'ler dağıtılmaz; timer'lar ateşlenir, signal'lar ve iptal istekleri geçmişe yazılır ama workflow kodu onları
+duraklatma kalkınca (`UnpauseWorkflowExecution`) görür. Geçmişe `WorkflowExecutionPaused`/`Unpaused` olayları yazılır
+(worker'ın yok sayabileceği türden). Durum dışarıda `PAUSED` görünür (describe, görünürlük); içeride run açıktır.
+Davranış Temporal sunucu kaynağından doğrulandı (`service/history/api/pauseworkflow`, `unpauseworkflow`).
+
+**Seyir'de** ([FlowMachine.Pause.cs](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs)):
+
+- Durum `FlowInfo.pause`'tadır (`FlowPause`: zaman, kimlik, gerekçe, istek kimliği). `Info.Status` `Running` kalır
+  (`IsRunning` doğru); [`FlowExecutionInfo.Of`](../../src/Seyir.Core/Flows/FlowExecutionInfo.cs) dışarıya `Paused`
+  verir. Katalog kaydının durumu da `Paused`'tur (`CatalogEntries.Of`), böylece `ExecutionStatus = 'Paused'` sorgusu ve
+  arayüz listesi onu bulur; `ExecutionStatus = 'Running'` onu saymaz (Temporal'daki gibi).
+- [`PauseWorkflow`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L29): kapalı run `Closed`; zaten duraklatılmışsa aynı
+  `request_id` `Ok` (işlemsiz), başkası `Stale`. Olay, turn sürüyorsa inbox'a, değilse doğrudan yazılır.
+  [`UnpauseWorkflow`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L66): duraklatılmamışsa `Stale`; kaldırınca
+  başlamamış turn'ü yeniden dağıtır; turn yoksa ilk turn gecikmesi bitmişse ilk turn'ü, gecikme yoksa her zaman yeni bir
+  turn açar (Temporal: unpause her zaman bir workflow task ister). Başlamamış, duraklatılmamış, geri çekilmede olmayan
+  step'lerin görevlerini yeniden verir (`AddStepDispatchTask`; süreleri yeniden kurmaz). Duraklatmadan önce verilmiş ama
+  alınmamış görev ikinci kez verilir; ikincisi bayat bulunur (zararsız, backlog büyür).
+- **Kapılar** (duraklatılmışken): `ScheduleTurn` ve `AddTurnDispatch` turn dağıtmaz; `AddStepDispatchTask` (bütün step
+  dağıtımları buradan geçer) görev yazmaz ama `ScheduleToStart` süresi kurulur; `RecordTurnStarted` başlamamış turn için,
+  `RecordStepStarted` her step için `Stale` döner (lane'deki görev bayatlar); `AddExternal` (signal, timer, iptal…) olayı
+  yazar ama turn açmaz; `CompleteTurn` sonrası yeni turn, spekülatif turn ve eager activity açılmaz
+  (`CanOpenSpeculative`); turn heartbeat'i (`ForceCreateNewWorkflowTask`) durum değişmeden `FlowOpResult.Paused` ile
+  reddedilir (`FailedPrecondition` "Workflow is paused and force create new workflow task is not allowed."). Step
+  `ScheduleToStart` ve `ScheduleToClose` süreleri Temporal'daki gibi işlemeye devam eder (zaman aşımı olayı yazılır, turn
+  duraklatma kalkınca açılır). Sürmekte olan turn ve activity denemeleri biter; heartbeat'in `activity_paused`'ı `false`
+  kalır. Sürmekte olan turn workflow'u kapatmak isterse inbox'taki duraklatma olayı yüzünden `UnhandledCommand` ile
+  başarısız olur ve yeni turn duraklatma kalkınca açılır (Temporal'da da tamponlanmış olay aynı sonucu verir).
+- Motor: update `UpdateAdmissionKind.Paused` → `FailedPrecondition` ("Workflow is paused. Cannot update the
+  workflow."); query `QueryRejected{Status: PAUSED}`. Sonlandırma ve run zaman aşımı çalışır. Reset yeni run'a
+  duraklatmayı taşımaz.
+- `WaitReason.Paused` teşhis ([07](07-lanes-workers.md)) ve arayüzde ([12](12-host-gozlem-ui.md)) görünür.
+
+**Temporal'dan farklar.**
+
+| Konu | Temporal | Seyir |
+| --- | --- | --- |
+| Zamanlanmış ama başlamamış turn | Neden 39 (`WORKFLOW_PAUSE_REQUESTED_BEFORE_TASK_STARTED`) ile başarısız yazılır | Bekler; görev bayatlar, duraklatma kalkınca yeniden dağıtılır |
+| Duraklatılmışken başarısız olan activity'nin yeniden denemesi | Dağıtılıyor görünüyor (doğrulanmadı) | Dağıtılmaz, kalkınca dağıtılır |
+| Özellik bayrağı | `frontend.WorkflowPauseEnabled` (varsayılan kapalı) | Her zaman açık |
+| `TemporalPauseInfo` arama özniteliği | Doldurulur | Doldurulmaz |
+| Toplu pause/unpause | `StartBatchOperation`'da yok | Yok |
+| İlk turn gecikmesindeyken unpause | Hemen workflow task zamanlar | Gecikmenin bitmesini bekler |
+| Duraklatılmışken başarısız olan turn | Deneme sayısı sürer (doğrulanmadı) | Yeni turn duraklatma kalkınca 1. denemeyle açılır |
+| Var olan kimlikli update | `FailedPrecondition` (duraklatma denetimi önce) | Var olan update'e bağlanır (tekilleştirme önce) |
+| Kapanan run'ın `pause_info`'su | Doğrulanmadı | Describe'da kalır (durum kapanış durumudur) |
+
+Hata kodları Temporal'ınki gibidir: ikinci duraklatma ve duraklatılmamışa unpause `FailedPrecondition`, kapalı ya da
+olmayan workflow `NotFound`, 1000 bayttan uzun kimlik/gerekçe/istek kimliği `InvalidArgument`
+([11](11-api.md)).
+
+---
+
 ## Durum, invariant'lar ve eşzamanlılık
 
 - **Tek yazar:** `FlowMachine` yalnızca `FlowEngine.UpdateAsync` içinde, flow'un `Entry.Lock` semaforu altında çağrılır.
@@ -884,6 +941,7 @@ Kim çağırır: `WorkflowServiceEndpoint.Update/ActivityOperations/StandaloneAc
 | Dispatch retry | `FlowEngineTests`/`LaneTests` içinde (ayrı dosya yok; doğrulanmadı hangi testlerin kapsadığı) |
 | Relay | `tests/Seyir.Core.Tests/FlowMachineExternalTests.cs`, `FlowMachineChildTests.cs`, `tests/Seyir.Engine.Tests/FlowRelayTests.cs` (geç teslim tekilleştirmesi: `A_late_delivery_*`, `Redelivery_after_a_lost_outcome_*`, `Late_child_start_after_the_chain_closed_*`), `tests/Seyir.Sdk.Tests/MultiNodeTests.cs` |
 | Cron | `tests/Seyir.Core.Tests/FlowMachineWorkflowRetryTests.cs` (`Cron_*`, `Invalid_cron_expressions_are_rejected`) |
+| Workflow duraklatma | `tests/Seyir.Core.Tests/FlowMachinePauseTests.cs`, `tests/Seyir.Sdk.Tests/WorkflowPauseApiTests.cs` |
 
 Çalıştırma: `dotnet test tests/Seyir.Core.Tests --filter "FullyQualifiedName~Speculative"` gibi; SDK testleri gerçek bir
 sunucu ayağa kaldırır. Ayrıntı [13-test-altyapi.md](13-test-altyapi.md).
@@ -908,6 +966,9 @@ sunucu ayağa kaldırır. Ayrıntı [13-test-altyapi.md](13-test-altyapi.md).
 - **Step operasyonu eklemek:** olay yazma; çalışan denemeyi değiştirme, `*Requested` bayrağı koy ve `ApplyPendingStepReset`'te
   uygula; son tarihi kaydıran her değişiklikte `RearmStepTimeouts` ve `RecheckStepDeadline`'ın kapsadığından emin ol;
   `_unstartedSteps`/`_backoffSteps` sayaçlarını `LeaveBackoff`/`RedispatchStep` ile tutarlı tut.
+- **Workflow duraklatma kapıları:** turn ya da step dağıtan, turn açan yeni bir yol `IsPaused`'a bakmalı (ya da var olan
+  `ScheduleTurn`/`AddTurnDispatch`/`AddStepDispatch`/`DispatchStep`'ten geçmeli). `UnpauseWorkflow` duraklatma sırasında
+  bekletilen her işi yeniden başlatmalı.
 - **`HasTurns` denetimi:** workflow'a özgü yeni bir işlem standalone activity ve schedule'da `Stale` dönmeli.
 - **Cron:** `Next` null dönebilir (ifade bir daha tetiklenmez); zincir bitişi denetimini koru.
 

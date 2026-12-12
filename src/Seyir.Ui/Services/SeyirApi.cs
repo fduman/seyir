@@ -196,6 +196,39 @@ public sealed partial class SeyirApi(
     }
 
     /// <summary>
+    /// Temporal: PauseWorkflowExecution. Aynı <paramref name="requestId"/> ile yeniden denemek (çift tıklama) zaten duraklatılmış
+    /// hatası vermez.
+    /// </summary>
+    public async Task PauseAsync(string ns, string workflowId, string runId, string reason, string requestId, CancellationToken ct)
+    {
+        RequireWritable();
+        await workflows.PauseWorkflowExecutionAsync(new PauseWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowId = workflowId,
+            RunId = runId,
+            Reason = reason,
+            Identity = Identity,
+            RequestId = requestId,
+        }, deadline: Deadline, cancellationToken: ct);
+    }
+
+    /// <summary>Temporal: UnpauseWorkflowExecution.</summary>
+    public async Task UnpauseAsync(string ns, string workflowId, string runId, string reason, string requestId, CancellationToken ct)
+    {
+        RequireWritable();
+        await workflows.UnpauseWorkflowExecutionAsync(new UnpauseWorkflowExecutionRequest
+        {
+            Namespace = ns,
+            WorkflowId = workflowId,
+            RunId = runId,
+            Reason = reason,
+            Identity = Identity,
+            RequestId = requestId,
+        }, deadline: Deadline, cancellationToken: ct);
+    }
+
+    /// <summary>
     /// Temporal: RequestCancelWorkflowExecution (workflow kendisi iptal komutuyla kapanır). Aynı <paramref name="requestId"/>
     /// ile yeniden denemek (çift tıklama, süre aşımından sonra) tek istek sayılır.
     /// </summary>

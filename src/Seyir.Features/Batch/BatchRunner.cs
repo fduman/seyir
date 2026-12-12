@@ -241,9 +241,9 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
 
     private sealed record HistoryPage(IReadOnlyList<Temporalio.Api.History.V1.HistoryEvent> Events, ByteString Next);
 
-    /// <summary>Yeniden taramanın sorgusu: ilk geçişte sorgu olduğu gibi, sonra yalnızca çalışanlar.</summary>
+    /// <summary>Yeniden taramanın sorgusu: ilk geçişte sorgu olduğu gibi, sonra yalnızca açıklar (çalışan ya da duraklatılmış).</summary>
     public static string RescanQueryOf(string query, int rescans) =>
-        rescans == 0 ? query : $"({query}) AND ExecutionStatus = 'Running'";
+        rescans == 0 ? query : $"({query}) AND ExecutionStatus IN ('Running', 'Paused')";
 
     /// <summary>Sorguya uyan sayı; okunamazsa null (yeniden tarama yapılmaz).</summary>
     private async Task<long?> CountAsync(WorkflowService.WorkflowServiceClient api, string ns, string query, CancellationToken ct)

@@ -431,19 +431,15 @@ public sealed partial class FlowMachine
         _unstartedSteps++;
     }
 
-    /// <summary>Bekleyen denemeyi lane'e verir ve ScheduleToStart süresini kurar.</summary>
+    /// <summary>
+    /// Bekleyen denemeyi lane'e verir ve ScheduleToStart süresini kurar. Workflow duraklatılmışsa yalnızca süre kurulur
+    /// (Temporal'da da işler); görev duraklatma kalkınca verilir (<see cref="AddStepDispatchTask"/>).
+    /// </summary>
     private void DispatchStep(StepInfo step, DateTimeOffset now)
     {
         step.AttemptScheduledTime = Timestamp.FromDateTimeOffset(now);
         Pending.UpsertSteps.Add(step.ScheduledEventId);
-        AddDispatchTask(now, new DispatchRecord
-        {
-            RealmId = Info.RealmId,
-            FlowId = Info.FlowId,
-            RunId = Info.RunId,
-            TaskQueue = step.Scheduled.TaskQueue.Name,
-            Step = new StepDispatch { ScheduledEventId = step.ScheduledEventId, Attempt = step.Attempt },
-        });
+        AddStepDispatchTask(step, now);
         if (Positive(step.Scheduled.ScheduleToStartTimeout) is { } toStart)
         {
             AddStepTimeout(step, TimeoutType.ScheduleToStart, now + toStart);

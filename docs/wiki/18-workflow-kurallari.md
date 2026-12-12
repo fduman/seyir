@@ -4,10 +4,12 @@
 > bu sırada worker'lara iş dağıtılmaya devam ettiği için yavaştır: her workflow hem çalışıp geçmişini büyütür hem de
 > sonlandırma yazılarıyla yarışır. *Workflow kuralı*, bir sorguya uyan **çalışan workflow'ları durdurur** (hold): tek tek
 > workflow'lara dokunmadan, yalnızca işlerini dağıtmayarak. Küme rahatlar, sonra toplu sonlandırma
-> ([16 — Batch işleri](16-batch.md)) çalıştırılır. Temporal'ın aynı adlı *workflow rule* RPC'leri farklıdır (activity
-> başlarken koşula uyanı duraklatır) ve Seyir'de yoktur.
+> ([16 — Batch işleri](16-batch.md)) çalıştırılır. Temporal'ın aynı adlı *workflow rule* RPC'leri başka bir iş görür:
+> koşula uyan activity'yi başlarken duraklatır. Seyir onları da destekler ve aynı depoda tutar
+> ([Temporal workflow rule'ları](#temporal-workflow-ruleları-activity-duraklatma)).
 
-**Durum:** kural altyapısı, yönetim API'si, `HOLD`, `BLOCK_START` ve arayüz (sihirbaz ve kurallar sayfası) var.
+**Durum:** kural altyapısı, yönetim API'si, `HOLD`, `BLOCK_START`, Temporal'ın `WorkflowService` workflow rule RPC'leri
+(activity duraklatma) ve arayüz (sihirbaz ve kurallar sayfası) var.
 
 ## Özet
 
@@ -37,6 +39,9 @@ verir. Kural eklemek ya da kaldırmak hiçbir run'a yazı yapmaz; 1,5 milyon wor
 | [Lane.cs](../../src/Seyir.Core/Lanes/Lane.cs) | Park etme (`ParkLocked`) ve kural kalkınca yeniden okuma (`ReleaseParked`) |
 | [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs) | Alarm işleyicisinin ertelediği alarmları atlaması (`keep`) ve yeniden okuması |
 | [FlowTaskStarter.cs](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs) | Kesin kapı: bilgisi olmayan kayıtta flow'a bakar (`TaskHeldException`) |
+| [ActivityRuleMatcher.cs](../../src/Seyir.Core/Rules/ActivityRuleMatcher.cs) | Temporal activity koşulu → bellekteki koşul (`ActivitySubject` üzerinde) |
+| [FlowMachine.Pause.cs](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs) | Activity kuralının makinedeki payı (`PauseByActivityRule`, `TriggerActivityRule`); workflow duraklatma ([06](06-flow-ozellikler.md)) |
+| [WorkflowServiceEndpoint.Rules.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs) | Temporal'ın workflow rule RPC'leri |
 
 ## Koşul dili
 
@@ -58,13 +63,13 @@ kaydı okur, sürümü bir artırır ve `IClusterSettingsStore.CompareAndSetAsyn
 baştan dener. Sınırlar: 100 kural, 4096 karakter sorgu, 1 sn – 30 gün süre. **Süre zorunludur:** unutulan bir kural
 kümeyi sonsuza dek durdurmasın. Süresi dolan kural okunurken görünmez, bir sonraki yazıda kayıttan düşer.
 
-**Çözülemeyen kural kümeyi durdurmaz.** [`Decode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L187) kaydı protobuf
+**Çözülemeyen kural kümeyi durdurmaz.** [`Decode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L239) kaydı protobuf
 alanlarını tek tek yürüyerek okur: her kural girdisi ayrı çözülür ve denetlenir (kimlik, namespace kimliği, oluşturma ve
 bitiş zamanı, bu sürümün derleyebildiği sorgu). Çözülemeyen girdi (bozulma ya da daha yeni bir sürümün yazdığı kural)
 atlanır ve `WorkflowRuleSet.broken_rules`'a konur: kimliği okunabildiyse o, okunamadıysa `broken-` + baytların özeti.
 Diğer kurallar yürürlüğe girer, düğüm cell almaya devam eder. Bozuk girdi hiçbir workflow'a uygulanmaz, süresi dolmaz;
-[`Encode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L223) onu sonraki yazılarda ham baytlarıyla geri yazar (yeni
-sürümün kuralı kaybolmasın). Yalnızca silinebilir; uzatma `InvalidArgument` döner, aynı kimlikte yeni kural `AlreadyExists`.
+[`Encode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L275) onu sonraki yazılarda ham baytlarıyla geri yazar (yeni
+sürümün kuralı kaybolmasın). Yalnızca silinebilir; uzatma `InvalidArgument` döner, aynı kimlikte (ve okunabildiyse aynı namespace'te) yeni kural `AlreadyExists`.
 100 kural sınırına sayılır. Düğüm her bozuk girdiyi bir kez bildirir
 ([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L295)): `Error` log (olay 1306) ve
 `seyir_rule_decode_failures` sayacı. Kaydın kendisi okunamazsa (depo hatası, base64 ya da üst düzey alanlar bozuk) eski
@@ -197,10 +202,10 @@ turn açar, worker'lara gider) canlı trafik yavaşlar: 100K durdurulmuş ve ask
   silme aralığı (`_releasePages`) vardır. Ana konum yeni alarmları okumaya devam eder: salıverme sürerken kurulan timer
   sırasını beklemez.
 - Geçiş bölgeden sayfa okur. Hâlâ durdurulan alarm yine atlanır (`_heldMin`'e girer). Diğerleri için
-  [`WorkflowRuleBook.TryRelease`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L89) jeton ister: jeton varsa alarm
+  [`WorkflowRuleBook.TryRelease`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L128) jeton ister: jeton varsa alarm
   işlenir; yoksa sayfa orada kesilir, geçiş bir sonraki jetona kadar bekler (`_releaseAt`) ve kaldığı yerden sürer. Bölge
   bitince geçiş kapanır (`IsReleasing`). Geçiş sayfa okumadan önce jeton olup olmadığına harcamadan bakar
-  ([`WorkflowRuleBook.ReleaseWait`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L95)); jeton yoksa okumaz, bekler.
+  ([`WorkflowRuleBook.ReleaseWait`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L134)); jeton yoksa okumaz, bekler.
   Kova düğümün bütün cell'lerince paylaşıldığından, aksi halde her cell jetonsuz kaldıkça 10 ms'de bir tam sayfa okurdu.
 - Jeton kovası düğüm başınadır, bütün cell'ler paylaşır: saniyede `ReleasesPerSecond` (`Seyir:Rules:ReleasesPerSecond`,
   varsayılan 500), en çok 100 ms'lik birikim. Sıfır ya da eksi değer sınırı kaldırır (eski davranış).
@@ -223,7 +228,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
   signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
   ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
-  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1165)).
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1190)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
   ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1349)); `PlanQuery` `NotReady` döner (#L1427).
@@ -251,7 +256,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
 ### Kuyrukta bekleme süresinin uzaması
 
 `WorkflowRuleBook` kalkan kuralları (koşul ve yürürlük aralığı; en çok 256, 7 gün) bellekte hatırlar.
-[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L175) bir workflow'un bir aralıkta kalkmış kurallarca
+[`HeldDuring`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L214) bir workflow'un bir aralıkta kalkmış kurallarca
 durdurulduğu toplam süreyi verir. Başlamamış step'in `ScheduleToStart` ya da `ScheduleToClose` alarmı ateşlenince
 [`ExtendStepTimeoutForHold`](../../src/Seyir.Core/Flows/FlowMachine.Hold.cs#L112) son tarihi bu kadar uzatır ve
 gelecekteyse alarmı yeniden kurar. Bellekte tutulduğu için düğüm yeniden başlarsa unutulur: o zaman zaman aşımı yazılır ve
@@ -265,7 +270,8 @@ activity retry politikasına göre yeniden denenir.
   başlamış olanlar: `StartTime > CreatedAt`, kural kitabıyla aynı sınır). İlk cell'in sahibi dakikada bir görünürlük
   deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L370)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
-- `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
+- `DescribeWorkflowRule.running_workflows`: kurala uyan açık workflow sayısı (`ExecutionStatus IN ('Running', 'Paused')`:
+  duraklatılmış workflow görünürlükte `Paused`'tır ama açıktır; aynı sayım,
   [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L417)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
 
@@ -275,7 +281,7 @@ Karar başlatma yazısından önce, motorun başlatma kararında verilir
 ([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L735)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
-uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L153) ile bulunur.
+uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L192) ile bulunur.
 
 | Yol | Sonuç |
 | --- | --- |
@@ -291,6 +297,90 @@ uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/Workflo
 (`RuleSubject.RunStart` > kuralın `CreatedAt`'i). Kuraldan önce başlamış çalışanlar durdurulmaz (onlar için `HOLD`
 gerekir); ama continue-as-new ile doğan ardılları durdurulur. Kural kalkınca bu run'lar `HOLD`'daki gibi sürer.
 Kalkmış bir `BLOCK_START` kuralının durdurduğu süre de yalnızca bu run'lar için sayılır (`HeldDuring`).
+
+## Temporal workflow rule'ları (activity duraklatma)
+
+Temporal'da *workflow rule* bir namespace'te, sorguya uyan workflow'ların koşula uyan activity'lerini **başlarken
+duraklatır** (activity pause: activity'nin denemesi dağıtılmaz, `UnpauseActivity` gelene kadar bekler; workflow'un geri
+kalanı çalışmaya devam eder). Kural `WorkflowRuleSpec`'tir: kimlik, görünürlük sorgusu (`visibility_query`), tetikleyici
+(`activity_start.predicate`), eylemler ve isteğe bağlı bitiş (`expiration_time`). Davranış Temporal sunucu kaynağından
+(v1.64 civarı: `service/frontend/namespace_handler.go`, `service/history/workflow/matcher`,
+`service/history/api/recordactivitytaskstarted`, `RetryActivity`) doğrulandı.
+
+**RPC'ler** ([WorkflowServiceEndpoint.Rules](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs)):
+`CreateWorkflowRule`, `DescribeWorkflowRule`, `DeleteWorkflowRule`, `ListWorkflowRules`, `TriggerWorkflowRule`. Kurallar
+`HOLD`/`BLOCK_START` kurallarıyla aynı kayıttadır (`WorkflowRule.activity_pause` ve `activity_predicate`); aynı yayılma,
+sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler bir özellik bayrağının
+(`frontend.workflowRulesAPIsEnabled`, varsayılan kapalı) arkasındadır; Seyir'de her zaman açıktır.
+
+**Değerlendirme** (Temporal'daki üç yer):
+
+1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L915), yalnızca `attempt`
+   ≤ 1). Uyarsa duraklatma yazılır (sonuç `Ok`, ama `StartedTime` boş kalır) ve lane'in görevi düşer; worker'a iş
+   verilmez (`FlowTaskStarter.StartStepAsync` başlamayı `StartedTime`'a bakarak anlar). Eager activity'de de
+   değerlendirilir (Temporal'da eager başlatma bu yoldan geçmez). Elle sürdürülen (`UnpauseActivity`) ilk deneme, kural
+   durdukça her başlamada yeniden duraklatılır; kural silinmelidir (Temporal'da da öyle).
+2. Başarısız denemenin yeniden denenme kararı (`RetryStateFor`): deneme artmadan, durum `Started` iken, hata yeniden
+   denenebilirse ve **deneme hakkı ya da süre denetiminden önce**. Uyan activity başarısız olmaz: deneme bir artar,
+   duraklatılır ve sonraki deneme duraklatma kalkınca dağıtılır (Temporal `RetryActivity`).
+3. Yeniden deneme zamanlayıcısı (`RetryStep`, durum `Scheduled`): uyarsa deneme dağıtılmaz.
+
+`BackoffInterval` Temporal'daki gibi denemenin zamanlandığı an (geri çekilmedeyse `RetryAt`) ile önceki denemenin bittiği
+an (`StepInfo.last_attempt_complete_time`) arasıdır: zamanlayıcıda yeni denemeden önce beklenen süre, yeniden deneme
+kararında önceki bekleme. Durum Temporal'ın `getActivityState`'i gibidir: başlamış deneme `Started`, değilse iptal
+istenmişse `CancelRequested`. Uyan activity
+[`PauseByActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L153) ile duraklatılır: `PauseInfo.Rule`
+{kural kimliği, kuralı oluşturanın kimliği, açıklama} dolar. Temporal'daki gibi **olay yazılmaz**. Duraklatılan activity
+`UnpauseActivity` (ya da toplu unpause) ile sürer. Kuralı silmek duraklatılmışları sürdürmez.
+
+**Koşul dili** ([ActivityRuleMatcher](../../src/Seyir.Core/Rules/ActivityRuleMatcher.cs)):
+
+| Alan | İşleçler |
+| --- | --- |
+| `ActivityId`, `ActivityType`, `TaskQueue` | `=`, `!=`, `STARTS_WITH`, `NOT STARTS_WITH` |
+| `ActivityState` (eş anlamlısı `ActivityStatus`) | `=`, `!=`; `Scheduled`, `Started`, `Paused`, `CancelRequested` |
+| `Attempts` (eş anlamlısı `ActivityAttempt`) | karşılaştırmalar, `BETWEEN` |
+| `BackoffInterval` (saniye) | karşılaştırmalar, `BETWEEN`; ilk denemede hiçbir koşula uymaz |
+
+Boş koşul Temporal'daki gibi **hiçbir activity'ye uymaz**. Workflow sorgusu `HOLD` kurallarının diliyle aynıdır
+(`RuleMatcher.CompileOptional`); boş sorgu namespace'in bütün workflow'larına uyar (Temporal'da da öyle).
+
+**Seyir kuralları Temporal listesinde.** `ListWorkflowRules` namespace'in bütün kurallarını döner
+([`ToTemporal`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Rules.cs#L180)). `HOLD`/`BLOCK_START`
+kuralları tetikleyicisiz ve eylemsiz görünür; açıklamaları `[Seyir workflow rule: HOLD, BLOCK_START] <gerekçe>`
+biçimindedir. Okunamayan kural `[Seyir: unreadable rule …]` açıklamasıyla görünür. İkisi de Temporal API'siyle
+okunabilir ve silinebilir. Tersine, activity kuralları yönetim API'sinde `WORKFLOW_RULE_ACTION_ACTIVITY_PAUSE` eylemi
+ve `activity_predicate` alanıyla görünür. Sayımları yapılmaz. Bitişi olan activity kuralı uzatılabilir (bitiş şimdi +
+süre olur, 30 günden uzak bir Temporal bitişi kısalabilir); bitişi olmayanı uzatmak `InvalidArgument` döner.
+
+**`TriggerWorkflowRule`** tek bir workflow'a uygulanır: kimlikle verilen (activity kuralı olmalı) ya da istekte tanımlanan
+kural, o workflow'un bekleyen activity'leri arasında koşula uyanları hemen duraklatır
+([`TriggerActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L196)). Çalışan deneme bunu sonraki
+heartbeat'te `activity_paused` olarak öğrenir. `applied` en az bir activity duraklatıldıysa `true`'dur. Kuralın workflow
+sorgusu burada denetlenmez. Workflow istekteki workflow'dur.
+
+### Temporal'dan farklar
+
+| Konu | Temporal | Seyir |
+| --- | --- | --- |
+| `TriggerWorkflowRule` | `Unimplemented` | Çalışır (yukarıda) |
+| Koşul ve sorgu denetimi | Oluştururken yalnızca kimlik ve spec varlığı; geçersiz koşul değerlendirmede uymaz | Oluştururken derlenir, geçersizse `InvalidArgument`; tetikleyici `activity_start` ve eylemler `activity_pause` olmalı |
+| `LastFailure`, `StartedTime` koşul alanları | Var | Yok (`InvalidArgument`) |
+| `request_id` | Kullanılmaz | Aynı istek aynı kuralı döner |
+| Kimlik uzunluğu | 1000 | 200 (Seyir kurallarının sınırı) |
+| Kural sayısı | Namespace başına 10 (ayar) | Küme başına 100 (bütün kural türleri ve namespace'ler; bir namespace'in kuralları acil `HOLD`'a yer bırakmayabilir) |
+| Kimliğin tekilliği | Namespace içinde | Namespace içinde (namespace'i okunamayan bozuk kural her namespace'te sayılır) |
+| Koşul dili | `Attempts`/`BackoffInterval`'da `NOT` ve `BETWEEN` yok (`BETWEEN` yalnızca `StartedTime`'da) | `NOT` ve `BETWEEN` kabul edilir |
+| Eager activity | Kural değerlendirilmez | Değerlendirilir |
+| Geçmiş bir `expiration_time` | Kabul edilir | `InvalidArgument` |
+| Sorguda `ExecutionStatus` | Gerçek durum | Her zaman `Running` sayılır (`RuleMatcher`; `Paused` aranırsa hiçbir workflow'a uymaz) |
+| `StartTime` (sorguda) | Run'ın başlangıcı | Zincirin ilk run'ınınki (yukarıda) |
+| `force_scan` | Saklanır, uygulanmaz | Yok sayılır |
+| Bitiş | İsteğe bağlı; süresi dolan kural listede kalır | İsteğe bağlı; süresi dolan kural görünmez ve sonraki yazıda düşer |
+
+Hata kodları Temporal'ınkiyle aynıdır: olmayan kimlik ve var olan kimlik `InvalidArgument`
+("Workflow Rule with this ID not Found." / "... already exists."). Temporal'ın `StartBatchOperation`'ında kural
+tetiklemenin toplu hâli yoktur; Seyir'de de yoktur.
 
 ## Yönetim API'si
 
@@ -311,7 +401,8 @@ Arayüz kuralları `AdminService` üzerinden yönetir ([RulesApi](../../src/Seyi
 [12 — Arayüz](12-host-gozlem-ui.md)):
 
 1. Workflow listesinde filtre seçilir, **Askıya al** ([HoldWizard](../../src/Seyir.Ui/Components/HoldWizard.razor)).
-   Kural listenin durum hariç filtresiyle konur; sayım `ExecutionStatus = 'Running' AND (filtre)` ile yapılır.
+   Kural listenin durum hariç filtresiyle konur; sayım `ExecutionStatus IN ('Running', 'Paused') AND (filtre)` ile yapılır
+   (`RuleText.RunningQuery`; **Hepsini sonlandır** da bu sorguyla çalışır, duraklatılmışlar da sonlandırılır).
 2. Kural konunca diyalog saniyede bir `DescribeCluster` ile üyelerin `rules_version`'ına bakar ("N/N düğüm uyguladı").
    Sürümünü bildirmeyen üye uygulamamış sayılır.
 3. Bütün düğümler uygulayınca **Hepsini sonlandır** aynı sorguyla bir terminate batch'i başlatır ve işin sayfasına gider.
@@ -341,6 +432,11 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
   kalkışı) ve jeton kovası; askıda biten activity denemesinin hak tüketmemesi (hata, "duraklatıldı" iptali, `StartToClose`);
   sahibin durdurduğu ama lane düğümünün durdurmadığı işin yeniden okunması; ertelenen turn'de signal-with-start.
 - `FlowMachineScheduleTests`: engellenen zamanlanmış başlatma atlanır ve sayılır.
+- [FlowMachinePauseTests](../../tests/Seyir.Core.Tests/FlowMachinePauseTests.cs): activity kuralı ilk başlamada ve
+  yeniden denemede duraklatır (olay yazmadan), workflow sorgusuna ve bitişe uyar, tetikleme; koşul dili.
+- [WorkflowPauseApiTests](../../tests/Seyir.Sdk.Tests/WorkflowPauseApiTests.cs): Temporal RPC'leriyle kural CRUD'u,
+  `HOLD` kuralının Temporal listesinde görünmesi, hata kodları, SDK worker'ıyla kuralın activity'yi duraklatması ve
+  `UnpauseActivity` ile sürmesi, tetikleme.
 - `WorkflowRuleApiTests`: SDK'yla engellenen başlatma ve signal-with-start (`FailedPrecondition`).
 - `ClusterSettingsStoreContract`: `GetAsync` ve `CompareAndSetAsync`, bütün depolarda.
 - [UiRulesTests](../../tests/Seyir.Sdk.Tests/UiRulesTests.cs): arayüzün kural akışı gerçek sunucuya karşı (koy, yayılma,
@@ -367,6 +463,10 @@ Yazma işlemleri `Seyir:Ui:ReadOnly=false` ister.
 
 ## Bilinen eksikler
 
+- Activity kuralının koşulunda `LastFailure` ve `StartedTime` yok. Temporal'ın kural uygulamasının arama özniteliği
+  (`TemporalPauseInfo`) doldurulmaz.
+- Hem duraklatılmış (`PauseWorkflowExecution`) hem `HOLD` kuralına uyan run'da teşhis yalnızca `workflow.paused`
+  bulgusunu, arayüz yalnızca "Duraklatıldı" rozetini gösterir.
 - Schedule'ın engellenen çalışma sayısı (`rule_blocked_count`) Describe'da görünmez.
 - Karışık sürümlü kümede eski sürüm düğümler durdurmaz.
 - Sticky kuyrukta park edilen turn kural kalkınca o kuyruktan verilir; worker önbelleği gitmişse sticky `ScheduleToStart`
