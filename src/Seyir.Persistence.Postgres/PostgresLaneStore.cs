@@ -59,9 +59,9 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         // Satır-değer karşılaştırması PK'nin (…, subqueue, pass, task_no) aralık taramasıdır.
         await using var select = db.CreateCommand(
-            "SELECT pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
-            "WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND subqueue = $4 AND (pass, task_no) > ($5, $6) " +
-            "ORDER BY pass, task_no LIMIT $7");
+            "SELECT subqueue, pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND (subqueue, pass, task_no) > ($4, $5, $6) " +
+            "ORDER BY subqueue, pass, task_no LIMIT $7");
         AddKey(select.Parameters, lane);
         select.Parameters.Add(new NpgsqlParameter<short> { TypedValue = subqueue });
         select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = after.Pass });
@@ -71,7 +71,7 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            tasks.Add(new LaneTask(r.GetInt64(1), PostgresFlowStore.ReadBlob(r, 2), subqueue, r.GetInt64(0)));
+            tasks.Add(new LaneTask(r.GetInt64(2), PostgresFlowStore.ReadBlob(r, 3), r.GetInt16(0), r.GetInt64(1)));
         }
         return tasks;
     }

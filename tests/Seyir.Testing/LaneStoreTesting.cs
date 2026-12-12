@@ -6,13 +6,8 @@ namespace Seyir.Testing;
 public static class LaneStoreTesting
 {
     /// <summary>Lane'in işleri, subqueue sırasıyla, en çok <paramref name="limit"/> tane.</summary>
-    public static async ValueTask<IReadOnlyList<LaneTask>> ReadAllAsync(this ILaneStore store, LaneKey lane, int limit, CancellationToken ct)
+    public static ValueTask<IReadOnlyList<LaneTask>> ReadAllAsync(this ILaneStore store, LaneKey lane, int limit, CancellationToken ct)
     {
-        var all = new List<LaneTask>();
-        for (short subqueue = 1; subqueue <= LaneSubqueues.Levels && all.Count < limit; subqueue++)
-        {
-            all.AddRange(await store.ReadAsync(lane, subqueue, LaneCursor.Start, limit - all.Count, ct));
-        }
-        return all;
+        return store.ReadAsync(lane, 1, LaneCursor.Start, limit, ct);
     }
 }

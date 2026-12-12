@@ -257,7 +257,9 @@ public sealed class Lane : IDisposable
     private readonly SemaphoreSlim _io = new(1, 1);
 
     private readonly LinkedList<Waiter> _waiters = new();
-    private readonly LinkedList<LaneTask> _backlog = new();
+    // Öncelik seviyesi başına backlog, okuma konumu ve park bilgisi (_lock altında; indeks = subqueue - 1). Poll en küçük
+    // seviyeden alır (Temporal: priority subqueue'ları).
+    private readonly Subqueue[] _subqueues = [.. Enumerable.Range(0, LaneSubqueues.Levels).Select(_ => new Subqueue())];
     private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     // Teslim edilmiş ya da bayat bulunmuş, store'dan henüz silinmemiş işler: yeniden okunursa belleğe alınmaz.
@@ -283,13 +285,11 @@ public sealed class Lane : IDisposable
     private readonly RateWindow _dispatched;
     private readonly RateWindow _busy;
     private readonly long _created;
-    private bool _storeMayHaveMore = true; // ilk kullanımda store'dan yüklenir
-    private long _loadedUpTo;
     // Türü tanınmayan, süre dolana kadar bekletilen işler ve backlog'a dönecekleri an (_lock altında; bellekte, store'da kalır).
     private readonly List<(LaneTask Task, long Until)> _held = [];
-    // Workflow kuralıyla park edilen işler (store'da kalır, bellekte tutulmaz; _lock altında): kural kalkınca en küçüğünden
-    // yeniden okunur. _releases her kural kalkışında artar: o sırada süren bir okuma park bilgisini ezmesin diye atılır.
-    private long _parkedMin = long.MaxValue;
+    // Workflow kuralıyla park edilen işler (store'da kalır, bellekte tutulmaz; _lock altında): kural kalkınca her seviyede
+    // en küçüğünden yeniden okunur (Subqueue.ParkedMin). _releases her kural kalkışında artar: o sırada süren bir okuma park
+    // bilgisini ezmesin diye atılır.
     private long _parkedCount;
     private int _releases;
     private Epoch? _epoch; // yazılar _io ve _lock altında; okumalar ikisinden biri altında
@@ -420,7 +420,7 @@ public sealed class Lane : IDisposable
         {
             lock (_lock)
             {
-                return _backlog.Count;
+                return InMemoryLocked();
             }
         }
     }
@@ -447,7 +447,7 @@ public sealed class Lane : IDisposable
             {
                 _fenceWanted++;
             }
-            _storeMayHaveMore = true;
+            MarkStoreMayHaveMoreLocked();
             while (TakeWaiterLocked() is { } w)
             {
                 kicked.Add(w); // her bekleyen yeniden baksın: store'da birden çok iş olabilir
@@ -1060,7 +1060,15 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            _storeMayHaveMore = true;
+            MarkStoreMayHaveMoreLocked();
+        }
+    }
+
+    private void MarkStoreMayHaveMoreLocked()
+    {
+        foreach (var q in _subqueues)
+        {
+            q.StoreMayHaveMore = true;
         }
     }
 
@@ -1079,16 +1087,15 @@ public sealed class Lane : IDisposable
             {
                 return;
             }
-            var (after, generation, releases) = LoadPosition();
+            var (subqueue, after, generation, releases) = LoadPosition();
             lock (_lock)
             {
                 _loading = true;
             }
             try
             {
-                // Şimdilik her iş orta seviyede ve pass 0 (öncelik eşleşmesi ve fairness sonraki adımlarda).
-                var loaded = await _store.ReadAsync(_key, LaneSubqueues.Default, new LaneCursor(0, after), _options.BacklogReadBatch, ct);
-                AddLoaded(loaded, generation, releases, HeldOf(loaded));
+                var loaded = await _store.ReadAsync(_key, subqueue, after, _options.BacklogReadBatch, ct);
+                AddLoaded(subqueue, loaded, generation, releases, HeldOf(loaded));
             }
             finally
             {
@@ -1257,17 +1264,54 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            return _backlog.Count == 0 && _storeMayHaveMore;
+            return LoadTargetLocked() != 0;
         }
     }
 
-    private (long After, int Generation, int Releases) LoadPosition()
+    /// <summary>
+    /// Store'dan okunacak seviye: bellekte işi olan bir seviyeden önce gelen, store'da işi olabilecek ilk seviye (yoksa 0).
+    /// Daha öncelikli işler okunmadan daha düşük öncelikli bir iş verilmez.
+    /// </summary>
+    private short LoadTargetLocked()
+    {
+        for (short s = 1; s <= LaneSubqueues.Levels; s++)
+        {
+            var q = _subqueues[s - 1];
+            if (q.Backlog.Count > 0)
+            {
+                return 0;
+            }
+            if (q.StoreMayHaveMore)
+            {
+                return s;
+            }
+        }
+        return 0;
+    }
+
+    private (short Subqueue, LaneCursor After, int Generation, int Releases) LoadPosition()
     {
         lock (_lock)
         {
-            return (_loadedUpTo, _reloadWanted, _releases);
+            short s = LoadTargetLocked();
+            return (s, _subqueues[s - 1].LoadedUpTo, _reloadWanted, _releases);
         }
     }
+
+    private int InMemoryLocked()
+    {
+        int n = 0;
+        foreach (var q in _subqueues)
+        {
+            n += q.Backlog.Count;
+        }
+        return n;
+    }
+
+    private Subqueue SubqueueOf(LaneTask task) => _subqueues[task.Subqueue - 1];
+
+    /// <summary>Konumdan hemen önceki konum: ondan sonrasını okumak o konumdaki işi de getirir.</summary>
+    private static LaneCursor Before(LaneCursor c) => new(c.Pass, c.TaskNo - 1);
 
     /// <summary>Okunan işlerden durdurulan workflow'larınkiler (kilit dışında çözülür; kural yoksa null).</summary>
     private bool[]? HeldOf(IReadOnlyList<LaneTask> loaded)
@@ -1285,7 +1329,7 @@ public sealed class Lane : IDisposable
     }
 
     /// <summary>Okunan işleri belleğe alır ve iş başına bir bekleyeni (okuyan poller dışında) dürter.</summary>
-    private void AddLoaded(IReadOnlyList<LaneTask> loaded, int generation, int releases, bool[]? held)
+    private void AddLoaded(short subqueue, IReadOnlyList<LaneTask> loaded, int generation, int releases, bool[]? held)
     {
         List<Waiter> kicked = [];
         lock (_lock)
@@ -1294,28 +1338,47 @@ public sealed class Lane : IDisposable
             {
                 // Okuma sürerken bir kural kalktı ve park edilenler yeniden okunacak: bu okuma (eski kurallarla
                 // değerlendirildi) atılır, konum ilerlemez.
-                _storeMayHaveMore = true;
+                _subqueues[subqueue - 1].StoreMayHaveMore = true;
                 return;
             }
             for (int i = 0; i < loaded.Count; i++)
             {
                 var task = loaded[i];
+                var q = SubqueueOf(task);
+                if (task.Cursor <= q.LoadedUpTo)
+                {
+                    continue; // sonraki bir seviyenin zaten okunmuş (bellekte, teslim edilmiş ya da park edilmiş) işi
+                }
                 // teslim edilmiş: silinmeyi bekliyor ya da okuma sürerken silindi
                 if (!_pendingDeletes.ContainsKey(task.TaskNo) && !_deletedDuringLoad.Contains(task.TaskNo))
                 {
                     if (held is not null && held[i])
                     {
-                        ParkLocked(task.TaskNo);
+                        ParkLocked(task);
                     }
                     else
                     {
-                        _backlog.AddLast(task);
+                        q.Backlog.AddLast(task);
                     }
                 }
-                _loadedUpTo = task.TaskNo;
+                q.LoadedUpTo = task.Cursor;
             }
-            // Okuma sürerken gelen tazeleme ezilmesin: o durumda store'a yeniden bakılır.
-            _storeMayHaveMore = loaded.Count == _options.BacklogReadBatch || generation != _reloadWanted;
+            // Okuma (subqueue, pass, task_no) sırasıyla sonraki seviyelere de geçer: son okunan işin seviyesinden önceki
+            // seviyeler (okuma kısa kaldıysa hepsi) tamamen okundu. Okuma sürerken gelen tazeleme ezilmesin: o durumda
+            // store'a yeniden bakılır.
+            bool refreshed = generation != _reloadWanted;
+            int partial = loaded.Count == _options.BacklogReadBatch ? loaded[^1].Subqueue : LaneSubqueues.Levels + 1;
+            for (int s = subqueue; s <= LaneSubqueues.Levels; s++)
+            {
+                if (s < partial)
+                {
+                    _subqueues[s - 1].StoreMayHaveMore = refreshed;
+                }
+                else if (s == partial)
+                {
+                    _subqueues[s - 1].StoreMayHaveMore = true;
+                }
+            }
             for (int i = 1; i < loaded.Count && TakeWaiterLocked() is { } w; i++)
             {
                 kicked.Add(w);
@@ -1350,29 +1413,30 @@ public sealed class Lane : IDisposable
             {
                 _acceptedAt.TryAdd(task.TaskNo, _options.Time.GetTimestamp());
             }
-            if (task.TaskNo <= _loadedUpTo)
+            var q = SubqueueOf(task);
+            if (task.Cursor <= q.LoadedUpTo)
             {
                 // store'dan zaten okundu (yazı ile belleğe alma arasında bir yükleme); ikinci kez eklenmez
             }
-            else if (held && !_storeMayHaveMore)
+            else if (held && !q.StoreMayHaveMore)
             {
                 // Durdurulan workflow'un işi: kimse uyandırılmaz. Okunacak bir şey yoksa konum ilerler (iş yeniden taranmaz).
-                ParkLocked(task.TaskNo);
-                _loadedUpTo = task.TaskNo;
+                ParkLocked(task);
+                q.LoadedUpTo = task.Cursor;
                 return null;
             }
             else if (held)
             {
                 return null; // sırası gelince store'dan okunur ve orada park edilir
             }
-            else if (!_storeMayHaveMore && _backlog.Count < _options.MaxInMemoryBacklog)
+            else if (!q.StoreMayHaveMore && InMemoryLocked() < _options.MaxInMemoryBacklog)
             {
-                _backlog.AddLast(task);
-                _loadedUpTo = task.TaskNo;
+                q.Backlog.AddLast(task);
+                q.LoadedUpTo = task.Cursor;
             }
             else
             {
-                _storeMayHaveMore = true; // sırası gelince store'dan okunur (sıra korunur)
+                q.StoreMayHaveMore = true; // sırası gelince store'dan okunur (sıra korunur)
             }
             return TakeWaiterLocked();
         }
@@ -1419,7 +1483,7 @@ public sealed class Lane : IDisposable
         {
             if (_held[i].Until <= now)
             {
-                _backlog.AddLast(_held[i].Task);
+                SubqueueOf(_held[i].Task).Backlog.AddLast(_held[i].Task);
                 _held.RemoveAt(i);
             }
         }
@@ -1435,16 +1499,25 @@ public sealed class Lane : IDisposable
                 _queries.RemoveFirst();
                 return (null, query.Value.Task, null, false);
             }
-            if (_backlog.First is { } first)
+            bool reload = false;
+            foreach (var q in _subqueues)
             {
-                _backlog.RemoveFirst();
-                return (first.Value, null, null, false);
+                if (q.Backlog.First is { } first)
+                {
+                    q.Backlog.RemoveFirst();
+                    return (first.Value, null, null, false);
+                }
+                if (q.StoreMayHaveMore)
+                {
+                    reload = true; // önce bu seviye okunur: daha düşük öncelikli bir iş verilmez
+                    break;
+                }
             }
             if (_disposed)
             {
                 return (null, null, null, false); // kapandı: boş dön
             }
-            if (_storeMayHaveMore)
+            if (reload)
             {
                 return (null, null, null, true);
             }
@@ -1459,13 +1532,14 @@ public sealed class Lane : IDisposable
         Waiter? kick;
         lock (_lock)
         {
+            var backlog = SubqueueOf(task).Backlog;
             if (front)
             {
-                _backlog.AddFirst(task);
+                backlog.AddFirst(task);
             }
             else
             {
-                _backlog.AddLast(task);
+                backlog.AddLast(task);
             }
             kick = TakeWaiterLocked();
         }
@@ -1499,21 +1573,22 @@ public sealed class Lane : IDisposable
         {
             if (releases != _releases)
             {
-                _backlog.AddFirst(task);
+                SubqueueOf(task).Backlog.AddFirst(task);
                 return;
             }
-            ParkLocked(task.TaskNo);
+            ParkLocked(task);
         }
     }
 
-    private void ParkLocked(long taskNo)
+    private void ParkLocked(LaneTask task)
     {
         _parkedCount++;
-        if (taskNo < _parkedMin)
+        var q = SubqueueOf(task);
+        if (task.Cursor < q.ParkedMin)
         {
-            _parkedMin = taskNo;
+            q.ParkedMin = task.Cursor;
         }
-        _acceptedAt.Remove(taskNo);
+        _acceptedAt.Remove(task.TaskNo);
     }
 
     /// <summary>
@@ -1573,21 +1648,34 @@ public sealed class Lane : IDisposable
             {
                 return;
             }
-            long from = _parkedMin;
-            foreach (var t in _backlog)
-            {
-                from = Math.Min(from, t.TaskNo);
-            }
             foreach (var (t, _) in _held)
             {
-                from = Math.Min(from, t.TaskNo);
+                var held = SubqueueOf(t);
+                if (t.Cursor < held.ParkedMin)
+                {
+                    held.ParkedMin = t.Cursor; // yeniden okunacak
+                }
             }
-            _backlog.Clear();
             _held.Clear();
-            _loadedUpTo = Math.Min(_loadedUpTo, from - 1);
-            _parkedMin = long.MaxValue;
+            foreach (var q in _subqueues)
+            {
+                var from = q.ParkedMin;
+                foreach (var t in q.Backlog)
+                {
+                    if (t.Cursor < from)
+                    {
+                        from = t.Cursor;
+                    }
+                }
+                q.Backlog.Clear();
+                if (from != Subqueue.NoneParked && Before(from) < q.LoadedUpTo)
+                {
+                    q.LoadedUpTo = Before(from);
+                }
+                q.ParkedMin = Subqueue.NoneParked;
+                q.StoreMayHaveMore = true;
+            }
             _parkedCount = 0;
-            _storeMayHaveMore = true;
             while (TakeWaiterLocked() is { } w)
             {
                 kicked.Add(w);
@@ -1606,13 +1694,16 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             _epoch = null;
-            _backlog.Clear();
+            foreach (var q in _subqueues)
+            {
+                q.Backlog.Clear();
+                q.ParkedMin = Subqueue.NoneParked;
+                q.StoreMayHaveMore = true;
+                q.LoadedUpTo = LaneCursor.Start;
+            }
             _held.Clear(); // store'dan yeniden yüklenecekler
-            _parkedMin = long.MaxValue;
             _parkedCount = 0;
             _releases++; // süren okuma atılsın
-            _storeMayHaveMore = true;
-            _loadedUpTo = 0;
             while (TakeWaiterLocked() is { } w)
             {
                 kicked.Add(w);
@@ -1634,6 +1725,24 @@ public sealed class Lane : IDisposable
                 throw new LaneUnavailableException($"Lane {_key} is no longer hosted on this node.");
             }
         }
+    }
+
+    /// <summary>Bir öncelik seviyesinin bellekteki durumu (Temporal: subqueue). Bütün alanlar <see cref="_lock"/> altında.</summary>
+    private sealed class Subqueue
+    {
+        public static readonly LaneCursor NoneParked = new(long.MaxValue, long.MaxValue);
+
+        /// <summary>Bellekteki işler, okunma sırasıyla.</summary>
+        public readonly LinkedList<LaneTask> Backlog = new();
+
+        /// <summary>Store'dan bu konuma kadar okundu (ya da yazılıp belleğe alındı).</summary>
+        public LaneCursor LoadedUpTo = LaneCursor.Start;
+
+        /// <summary>Store'da okunmamış iş olabilir (ilk kullanımda store'dan yüklenir).</summary>
+        public bool StoreMayHaveMore = true;
+
+        /// <summary>Bu seviyede park edilen en küçük iş: kural kalkınca oradan yeniden okunur.</summary>
+        public LaneCursor ParkedMin = NoneParked;
     }
 
     private Waiter? TakeWaiter()

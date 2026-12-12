@@ -315,11 +315,12 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   yapılır.
 - **Subqueue ve pass** (Temporal: matching'in öncelik subqueue'ları ve fairness'ın "fair level"ı): her iş bir
   `Subqueue`'dadır (öncelik seviyesi, 1 en yüksek, `LaneSubqueues.Levels = 5`, önceliksiz iş `Default = 3`) ve subqueue
-  içinde (`Pass`, `TaskNo`) sırasıyla okunur. `ReadAsync(lane, subqueue, after, limit)` tek subqueue'dan, `LaneCursor`
-  konumundan (`(pass, task_no)`, sözlük sırası) sonrasını döner. Fairness kapalıyken `Pass` 0'dır, sıra `TaskNo`'nun
-  sırasıdır. Bugün `Lane` her işi orta seviyeye pass 0 ile yazar ve yalnızca oradan okur (öncelikli eşleşme henüz yok,
-  [07](07-lanes-workers.md)). Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan
-  okumak gerekir.
+  içinde (`Pass`, `TaskNo`) sırasıyla okunur. `ReadAsync(lane, subqueue, after, limit)` backlog'u (subqueue, pass,
+  task_no) sırasıyla, (`subqueue`, `after`)'dan sonrasını okur: önce o seviyede `LaneCursor` konumundan (`(pass, task_no)`,
+  sözlük sırası) büyük işler, sonra sonraki seviyelerin hepsi baştan (SQL'de üç sütunlu satır-değer karşılaştırması, PK
+  aralık taraması). Böylece boş seviyeler tek okumada geçilir. Fairness kapalıyken `Pass` 0'dır, sıra `TaskNo`'nun
+  sırasıdır. Bugün `Lane` her işi orta seviyeye pass 0 ile yazar (öncelikli eşleşme henüz yok, [07](07-lanes-workers.md)).
+  Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan okumak gerekir.
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
   [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1008)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde

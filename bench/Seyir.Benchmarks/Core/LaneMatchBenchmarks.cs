@@ -90,7 +90,7 @@ public class LaneMatchBenchmarks
         {
             lock (_lock)
             {
-                IReadOnlyList<LaneTask> page = [.. _tasks.Values.Where(t => t.Subqueue == subqueue && t.Cursor > after).Take(limit)];
+                IReadOnlyList<LaneTask> page = [.. _tasks.Values.Where(t => t.Subqueue > subqueue || t.Subqueue == subqueue && t.Cursor > after).Take(limit)];
                 return ValueTask.FromResult(page);
             }
         }

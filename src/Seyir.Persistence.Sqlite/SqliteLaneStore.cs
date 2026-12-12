@@ -45,9 +45,9 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var conn = await db.OpenAsync(ct);
         await using var select = Command(conn, null, lane,
-            "SELECT pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
-            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND subqueue = $subqueue AND (pass, task_no) > ($pass, $after) " +
-            "ORDER BY pass, task_no LIMIT $limit;");
+            "SELECT subqueue, pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND (subqueue, pass, task_no) > ($subqueue, $pass, $after) " +
+            "ORDER BY subqueue, pass, task_no LIMIT $limit;");
         select.Parameters.AddWithValue("$subqueue", subqueue);
         select.Parameters.AddWithValue("$pass", after.Pass);
         select.Parameters.AddWithValue("$after", after.TaskNo);
@@ -56,7 +56,7 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            tasks.Add(new LaneTask(r.GetInt64(1), SqliteBlobs.Read(r, 2), subqueue, r.GetInt64(0)));
+            tasks.Add(new LaneTask(r.GetInt64(2), SqliteBlobs.Read(r, 3), (short)r.GetInt64(0), r.GetInt64(1)));
         }
         return tasks;
     }

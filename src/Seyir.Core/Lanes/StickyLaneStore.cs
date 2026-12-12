@@ -57,7 +57,7 @@ public sealed class StickyLaneStore : ILaneStore
         lock (_lock)
         {
             IReadOnlyList<LaneTask> result = _lanes.TryGetValue(lane, out var e)
-                ? [.. e.Tasks.Values.Where(t => t.Subqueue == subqueue && t.Cursor > after).Take(limit)]
+                ? [.. e.Tasks.Values.Where(t => t.Subqueue > subqueue || t.Subqueue == subqueue && t.Cursor > after).Take(limit)]
                 : [];
             return ValueTask.FromResult(result);
         }

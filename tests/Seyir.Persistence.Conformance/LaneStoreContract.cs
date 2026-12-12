@@ -141,22 +141,23 @@ public abstract class LaneStoreContract : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Subqueues_are_read_separately_in_pass_then_task_order()
+    public async Task Tasks_are_read_by_subqueue_then_pass_then_task_and_reads_continue_into_later_subqueues()
     {
         var epoch = await Store.AcquireAsync(Lane, Ct);
         Assert.True(await Store.AppendAsync(Lane, epoch,
-            [T(1, subqueue: 5), T(2, subqueue: 1, pass: 300), T(3, subqueue: 1, pass: 100), T(4, subqueue: 1, pass: 100), T(5, subqueue: 1)], Ct));
+            [T(1, subqueue: 5), T(2, subqueue: 1, pass: 300), T(3, subqueue: 1, pass: 100), T(4, subqueue: 1, pass: 100), T(5, subqueue: 1), T(6)], Ct));
 
-        var first = await Store.ReadAsync(Lane, 1, LaneCursor.Start, 10, Ct);
-        Assert.Equal(new long[] { 5, 3, 4, 2 }, first.Select(t => t.TaskNo));
-        Assert.All(first, t => Assert.Equal(1, t.Subqueue));
-        Assert.Equal(new long[] { 0, 100, 100, 300 }, first.Select(t => t.Pass));
-        // Konum (pass, task_no): aynı pass'te sonraki iş, sonra büyük pass.
-        var next = await Store.ReadAsync(Lane, 1, new LaneCursor(100, 3), 10, Ct);
-        Assert.Equal(new long[] { 4, 2 }, next.Select(t => t.TaskNo));
-        Assert.Equal(1, (await Store.ReadAsync(Lane, 5, LaneCursor.Start, 10, Ct)).Single().TaskNo);
-        Assert.Empty(await ReadAsync(Lane, 10));
-        Assert.Equal(5, await Store.CountAsync(Lane, 100, Ct));
+        var all = await Store.ReadAsync(Lane, 1, LaneCursor.Start, 10, Ct);
+        Assert.Equal(new long[] { 5, 3, 4, 2, 6, 1 }, all.Select(t => t.TaskNo));
+        Assert.Equal(new short[] { 1, 1, 1, 1, 3, 5 }, all.Select(t => t.Subqueue));
+        Assert.Equal(new long[] { 0, 100, 100, 300, 0, 0 }, all.Select(t => t.Pass));
+        // Konum (subqueue, pass, task_no): aynı pass'te sonraki iş, sonra büyük pass, sonra sonraki seviyeler baştan.
+        Assert.Equal(new long[] { 4, 2 }, (await Store.ReadAsync(Lane, 1, new LaneCursor(100, 3), 2, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(new long[] { 6, 1 }, (await Store.ReadAsync(Lane, 1, new LaneCursor(300, 2), 10, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(new long[] { 6, 1 }, (await Store.ReadAsync(Lane, 2, new LaneCursor(long.MaxValue, long.MaxValue), 10, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(1, (await Store.ReadAsync(Lane, 3, new LaneCursor(0, 6), 10, Ct)).Single().TaskNo);
+        Assert.Empty(await Store.ReadAsync(Lane, 5, new LaneCursor(0, 1), 10, Ct));
+        Assert.Equal(6, await Store.CountAsync(Lane, 100, Ct));
     }
 
     [Fact]

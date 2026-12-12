@@ -11,11 +11,10 @@ namespace Seyir.Persistence.Mongo;
 /// subqueue, pass, task_no; belge karşılaştırması alan sırasıyla olduğundan <c>_id</c> sırası okuma sırasıdır).
 /// </summary>
 /// <remarks>
-/// Şema 4'ten önce yazılmış işler (<c>_id: {r, n, k, t}</c>) yeniden yazılmaz (Mongo adımı veri taşımaz): orta seviyenin
-/// (<see cref="LaneSubqueues.Default"/>) işleri gibi, pass 0 ile okunur. Lane'in epoch'u yalnız artar, iş numarası
-/// <c>epoch &lt;&lt; 32</c> ile başlar: eski biçimli işlerin numaraları yeni yazılanlarınkinden küçüktür, onları
-/// seviyenin başında okumak (pass, task_no) sırasını bozmaz. Belge karşılaştırması sayı türündeki değerlerde alan adına
-/// baktığı için (<c>q</c> &lt; <c>t</c>) iki biçimin aralıkları karışmaz. Silme iki biçimi de dener.
+/// Şema 4'ten önce yazılmış işler (<c>_id: {r, n, k, t}</c>) migration adımında taşınmaz (Mongo adımı veri taşımaz):
+/// lane devralınırken (<see cref="AcquireAsync"/>) orta seviyeye (<see cref="LaneSubqueues.Default"/>) pass 0 ile yeni
+/// biçimde yazılıp eskileri silinir. Lane işleri ancak devraldıktan sonra okur. Belge karşılaştırması sayı türündeki
+/// değerlerde alan adına baktığı için (<c>q</c> &lt; <c>t</c>) iki biçimin aralıkları karışmaz.
 /// </remarks>
 /// <remarks>
 /// Fence, cell'lerdekiyle aynı gerekçeyle iki türlüdür (wiki 17 §3.6, §3.9). Ekleme yeni belge yazar: devralmadan önce
@@ -30,14 +29,16 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
     /// <summary>Lane başına fence şeridi sayısı.</summary>
     public const int Stripes = 8;
 
-    /// <summary>Eski biçimli (subqueue'suz) işlerin pass'i (PostgreSQL ve SQLite'taki sütun varsayılanı gibi).</summary>
-    public const long LegacyPass = 0;
+    /// <summary>Eski biçimli işler devralmada bu kadarlık transaction'larla taşınır.</summary>
+    private const int LegacyBatch = 500;
 
     private readonly IMongoCollection<BsonDocument> _state = db.Collection(MongoNames.LaneState);
     private readonly IMongoCollection<BsonDocument> _tasks = db.Collection(MongoNames.LaneTask).WithReadConcern(ReadConcern.Local);
 
-    public async ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct) =>
-        await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
+    public async ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct)
+    {
+        await MoveLegacyTasksAsync(lane, ct);
+        return await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
         {
             var state = await _state.FindOneAndUpdateAsync(s, new BsonDocument("_id", Id(lane)), new BsonDocument("$inc", new BsonDocument("epoch", 1L)),
                 new FindOneAndUpdateOptions<BsonDocument> { IsUpsert = true, ReturnDocument = ReturnDocument.After }, c);
@@ -51,6 +52,43 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
             await db.Client.BulkWriteAsync(s, models, MongoFence.Ordered, c);
             return new Epoch(epoch);
         }, ct);
+    }
+
+    /// <summary>
+    /// Şema 4'ten önce yazılmış işleri (<c>{r, n, k, t}</c>) orta seviyeye pass 0 ile yeni biçimde yazar ve eskilerini
+    /// siler (PostgreSQL/SQLite'taki sütun varsayılanlarının karşılığı). Her parti tek transaction: önce yeni belge
+    /// (tekrarı zararsız), sonra eski silinir; iki düğüm aynı anda taşısa da iş kaybolmaz. Epoch'tan önce yapılır, fence
+    /// gerekmez: taşıma işin içeriğini ve sırasını değiştirmez (eski numaralar yenilerden küçüktür, seviyenin başına düşer).
+    /// </summary>
+    private async ValueTask MoveLegacyTasksAsync(LaneKey lane, CancellationToken ct)
+    {
+        var legacy = new BsonDocument("_id", new BsonDocument
+        {
+            { "$gte", LegacyId(lane, long.MinValue) }, { "$lte", LegacyId(lane, long.MaxValue) },
+        });
+        while (true)
+        {
+            var docs = await _tasks.Find(legacy).Sort(new BsonDocument("_id", 1)).Limit(LegacyBatch).ToListAsync(ct);
+            if (docs.Count == 0)
+            {
+                return;
+            }
+            await MongoTransactions.RunAsync(db, db.DurableTxn, async (s, c) =>
+            {
+                var models = new List<BulkWriteModel>(docs.Count + 1);
+                foreach (var d in docs)
+                {
+                    var id = TaskId(lane, new LaneTaskId(LaneSubqueues.Default, 0, d["_id"]["t"].AsInt64));
+                    models.Add(new BulkWriteUpdateOneModel<BsonDocument>(db.Namespace(MongoNames.LaneTask), new BsonDocument("_id", id),
+                        new BsonDocument("$setOnInsert", new BsonDocument("p", d["p"])), isUpsert: true));
+                }
+                models.Add(new BulkWriteDeleteManyModel<BsonDocument>(db.Namespace(MongoNames.LaneTask),
+                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(docs.Select(d => d["_id"]))))));
+                await db.Client.BulkWriteAsync(s, models, MongoFence.Ordered, c);
+                return true;
+            }, ct);
+        }
+    }
 
     public async ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct)
     {
@@ -82,29 +120,13 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
     public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        var tasks = new List<LaneTask>();
-        if (subqueue == LaneSubqueues.Default && after.Pass <= LegacyPass)
-        {
-            // Eski biçimli işler orta seviyenin başında. Sınırlar sayı türünde: yeni biçimli belgeler (q < t) aralığa girmez.
-            long from = after.Pass == LegacyPass ? after.TaskNo : long.MinValue;
-            var legacy = await _tasks.Find(new BsonDocument("_id", new BsonDocument
-                {
-                    { "$gt", LegacyId(lane, from) }, { "$lte", LegacyId(lane, long.MaxValue) },
-                }))
-                .Sort(new BsonDocument("_id", 1)).Limit(limit).ToListAsync(ct);
-            tasks.AddRange(legacy.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), subqueue, LegacyPass)));
-            if (tasks.Count == limit)
-            {
-                return tasks;
-            }
-        }
+        // Üst sınır son seviyenin sonu: eski biçimli belgeler (q < t) aralığa girmez.
         var docs = await _tasks.Find(new BsonDocument("_id", new BsonDocument
             {
-                { "$gt", TaskId(lane, new LaneTaskId(subqueue, after.Pass, after.TaskNo)) }, { "$lte", SubqueueEnd(lane, subqueue) },
+                { "$gt", TaskId(lane, new LaneTaskId(subqueue, after.Pass, after.TaskNo)) }, { "$lte", SubqueueEnd(lane, LaneSubqueues.Levels) },
             }))
-            .Sort(new BsonDocument("_id", 1)).Limit(limit - tasks.Count).ToListAsync(ct);
-        tasks.AddRange(docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), subqueue, d["_id"]["a"].AsInt64)));
-        return tasks;
+            .Sort(new BsonDocument("_id", 1)).Limit(limit).ToListAsync(ct);
+        return docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), (short)d["_id"]["q"].AsInt32, d["_id"]["a"].AsInt64)).ToList();
     }
 
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
@@ -127,7 +149,7 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
             if (tasks.Count > 0)
             {
                 models.Add(new BulkWriteDeleteManyModel<BsonDocument>(db.Namespace(MongoNames.LaneTask),
-                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(tasks.SelectMany(t => DeleteIds(lane, t)))))));
+                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(tasks.Select(t => TaskId(lane, t)))))));
             }
             var result = await db.Client.BulkWriteAsync(s, models, MongoFence.Verbose, c);
             if (result.UpdateResults[0].MatchedCount == 0)
@@ -175,15 +197,6 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         var id = Id(lane);
         id.Add("s", stripe);
         return id;
-    }
-
-    private static IEnumerable<BsonDocument> DeleteIds(LaneKey lane, LaneTaskId task)
-    {
-        yield return TaskId(lane, task);
-        if (task.Subqueue == LaneSubqueues.Default && task.Pass == LegacyPass)
-        {
-            yield return LegacyId(lane, task.TaskNo);
-        }
     }
 
     private static BsonDocument TaskId(LaneKey lane, LaneTaskId task)

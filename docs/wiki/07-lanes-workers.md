@@ -75,9 +75,9 @@ classDiagram
     }
     class Lane {
         -LinkedList~Waiter~ _waiters
-        -LinkedList~LaneTask~ _backlog
+        -Subqueue[] _subqueues
         -List _appends
-        -HashSet~long~ _pendingDeletes
+        -Dictionary _pendingDeletes
         -Epoch? _epoch
         -Lock _lock
         -SemaphoreSlim _io
@@ -134,9 +134,9 @@ classDiagram
   Payload kodlanmış `DispatchRecord`'dur (cell'in dispatch kuyruğundan gelen kaydın aynısı). Epoch her devralmada arttığı
   için yeni sahibin yazdığı işler eskilerinden her zaman büyük numaralıdır: sıra sahip değişse de korunur. `Subqueue`
   öncelik seviyesidir (1 en yüksek, `LaneSubqueues`), `Pass` fairness sırasıdır; store subqueue içinde (`Pass`, `TaskNo`)
-  sırasıyla okur ([10 §4.6](10-persistence.md)). Bugün `Lane` her işi `LaneSubqueues.Default` (3) seviyesine pass 0 ile
-  yazar, yalnızca oradan okur: davranış FIFO'dur. İşin önceliği `DispatchRecord.priority`'de taşınır ama henüz eşleşmeyi
-  etkilemez.
+  sırasıyla okur ([10 §4.6](10-persistence.md)). `Lane` seviye başına ayrı bellek ve okuma konumu tutar ve en küçük
+  seviyeden verir; ama bugün her işi `LaneSubqueues.Default` (3) seviyesine pass 0 ile yazar: davranış FIFO'dur. İşin
+  önceliği `DispatchRecord.priority`'de taşınır ama henüz eşleşmeyi etkilemez.
 - `LaneTaskId(Subqueue, Pass, TaskNo)`: işin store'daki tam anahtarı (silme bununla). `LaneCursor(Pass, TaskNo)`:
   subqueue içinde okuma konumu.
 
@@ -155,8 +155,7 @@ Tek bir lane bölümünün bütün eşleşme mantığı. Tuttuğu durum:
 | Alan | Anlamı |
 | --- | --- |
 | `_waiters` | Bekleyen poller'lar (FIFO). Her biri bir `Waiter` (bir `TaskCompletionSource<WaitOutcome>`). |
-| `_backlog` | Bellekteki backlog işleri (store'dakilerin sıralı bir ön kesiti, en çok `MaxInMemoryBacklog`). |
-| `_storeMayHaveMore`, `_loadedUpTo` | Store'da bellekte olmayan iş olabilir mi; store'dan okunan son `TaskNo`. |
+| `_subqueues` | Öncelik seviyesi başına (`Subqueue`, indeks = seviye - 1) bellekteki işler (`Backlog`: store'daki seviyenin sıralı bir ön kesiti; bütün seviyelerde toplam en çok `MaxInMemoryBacklog`), `StoreMayHaveMore` (store'da bellekte olmayan iş olabilir mi), `LoadedUpTo` (store'dan okunan ya da yazılıp belleğe alınan son konum, `LaneCursor`) ve `ParkedMin` (park edilen en küçük konum). |
 | `_appends`, `_appending` | Yazılmayı bekleyen işler (group commit kuyruğu) ve yazar görevinin çalışıp çalışmadığı. |
 | `_pendingDeletes`, `_deleting`, `_deletedDuringLoad` | Teslim edilmiş ya da bayat çıkmış ama store'dan henüz silinmemiş işler; silici çalışıyor mu; okuma sürerken silinenler. |
 | `_queries`, `_queriesById` | Poller bekleyen query'ler ve cevabı beklenen bütün query'ler. |
@@ -269,10 +268,10 @@ elindeki her iş motorda kayıtlıdır, task token'ı geçerlidir ve tamamlanabi
    (`EnsureEpochIoAsync`), işlere `TaskNo` verir ve tek `AppendAsync` çağrısıyla yazar. Liste boşalana kadar sürer.
 4. Yazı `false` dönerse (epoch tutmadı: başka sahip devraldı) lane sıfırlanır (`ResetIo`) ve partideki herkes
    [LaneLostException](../../src/Seyir.Core/Lanes/Lane.cs#L59) alır. `AppendAsync` istisna fırlatırsa sonucu belirsizdir:
-   `_storeMayHaveMore = true` yapılır ki yazılmış olabilecek işler sırası gelince store'dan okunsun.
-5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1344) ile belleğe
-   alınır (yalnızca `_storeMayHaveMore` yanlışsa ve bellekte yer varsa; aksi halde store'dan sırası gelince okunur, sıra
-   korunur) ve iş başına bir bekleyen poller dürtülür.
+   bütün seviyelerde `StoreMayHaveMore = true` yapılır ki yazılmış olabilecek işler sırası gelince store'dan okunsun.
+5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1407) ile belleğe
+   alınır (yalnızca işin seviyesinde `StoreMayHaveMore` yanlışsa ve bellekte yer varsa; aksi halde store'dan sırası gelince
+   okunur, sıra korunur) ve iş başına bir bekleyen poller dürtülür.
 
 İptal: Çağıranın işi henüz partiye alınmadıysa listeden çıkarılır ve `OperationCanceledException` fırlar; partiye
 alındıysa yazının (süre sınırlı) sonucu beklenir. Lane kapandıysa yazar partiyi yazmaz (`ThrowIfClosed`): kapanmış lane'e
@@ -344,19 +343,27 @@ Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L714)):
   şu an ulaşılamıyor) işi backlog'un **sonuna** koyar ki o cell'in tek işi bütün lane'in başını tıkamasın; poll en çok
   `MaxUnavailableSkips = 3` kez sıradakine bakar, sonra istisna yukarı çıkar. Diğer istisnalar işi **başa** koyar.
   Başarılı ya da bayat iş `QueueDelete` ile silinmeye alınır; poll silmeyi beklemez.
-- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L1682) üç sonuçla biter. `Complete(started)` (sync match teklifi
+- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L1791) üç sonuçla biter. `Complete(started)` (sync match teklifi
   işi verdi; `null` ise iş bayattı, boş dönülür), `Kick()` (backlog'a iş geldi, döngü başa döner), zaman aşımı.
-  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1706): süre dolar ya da iptal olursa poller kendini listeden
+  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1815): süre dolar ya da iptal olursa poller kendini listeden
   çıkarmayı dener; çıkaramazsa bir teklif onu almıştır ve teklifin sonucu (iptal edilmiş olsa bile) beklenir: başlatılmış
   iş kaybolmaz. Teklif `Kick` olduysa uyandırma `KickOne()` ile başka bir poller'a devredilir.
 - İptal edilmiş poller'lar `TakeWaiterLocked` sırasında atlanır, onlara iş verilmez.
 
-**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1067)): yalnızca bellek boşken ve
-`_storeMayHaveMore` doğruyken `_io` altında orta seviyeden `ReadAsync(Default, (0, _loadedUpTo), BacklogReadBatch = 100)`
-yapılır. Okunan işler
-[AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1288) ile belleğe alınır; `_pendingDeletes` ya da `_deletedDuringLoad`
-içindekiler (teslim edilmiş, silinmeyi bekleyen ya da okuma sürerken silinmiş) atlanır. Okuma sürerken yeni bir tazeleme
-istendiyse (`generation != _reloadWanted`) `_storeMayHaveMore` doğru kalır.
+**Seviyeler ve sıra:** poll seviyeleri 1'den 5'e gezer: belleğinde iş olan ilk seviyeden ilk işi alır. Bir seviyenin
+belleği boş ama `StoreMayHaveMore` doğruysa önce o seviye okunur: daha öncelikli bir iş store'da dururken daha düşük
+öncelikli bir iş verilmez (Temporal: matching'in priority subqueue'ları).
+
+**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1075)): okunacak seviye
+(`LoadTargetLocked`), belleğinde iş olan bir seviyeden önce gelen ve `StoreMayHaveMore` doğru olan ilk seviyedir; yoksa
+okunmaz. `_io` altında `ReadAsync(seviye, LoadedUpTo, BacklogReadBatch = 100)` yapılır. Store okuması
+(subqueue, pass, task_no) sırasıyla sonraki seviyelere de geçer: boş seviyeler ayrı ayrı yoklanmaz (ilk yükleme ve
+`Recheck` tek okuma). Okunan işler [AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1332) ile kendi seviyelerinin
+belleğine alınır; seviyesinin `LoadedUpTo`'sundan küçük ya da eşit olanlar (o seviyeden zaten okunmuş: bellekte, teslim
+edilmiş ya da park edilmiş) ve `_pendingDeletes` ya da `_deletedDuringLoad` içindekiler (teslim edilmiş, silinmeyi
+bekleyen ya da okuma sürerken silinmiş) atlanır. Okuma kısa kaldıysa okunan seviyeden sonuncusuna kadar hepsi, dolu
+döndüyse son işin seviyesinden öncekiler tamamen okunmuştur (`StoreMayHaveMore` yanlış); son işin seviyesinde doğru kalır.
+Okuma sürerken yeni bir tazeleme istendiyse (`generation != _reloadWanted`) hepsi doğru kalır.
 
 **Poller ölçekleme önerisi** ([DecideScalingLocked](../../src/Seyir.Core/Lanes/Lane.cs#L724)): iş verilen her poll'un
 yanıtı, Temporal'daki gibi worker'a poller sayısı önerisi taşıyabilir (`StartedTask.ScalingDelta` → yanıtın
@@ -440,7 +447,7 @@ başlatır".
 
 ### 4.6 Teslim edilenlerin arka planda toplu silinmesi
 
-[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1109) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1141):
+[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1116) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1148):
 
 - Silici tek bir arka plan görevidir (`_deleting` bayrağı). `_io`'yu **tutmaz**: ekleme ve yüklemeyle sıra beklemez;
   store silmeyi epoch'la korur. (Test: `Deletes_do_not_wait_for_a_slow_append`.)
@@ -547,8 +554,8 @@ sayfalarında.
   ya da istisna) `KickOne()` uyandırmayı devreder.
 - **Fence:** `Refresh` bir sonraki store işleminde epoch'u yeniden aldırır (`_fenceWanted`/`_fenceDone`); alma başarısız
   olursa `_fenceDone` güncellenmez, yeniden doğrulama kaybolmaz. `_nextSeq` 2^32'ye ulaşacaksa da epoch yeniden alınır.
-- `ResetIo`: epoch'u siler, bellekteki backlog'u atar, `_loadedUpTo = 0`, bütün bekleyenleri dürter (store'dan yeniden
-  yüklensin). `_pendingDeletes` korunur.
+- `ResetIo`: epoch'u siler, bütün seviyelerin belleğini atar ve okuma konumlarını başa alır (`LaneCursor.Start`), bütün
+  bekleyenleri dürter (store'dan yeniden yüklensin). `_pendingDeletes` korunur.
 - `Dispose`: bekleyen poller'lar boş yanıtla, query'ler `LaneUnavailableException` ile bırakılır. Semafor dispose edilmez
   (süren bir store işlemi bitmeden atılmasın).
 - `LaneRegistry` kendi `_lock`'u ile sözlüğü korur; lane'leri kilit dışında dispose eder.

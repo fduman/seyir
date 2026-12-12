@@ -62,11 +62,11 @@ public sealed class InMemoryLaneStore : ILaneStore
             if (_lanes.TryGetValue(lane, out var state))
             {
                 var lower = new LaneTask(after.TaskNo, default, subqueue, after.Pass);
-                var upper = new LaneTask(long.MaxValue, default, subqueue, long.MaxValue);
+                var upper = new LaneTask(long.MaxValue, default, short.MaxValue, long.MaxValue);
                 foreach (var task in state.Tasks.GetViewBetween(lower, upper))
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (task.Cursor <= after)
+                    if (task.Subqueue == subqueue && task.Cursor <= after)
                     {
                         continue;
                     }

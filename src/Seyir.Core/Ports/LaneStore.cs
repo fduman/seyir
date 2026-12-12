@@ -81,8 +81,9 @@ public interface ILaneStore
     ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct);
 
     /// <summary>
-    /// <paramref name="subqueue"/>'daki, konumu <paramref name="after"/>'dan büyük en fazla <paramref name="limit"/> iş,
-    /// (pass, task_no) sırasıyla.
+    /// Backlog'u (subqueue, pass, task_no) sırasıyla, (<paramref name="subqueue"/>, <paramref name="after"/>)'dan sonrasını
+    /// en fazla <paramref name="limit"/> iş okur: önce <paramref name="subqueue"/>'da <paramref name="after"/>'dan büyük
+    /// işler, sonra sonraki subqueue'ların hepsi baştan. Tek okuma, boş seviyeleri ayrı ayrı yoklamadan geçer.
     /// </summary>
     ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct);
 
@@ -94,19 +95,17 @@ public interface ILaneStore
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         long count = 0;
-        for (short subqueue = 1; subqueue <= LaneSubqueues.Levels && count < limit; subqueue++)
+        short subqueue = 1;
+        var after = LaneCursor.Start;
+        while (count < limit)
         {
-            var after = LaneCursor.Start;
-            while (count < limit)
+            var page = await ReadAsync(lane, subqueue, after, (int)Math.Min(1_000, limit - count), ct);
+            if (page.Count == 0)
             {
-                var page = await ReadAsync(lane, subqueue, after, (int)Math.Min(1_000, limit - count), ct);
-                if (page.Count == 0)
-                {
-                    break;
-                }
-                count += page.Count;
-                after = page[^1].Cursor;
+                break;
             }
+            count += page.Count;
+            (subqueue, after) = (page[^1].Subqueue, page[^1].Cursor);
         }
         return count;
     }
