@@ -1100,6 +1100,10 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
 - `StateTooLargeException` hiçbir adapter'da atılmıyor; çekirdek onu yakalıyor ama veritabanı sınırı aşımı (ör. Postgres
   1 GB satır/alan, SQLite `SQLITE_TOOBIG`) bugün sıradan bir istisna olarak yayılır ve "belirsiz sonuç" sayılır.
 - `_notx` adımları `INVALID` indeks denetimi gelene kadar yasak (`SchemaPolicyTests`).
+- `0004_lane_task_subqueue` Postgres'te birincil anahtarı `ACCESS EXCLUSIVE` kilidiyle yeniden kurar ve `lock_timeout`
+  koymaz: büyük `lane_task`'ta adım süresince lane yazıları bekler. Kademeli yükseltmede adım uygulandıktan sonra eski
+  sürüm düğümlerin `task_no`'ya göre okumaları yeni anahtarın ön ekini kullanamaz (lane taraması); contract adımı 5
+  gelene kadar sürer.
 - SQLite yazıları tek yazar iş parçacığına / grup commit'e taşınmadı (sınıf yorumundaki plan).
 - Şema yorumlarında eksik: `flow_part.part_kind` 4 (StepInput) anılmıyor; `lane_kind` 3 (StickyTurn, bellekte) anılmıyor.
 - Görünürlükte metin uzunlukları sınırsız (README); `StateTransitionCount` hep NULL.

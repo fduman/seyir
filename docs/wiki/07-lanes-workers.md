@@ -734,6 +734,24 @@ filtresi; bu ortamda koşturulmadı).
   yok; anahtar sayaçları kalıcı değil (Temporal en sık anahtarları kaydeder), yeni sahipte bilinmeyen anahtarlar o andaki
   backlog'un arkasına girer (§4.11).
   Workflow'un önceliğini sonradan değiştiren `UpdateWorkflowExecutionOptions` yok.
+- Fairness sayacı ve sınırları (bilinçli tasarım, §4.11): lane yeni sahibe geçince ya da anahtar tablosu sıfırlanınca
+  yeni işler devralınan backlog'un arkasına girer (o süre için sıra geliş sırasına döner); `Passes` lane ve seviye başına
+  10 000 anahtara kadar bellekte tutulur. Tablo doluyken her taramada çok az anahtar unutulabiliyorsa her yeni anahtar
+  `_lock` altında tabloyu baştan tarar (`ForgetKeysLocked`; ancak hiç yer açılmazsa tablo sıfırlanır). Anahtarın pass'i
+  yazıdan önce ilerler: başarısız yazı tekrarlanınca iş biraz daha geriye düşer (anahtar içi sıra korunur).
+- Fairness'ta bellek doluyken okuma konumunun altına düşen her yazı (yeni anahtarın işi) seviyenin bellekteki daha büyük
+  işlerini atıp yeniden okutur (`RewindLocked`); yoğun yeni anahtar akışında bu `_io` üzerinde ek okuma demektir.
+  Geri çekilme `_held`'deki ve başlatılmakta olan işleri bilmez: yeniden okunan kopyası ikinci kez tutulabilir ya da
+  backlog'a dönebilir (motor ikinci başlatmayı bayat sayar), park edilmiş işler yeniden okununca park sayacı fazla sayar.
+  `ReturnToBacklog` ve tutulan işlerin bırakılması işi sona eklediğinden bellekteki sıra fairness'ta tam sıralı
+  olmayabilir; yalnızca anahtarlar arası paylaşım biraz bozulur, anahtar içi sıra korunur.
+- Bekletilen iş (`TaskStartUnavailableException`) için uyanma zamanı yalnızca bekletmeden sonra kayıt olan bekleyenlere
+  verilir: o bekleyen başka işle eşleşir ya da poll'u biterse, sessiz bir lane'de bekletilen iş yeni bir poll ya da iş
+  gelene kadar (en çok long poll süresi) bekleyebilir. Tutulan (bilinmeyen türdeki) işlerin de zamanlayıcısı yok.
+- Boş bir üst seviye için yapılan okuma sonraki seviyelere baştan devam eder: derin bir seviye 3 backlog'unda zaten
+  bellekte olan en çok 100 iş yeniden okunup atılabilir (her `StoreMayHaveMore` işaretinde bir kez, döngü değil).
+- `UpdateActivityOptions` önceliği değiştirince iş yeni öncelikle yeniden dağıtılır ama eski kopya da geçerli kalır;
+  önce başlatılan kopya kazanır (Temporal eski görevi damgasıyla geçersiz kılar).
 - `LaneOptions` sunucu yapılandırmasından okunmuyor (`PollerScaling` dışında).
 - Sticky poll yanıtları `backlog_count_hint` taşımıyor (SDK sticky/normal dengesinde kullanır).
 - SDK öneri taşımayan boş yanıtta poller azaltır; Temporal'da boş yanıt yalnızca long poll süresi dolunca gelir. Seyir'in
