@@ -1,3 +1,4 @@
+using Seyir.Testing;
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core;
@@ -86,7 +87,7 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.True(await condition(), "condition not reached in time");
     }
 
-    private async Task<int> BacklogInStoreAsync(LaneKey lane) => (await _laneStore.ReadAsync(lane, 0, 100, Ct)).Count;
+    private async Task<int> BacklogInStoreAsync(LaneKey lane) => (await _laneStore.ReadAllAsync(lane, 100, Ct)).Count;
 
     private async Task<int> DispatchQueueLengthAsync() =>
         (await _queue.ReadAsync(Cell, CellQueueKind.Dispatch, QueueKey.Min, QueueKey.Max, 100, Ct)).Tasks.Count;
@@ -510,16 +511,16 @@ public sealed class LaneTests : IAsyncLifetime
         var store = new StickyLaneStore();
         var key = Sticky();
         var first = await store.AcquireAsync(key, Ct);
-        Assert.True(await store.AppendAsync(key, first, [new LaneTask((first.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()))], Ct));
+        Assert.True(await store.AppendAsync(key, first, [new LaneTask((first.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()), LaneSubqueues.Default, 0)], Ct));
         Assert.Single(store.Forget(key));
 
         var second = await store.AcquireAsync(key, Ct);
         Assert.True(second.Value > first.Value);
-        var task = new LaneTask((second.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()));
+        var task = new LaneTask((second.Value << 32) | 0, FlowCodec.Encode(new DispatchRecord()), LaneSubqueues.Default, 0);
         Assert.True(await store.AppendAsync(key, second, [task], Ct));
         // Kaldırılmış eski lane örneğinin geç kalan yazısı ve silmesi yenisine dokunmaz.
-        Assert.False(await store.CompleteAsync(key, first, [task.TaskNo], Ct));
+        Assert.False(await store.CompleteAsync(key, first, [task.Id], Ct));
         Assert.False(await store.AppendAsync(key, first, [task], Ct));
-        Assert.Single(await store.ReadAsync(key, 0, 10, Ct));
+        Assert.Single(await store.ReadAllAsync(key, 10, Ct));
     }
 }

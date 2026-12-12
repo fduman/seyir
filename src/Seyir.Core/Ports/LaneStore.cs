@@ -16,8 +16,52 @@ public enum LaneKind : byte
 /// <summary>Bir lane (Temporal: task queue partition). Faz 1'de her task queue tek bölümdür.</summary>
 public readonly record struct LaneKey(RealmId Realm, string Name, LaneKind Kind);
 
-/// <summary>Lane backlog'undaki bir iş. <see cref="TaskNo"/> lane içinde artandır: (epoch &lt;&lt; 32) + sıra.</summary>
-public readonly record struct LaneTask(long TaskNo, Blob Payload);
+/// <summary>
+/// Lane backlog'undaki bir iş. <see cref="TaskNo"/> lane içinde artandır ve tekildir: (epoch &lt;&lt; 32) + sıra.
+/// Backlog önce <see cref="Subqueue"/>'ya (öncelik seviyesi; küçük olan önce), sonra subqueue içinde
+/// (<see cref="Pass"/>, <see cref="TaskNo"/>) sırasıyla okunur (Temporal: subqueue ve fair level).
+/// </summary>
+/// <param name="Subqueue">Öncelik seviyesi (1 en yüksek; <see cref="LaneSubqueues"/>).</param>
+/// <param name="Pass">Fairness sırası; fairness kapalıyken 0 (subqueue içinde <see cref="TaskNo"/> sırası).</param>
+public readonly record struct LaneTask(long TaskNo, Blob Payload, short Subqueue, long Pass)
+{
+    /// <summary>İşin store'daki kimliği (silme bununla yapılır).</summary>
+    public LaneTaskId Id => new(Subqueue, Pass, TaskNo);
+
+    /// <summary>Subqueue içinde bu işin konumu.</summary>
+    public LaneCursor Cursor => new(Pass, TaskNo);
+}
+
+/// <summary>Bir backlog işinin store'daki tam anahtarı.</summary>
+public readonly record struct LaneTaskId(short Subqueue, long Pass, long TaskNo);
+
+/// <summary>Subqueue içinde okuma konumu: (<see cref="Pass"/>, <see cref="TaskNo"/>) sözlük sırasıyla.</summary>
+public readonly record struct LaneCursor(long Pass, long TaskNo) : IComparable<LaneCursor>
+{
+    /// <summary>Her işten önce gelen konum.</summary>
+    public static readonly LaneCursor Start = new(long.MinValue, long.MinValue);
+
+    public int CompareTo(LaneCursor other)
+    {
+        int c = Pass.CompareTo(other.Pass);
+        return c != 0 ? c : TaskNo.CompareTo(other.TaskNo);
+    }
+
+    public static bool operator <(LaneCursor a, LaneCursor b) => a.CompareTo(b) < 0;
+    public static bool operator >(LaneCursor a, LaneCursor b) => a.CompareTo(b) > 0;
+    public static bool operator <=(LaneCursor a, LaneCursor b) => a.CompareTo(b) <= 0;
+    public static bool operator >=(LaneCursor a, LaneCursor b) => a.CompareTo(b) >= 0;
+}
+
+/// <summary>Lane subqueue'ları: öncelik seviyeleri (Temporal: <c>matching.priorityLevels</c> = 5).</summary>
+public static class LaneSubqueues
+{
+    /// <summary>Seviye sayısı. 1 en yüksek öncelik.</summary>
+    public const short Levels = 5;
+
+    /// <summary>Önceliği verilmemiş işin seviyesi (Temporal: <c>(levels + 1) / 2</c>).</summary>
+    public const short Default = (Levels + 1) / 2;
+}
 
 /// <summary>
 /// Temporal: matching'in task store'u. Senkron eşleşmeyen işler (bekleyen poller yoksa) burada kalıcı olarak bekler;
@@ -36,8 +80,11 @@ public interface ILaneStore
     /// </remarks>
     ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct);
 
-    /// <summary><paramref name="afterTaskNo"/>'dan büyük en fazla <paramref name="limit"/> iş, task_no sırasıyla.</summary>
-    ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct);
+    /// <summary>
+    /// <paramref name="subqueue"/>'daki, konumu <paramref name="after"/>'dan büyük en fazla <paramref name="limit"/> iş,
+    /// (pass, task_no) sırasıyla.
+    /// </summary>
+    ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct);
 
     /// <summary>
     /// Lane'deki iş sayısı, en çok <paramref name="limit"/> (Temporal: approximate backlog count; gözlem içindir, teslim
@@ -47,16 +94,19 @@ public interface ILaneStore
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         long count = 0;
-        long after = long.MinValue;
-        while (count < limit)
+        for (short subqueue = 1; subqueue <= LaneSubqueues.Levels && count < limit; subqueue++)
         {
-            var page = await ReadAsync(lane, after, (int)Math.Min(1_000, limit - count), ct);
-            if (page.Count == 0)
+            var after = LaneCursor.Start;
+            while (count < limit)
             {
-                break;
+                var page = await ReadAsync(lane, subqueue, after, (int)Math.Min(1_000, limit - count), ct);
+                if (page.Count == 0)
+                {
+                    break;
+                }
+                count += page.Count;
+                after = page[^1].Cursor;
             }
-            count += page.Count;
-            after = page[^1].TaskNo;
         }
         return count;
     }
@@ -67,7 +117,7 @@ public interface ILaneStore
     /// işler backlog'da yeniden görünür ve lane yeniden yüklenince okunur; flow'daki başlatma kaydı (istek kimliği) ikinci
     /// teslimi bayat bulur.
     /// </remarks>
-    ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct);
+    ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct);
 
     /// <summary>
     /// Realm'in lane'lerini ve en çok <paramref name="limit"/> işini siler (namespace silme); silinen iş sayısını döner,

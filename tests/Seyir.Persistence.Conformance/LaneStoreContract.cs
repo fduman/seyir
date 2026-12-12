@@ -17,7 +17,21 @@ public abstract class LaneStoreContract : IAsyncLifetime
 
     public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
-    private static LaneTask T(long no, byte b = 1) => new(no, new Blob(new[] { b }, new BlobFormat(BlobFormat.Protobuf, 1)));
+    private static LaneTask T(long no, byte b = 1, short subqueue = LaneSubqueues.Default, long pass = 0) =>
+        new(no, new Blob(new[] { b }, new BlobFormat(BlobFormat.Protobuf, 1)), subqueue, pass);
+
+    private static LaneTaskId Id(long no, short subqueue = LaneSubqueues.Default, long pass = 0) => new(subqueue, pass, no);
+
+    /// <summary>Orta seviyeyi baştan okur (bu sözleşmedeki işlerin çoğu orada).</summary>
+    private ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, int limit) =>
+        Store.ReadAsync(lane, LaneSubqueues.Default, LaneCursor.Start, limit, Ct);
+
+    /// <summary>
+    /// Şema 4'ten önceki biçimde (subqueue ve pass yokken) yazılmış işleri içeren, sonra en son şemaya taşınmış bir store.
+    /// Adapter desteklemiyorsa null.
+    /// </summary>
+    protected virtual Task<ILaneStore?> CreateStoreWithLegacyTasksAsync(LaneKey lane, IReadOnlyList<LaneTask> tasks) =>
+        Task.FromResult<ILaneStore?>(null);
 
     [Fact]
     public async Task Acquire_increments_the_epoch()
@@ -41,8 +55,8 @@ public abstract class LaneStoreContract : IAsyncLifetime
         Assert.Equal(2, await Store.DeleteRealmAsync(Realm, 2, Ct));
         Assert.False(await Store.AppendAsync(Lane, epoch, [T(4)], Ct)); // eski sahip yazamaz
         Assert.Equal(1, await Store.DeleteRealmAsync(Realm, 2, Ct));
-        Assert.Empty(await Store.ReadAsync(Lane, 0, 10, Ct));
-        Assert.Single(await Store.ReadAsync(other, 0, 10, Ct));
+        Assert.Empty(await ReadAsync(Lane, 10));
+        Assert.Single(await ReadAsync(other, 10));
         Assert.Equal(0, await Store.DeleteRealmAsync(Realm, 2, Ct)); // tekrar zararsız
     }
 
@@ -52,9 +66,9 @@ public abstract class LaneStoreContract : IAsyncLifetime
         var epoch = await Store.AcquireAsync(Lane, Ct);
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(30), T(10), T(20)], Ct));
 
-        var all = await Store.ReadAsync(Lane, 0, 10, Ct);
+        var all = await ReadAsync(Lane, 10);
         Assert.Equal(new long[] { 10, 20, 30 }, all.Select(t => t.TaskNo));
-        var after = await Store.ReadAsync(Lane, 10, 1, Ct);
+        var after = await Store.ReadAsync(Lane, LaneSubqueues.Default, new LaneCursor(0, 10), 1, Ct);
         Assert.Equal(20, after.Single().TaskNo);
     }
 
@@ -66,11 +80,11 @@ public abstract class LaneStoreContract : IAsyncLifetime
         var current = await Store.AcquireAsync(Lane, Ct);
 
         Assert.False(await Store.AppendAsync(Lane, old, [T(2)], Ct));
-        Assert.False(await Store.CompleteAsync(Lane, old, [1], Ct));
-        Assert.Single(await Store.ReadAsync(Lane, 0, 10, Ct));
+        Assert.False(await Store.CompleteAsync(Lane, old, [Id(1)], Ct));
+        Assert.Single(await ReadAsync(Lane, 10));
 
-        Assert.True(await Store.CompleteAsync(Lane, current, [1], Ct));
-        Assert.Empty(await Store.ReadAsync(Lane, 0, 10, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, current, [Id(1)], Ct));
+        Assert.Empty(await ReadAsync(Lane, 10));
     }
 
     [Fact]
@@ -79,10 +93,10 @@ public abstract class LaneStoreContract : IAsyncLifetime
         var epoch = await Store.AcquireAsync(Lane, Ct);
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(5)], Ct));
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(5)], Ct)); // belirsiz sonuç sonrası tekrar
-        Assert.Single(await Store.ReadAsync(Lane, 0, 10, Ct));
+        Assert.Single(await ReadAsync(Lane, 10));
 
-        Assert.True(await Store.CompleteAsync(Lane, epoch, [5], Ct));
-        Assert.True(await Store.CompleteAsync(Lane, epoch, [5], Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(5)], Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(5)], Ct));
     }
 
     [Fact]
@@ -90,8 +104,8 @@ public abstract class LaneStoreContract : IAsyncLifetime
     {
         var epoch = await Store.AcquireAsync(Lane, Ct);
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(1), T(2), T(3)], Ct));
-        Assert.True(await Store.CompleteAsync(Lane, epoch, [1, 3, 99], Ct)); // olmayan iş zararsız
-        Assert.Equal(2, (await Store.ReadAsync(Lane, 0, 10, Ct)).Single().TaskNo);
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(1), Id(3), Id(99)], Ct)); // olmayan iş zararsız
+        Assert.Equal(2, (await ReadAsync(Lane, 10)).Single().TaskNo);
         Assert.True(await Store.CompleteAsync(Lane, epoch, [], Ct));
     }
 
@@ -108,7 +122,7 @@ public abstract class LaneStoreContract : IAsyncLifetime
         Assert.Equal(3, await Store.CountAsync(Lane, 100, Ct));
         Assert.Equal(2, await Store.CountAsync(Lane, 2, Ct));
         Assert.Equal(1, await Store.CountAsync(other, 100, Ct));
-        Assert.True(await Store.CompleteAsync(Lane, epoch, [2], Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(2)], Ct));
         Assert.Equal(2, await Store.CountAsync(Lane, 100, Ct));
     }
 
@@ -121,8 +135,78 @@ public abstract class LaneStoreContract : IAsyncLifetime
         await Store.AppendAsync(Lane, a, [T(1)], Ct);
         await Store.AppendAsync(other, b, [T(2)], Ct);
 
-        Assert.Equal(1, (await Store.ReadAsync(Lane, 0, 10, Ct)).Single().TaskNo);
-        Assert.Equal(2, (await Store.ReadAsync(other, 0, 10, Ct)).Single().TaskNo);
-        Assert.Empty(await Store.ReadAsync(Lane with { Kind = LaneKind.Step }, 0, 10, Ct));
+        Assert.Equal(1, (await ReadAsync(Lane, 10)).Single().TaskNo);
+        Assert.Equal(2, (await ReadAsync(other, 10)).Single().TaskNo);
+        Assert.Empty(await ReadAsync(Lane with { Kind = LaneKind.Step }, 10));
+    }
+
+    [Fact]
+    public async Task Subqueues_are_read_separately_in_pass_then_task_order()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch,
+            [T(1, subqueue: 5), T(2, subqueue: 1, pass: 300), T(3, subqueue: 1, pass: 100), T(4, subqueue: 1, pass: 100), T(5, subqueue: 1)], Ct));
+
+        var first = await Store.ReadAsync(Lane, 1, LaneCursor.Start, 10, Ct);
+        Assert.Equal(new long[] { 5, 3, 4, 2 }, first.Select(t => t.TaskNo));
+        Assert.All(first, t => Assert.Equal(1, t.Subqueue));
+        Assert.Equal(new long[] { 0, 100, 100, 300 }, first.Select(t => t.Pass));
+        // Konum (pass, task_no): aynı pass'te sonraki iş, sonra büyük pass.
+        var next = await Store.ReadAsync(Lane, 1, new LaneCursor(100, 3), 10, Ct);
+        Assert.Equal(new long[] { 4, 2 }, next.Select(t => t.TaskNo));
+        Assert.Equal(1, (await Store.ReadAsync(Lane, 5, LaneCursor.Start, 10, Ct)).Single().TaskNo);
+        Assert.Empty(await ReadAsync(Lane, 10));
+        Assert.Equal(5, await Store.CountAsync(Lane, 100, Ct));
+    }
+
+    [Fact]
+    public async Task A_task_written_below_the_cursor_is_found_by_reading_from_the_start()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(10, pass: 50)], Ct));
+        var read = await ReadAsync(Lane, 10);
+        Assert.Empty(await Store.ReadAsync(Lane, LaneSubqueues.Default, read[^1].Cursor, 10, Ct));
+
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(11, pass: 20)], Ct)); // daha küçük pass, daha büyük numara
+        Assert.Empty(await Store.ReadAsync(Lane, LaneSubqueues.Default, read[^1].Cursor, 10, Ct));
+        Assert.Equal(new long[] { 11, 10 }, (await ReadAsync(Lane, 10)).Select(t => t.TaskNo));
+    }
+
+    [Fact]
+    public async Task Complete_deletes_by_the_full_key()
+    {
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(7, subqueue: 1), T(7), T(8, pass: 40)], Ct));
+
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(7, subqueue: 2), Id(8)], Ct)); // anahtar tutmuyor
+        Assert.Equal(3, await Store.CountAsync(Lane, 100, Ct));
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [Id(7), Id(8, pass: 40)], Ct));
+        Assert.Empty(await ReadAsync(Lane, 10));
+        Assert.Equal(7, (await Store.ReadAsync(Lane, 1, LaneCursor.Start, 10, Ct)).Single().TaskNo);
+    }
+
+    [Fact]
+    public async Task Tasks_written_before_subqueues_are_read_from_the_default_level()
+    {
+        var store = await CreateStoreWithLegacyTasksAsync(Lane, [T(1, 1), T(2, 2)]);
+        if (store is null)
+        {
+            return; // adapter'ın eski biçimi yok
+        }
+        Store = store;
+        var epoch = await Store.AcquireAsync(Lane, Ct);
+        Assert.True(await Store.AppendAsync(Lane, epoch, [T(5L << 32, 3), T((5L << 32) + 1, 4, subqueue: 1)], Ct));
+
+        var level = await ReadAsync(Lane, 10);
+        Assert.Equal(new long[] { 1, 2, 5L << 32 }, level.Select(t => t.TaskNo));
+        Assert.All(level, t => Assert.Equal((LaneSubqueues.Default, 0L), (t.Subqueue, t.Pass)));
+        Assert.Equal(new byte[] { 1, 2, 3 }, level.Select(t => t.Payload.Data.Span[0]));
+        Assert.Equal(new long[] { 2, 5L << 32 }, (await Store.ReadAsync(Lane, LaneSubqueues.Default, level[0].Cursor, 10, Ct)).Select(t => t.TaskNo));
+        Assert.Single(await Store.ReadAsync(Lane, LaneSubqueues.Default, LaneCursor.Start, 1, Ct));
+        Assert.Equal(4, await Store.CountAsync(Lane, 100, Ct));
+
+        Assert.True(await Store.CompleteAsync(Lane, epoch, [.. level.Select(t => t.Id)], Ct));
+        Assert.Empty(await ReadAsync(Lane, 10));
+        Assert.Equal(1, await Store.CountAsync(Lane, 100, Ct));
     }
 }

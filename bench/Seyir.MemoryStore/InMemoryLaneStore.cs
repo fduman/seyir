@@ -52,20 +52,24 @@ public sealed class InMemoryLaneStore : ILaneStore
         }
     }
 
-    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
             var result = new List<LaneTask>();
-            if (afterTaskNo != long.MaxValue && _lanes.TryGetValue(lane, out var state))
+            if (_lanes.TryGetValue(lane, out var state))
             {
-                var lower = new LaneTask(afterTaskNo + 1, default);
-                var upper = new LaneTask(long.MaxValue, default);
+                var lower = new LaneTask(after.TaskNo, default, subqueue, after.Pass);
+                var upper = new LaneTask(long.MaxValue, default, subqueue, long.MaxValue);
                 foreach (var task in state.Tasks.GetViewBetween(lower, upper))
                 {
                     ct.ThrowIfCancellationRequested();
+                    if (task.Cursor <= after)
+                    {
+                        continue;
+                    }
                     result.Add(Copy(task));
                     if (result.Count == limit)
                     {
@@ -88,9 +92,9 @@ public sealed class InMemoryLaneStore : ILaneStore
         }
     }
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(taskNos);
+        ArgumentNullException.ThrowIfNull(tasks);
         lock (_gate)
         {
             ct.ThrowIfCancellationRequested();
@@ -99,8 +103,8 @@ public sealed class InMemoryLaneStore : ILaneStore
                 return ValueTask.FromResult(false);
             }
 
-            var removals = new List<long>();
-            foreach (var taskNo in taskNos)
+            var removals = new List<LaneTaskId>();
+            foreach (var taskNo in tasks)
             {
                 ct.ThrowIfCancellationRequested();
                 removals.Add(taskNo);
@@ -108,7 +112,7 @@ public sealed class InMemoryLaneStore : ILaneStore
             ct.ThrowIfCancellationRequested();
             foreach (var taskNo in removals)
             {
-                state.Tasks.Remove(new LaneTask(taskNo, default));
+                state.Tasks.Remove(new LaneTask(taskNo.TaskNo, default, taskNo.Subqueue, taskNo.Pass));
             }
             return ValueTask.FromResult(true);
         }
@@ -164,7 +168,7 @@ public sealed class InMemoryLaneStore : ILaneStore
     }
 
     private static LaneTask Copy(LaneTask task) =>
-        new(task.TaskNo, new Blob(task.Payload.Data.ToArray(), task.Payload.Format));
+        task with { Payload = new Blob(task.Payload.Data.ToArray(), task.Payload.Format) };
 
     private sealed class LaneState
     {
@@ -176,6 +180,10 @@ public sealed class InMemoryLaneStore : ILaneStore
     {
         public static TaskComparer Instance { get; } = new();
 
-        public int Compare(LaneTask x, LaneTask y) => x.TaskNo.CompareTo(y.TaskNo);
+        public int Compare(LaneTask x, LaneTask y)
+        {
+            int c = x.Subqueue.CompareTo(y.Subqueue);
+            return c != 0 ? c : x.Cursor.CompareTo(y.Cursor);
+        }
     }
 }

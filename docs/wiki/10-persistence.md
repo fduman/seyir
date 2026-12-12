@@ -70,7 +70,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Core/Ports/FlowParts.cs` | 66 | `FlowPartKind` ve haritaları `flow_part` satırlarına çeviren ortak yardımcı |
 | `src/Seyir.Core/Ports/JournalStore.cs` | 174 | `IJournalStore`, `JournalConflictException`, sahipsiz düğüm eleme (`JournalChain`) ve ortak sayfalama (`JournalPaging`) |
 | `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (okuma, aralık silme, park etme) |
-| `src/Seyir.Core/Ports/LaneStore.cs` | 70 | `ILaneStore`, `LaneKey`, `LaneKind`, `LaneTask` |
+| `src/Seyir.Core/Ports/LaneStore.cs` | 129 | `ILaneStore`, `LaneKey`, `LaneKind`, `LaneTask`, `LaneTaskId`, `LaneCursor`, `LaneSubqueues` |
 | `src/Seyir.Core/Ports/MembershipStore.cs` | 51 | `IMembershipStore`, `IClusterSettingsStore` |
 | `src/Seyir.Core/Ports/CatalogStore.cs` | 150 | `ICatalogStore`, `CatalogEntry`, `NamespaceRecord`, `SearchAttributeAlias` ... |
 | `src/Seyir.Core/Ports/CatalogFilter.cs` | 69 | Görünürlük filtresinin AST'si (`CatalogFilter` alt tipleri), `CatalogColumn`, `CatalogValueType` |
@@ -83,7 +83,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs` | 596 | `IFlowStore` + `SqliteBlobs` yardımcıları |
 | `src/Seyir.Persistence.Sqlite/SqliteJournalAndQueueStores.cs` | 215 | `IJournalStore`, `ICellQueueStore`, `SqliteJournalWrites` (journal ekleme, flow yazısıyla ortak) |
 | `src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs` | 99 | `ICellLeaseStore` |
-| `src/Seyir.Persistence.Sqlite/SqliteLaneStore.cs` | 130 | `ILaneStore` |
+| `src/Seyir.Persistence.Sqlite/SqliteLaneStore.cs` | 140 | `ILaneStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteMembershipStore.cs` | 84 | `IMembershipStore` (süreç saatiyle) |
 | `src/Seyir.Persistence.Sqlite/SqliteClusterSettingsStore.cs` | 28 | `IClusterSettingsStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs` | 433 | `ICatalogStore` |
@@ -93,7 +93,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Postgres/PostgresFlowStore.cs` | 690 | `IFlowStore` (güncelleme ve oluşturma 2 gidiş-dönüş), blob yardımcıları |
 | `src/Seyir.Persistence.Postgres/PostgresJournalAndQueueStores.cs` | 219 | `IJournalStore`, `ICellQueueStore`, `PostgresJournalWrites` (journal ekleme, flow yazısıyla ortak) |
 | `src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs` | 122 | `ICellLeaseStore` + `PostgresErrors` (belirsiz commit eşlemesi) |
-| `src/Seyir.Persistence.Postgres/PostgresLaneStore.cs` | 147 | `ILaneStore` |
+| `src/Seyir.Persistence.Postgres/PostgresLaneStore.cs` | 162 | `ILaneStore` |
 | `src/Seyir.Persistence.Postgres/PostgresMembershipStore.cs` | 61 | `IMembershipStore` (`clock_timestamp()`) |
 | `src/Seyir.Persistence.Postgres/PostgresClusterSettingsStore.cs` | 30 | `IClusterSettingsStore` |
 | `src/Seyir.Persistence.Postgres/PostgresCatalogStore.cs` | 381 | `ICatalogStore` |
@@ -107,12 +107,17 @@ Gömülü SQL kaynakları csproj'larda bildirilir:
 `<EmbeddedResource Include="Schema/**/*.sql" LogicalName="Seyir.Persistence.Sqlite.Schema.%(Filename)%(Extension)" />`
 ([Seyir.Persistence.Sqlite.csproj](../../src/Seyir.Persistence.Sqlite/Seyir.Persistence.Sqlite.csproj#L6),
 [Seyir.Persistence.Postgres.csproj](../../src/Seyir.Persistence.Postgres/Seyir.Persistence.Postgres.csproj#L7)).
-Bugün her iki adapter'da üç adım var: `0001_baseline.sql` (expand), `0002_contract_format_batch.sql` (contract; şema
+Bugün her iki adapter'da dört adım var: `0001_baseline.sql` (expand), `0002_contract_format_batch.sql` (contract; şema
 değişikliği yok, yalnızca batch flow'unun küme biçim düzeyi 2'yi işaretler, [16](16-batch.md)) ve
 `0003_visibility_pause_info.sql` (expand; `executions_visibility`'ye türetilmiş `TemporalPauseInfo` sütunu, Postgres'te
 kısmi GIN indeksiyle; Temporal'ın visibility v1.7 `add_pause_info_search_attribute` adımının karşılığı). Postgres'te
 `STORED` sütun eklemek tabloyu yeniden yazar ve bu sürede tabloyu kilitler (Temporal'ın adımı da öyle); SQLite'ta
 `VIRTUAL` sütun yeniden yazmaz. Adım yeni olduğu için var olan alfa veritabanları checksum'a takılmadan açılır (§13.1).
+`0004_lane_task_subqueue.sql` (expand) `lane_task`'a `subqueue` (varsayılan 3) ve `pass` (varsayılan 0) sütunlarını ekler
+ve birincil anahtarı `(realm_id, lane_name, lane_kind, subqueue, pass, task_no)` yapar (§4.6). Postgres'te sütunlar
+varsayılanla eklenir ve PK yeniden kurulur (indeks yeniden yazılır, bu sürede tablo kilitli); SQLite PK'yi değiştiremediği
+için tablo `lane_task_new` olarak yeniden kurulup satırlar kopyalanır. Eski işler orta seviyeye (3) pass 0 ile düşer:
+önceki FIFO sırası korunur.
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -301,12 +306,20 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
 
 ### 4.6 `ILaneStore` — task queue backlog'u (Temporal: matching TaskStore)
 
-[LaneStore.cs:27](../../src/Seyir.Core/Ports/LaneStore.cs#L27). Senkron eşleşmeyen işler (bekleyen poller yoksa) burada
+[LaneStore.cs:27](../../src/Seyir.Core/Ports/LaneStore.cs#L71). Senkron eşleşmeyen işler (bekleyen poller yoksa) burada
 kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan sonra silinir (iş kaybolmaz).
 
 - `AcquireAsync`: lane'i devralır, `epoch` +1 (yoksa 1) ve yeni epoch'u döner. Upsert + `RETURNING`.
 - `AppendAsync`/`CompleteAsync(lane, epoch, ...)`: epoch tutmazsa hiçbir şey yazmaz, `false`. İkisi de idempotent
-  (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız).
+  (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız). Silme işin tam anahtarıyla (`LaneTaskId`: subqueue, pass, task_no)
+  yapılır.
+- **Subqueue ve pass** (Temporal: matching'in öncelik subqueue'ları ve fairness'ın "fair level"ı): her iş bir
+  `Subqueue`'dadır (öncelik seviyesi, 1 en yüksek, `LaneSubqueues.Levels = 5`, önceliksiz iş `Default = 3`) ve subqueue
+  içinde (`Pass`, `TaskNo`) sırasıyla okunur. `ReadAsync(lane, subqueue, after, limit)` tek subqueue'dan, `LaneCursor`
+  konumundan (`(pass, task_no)`, sözlük sırası) sonrasını döner. Fairness kapalıyken `Pass` 0'dır, sıra `TaskNo`'nun
+  sırasıdır. Bugün `Lane` her işi orta seviyeye pass 0 ile yazar ve yalnızca oradan okur (öncelikli eşleşme henüz yok,
+  [07](07-lanes-workers.md)). Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan
+  okumak gerekir.
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
   [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1008)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
@@ -447,6 +460,8 @@ erDiagram
       uuid realm_id PK
       text lane_name PK
       smallint lane_kind PK
+      smallint subqueue PK
+      bigint pass PK
       bigint task_no PK
       bytes payload "DispatchRecord"
     }
@@ -525,7 +540,7 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `flow_part` | `(cell_no, realm_id, flow_id, run_id, part_kind, part_key)` | — | `IFlowStore` | `part_kind`: 1 Step, 2 Alarm, 3 Link ("subflow"), 4 StepInput. **Şema yorumu yalnızca 1–3'ü anar** ([0001_baseline.sql:80](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql#L80)); 4 koddadır ([FlowParts.cs:11](../../src/Seyir.Core/Ports/FlowParts.cs#L11)) |
 | `flow_inbox` | `(cell_no, realm_id, flow_id, run_id, seq)` | — | `IFlowStore` | Temporal `buffered_events`; `seq = MAX(seq)+1` ile eklenir; yalnızca eklenir ya da toptan silinir |
 | `lane_state` | `(realm_id, lane_name, lane_kind)` | — | `ILaneStore` | `epoch` |
-| `lane_task` | `(realm_id, lane_name, lane_kind, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` (workflow'larınki `HoldFacts` taşır, [18](18-workflow-kurallari.md)) |
+| `lane_task` | `(realm_id, lane_name, lane_kind, subqueue, pass, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` (workflow'larınki `HoldFacts` taşır, [18](18-workflow-kurallari.md)) |
 | `cluster_member` | `node_id` | — | `IMembershipStore` | Zamanlar: SQLite UTC tick (INTEGER), Postgres `timestamptz` |
 | `cluster_setting` | `name` | — | `IClusterSettingsStore` | Bir kez yazılır; `workflow_rules` karşılaştır-ve-yaz ile değişir |
 | `executions_visibility` | Postgres: PK `(realm_id, run_id)`; SQLite: `id INTEGER PRIMARY KEY` + `UNIQUE (realm_id, run_id)` | `vis_default` ve her sorgulanabilir sütun için `(realm_id, <sütun>, COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC)`; Postgres'te KeywordList/predefined liste sütunları için GIN `jsonb_path_ops`, Text için GIN tsvector | `ICatalogStore` | Ayrıntı §5.3 |

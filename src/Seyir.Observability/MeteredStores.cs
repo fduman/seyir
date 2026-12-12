@@ -230,11 +230,11 @@ public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : I
     public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct) =>
         MeteredStores.Track(metrics, SeyirMetrics.Matching, CreateTasks.Begin(), inner.AppendAsync(lane, epoch, tasks, ct));
 
-    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, GetTasks.Begin(), inner.ReadAsync(lane, afterTaskNo, limit, ct));
+    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, GetTasks.Begin(), inner.ReadAsync(lane, subqueue, after, limit, ct));
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, taskNos, ct));
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CompleteTasksLessThan.Begin(), inner.CompleteAsync(lane, epoch, tasks, ct));
 
     private static readonly StoreOp CountTasks = new("TaskStore", "SeyirCountTasks");
 

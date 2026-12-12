@@ -69,7 +69,7 @@ public class LaneMatchBenchmarks
     private sealed class MemoryLaneStore : ILaneStore
     {
         private readonly Lock _lock = new();
-        private readonly SortedDictionary<long, LaneTask> _tasks = [];
+        private readonly SortedDictionary<(short, long, long), LaneTask> _tasks = [];
         private long _epoch;
 
         public ValueTask<Epoch> AcquireAsync(LaneKey lane, CancellationToken ct) => ValueTask.FromResult(new Epoch(++_epoch));
@@ -80,28 +80,28 @@ public class LaneMatchBenchmarks
             {
                 foreach (var t in tasks)
                 {
-                    _tasks[t.TaskNo] = t;
+                    _tasks[(t.Subqueue, t.Pass, t.TaskNo)] = t;
                 }
             }
             return ValueTask.FromResult(true);
         }
 
-        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
         {
             lock (_lock)
             {
-                IReadOnlyList<LaneTask> page = [.. _tasks.Values.Where(t => t.TaskNo > afterTaskNo).Take(limit)];
+                IReadOnlyList<LaneTask> page = [.. _tasks.Values.Where(t => t.Subqueue == subqueue && t.Cursor > after).Take(limit)];
                 return ValueTask.FromResult(page);
             }
         }
 
-        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> taskNos, CancellationToken ct)
         {
             lock (_lock)
             {
-                foreach (long taskNo in taskNos)
+                foreach (var t in taskNos)
                 {
-                    _tasks.Remove(taskNo);
+                    _tasks.Remove((t.Subqueue, t.Pass, t.TaskNo));
                 }
             }
             return ValueTask.FromResult(true);

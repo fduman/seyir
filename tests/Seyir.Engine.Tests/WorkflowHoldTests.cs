@@ -1,3 +1,4 @@
+using Seyir.Testing;
 using Google.Protobuf.WellKnownTypes;
 using Microsoft.Extensions.Time.Testing;
 using Seyir.Core;
@@ -540,7 +541,7 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
             Assert.Null(await lane.PollAsync(new PollRequest("w", "p-2"), TimeSpan.FromMilliseconds(300), Ct));
             Assert.Equal(1, lane.ParkedCount);
             Assert.Equal(1, lanes.ParkedCount);
-            Assert.Single(await _laneStore.ReadAsync(lane.Key, 0, 10, Ct)); // store'da duruyor
+            Assert.Single(await _laneStore.ReadAllAsync(lane.Key, 10, Ct)); // store'da duruyor
 
             Release();
             Assert.Equal(0, lane.ParkedCount);

@@ -24,7 +24,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | [Directory.Packages.props](../../Directory.Packages.props) | 34 | Bütün paket sürümleri (xunit.v3 4.0.4, Microsoft.NET.Test.Sdk 18.13.0, Testcontainers.PostgreSql 4.17.0, Temporalio 1.23.0, BenchmarkDotNet 0.15.8, Microsoft.Extensions.TimeProvider.Testing 11.1.0, OpenTelemetry 1.21.0, MudBlazor 9.14.0, Microsoft.AspNetCore.Components.QuickGrid 11.0.1, Grpc 2.85.0 …). |
 | [global.json](../../global.json) | 4 | SDK `11.0.100` (`latestFeature`), test runner `Microsoft.Testing.Platform`. |
 | [Seyir.slnx](../../Seyir.slnx) | — | src, tests, bench klasörleri. |
-| `tests/Seyir.Testing` | 145 | Paylaşılan test kütüphanesi (test projesi değil). |
+| `tests/Seyir.Testing` | 158 | Paylaşılan test kütüphanesi (test projesi değil). |
 | `tests/Seyir.Core.Tests` | 7 670 | 343 `[Fact]`/`[Theory]`. |
 | `tests/Seyir.Engine.Tests` | 6 407 | 196 test. |
 | `tests/Seyir.Persistence.Conformance` | 2 139 | 91 test (soyut sınıflardaki her test, her adapter için ayrı koşar). |
@@ -41,6 +41,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | --- | ---: | --- |
 | [InMemoryCellLeaseStore.cs](../../tests/Seyir.Testing/InMemoryCellLeaseStore.cs) | 73 | `ICellLeaseStore`'un deterministik bellek içi uygulaması (`Lock` ile); `Row(cell)`, `ForceTakeover(cell, epoch, owner)` (başka düğümün devralmasını taklit). Gerçek adapter'larla **aynı sözleşme paketinden** geçer (`InMemoryCellLeaseStoreTests`). |
 | [FaultInjectingCellLeaseStore.cs](../../tests/Seyir.Testing/FaultInjectingCellLeaseStore.cs) | 67 | Gerçek store'u sarar; `InjectNext(Fault.LostBeforeCommit / LostAfterCommit)` ile `UpdateAsync`'e **belirsiz commit** (`CommitOutcomeUnknownException`) enjekte eder; `BeforeProbe` belirsiz hatadan sonraki çözümleme okumasından (`AssertLeaseAsync`) önce çalışır (arada başka düğümün devralmasını taklit için). Kod yorumu: "Mongo plugin'indeki ders: belirsiz commit asla kira kaybı ya da koşul hatası olarak raporlanmamalı." |
+| [LaneStoreTesting.cs](../../tests/Seyir.Testing/LaneStoreTesting.cs) | 18 | `ReadAllAsync(lane, limit)`: lane'in bütün subqueue'larındaki işler (motor testleri store'da kalan backlog'a bakar). |
 | [Seyir.Testing.csproj](../../tests/Seyir.Testing/Seyir.Testing.csproj) | 5 | Yalnızca `Seyir.Core`'a bağlı; yorumda "sahte saat" de geçer ama projede saat yardımcısı **yok** — testler doğrudan `Microsoft.Extensions.Time.Testing.FakeTimeProvider` kullanır. |
 
 Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static …TestCancellation;` ile `Ct` (= `TestContext.Current.CancellationToken`, xunit v3) her dosyada kullanılabilir. SDK testlerindeki sürümünde ek olarak `Within(Func<Task> body, int seconds = 120)` vardır: SDK çağrılarının çoğu test belirtecini almadığından gövde süre sınırıyla beklenir, asılı kalan çağrı testi sonsuza dek tutmaz ([TestCancellation.cs](../../tests/Seyir.Sdk.Tests/TestCancellation.cs)).
@@ -51,7 +52,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | --- | ---: | --- |
 | `FlowMachineTests.cs` | 930 | Durum makinesinin olay ve task üretimi; saf, saat dışarıdan. |
 | `FlowMachineRetryTests.cs` | 513 | Activity yeniden denemeleri ve dört zaman aşımı; denemeler journal'a yazılmaz. |
-| `FlowMachineStepOperationTests.cs` | 388 | Pause/Unpause/Reset/UpdateActivityOptions. |
+| `FlowMachineStepOperationTests.cs` | 427 | Pause/Unpause/Reset/UpdateActivityOptions (öncelik değişince yeniden dağıtım, geçersiz activity önceliğinin turn'ü reddetmesi dahil). |
+| `PrioritiesTests.cs` | 32 | Öncelik birleştirme (`Priorities.Merge`) ve Temporal'ın doğrulama mesajları. |
 | `FlowMachinePauseTests.cs` | 617 | Workflow duraklatma kapıları, başlamamış turn'ün cause 39 ile düşürülmesi (spekülatif, sticky, geri çekilmede), `TemporalPauseInfo` değerleri ve Temporal workflow rule'unun activity duraklatması (başlama, yeniden deneme, hak bitince, `BackoffInterval`, tetikleme), koşul dili. |
 | `FlowMachineSpeculativeTests.cs` | 370 | Spekülatif turn: bellekte açılır, retle atılır, gerekince normal turn'e çevrilir. |
 | `FlowMachineScheduleTests.cs` | 372 | Schedule flow'u: alarm, relay ile başlatma (workflow kuralının engellediği çalışma dahil), kapanış izleme. |
@@ -104,7 +106,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `CatalogStoreContract.cs` | 372 | Soyut: görünürlük deposu (sürüm korumalı upsert ve toplu upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
-| `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 128 | Soyut: kira ve lane store sözleşmeleri. |
+| `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 212 | Soyut: kira ve lane store sözleşmeleri. Lane sözleşmesi subqueue ayrımını, (pass, task_no) konumunu, tam anahtarla silmeyi ve şema 4'ten önce yazılmış işlerin orta seviyeden okunmasını da sınar (`CreateStoreWithLegacyTasksAsync`: SQLite ve Postgres eski şemaya taşıyıp satır ekler, Mongo eski biçimli belge yazar). |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
 | `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
 | `MongoContracts.cs` | — | `MongoFixture` (tek `mongo:8.0` konteyneri, tek düğümlü replica set, her test kendi veritabanı), `[Collection("mongo")]`; sürücü varsayım, migration, fence ve Mongo'ya özgü flow testleri; ortak sözleşmelerden kira, `StoreSetContract`, lane, üyelik, küme ayarları ve katalog; katalog indeks planı testleri. Ayrıntı [17](17-mongodb.md). |

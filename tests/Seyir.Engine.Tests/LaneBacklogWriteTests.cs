@@ -1,3 +1,4 @@
+using Seyir.Testing;
 using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
@@ -63,10 +64,10 @@ public sealed class LaneBacklogWriteTests
             return await inner.AppendAsync(lane, epoch, tasks, ct);
         }
 
-        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct) =>
-            inner.ReadAsync(lane, afterTaskNo, limit, ct);
+        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct) =>
+            inner.ReadAsync(lane, subqueue, after, limit, ct);
 
-        public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+        public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> taskNos, CancellationToken ct)
         {
             await DeleteGate.Task.WaitAsync(ct);
             if (DeleteFails)
@@ -75,7 +76,7 @@ public sealed class LaneBacklogWriteTests
             }
             lock (Deletes)
             {
-                Deletes.Add([.. taskNos]);
+                Deletes.Add([.. taskNos.Select(t => t.TaskNo)]);
             }
             return await inner.CompleteAsync(lane, epoch, taskNos, ct);
         }
@@ -114,11 +115,11 @@ public sealed class LaneBacklogWriteTests
         store.DeleteGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
         Assert.IsType<Started>(await lane.PollAsync(Poll(), LongPoll, Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Ct));
-        Assert.Single(await store.ReadAsync(Key, long.MinValue, 10, Ct)); // henüz silinmedi
+        Assert.Single(await store.ReadAllAsync(Key, 10, Ct)); // henüz silinmedi
         Assert.Equal(["a"], starter.Started);
 
         store.DeleteGate.SetResult();
-        await WaitForAsync(() => store.ReadAsync(Key, long.MinValue, 10, Ct).AsTask().Result.Count == 0);
+        await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0);
     }
 
     [Fact]
@@ -136,7 +137,7 @@ public sealed class LaneBacklogWriteTests
         Assert.IsType<Started>(await lane.PollAsync(Poll(), LongPoll, Ct)); // b bayat, atlandı; c
         store.DeleteGate.SetResult();
 
-        await WaitForAsync(() => store.ReadAsync(Key, long.MinValue, 10, Ct).AsTask().Result.Count == 0);
+        await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0);
         lock (store.Deletes)
         {
             Assert.Equal(3, store.Deletes.Sum(d => d.Length));
@@ -159,7 +160,7 @@ public sealed class LaneBacklogWriteTests
         await Task.WhenAll([first, .. rest]);
 
         Assert.Equal(2, store.Appends); // ilki tek, bekleyen beşi tek yazıda
-        Assert.Equal(6, (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Count);
+        Assert.Equal(6, (await store.ReadAllAsync(Key, 10, Ct)).Count);
     }
 
     [Fact]
@@ -179,7 +180,7 @@ public sealed class LaneBacklogWriteTests
         Assert.Equal(["a"], starter.Started);
 
         store.DeleteFails = false; // silici geri çekilip yeniden dener
-        await WaitForAsync(() => store.ReadAsync(Key, long.MinValue, 10, Ct).AsTask().Result.Count == 0);
+        await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0);
     }
 
     [Fact]
@@ -201,7 +202,7 @@ public sealed class LaneBacklogWriteTests
         store.AppendGate.SetResult();
         await first;
         await Assert.ThrowsAsync<LaneUnavailableException>(() => queued);
-        Assert.Equal(["a"], (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser).FlowId));
+        Assert.Equal(["a"], (await store.ReadAllAsync(Key, 10, Ct)).Select(t => FlowCodec.Decode(t.Payload, DispatchRecord.Parser).FlowId));
     }
 
     [Fact]
@@ -217,7 +218,7 @@ public sealed class LaneBacklogWriteTests
         var slow = lane.OfferAsync(Record("b"), Ct).AsTask(); // yazar _io'yu tutarak kapıda bekler
         await WaitForAsync(() => Volatile.Read(ref store.Appends) == 2);
         store.DeleteGate.SetResult();
-        await WaitForAsync(() => store.ReadAsync(Key, long.MinValue, 10, Ct).AsTask().Result.Count == 0); // "a" yine silinir
+        await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0); // "a" yine silinir
         Assert.False(slow.IsCompleted);
         store.AppendGate.SetResult();
         await slow;
@@ -239,6 +240,6 @@ public sealed class LaneBacklogWriteTests
         Assert.True(described.BusyRate > 0);
         store.AppendGate.SetResult();
         await Task.WhenAll([writing, .. queued]);
-        Assert.Equal(3, (await store.ReadAsync(Key, long.MinValue, 10, Ct)).Count);
+        Assert.Equal(3, (await store.ReadAllAsync(Key, 10, Ct)).Count);
     }
 }

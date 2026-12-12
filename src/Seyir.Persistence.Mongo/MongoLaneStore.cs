@@ -7,8 +7,16 @@ namespace Seyir.Persistence.Mongo;
 
 /// <summary>
 /// ILaneStore'un MongoDB uygulaması. <c>lane_state</c>'te lane başına bir epoch belgesi (<c>_id: {r, n, k}</c>) ve
-/// <see cref="Stripes"/> fence şeridi (<c>_id: {r, n, k, s}</c>); işler <c>lane_task</c>'ta (<c>_id: {r, n, k, t}</c>).
+/// <see cref="Stripes"/> fence şeridi (<c>_id: {r, n, k, s}</c>); işler <c>lane_task</c>'ta (<c>_id: {r, n, k, q, a, t}</c>:
+/// subqueue, pass, task_no; belge karşılaştırması alan sırasıyla olduğundan <c>_id</c> sırası okuma sırasıdır).
 /// </summary>
+/// <remarks>
+/// Şema 4'ten önce yazılmış işler (<c>_id: {r, n, k, t}</c>) yeniden yazılmaz (Mongo adımı veri taşımaz): orta seviyenin
+/// (<see cref="LaneSubqueues.Default"/>) işleri gibi, pass 0 ile okunur. Lane'in epoch'u yalnız artar, iş numarası
+/// <c>epoch &lt;&lt; 32</c> ile başlar: eski biçimli işlerin numaraları yeni yazılanlarınkinden küçüktür, onları
+/// seviyenin başında okumak (pass, task_no) sırasını bozmaz. Belge karşılaştırması sayı türündeki değerlerde alan adına
+/// baktığı için (<c>q</c> &lt; <c>t</c>) iki biçimin aralıkları karışmaz. Silme iki biçimi de dener.
+/// </remarks>
 /// <remarks>
 /// Fence, cell'lerdekiyle aynı gerekçeyle iki türlüdür (wiki 17 §3.6, §3.9). Ekleme yeni belge yazar: devralmadan önce
 /// başlayıp sonra commit edilen bir ekleme, yeni sahibin okuma konumunun gerisine iş bırakabilirdi; bu yüzden ekleme bir
@@ -21,6 +29,9 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
 {
     /// <summary>Lane başına fence şeridi sayısı.</summary>
     public const int Stripes = 8;
+
+    /// <summary>Eski biçimli (subqueue'suz) işlerin pass'i (PostgreSQL ve SQLite'taki sütun varsayılanı gibi).</summary>
+    public const long LegacyPass = 0;
 
     private readonly IMongoCollection<BsonDocument> _state = db.Collection(MongoNames.LaneState);
     private readonly IMongoCollection<BsonDocument> _tasks = db.Collection(MongoNames.LaneTask).WithReadConcern(ReadConcern.Local);
@@ -55,7 +66,7 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
             foreach (var task in tasks)
             {
                 // Tekrarı zararsız: iş zaten varsa dokunulmaz (belirsiz sonuç sonrası tekrar).
-                models.Add(new BulkWriteUpdateOneModel<BsonDocument>(db.Namespace(MongoNames.LaneTask), new BsonDocument("_id", TaskId(lane, task.TaskNo)),
+                models.Add(new BulkWriteUpdateOneModel<BsonDocument>(db.Namespace(MongoNames.LaneTask), new BsonDocument("_id", TaskId(lane, task.Id)),
                     new BsonDocument("$setOnInsert", new BsonDocument("p", MongoKeys.Blob(task.Payload))), isUpsert: true));
             }
             var result = await db.Client.BulkWriteAsync(s, models, MongoFence.Verbose, c);
@@ -68,12 +79,32 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         }, ct);
     }
 
-    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
-        var docs = await _tasks.Find(new BsonDocument("_id", new BsonDocument { { "$gt", TaskId(lane, afterTaskNo) }, { "$lte", TaskId(lane, BsonMaxKey.Value) } }))
-            .Sort(new BsonDocument("_id", 1)).Limit(limit).ToListAsync(ct);
-        return docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]))).ToList();
+        var tasks = new List<LaneTask>();
+        if (subqueue == LaneSubqueues.Default && after.Pass <= LegacyPass)
+        {
+            // Eski biçimli işler orta seviyenin başında. Sınırlar sayı türünde: yeni biçimli belgeler (q < t) aralığa girmez.
+            long from = after.Pass == LegacyPass ? after.TaskNo : long.MinValue;
+            var legacy = await _tasks.Find(new BsonDocument("_id", new BsonDocument
+                {
+                    { "$gt", LegacyId(lane, from) }, { "$lte", LegacyId(lane, long.MaxValue) },
+                }))
+                .Sort(new BsonDocument("_id", 1)).Limit(limit).ToListAsync(ct);
+            tasks.AddRange(legacy.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), subqueue, LegacyPass)));
+            if (tasks.Count == limit)
+            {
+                return tasks;
+            }
+        }
+        var docs = await _tasks.Find(new BsonDocument("_id", new BsonDocument
+            {
+                { "$gt", TaskId(lane, new LaneTaskId(subqueue, after.Pass, after.TaskNo)) }, { "$lte", SubqueueEnd(lane, subqueue) },
+            }))
+            .Sort(new BsonDocument("_id", 1)).Limit(limit - tasks.Count).ToListAsync(ct);
+        tasks.AddRange(docs.Select(d => new LaneTask(d["_id"]["t"].AsInt64, MongoKeys.AsBlob(d["p"]), subqueue, d["_id"]["a"].AsInt64)));
+        return tasks;
     }
 
     public async ValueTask<long> CountAsync(LaneKey lane, long limit, CancellationToken ct)
@@ -82,9 +113,9 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         return await _tasks.CountDocumentsAsync(new BsonDocument("_id", AllTasks(lane)), new CountOptions { Limit = limit }, ct);
     }
 
-    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(taskNos);
+        ArgumentNullException.ThrowIfNull(tasks);
         return await MongoTransactions.RunAsync(db, db.RelaxedTxn, async (s, c) =>
         {
             var models = new List<BulkWriteModel>(2)
@@ -93,10 +124,10 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
                 new BulkWriteUpdateOneModel<BsonDocument>(db.Namespace(MongoNames.LaneState),
                     new BsonDocument { { "_id", Id(lane) }, { "epoch", epoch.Value } }, new BsonDocument("$set", new BsonDocument("epoch", epoch.Value))),
             };
-            if (taskNos.Count > 0)
+            if (tasks.Count > 0)
             {
                 models.Add(new BulkWriteDeleteManyModel<BsonDocument>(db.Namespace(MongoNames.LaneTask),
-                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(taskNos.Select(t => TaskId(lane, t)))))));
+                    new BsonDocument("_id", new BsonDocument("$in", new BsonArray(tasks.SelectMany(t => DeleteIds(lane, t)))))));
             }
             var result = await db.Client.BulkWriteAsync(s, models, MongoFence.Verbose, c);
             if (result.UpdateResults[0].MatchedCount == 0)
@@ -146,14 +177,46 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         return id;
     }
 
-    private static BsonDocument TaskId(LaneKey lane, BsonValue taskNo)
+    private static IEnumerable<BsonDocument> DeleteIds(LaneKey lane, LaneTaskId task)
+    {
+        yield return TaskId(lane, task);
+        if (task.Subqueue == LaneSubqueues.Default && task.Pass == LegacyPass)
+        {
+            yield return LegacyId(lane, task.TaskNo);
+        }
+    }
+
+    private static BsonDocument TaskId(LaneKey lane, LaneTaskId task)
+    {
+        var id = Id(lane);
+        id.Add("q", (int)task.Subqueue);
+        id.Add("a", task.Pass);
+        id.Add("t", task.TaskNo);
+        return id;
+    }
+
+    /// <summary>Şema 4'ten önceki biçim.</summary>
+    private static BsonDocument LegacyId(LaneKey lane, long taskNo)
     {
         var id = Id(lane);
         id.Add("t", taskNo);
         return id;
     }
 
-    private static BsonDocument TaskId(LaneKey lane, long taskNo) => TaskId(lane, (BsonValue)taskNo);
+    private static BsonDocument SubqueueEnd(LaneKey lane, short subqueue)
+    {
+        var id = Id(lane);
+        id.Add("q", (int)subqueue);
+        id.Add("a", BsonMaxKey.Value);
+        return id;
+    }
+
+    private static BsonDocument TaskId(LaneKey lane, BsonValue taskNo)
+    {
+        var id = Id(lane);
+        id.Add("t", taskNo);
+        return id;
+    }
 
     private static BsonDocument AllTasks(LaneKey lane) => new()
     {

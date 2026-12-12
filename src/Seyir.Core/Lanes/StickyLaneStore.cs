@@ -10,7 +10,7 @@ namespace Seyir.Core.Lanes;
 public sealed class StickyLaneStore : ILaneStore
 {
     private readonly Lock _lock = new();
-    private readonly Dictionary<LaneKey, (long Epoch, SortedList<long, LaneTask> Tasks)> _lanes = [];
+    private readonly Dictionary<LaneKey, (long Epoch, SortedList<(short Subqueue, long Pass, long TaskNo), LaneTask> Tasks)> _lanes = [];
 
     // Epoch'lar bütün store'da artar ve hiç yeniden kullanılmaz: Forget'tan sonra açılan lane'in iş numaraları
     // (epoch << 32 + sıra) eski lane örneğininkilerle çakışmaz, eski örneğin geç kalan yazısı ve silmesi reddedilir.
@@ -20,7 +20,7 @@ public sealed class StickyLaneStore : ILaneStore
     {
         lock (_lock)
         {
-            var tasks = _lanes.TryGetValue(lane, out var e) ? e.Tasks : new SortedList<long, LaneTask>();
+            var tasks = _lanes.TryGetValue(lane, out var e) ? e.Tasks : new SortedList<(short Subqueue, long Pass, long TaskNo), LaneTask>();
             long epoch = ++_lastEpoch;
             _lanes[lane] = (epoch, tasks);
             return ValueTask.FromResult(new Epoch(epoch));
@@ -46,39 +46,41 @@ public sealed class StickyLaneStore : ILaneStore
             }
             foreach (var t in tasks)
             {
-                e.Tasks[t.TaskNo] = t;
+                e.Tasks[Key(t.Id)] = t;
             }
             return ValueTask.FromResult(true);
         }
     }
 
-    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         lock (_lock)
         {
             IReadOnlyList<LaneTask> result = _lanes.TryGetValue(lane, out var e)
-                ? [.. e.Tasks.Values.Where(t => t.TaskNo > afterTaskNo).Take(limit)]
+                ? [.. e.Tasks.Values.Where(t => t.Subqueue == subqueue && t.Cursor > after).Take(limit)]
                 : [];
             return ValueTask.FromResult(result);
         }
     }
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(taskNos);
+        ArgumentNullException.ThrowIfNull(tasks);
         lock (_lock)
         {
             if (!_lanes.TryGetValue(lane, out var e) || e.Epoch != epoch.Value)
             {
                 return ValueTask.FromResult(false);
             }
-            foreach (long taskNo in taskNos)
+            foreach (var task in tasks)
             {
-                e.Tasks.Remove(taskNo);
+                e.Tasks.Remove(Key(task));
             }
             return ValueTask.FromResult(true);
         }
     }
+
+    private static (short, long, long) Key(LaneTaskId id) => (id.Subqueue, id.Pass, id.TaskNo);
 
     public ValueTask<int> DeleteRealmAsync(RealmId realm, int limit, CancellationToken ct)
     {

@@ -261,7 +261,7 @@ public sealed class Lane : IDisposable
     private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
     private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
     // Teslim edilmiş ya da bayat bulunmuş, store'dan henüz silinmemiş işler: yeniden okunursa belleğe alınmaz.
-    private readonly HashSet<long> _pendingDeletes = [];
+    private readonly Dictionary<long, LaneTaskId> _pendingDeletes = []; // iş numarasından store kimliğine
     private bool _deleting; // arka plan silicisi çalışıyor
     private bool _loading; // store'dan okuma sürüyor (_io altında, tek seferde bir tane)
     private readonly HashSet<long> _deletedDuringLoad = []; // okuma sürerken silinenler: okunan anlık görüntüde olabilirler
@@ -911,7 +911,7 @@ public sealed class Lane : IDisposable
         }
 
         // Başlatılmış ya da bayat: silinir, ama poll beklemez (arka planda toplu).
-        QueueDelete(task.TaskNo);
+        QueueDelete(task);
         return started;
     }
 
@@ -1005,7 +1005,7 @@ public sealed class Lane : IDisposable
                     var tasks = new List<LaneTask>(batch.Count);
                     foreach (var (r, _) in batch)
                     {
-                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r)));
+                        tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), LaneSubqueues.Default, 0));
                     }
                     bool written;
                     try
@@ -1086,7 +1086,8 @@ public sealed class Lane : IDisposable
             }
             try
             {
-                var loaded = await _store.ReadAsync(_key, after, _options.BacklogReadBatch, ct);
+                // Şimdilik her iş orta seviyede ve pass 0 (öncelik eşleşmesi ve fairness sonraki adımlarda).
+                var loaded = await _store.ReadAsync(_key, LaneSubqueues.Default, new LaneCursor(0, after), _options.BacklogReadBatch, ct);
                 AddLoaded(loaded, generation, releases, HeldOf(loaded));
             }
             finally
@@ -1105,12 +1106,12 @@ public sealed class Lane : IDisposable
     }
 
     /// <summary>Teslim edilen işi silinecekler arasına alır ve silici çalışmıyorsa başlatır.</summary>
-    private void QueueDelete(long taskNo)
+    private void QueueDelete(LaneTask task)
     {
         lock (_lock)
         {
-            _pendingDeletes.Add(taskNo);
-            _acceptedAt.Remove(taskNo);
+            _pendingDeletes[task.TaskNo] = task.Id;
+            _acceptedAt.Remove(task.TaskNo);
         }
         StartDeleterIfPending();
     }
@@ -1154,7 +1155,7 @@ public sealed class Lane : IDisposable
                 {
                     await Task.Delay(_options.DeleteCoalesceDelay, _options.Time);
                 }
-                long[] batch;
+                LaneTaskId[] batch;
                 Epoch epoch;
                 lock (_lock)
                 {
@@ -1166,7 +1167,7 @@ public sealed class Lane : IDisposable
                         return;
                     }
                     epoch = _epoch.Value;
-                    batch = [.. _pendingDeletes.Take(_options.MaxDeleteBatch)];
+                    batch = [.. _pendingDeletes.Values.Take(_options.MaxDeleteBatch)];
                 }
                 try
                 {
@@ -1175,10 +1176,13 @@ public sealed class Lane : IDisposable
                     {
                         lock (_lock)
                         {
-                            _pendingDeletes.ExceptWith(batch);
-                            if (_loading)
+                            foreach (var done in batch)
                             {
-                                _deletedDuringLoad.UnionWith(batch);
+                                _pendingDeletes.Remove(done.TaskNo);
+                                if (_loading)
+                                {
+                                    _deletedDuringLoad.Add(done.TaskNo);
+                                }
                             }
                         }
                     }
@@ -1297,7 +1301,7 @@ public sealed class Lane : IDisposable
             {
                 var task = loaded[i];
                 // teslim edilmiş: silinmeyi bekliyor ya da okuma sürerken silindi
-                if (!_pendingDeletes.Contains(task.TaskNo) && !_deletedDuringLoad.Contains(task.TaskNo))
+                if (!_pendingDeletes.ContainsKey(task.TaskNo) && !_deletedDuringLoad.Contains(task.TaskNo))
                 {
                     if (held is not null && held[i])
                     {
@@ -1473,7 +1477,7 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            return new HashSet<long>(_pendingDeletes);
+            return new HashSet<long>(_pendingDeletes.Keys);
         }
     }
 

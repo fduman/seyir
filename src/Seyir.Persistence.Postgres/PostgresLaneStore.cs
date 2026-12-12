@@ -36,9 +36,11 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
             foreach (var task in tasks)
             {
                 var insert = new NpgsqlBatchCommand(
-                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
-                    "VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING");
+                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, subqueue, pass, task_no, payload, payload_codec, payload_ver) " +
+                    "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT DO NOTHING");
                 AddKey(insert.Parameters, lane);
+                insert.Parameters.Add(new NpgsqlParameter<short> { TypedValue = task.Subqueue });
+                insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = task.Pass });
                 insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = task.TaskNo });
                 PostgresFlowStore.AddBlob(insert.Parameters, task.Payload);
                 batch.BatchCommands.Add(insert);
@@ -52,20 +54,24 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return true;
     }
 
-    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
+        // Satır-değer karşılaştırması PK'nin (…, subqueue, pass, task_no) aralık taramasıdır.
         await using var select = db.CreateCommand(
-            "SELECT task_no, payload, payload_codec, payload_ver FROM lane_task " +
-            "WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no > $4 ORDER BY task_no LIMIT $5");
+            "SELECT pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND subqueue = $4 AND (pass, task_no) > ($5, $6) " +
+            "ORDER BY pass, task_no LIMIT $7");
         AddKey(select.Parameters, lane);
-        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = afterTaskNo });
+        select.Parameters.Add(new NpgsqlParameter<short> { TypedValue = subqueue });
+        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = after.Pass });
+        select.Parameters.Add(new NpgsqlParameter<long> { TypedValue = after.TaskNo });
         select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
         var tasks = new List<LaneTask>();
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            tasks.Add(new LaneTask(r.GetInt64(0), PostgresFlowStore.ReadBlob(r, 1)));
+            tasks.Add(new LaneTask(r.GetInt64(1), PostgresFlowStore.ReadBlob(r, 2), subqueue, r.GetInt64(0)));
         }
         return tasks;
     }
@@ -80,9 +86,9 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         return (long)(await count.ExecuteScalarAsync(ct))!;
     }
 
-    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    public async ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(taskNos);
+        ArgumentNullException.ThrowIfNull(tasks);
         await using var conn = await db.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
         if (!await HoldsAsync(conn, tx, lane, epoch, ct))
@@ -93,10 +99,14 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         await using (var batch = new NpgsqlBatch(conn, tx))
         {
             PostgresAsyncCommit.Add(batch);
+            // Tam anahtarla: PK'nin nokta aramaları.
             var delete = new NpgsqlBatchCommand(
-                "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND task_no = ANY($4)");
+                "DELETE FROM lane_task WHERE realm_id = $1 AND lane_name = $2 AND lane_kind = $3 AND (subqueue, pass, task_no) IN " +
+                "(SELECT * FROM unnest($4::smallint[], $5::bigint[], $6::bigint[]))");
             AddKey(delete.Parameters, lane);
-            delete.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. taskNos] });
+            delete.Parameters.Add(new NpgsqlParameter<short[]> { TypedValue = [.. tasks.Select(t => t.Subqueue)] });
+            delete.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. tasks.Select(t => t.Pass)] });
+            delete.Parameters.Add(new NpgsqlParameter<long[]> { TypedValue = [.. tasks.Select(t => t.TaskNo)] });
             batch.BatchCommands.Add(delete);
             await batch.ExecuteNonQueryAsync(ct);
         }
@@ -113,8 +123,8 @@ public sealed class PostgresLaneStore(NpgsqlDataSource db) : ILaneStore
         state.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
         batch.BatchCommands.Add(state);
         var tasks = new NpgsqlBatchCommand(
-            "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, task_no) IN "
-            + "(SELECT realm_id, lane_name, lane_kind, task_no FROM lane_task WHERE realm_id = $1 LIMIT $2)");
+            "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, subqueue, pass, task_no) IN "
+            + "(SELECT realm_id, lane_name, lane_kind, subqueue, pass, task_no FROM lane_task WHERE realm_id = $1 LIMIT $2)");
         tasks.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = realm.Value });
         tasks.Parameters.Add(new NpgsqlParameter<int> { TypedValue = limit });
         batch.BatchCommands.Add(tasks);

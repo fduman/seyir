@@ -167,6 +167,18 @@ public sealed class MongoStoreSetTests(MongoFixture fixture) : StoreSetContract
 public sealed class MongoLaneStoreTests(MongoFixture fixture) : LaneStoreContract
 {
     protected override async Task<ILaneStore> CreateStoreAsync() => new MongoLaneStore(await fixture.CreateMigratedAsync());
+
+    /// <summary>Mongo adımı veri taşımaz: eski biçimli belgeler (<c>_id: {r, n, k, t}</c>) olduğu gibi kalır.</summary>
+    protected override async Task<ILaneStore?> CreateStoreWithLegacyTasksAsync(LaneKey lane, IReadOnlyList<LaneTask> tasks)
+    {
+        var db = await fixture.CreateMigratedAsync();
+        await db.Collection(MongoNames.LaneTask).InsertManyAsync(tasks.Select(t => new BsonDocument
+        {
+            { "_id", new BsonDocument { { "r", MongoKeys.Uuid(lane.Realm.Value) }, { "n", lane.Name }, { "k", (int)lane.Kind }, { "t", t.TaskNo } } },
+            { "p", MongoKeys.Blob(t.Payload) },
+        }), cancellationToken: Ct);
+        return new MongoLaneStore(db);
+    }
 }
 
 [Collection(MongoCollection.Name)]

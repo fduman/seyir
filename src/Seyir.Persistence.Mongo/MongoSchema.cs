@@ -210,7 +210,14 @@ public static class MongoSchema
                 Partial: new BsonDocument("sa.TemporalPauseInfo", new BsonDocument("$exists", true))),
         ]);
 
-    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo];
+    /// <summary>
+    /// Sürüm 4 (expand): lane işleri öncelik seviyesi ve pass ile (PostgreSQL: 0004_lane_task_subqueue). Şema değişikliği
+    /// yok: yeni işlerin <c>_id</c>'si <c>{r, n, k, q, a, t}</c>, eski işler yerinde kalır ve <see cref="MongoLaneStore"/>
+    /// onları orta seviyenin başında okur.
+    /// </summary>
+    public static MongoSchemaStep LaneTaskSubqueue { get; } = new(4, "lane_task_subqueue", MigrationPhase.Expand, [], []);
+
+    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue];
 }
 
 /// <summary>

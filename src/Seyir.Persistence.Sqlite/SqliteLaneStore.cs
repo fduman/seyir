@@ -28,8 +28,10 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             foreach (var task in tasks)
             {
                 await using var insert = Command(conn, tx, lane,
-                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
-                    "VALUES ($realm, $name, $kind, $task, $data, $codec, $ver) ON CONFLICT DO NOTHING;");
+                    "INSERT INTO lane_task (realm_id, lane_name, lane_kind, subqueue, pass, task_no, payload, payload_codec, payload_ver) " +
+                    "VALUES ($realm, $name, $kind, $subqueue, $pass, $task, $data, $codec, $ver) ON CONFLICT DO NOTHING;");
+                insert.Parameters.AddWithValue("$subqueue", task.Subqueue);
+                insert.Parameters.AddWithValue("$pass", task.Pass);
                 insert.Parameters.AddWithValue("$task", task.TaskNo);
                 SqliteBlobs.Add(insert, task.Payload);
                 await insert.ExecuteNonQueryAsync(token);
@@ -38,20 +40,23 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         }, ct);
     }
 
-    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+    public async ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         await using var conn = await db.OpenAsync(ct);
         await using var select = Command(conn, null, lane,
-            "SELECT task_no, payload, payload_codec, payload_ver FROM lane_task " +
-            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no > $after ORDER BY task_no LIMIT $limit;");
-        select.Parameters.AddWithValue("$after", afterTaskNo);
+            "SELECT pass, task_no, payload, payload_codec, payload_ver FROM lane_task " +
+            "WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND subqueue = $subqueue AND (pass, task_no) > ($pass, $after) " +
+            "ORDER BY pass, task_no LIMIT $limit;");
+        select.Parameters.AddWithValue("$subqueue", subqueue);
+        select.Parameters.AddWithValue("$pass", after.Pass);
+        select.Parameters.AddWithValue("$after", after.TaskNo);
         select.Parameters.AddWithValue("$limit", limit);
         var tasks = new List<LaneTask>();
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
         {
-            tasks.Add(new LaneTask(r.GetInt64(0), SqliteBlobs.Read(r, 1)));
+            tasks.Add(new LaneTask(r.GetInt64(1), SqliteBlobs.Read(r, 2), subqueue, r.GetInt64(0)));
         }
         return tasks;
     }
@@ -67,9 +72,9 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
         return Convert.ToInt64(await count.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct)
+    public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> tasks, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(taskNos);
+        ArgumentNullException.ThrowIfNull(tasks);
         return db.WriteAsync(async (conn, tx, token) =>
         {
             if (!await HoldsAsync(conn, tx, lane, epoch, token))
@@ -77,11 +82,16 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
                 return false;
             }
             await using var delete = Command(conn, tx, lane,
-                "DELETE FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind AND task_no = $task;");
+                "DELETE FROM lane_task WHERE realm_id = $realm AND lane_name = $name AND lane_kind = $kind " +
+                "AND subqueue = $subqueue AND pass = $pass AND task_no = $task;");
+            var subqueue = delete.Parameters.Add("$subqueue", SqliteType.Integer);
+            var pass = delete.Parameters.Add("$pass", SqliteType.Integer);
             var task = delete.Parameters.Add("$task", SqliteType.Integer);
-            foreach (long taskNo in taskNos)
+            foreach (var id in tasks)
             {
-                task.Value = taskNo;
+                subqueue.Value = id.Subqueue;
+                pass.Value = id.Pass;
+                task.Value = id.TaskNo;
                 await delete.ExecuteNonQueryAsync(token);
             }
             return true;
@@ -96,8 +106,8 @@ public sealed class SqliteLaneStore(SqliteDatabase db) : ILaneStore
             int deleted = 0;
             foreach (string sql in (string[])[
                 "DELETE FROM lane_state WHERE realm_id = $realm;",
-                "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, task_no) IN "
-                + "(SELECT realm_id, lane_name, lane_kind, task_no FROM lane_task WHERE realm_id = $realm LIMIT $limit);"])
+                "DELETE FROM lane_task WHERE (realm_id, lane_name, lane_kind, subqueue, pass, task_no) IN "
+                + "(SELECT realm_id, lane_name, lane_kind, subqueue, pass, task_no FROM lane_task WHERE realm_id = $realm LIMIT $limit);"])
             {
                 await using var delete = conn.CreateCommand();
                 delete.Transaction = tx;

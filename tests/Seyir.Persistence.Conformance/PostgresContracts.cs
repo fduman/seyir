@@ -19,7 +19,7 @@ public sealed class PostgresFixture : IAsyncLifetime
     public async ValueTask DisposeAsync() => await _container.DisposeAsync();
 
     /// <summary>Boş bir veritabanı oluşturur, migration'ları uygular ve veri kaynağını döndürür.</summary>
-    public async Task<NpgsqlDataSource> CreateMigratedDatabaseAsync(int? commandTimeoutSeconds = null)
+    public async Task<NpgsqlDataSource> CreateMigratedDatabaseAsync(int? commandTimeoutSeconds = null, int? version = null)
     {
         string name = $"seyir_{Guid.NewGuid():N}";
         await using (var admin = NpgsqlDataSource.Create(_container.GetConnectionString()))
@@ -37,7 +37,7 @@ public sealed class PostgresFixture : IAsyncLifetime
         await using var conn = await db.OpenConnectionAsync(Ct);
         await using var session = new PostgresSchemaSession(conn);
         var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
-        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        await runner.MigrateAsync(session, version ?? runner.LatestVersion, contractGateOpen: true, Ct);
         return db;
     }
 }
@@ -310,11 +310,42 @@ public sealed class PostgresLaneStoreTests(PostgresFixture fixture) : LaneStoreC
         return new PostgresLaneStore(_db);
     }
 
+    protected override async Task<ILaneStore?> CreateStoreWithLegacyTasksAsync(LaneKey lane, IReadOnlyList<LaneTask> tasks)
+    {
+        var db = await fixture.CreateMigratedDatabaseAsync(version: 3); // subqueue'dan önceki şema
+        _legacy.Add(db);
+        await using var conn = await db.OpenConnectionAsync(Ct);
+        foreach (var task in tasks)
+        {
+            await using var insert = new NpgsqlCommand(
+                "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
+                "VALUES ($1, $2, $3, $4, $5, $6, $7)", conn);
+            insert.Parameters.Add(new NpgsqlParameter<Guid> { TypedValue = lane.Realm.Value });
+            insert.Parameters.Add(new NpgsqlParameter<string> { TypedValue = lane.Name });
+            insert.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)lane.Kind });
+            insert.Parameters.Add(new NpgsqlParameter<long> { TypedValue = task.TaskNo });
+            insert.Parameters.Add(new NpgsqlParameter<byte[]> { TypedValue = task.Payload.Data.ToArray() });
+            insert.Parameters.Add(new NpgsqlParameter<short> { TypedValue = task.Payload.Format.Codec });
+            insert.Parameters.Add(new NpgsqlParameter<int> { TypedValue = task.Payload.Format.Version });
+            await insert.ExecuteNonQueryAsync(Ct);
+        }
+        await using var session = new PostgresSchemaSession(conn);
+        var runner = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System);
+        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        return new PostgresLaneStore(db);
+    }
+
+    private readonly List<NpgsqlDataSource> _legacy = [];
+
     public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
             await _db.DisposeAsync();
+        }
+        foreach (var db in _legacy)
+        {
+            await db.DisposeAsync();
         }
         await base.DisposeAsync();
     }

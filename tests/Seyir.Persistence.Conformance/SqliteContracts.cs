@@ -142,11 +142,43 @@ public sealed class SqliteLaneStoreTests : LaneStoreContract
         return new SqliteLaneStore(_db);
     }
 
+    protected override async Task<ILaneStore?> CreateStoreWithLegacyTasksAsync(LaneKey lane, IReadOnlyList<LaneTask> tasks)
+    {
+        var db = new SqliteDatabase($"Data Source=lane-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        _legacy.Add(db);
+        await using var conn = await db.OpenAsync(Ct);
+        await using var session = new SqliteSchemaSession(conn);
+        var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+        await runner.MigrateAsync(session, 3, contractGateOpen: true, Ct); // subqueue'dan önceki şema
+        foreach (var task in tasks)
+        {
+            await using var insert = conn.CreateCommand();
+            insert.CommandText = "INSERT INTO lane_task (realm_id, lane_name, lane_kind, task_no, payload, payload_codec, payload_ver) " +
+                "VALUES ($realm, $name, $kind, $task, $data, $codec, $ver);";
+            insert.Parameters.AddWithValue("$realm", lane.Realm.Value.ToByteArray());
+            insert.Parameters.AddWithValue("$name", lane.Name);
+            insert.Parameters.AddWithValue("$kind", (int)lane.Kind);
+            insert.Parameters.AddWithValue("$task", task.TaskNo);
+            insert.Parameters.AddWithValue("$data", task.Payload.Data.ToArray());
+            insert.Parameters.AddWithValue("$codec", (int)task.Payload.Format.Codec);
+            insert.Parameters.AddWithValue("$ver", (int)task.Payload.Format.Version);
+            await insert.ExecuteNonQueryAsync(Ct);
+        }
+        await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        return new SqliteLaneStore(db);
+    }
+
+    private readonly List<SqliteDatabase> _legacy = [];
+
     public override async ValueTask DisposeAsync()
     {
         if (_db is not null)
         {
             await _db.DisposeAsync();
+        }
+        foreach (var db in _legacy)
+        {
+            await db.DisposeAsync();
         }
         await base.DisposeAsync();
     }

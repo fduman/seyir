@@ -165,7 +165,7 @@ public sealed class LaneRoutingTests
 
         public ValueTask<bool> AppendAsync(LaneKey lane, Epoch epoch, IReadOnlyList<LaneTask> tasks, CancellationToken ct) => ValueTask.FromResult(true);
 
-        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, long afterTaskNo, int limit, CancellationToken ct)
+        public ValueTask<IReadOnlyList<LaneTask>> ReadAsync(LaneKey lane, short subqueue, LaneCursor after, int limit, CancellationToken ct)
         {
             lock (_lock)
             {
@@ -175,6 +175,6 @@ public sealed class LaneRoutingTests
             return ValueTask.FromResult<IReadOnlyList<LaneTask>>([]);
         }
 
-        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<long> taskNos, CancellationToken ct) => ValueTask.FromResult(true);
+        public ValueTask<bool> CompleteAsync(LaneKey lane, Epoch epoch, IReadOnlyCollection<LaneTaskId> taskNos, CancellationToken ct) => ValueTask.FromResult(true);
     }
 }
