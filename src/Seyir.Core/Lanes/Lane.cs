@@ -164,6 +164,12 @@ public sealed record LaneOptions
     public double PollerScalingAddToDispatchRatio { get; init; } = 1.2;
 
     public TimeProvider Time { get; init; } = TimeProvider.System;
+
+    /// <summary>
+    /// Run'ın sahibinin durdurulmuş bulduğu ama bu düğümün kurallarının durdurmadığı işler bu süre sonra yeniden okunur
+    /// (kural değişikliği düğümlere farklı anlarda ulaşır; bkz. <c>Seyir:Rules:PollInterval</c>).
+    /// </summary>
+    public TimeSpan OwnerHoldRecheck { get; init; } = TimeSpan.FromSeconds(5);
 }
 
 /// <summary>Lane'e yakın zamanda poll eden bir worker (Temporal: PollerInfo).</summary>
@@ -374,6 +380,8 @@ public sealed class Lane : IDisposable
         lock (_lock)
         {
             _disposed = true;
+            _recheck?.Dispose();
+            _recheck = null;
             while (_waiters.First is { } node)
             {
                 _waiters.Remove(node);
@@ -819,6 +827,10 @@ public sealed class Lane : IDisposable
                     catch (TaskHeldException)
                     {
                         Park(t, releases); // run'ın sahibi onu durdurulmuş buldu: sayaca girmez
+                        if (!_options.Rules.IsHeld(record))
+                        {
+                            RecheckOwnerHold(); // bu düğümün kuralları başka diyor: sahip geride ya da ileride
+                        }
                         continue;
                     }
                     catch (TaskStartUnavailableException) when (++unavailable < MaxUnavailableSkips)
@@ -1014,7 +1026,8 @@ public sealed class Lane : IDisposable
                     var rules = _options.Rules;
                     for (int i = 0; i < tasks.Count; i++)
                     {
-                        if (AddAppended(tasks[i], rules.IsHeld(batch[i].Record)) is { } w)
+                        int releases = ReleaseCount(); // karardan önce: arada kural kalkarsa park edilmez
+                        if (AddAppended(tasks[i], rules.IsHeld(batch[i].Record), releases) is { } w)
                         {
                             kicked.Add(w);
                         }
@@ -1324,10 +1337,11 @@ public sealed class Lane : IDisposable
     private const int MaxAcceptedStamps = 100_000;
 
     /// <summary>Yeni yazılan işi belleğe alır (yer varsa) ve dürtülecek bir poller döner.</summary>
-    private Waiter? AddAppended(LaneTask task, bool held)
+    private Waiter? AddAppended(LaneTask task, bool held, int releases)
     {
         lock (_lock)
         {
+            held &= releases == _releases; // karar verilirken bir kural kalktı: iş normal yoldan (poll yeniden bakar)
             if (_acceptedAt.Count < MaxAcceptedStamps && !held)
             {
                 _acceptedAt.TryAdd(task.TaskNo, _options.Time.GetTimestamp());
@@ -1497,6 +1511,37 @@ public sealed class Lane : IDisposable
         }
         _acceptedAt.Remove(taskNo);
     }
+
+    /// <summary>
+    /// Run'ın sahibi işi durdurulmuş buldu ama bu düğümün kuralları öyle demiyor (kural değişikliği düğümlere farklı anlarda
+    /// ulaşır; süre dolumu her düğümün saatiyle). Bu düğümde kural kalkmayacağı için park edilen işler
+    /// <see cref="LaneOptions.OwnerHoldRecheck"/> sonra yeniden okunur; hâlâ durdurulanlar yeniden park edilir.
+    /// </summary>
+    private void RecheckOwnerHold()
+    {
+        lock (_lock)
+        {
+            if (_recheck is not null || _disposed)
+            {
+                return;
+            }
+            _recheck = _options.Time.CreateTimer(_ =>
+            {
+                lock (_lock)
+                {
+                    _recheck?.Dispose();
+                    _recheck = null;
+                    if (_disposed)
+                    {
+                        return;
+                    }
+                }
+                ReleaseParked();
+            }, null, _options.OwnerHoldRecheck, Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private ITimer? _recheck;
 
     /// <summary>Gözlem: workflow kuralıyla park edilmiş iş sayısı (bu lane'in son taramasında; kural kalkınca sıfırlanır).</summary>
     public long ParkedCount

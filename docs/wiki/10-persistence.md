@@ -304,7 +304,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 - `AppendAsync`/`CompleteAsync(lane, epoch, ...)`: epoch tutmazsa hiçbir şey yazmaz, `false`. İkisi de idempotent
   (`ON CONFLICT DO NOTHING`; tekrar silmek zararsız).
 - `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L996)); yeni sahibin numaraları eskininkilerle çakışmaz.
+  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1008)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `CountAsync`: yaklaşık backlog (Temporal: approximate backlog count); arayüzde sayfa sayfa okuyan bir varsayılan gövde
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp

@@ -411,6 +411,39 @@ public sealed class WorkflowHoldTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_task_the_owner_holds_but_the_lane_node_does_not_is_read_again_later()
+    {
+        // Lane başka düğümde: kural değişikliği oraya ulaşmadı (ya da oradan önce kalktı). Sahip işi durdurulmuş bulur,
+        // lane park eder; lane'in kuralları kalkmayacağı için iş kısa süre sonra yeniden okunur.
+        var engine = NewEngine();
+        var laneRules = new WorkflowRuleBook(TimeProvider.System);
+        laneRules.Apply(new WorkflowRuleSet());
+        using var lanes = new LaneRegistry(_laneStore, new FlowTaskStarter(_ => engine),
+            new LaneOptions { Rules = laneRules, OwnerHoldRecheck = TimeSpan.FromMilliseconds(200) });
+        var dispatch = new DispatchProcessor(_cell, _queue, new LaneDispatchSink(lanes),
+            new QueueProcessorOptions { IdleDelay = TimeSpan.FromMilliseconds(20), ErrorDelay = TimeSpan.FromMilliseconds(20) });
+        engine.AfterWrite = dispatch.Notify;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        var loop = dispatch.RunAsync(stop.Token);
+        try
+        {
+            Hold();
+            var held = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId);
+            var lane = lanes.Get(new LaneKey(Realm, "orders", LaneKind.Turn));
+            Assert.Null(await lane.PollAsync(new PollRequest("w", "p-1"), TimeSpan.FromMilliseconds(300), Ct));
+
+            Release(); // yalnızca sahibin kuralları: lane'in kitabı Released vermez
+            var started = Assert.IsType<StartedTurn>(await lane.PollAsync(new PollRequest("w", "p-2"), TimeSpan.FromSeconds(10), Ct));
+            Assert.Equal(held, started.Flow);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await loop;
+        }
+    }
+
+    [Fact]
     public async Task A_record_without_facts_is_refused_by_the_starter_while_its_workflow_is_held()
     {
         var engine = NewEngine();

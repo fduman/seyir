@@ -142,7 +142,7 @@ sayfa sayfa okur; adapter'lar sayarak yapar. `DeleteRealmAsync` namespace silmed
 `lane_state` (epoch) ve `lane_task`'tır ([SqliteLaneStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteLaneStore.cs));
 ayrıntı [10-persistence.md](10-persistence.md).
 
-### `Lane` ([Lane.cs:225](../../src/Seyir.Core/Lanes/Lane.cs#L232))
+### `Lane` ([Lane.cs:225](../../src/Seyir.Core/Lanes/Lane.cs#L238))
 
 Tek bir lane bölümünün bütün eşleşme mantığı. Tuttuğu durum:
 
@@ -173,7 +173,8 @@ denenirse idempotenttir. Düğümde bir workflow kuralı varken başlatıcı ön
 **Park etme (workflow kuralları).** `LaneOptions.Rules` verilmişse lane, durdurulan workflow'ların işlerini (kayıttaki
 `HoldFacts`'e göre) poller'lara vermez: senkron eşleşme denenmez, iş backlog'a yazılır; okunurken ya da poll'da sayılıp
 bellekten atılır (`ParkLocked`), okuma konumu onu geçer. Kural kalkınca `ReleaseParked` konumu en küçük park edilene geri
-alır ve store yeniden okunur. Ayrıntı: [18](18-workflow-kurallari.md). Ayrıntı: [§4.5](#45-flowtaskstarter-pollden-dönen-işin-flowda-started-yapılması).
+alır ve store yeniden okunur. Sahibin durdurduğu ama lane düğümünün kurallarının durdurmadığı iş (kurallar düğümlere farklı
+anlarda ulaşır) `OwnerHoldRecheck` sonra yeniden okunur. Ayrıntı: [18](18-workflow-kurallari.md). Ayrıntı: [§4.5](#45-flowtaskstarter-pollden-dönen-işin-flowda-started-yapılması).
 
 ### `LaneRegistry` ([LaneRegistry.cs:11](../../src/Seyir.Core/Lanes/LaneRegistry.cs#L11))
 
@@ -242,7 +243,7 @@ sequenceDiagram
     S-->>D: döndü: dispatch kaydı silinebilir
 ```
 
-[Lane.OfferAsync](../../src/Seyir.Core/Lanes/Lane.cs#L460) döndüğünde iş ya bir poller'a verilip motorda başlatılmış, ya
+[Lane.OfferAsync](../../src/Seyir.Core/Lanes/Lane.cs#L468) döndüğünde iş ya bir poller'a verilip motorda başlatılmış, ya
 bayat bulunup atılmış, ya da kalıcı backlog'a yazılmıştır: her durumda dispatch kaydı silinebilir. Bu, işin kaybolmamasının
 temel invariant'ıdır. Sync match'te başlatma istisna fırlatırsa poller boş yanıtla bırakılır (SDK yeniden poll eder),
 istisna dispatch'e geçer ve kayıt kuyrukta kalıp yeniden denenir.
@@ -252,7 +253,7 @@ elindeki her iş motorda kayıtlıdır, task token'ı geçerlidir ve tamamlanabi
 
 ### 4.3 Backlog'a toplu yazma (group commit) ve geri basınç
 
-[AppendToBacklogAsync](../../src/Seyir.Core/Lanes/Lane.cs#L930) ve [WriteAppendsAsync](../../src/Seyir.Core/Lanes/Lane.cs#L968):
+[AppendToBacklogAsync](../../src/Seyir.Core/Lanes/Lane.cs#L942) ve [WriteAppendsAsync](../../src/Seyir.Core/Lanes/Lane.cs#L980):
 
 1. Çağıran işini `_appends` listesine ekler. Liste `MaxPendingAppends` (250) doluysa hemen
    [LaneBusyException](../../src/Seyir.Core/Lanes/Lane.cs#L74) alır (Temporal: `ResourceExhausted`).
@@ -263,7 +264,7 @@ elindeki her iş motorda kayıtlıdır, task token'ı geçerlidir ve tamamlanabi
 4. Yazı `false` dönerse (epoch tutmadı: başka sahip devraldı) lane sıfırlanır (`ResetIo`) ve partideki herkes
    [LaneLostException](../../src/Seyir.Core/Lanes/Lane.cs#L59) alır. `AppendAsync` istisna fırlatırsa sonucu belirsizdir:
    `_storeMayHaveMore = true` yapılır ki yazılmış olabilecek işler sırası gelince store'dan okunsun.
-5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1327) ile belleğe
+5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1340) ile belleğe
    alınır (yalnızca `_storeMayHaveMore` yanlışsa ve bellekte yer varsa; aksi halde store'dan sırası gelince okunur, sıra
    korunur) ve iş başına bir bekleyen poller dürtülür.
 
@@ -325,7 +326,7 @@ Her poll için yeni bir `RequestId` (GUID) üretilir: aynı turn başka bir poll
 (`TaskStartUnavailableException`, `LaneLostException`, `LaneUnavailableException`, iç `RpcException`) SDK'ya `Unavailable`
 olarak döner; iç ayrıntı sızmaz, worker kalıcı hatayla durmaz. Düğüm kapanıyorsa (`IsDraining`) poll hemen boş döner.
 
-Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L706)):
+Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L714)):
 
 - Poll başında ve sonunda (iptal edilmediyse) worker gözlem için kaydedilir ve `_lastPoll` güncellenir. Sonda
   güncellemenin nedeni: aksi halde uzun bir poll dönüp worker yeniden poll edene kadar lane poller'sız görünür ve sticky
@@ -333,24 +334,24 @@ Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L706)):
 - `timeout` `[0, MaxPollTimeout (5 dk)]` aralığına kırpılır.
 - Backlog'dan alınan iş için poll'un `Deadline`'ı geçtiyse iş başa geri konur ve boş dönülür: başlatılıp kimseye
   verilmeyen iş olmasın.
-- [TryDeliverFromBacklogAsync](../../src/Seyir.Core/Lanes/Lane.cs#L877): `TaskStartUnavailableException` (flow'un sahibine
+- [TryDeliverFromBacklogAsync](../../src/Seyir.Core/Lanes/Lane.cs#L889): `TaskStartUnavailableException` (flow'un sahibine
   şu an ulaşılamıyor) işi backlog'un **sonuna** koyar ki o cell'in tek işi bütün lane'in başını tıkamasın; poll en çok
   `MaxUnavailableSkips = 3` kez sıradakine bakar, sonra istisna yukarı çıkar. Diğer istisnalar işi **başa** koyar.
   Başarılı ya da bayat iş `QueueDelete` ile silinmeye alınır; poll silmeyi beklemez.
-- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L1633) üç sonuçla biter. `Complete(started)` (sync match teklifi
+- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L1678) üç sonuçla biter. `Complete(started)` (sync match teklifi
   işi verdi; `null` ise iş bayattı, boş dönülür), `Kick()` (backlog'a iş geldi, döngü başa döner), zaman aşımı.
-  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1657): süre dolar ya da iptal olursa poller kendini listeden
+  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1702): süre dolar ya da iptal olursa poller kendini listeden
   çıkarmayı dener; çıkaramazsa bir teklif onu almıştır ve teklifin sonucu (iptal edilmiş olsa bile) beklenir: başlatılmış
   iş kaybolmaz. Teklif `Kick` olduysa uyandırma `KickOne()` ile başka bir poller'a devredilir.
 - İptal edilmiş poller'lar `TakeWaiterLocked` sırasında atlanır, onlara iş verilmez.
 
-**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1054)): yalnızca bellek boşken ve
+**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1067)): yalnızca bellek boşken ve
 `_storeMayHaveMore` doğruyken `_io` altında `ReadAsync(_loadedUpTo, BacklogReadBatch = 100)` yapılır. Okunan işler
-[AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1271) ile belleğe alınır; `_pendingDeletes` ya da `_deletedDuringLoad`
+[AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1284) ile belleğe alınır; `_pendingDeletes` ya da `_deletedDuringLoad`
 içindekiler (teslim edilmiş, silinmeyi bekleyen ya da okuma sürerken silinmiş) atlanır. Okuma sürerken yeni bir tazeleme
 istendiyse (`generation != _reloadWanted`) `_storeMayHaveMore` doğru kalır.
 
-**Poller ölçekleme önerisi** ([DecideScalingLocked](../../src/Seyir.Core/Lanes/Lane.cs#L716)): iş verilen her poll'un
+**Poller ölçekleme önerisi** ([DecideScalingLocked](../../src/Seyir.Core/Lanes/Lane.cs#L724)): iş verilen her poll'un
 yanıtı, Temporal'daki gibi worker'a poller sayısı önerisi taşıyabilir (`StartedTask.ScalingDelta` → yanıtın
 `PollerScalingDecision.poll_request_delta_suggestion`). SDK yalnızca poller ölçeklemesi açıksa
 (`PollerBehavior.Autoscaling` ya da namespace'in otomatik katılım bayrağı, aşağıda) dikkate alır. Karar sırası Temporal'ın
@@ -417,7 +418,7 @@ sequenceDiagram
 - Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L275)): `Stale`, `Closed`, `NotFound`, `Invalid`
   → `null` (iş atılır, backlog'dan silinir). `CellLost`, `Conflict`, `LimitExceeded` ve `CellLostException` →
   `TaskStartUnavailableException` (geçici, iş kalır).
-- [Lane.StartAsync](../../src/Seyir.Core/Lanes/Lane.cs#L907): belirsiz sonuçlu hata aynı `PollRequest` ile
+- [Lane.StartAsync](../../src/Seyir.Core/Lanes/Lane.cs#L919): belirsiz sonuçlu hata aynı `PollRequest` ile
   `StartAttempts` (2) kez denenir; yazı işlemişse ikinci deneme "zaten bu poll'a başlatılmış" olarak `Ok` döner.
 - `InlineTurnAsync` ([FlowTaskStarter.cs:202](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L231)) lane'den geçmez:
   turn tamamlanırken aynı yazıda başlatılan sonraki turn'ün yanıtını hazırlar
@@ -430,7 +431,7 @@ başlatır".
 
 ### 4.6 Teslim edilenlerin arka planda toplu silinmesi
 
-[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1095) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1127):
+[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1108) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1140):
 
 - Silici tek bir arka plan görevidir (`_deleting` bayrağı). `_io`'yu **tutmaz**: ekleme ve yüklemeyle sıra beklemez;
   store silmeyi epoch'la korur. (Test: `Deletes_do_not_wait_for_a_slow_append`.)
@@ -505,12 +506,12 @@ başlatır".
   (yeni lane açılmaz). Poller listesi son 5 dk (`PollerHistoryTtl`), lane başına en çok 1000 kimlik. Hızlar son 30 sn'nin
   ortalaması (`RateWindow`). Hızını bildirmeyen poller'ın hızı `100 000` gösterilir (Temporal:
   `matching.defaultTaskDispatchRPS`).
-- [Lane.Describe](../../src/Seyir.Core/Lanes/Lane.cs#L318) teşhis için ayrıca şunları verir: şu an iş bekleyen poll sayısı (`WaitingPollers`), son poll'un başlangıcından ve son verilen işten bu yana geçen süre (lane bu düğümde açıldığından beri hiç olmadıysa null), yazma kuyruğu dolduğu için reddedilen işler (`LaneBusyException`; son 30 sn'nin hızı ve toplam). Hepsi mevcut kilit altında okunan sayaçlardır; sıcak yolda yalnızca iki zaman damgası ve bir sayaç yazılır. Yönetim servisinin `DiagnoseTaskQueue`'su bunları kullanır (bkz. [11](11-api.md#diagnosetaskqueue-adminserviceendpointcs)). Workflow teşhisi (`DiagnoseWorkflow`) bekleyen işi alınmayan run'ın task queue'su için aynı teşhisi çalıştırır; küme analizi (`AnalyzeCluster`) lane'lere değil düğüm yüküne bakar, `node.schedule_to_start_high` bulgusu (workflow task ve activity ayrı ölçülür, en geç task queue'ya bağlanır) task queue teşhisine yönlendirir (bkz. [11](11-api.md)). Aynı klasördeki `SchedulePreview` (schedule formunun önizlemesi) lane'lere dokunmaz.
+- [Lane.Describe](../../src/Seyir.Core/Lanes/Lane.cs#L324) teşhis için ayrıca şunları verir: şu an iş bekleyen poll sayısı (`WaitingPollers`), son poll'un başlangıcından ve son verilen işten bu yana geçen süre (lane bu düğümde açıldığından beri hiç olmadıysa null), yazma kuyruğu dolduğu için reddedilen işler (`LaneBusyException`; son 30 sn'nin hızı ve toplam). Hepsi mevcut kilit altında okunan sayaçlardır; sıcak yolda yalnızca iki zaman damgası ve bir sayaç yazılır. Yönetim servisinin `DiagnoseTaskQueue`'su bunları kullanır (bkz. [11](11-api.md#diagnosetaskqueue-adminserviceendpointcs)). Workflow teşhisi (`DiagnoseWorkflow`) bekleyen işi alınmayan run'ın task queue'su için aynı teşhisi çalıştırır; küme analizi (`AnalyzeCluster`) lane'lere değil düğüm yüküne bakar, `node.schedule_to_start_high` bulgusu (workflow task ve activity ayrı ölçülür, en geç task queue'ya bağlanır) task queue teşhisine yönlendirir (bkz. [11](11-api.md)). Aynı klasördeki `SchedulePreview` (schedule formunun önizlemesi) lane'lere dokunmaz.
 - `ListTaskQueuePartitions`: bölüm adları ve sahiplerinin adresi.
 
 ### 4.10 Query'nin lane tarafı (kısaca)
 
-[QueryAsync](../../src/Seyir.Core/Lanes/Lane.cs#L517): kalıcı değildir. Bekleyen bir poller varsa ona verilir, yoksa
+[QueryAsync](../../src/Seyir.Core/Lanes/Lane.cs#L525): kalıcı değildir. Bekleyen bir poller varsa ona verilir, yoksa
 query kuyruğuna girer ve sonraki poller'a backlog'dan **önce** verilir (`TakeQuery`, `TakeTaskOrWait`). Süresi dolmak
 üzere olan poll'a query verilmez. Çağıranın süresinin bitmesine 1 sn kala hâlâ verilmediyse ve son 20 sn'de
 (`QueryPollerUnavailableWindow`) poll görülmediyse `NoRecentPollerException`. Lane başına en çok 1000 bekleyen query.
@@ -590,6 +591,7 @@ worker'lar (SDK .NET 1.22+, Go 1.47+, Java 1.38+, Python 1.36+) sabit poller yer
 | `PollerScalingTaskAge` | 200 ms | Bundan uzun beklemiş iş poller artırma önerir (Temporal: `matching.pollerScalingMinimumBacklog`). |
 | `PollerScalingWaitTime` | 1 sn | Senkron eşleşmeyi bundan uzun bekleyen poll azaltma önerir (Temporal: `matching.pollerScalingWaitTime`). |
 | `PollerScalingDecisionsPerSecond` | 10 | Worker başına saniyedeki en çok karar (Temporal: `matching.pollerScalingDecisionsPerSecond`). |
+| `OwnerHoldRecheck` | 5 sn | Run'ın sahibi işi durdurulmuş bulduğu halde bu düğümün kuralları durdurmuyorsa park edilen işler bu süre sonra yeniden okunur ([18](18-workflow-kurallari.md)). |
 | `PollerScalingAddToDispatchRatio` | 1,2 | Eklenen/verilen oranı bunu aşınca artırma (Temporal: `matching.pollerScalingTaskAddToDispatchRatio`). |
 
 Sabitler: `LaneRegistry.StickyPollerWindow` 10 sn, `StickyIdleTimeout` 2 dk, `StickyHandOffLimit` 10 sn,
