@@ -20,7 +20,7 @@
             {
                 <p>Filtreye uyan çalışan workflow'lar <b>askıya alınır</b>: worker'lara iş verilmez, timer'lar ve yeniden denemeler
                     bekler. Workflow'lara hiçbir şey yazılmaz; tek bir kural kümeye yayılır. Ardından hepsini toplu sonlandırabilirsiniz.</p>
-                <div class="sy-query-line"><span>Sorgu</span><code>@Query</code></div>
+                <div class="sy-query-line"><span>Sorgu</span><code>@_query</code></div>
                 <p class="sy-hint" aria-live="polite">
                     @if (_count is { } count)
                     {
@@ -117,6 +117,10 @@
 
     private float? _rate; // boş: sınırsız
 
+    // Diyalog açıldığındaki sorgu: liste kendini yeniledikçe (göreli zaman filtresi) Query değişebilir; gösterilen, sayılan ve
+    // kurala yazılan aynı olmalı.
+    private string _query = "";
+
     private static readonly TimeSpan SpreadPoll = TimeSpan.FromSeconds(1);
 
     private readonly CancellationTokenSource _disposed = new();
@@ -147,7 +151,8 @@
         string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
         _ruleId = $"ui-{stamp}-{Guid.NewGuid().ToString("N")[..6]}";
         _jobId = Guid.CreateVersion7().ToString();
-        await CountAsync(RuleText.RunningQuery(Query));
+        _query = Query;
+        await CountAsync(RuleText.RunningQuery(_query));
     }
 
     private async Task CountAsync(string query)
@@ -175,7 +180,7 @@
         {
             try
             {
-                _rule = await Rules.CreateAsync(Namespace, _ruleId, new RuleDraft(Query, _hold, _block, _ttl, _reason ?? ""), CancellationToken.None);
+                _rule = await Rules.CreateAsync(Namespace, _ruleId, new RuleDraft(_query, _hold, _block, _ttl, _reason ?? ""), CancellationToken.None);
             }
             catch (RpcException e) when (e.StatusCode == StatusCode.AlreadyExists)
             {
@@ -235,6 +240,11 @@
         {
             return;
         }
+        if (_rate is < 0)
+        {
+            _error = "Saniyedeki işlem sayısı eksi olamaz (boş: sınırsız).";
+            return;
+        }
         (_busy, _error) = (true, null);
         try
         {
@@ -262,7 +272,6 @@
     public void Dispose()
     {
         StopWatching();
-        _disposed.Cancel();
-        _disposed.Dispose();
+        _disposed.Cancel(); // Dispose edilmez: süren bir sayım ya da döngü Token'ı hâlâ okuyabilir
     }
 }

@@ -71,8 +71,8 @@ else if (_rules is { } rules)
                     <div class="sy-actions">
                         @if (RuleText.Holds(r))
                         {
-                            <button type="button" class="sy-btn sy-btn--danger" disabled="@_busy" @onclick="() => AskFor(r, Ask.Terminate)"
-                                    title="Kurala uyan çalışan bütün workflow'ları sonlandır (batch işi)">Hepsini sonlandır</button>
+                            <button type="button" class="sy-btn sy-btn--danger" disabled="@(_busy || _spread is not { Complete: true })" @onclick="() => AskFor(r, Ask.Terminate)"
+                                    title="@(_spread is { Complete: true } ? "Kurala uyan çalışan bütün workflow'ları sonlandır (batch işi)" : "Önce bütün düğümler kuralları uygulamalı")">Hepsini sonlandır</button>
                         }
                         <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => ExtendAsync(r)" title="Bitişi 1 saat ileri al">+1 saat</button>
                         <button type="button" class="sy-btn" disabled="@_busy" @onclick="() => AskFor(r, Ask.Delete)"
@@ -100,6 +100,10 @@ else if (_rules is { } rules)
                 <p><b class="sy-num">@(_running.GetValueOrDefault(target.Id)?.ToString(System.Globalization.CultureInfo.CurrentCulture) ?? "?")</b>
                     çalışan workflow sonlandırılır (workflow kodu çalışmaz). Varsayılan hızla yaklaşık
                     @(RuleText.Estimate(_running.GetValueOrDefault(target.Id)) ?? "?") sürer; ilerleme toplu işlem sayfasında izlenir.</p>
+            }
+            @if (_dialogError is not null)
+            {
+                <Banner Kind="error" Title="İşlem yapılamadı">@_dialogError</Banner>
             }
             <label class="sy-field"><span>Onaylamak için <b>@RuleText.ConfirmWord</b> yazın</span>
                 <input class="sy-input" @bind="_confirm" @bind:event="oninput" autocomplete="off" /></label>
@@ -135,6 +139,8 @@ else if (_rules is { } rules)
     private Seyir.Protocol.Admin.WorkflowRuleInfo? _target;
     private string? _confirm;
     private string _jobId = "";
+    private string? _jobRule; // _jobId'nin kuralı: aynı kural için yeniden denemede aynı iş kimliği (ikinci batch başlamasın)
+    private string? _dialogError;
 
     private bool Confirmed => string.Equals(_confirm?.Trim(), RuleText.ConfirmWord, StringComparison.OrdinalIgnoreCase);
 
@@ -202,17 +208,20 @@ else if (_rules is { } rules)
 
     private void AskFor(Seyir.Protocol.Admin.WorkflowRuleInfo rule, Ask ask)
     {
-        (_target, _ask, _confirm, _confirmOpen, _actionError) = (rule, ask, null, true, null);
-        _jobId = Guid.CreateVersion7().ToString();
+        (_target, _ask, _confirm, _confirmOpen, _actionError, _dialogError) = (rule, ask, null, true, null, null);
+        if (_jobRule != rule.Id)
+        {
+            (_jobId, _jobRule) = (Guid.CreateVersion7().ToString(), rule.Id);
+        }
     }
 
     private async Task ConfirmAsync()
     {
-        if (_target is not { } rule || _busy || !Confirmed)
+        if (_target is not { } rule || _busy || !Confirmed || (_ask == Ask.Terminate && _spread is not { Complete: true }))
         {
             return;
         }
-        _busy = true;
+        (_busy, _dialogError) = (true, null);
         try
         {
             if (_ask == Ask.Delete)
@@ -240,8 +249,8 @@ else if (_rules is { } rules)
         }
         catch (RpcException e)
         {
-            _confirmOpen = false;
-            _actionError = UiErrors.Of(e);
+            // Diyalog açık kalır (iş kimliği aynı): sunucu işi başlatmış olabilir, yeniden deneme ikinci batch açmaz.
+            _dialogError = UiErrors.Of(e);
         }
         finally
         {
@@ -271,7 +280,6 @@ else if (_rules is { } rules)
 
     public void Dispose()
     {
-        _disposed.Cancel();
-        _disposed.Dispose();
+        _disposed.Cancel(); // Dispose edilmez: süren yükleme Token'ı hâlâ okuyabilir
     }
 }
