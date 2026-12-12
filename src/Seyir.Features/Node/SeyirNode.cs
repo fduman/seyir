@@ -415,7 +415,7 @@ public sealed class SeyirNode(
         var schema = await SearchAttributes.GetAsync(realm, ct);
         // Kuralın NOW()'ı oluşturulduğu an (RuleMatcher gibi).
         string born = bornAfterRule
-            ? string.Create(CultureInfo.InvariantCulture, $" AND StartTime >= '{rule.CreatedAt.ToDateTimeOffset().UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'}'")
+            ? string.Create(CultureInfo.InvariantCulture, $" AND StartTime > '{rule.CreatedAt.ToDateTimeOffset().UtcDateTime:yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'}'")
             : "";
         var query = VisibilityQueries.Parse($"ExecutionStatus = 'Running' AND ({rule.Query}){born}", schema.Custom, rule.CreatedAt.ToDateTimeOffset());
         return (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter), ct)).Count;

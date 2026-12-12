@@ -181,4 +181,56 @@ public sealed class WorkflowRuleApiTests
         await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = rule.Id }, cancellationToken: Ct);
         await client.StartWorkflowAsync((HeldWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"blocked-{Guid.NewGuid():N}", queue));
     }
+
+    [Workflow("RenewingWorkflow")]
+    public sealed class RenewingWorkflow
+    {
+        private bool _renew;
+
+        [WorkflowRun]
+        public async Task RunAsync(int generation)
+        {
+            await Workflow.WaitConditionAsync(() => _renew);
+            throw Workflow.CreateContinueAsNewException((RenewingWorkflow wf) => wf.RunAsync(generation + 1));
+        }
+
+        [WorkflowSignal]
+        public Task RenewAsync()
+        {
+            _renew = true;
+            return Task.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task Diagnosis_names_the_blocking_rule_a_continued_run_was_born_held_by()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var admin = new AdminService.AdminServiceClient(channel);
+        var client = await server.ConnectAsync();
+        string queue = $"renew-{Guid.NewGuid():N}";
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddWorkflow<RenewingWorkflow>());
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            var handle = await client.StartWorkflowAsync((RenewingWorkflow wf) => wf.RunAsync(0), new WorkflowOptions($"renew-{Guid.NewGuid():N}", queue));
+            var request = Request("stop-renewed", "WorkflowType = 'RenewingWorkflow'");
+            request.Actions.Clear();
+            request.Actions.Add(WorkflowRuleAction.BlockStart);
+            var rule = (await admin.CreateWorkflowRuleAsync(request, cancellationToken: Ct)).Rule;
+            await Task.Delay(10, Ct); // continue-as-new run'ı kuraldan sonra doğsun
+
+            await handle.SignalAsync(wf => wf.RenewAsync());
+            DiagnoseWorkflowResponse diagnosed;
+            do
+            {
+                await Task.Delay(100, Ct);
+                diagnosed = await admin.DiagnoseWorkflowAsync(new DiagnoseWorkflowRequest { Namespace = "default", WorkflowId = handle.Id }, cancellationToken: Ct);
+            }
+            while (diagnosed.RunId == handle.ResultRunId);
+            var held = Assert.Single(diagnosed.Findings, f => f.Code == "workflow.held");
+            Assert.Contains(held.Evidence, e => e.Value == rule.Id);
+            await admin.DeleteWorkflowRuleAsync(new DeleteWorkflowRuleRequest { Id = rule.Id }, cancellationToken: Ct);
+        }), Ct);
+    }
 }

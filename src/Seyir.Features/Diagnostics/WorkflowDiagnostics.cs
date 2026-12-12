@@ -115,8 +115,9 @@ public sealed class WorkflowDiagnostics(SeyirNode node, PeerClients peers, Clust
         {
             return null;
         }
-        var subject = new Core.Rules.RuleSubject(realm.Id, info.Type?.Name ?? "", info.Execution.WorkflowId, info.TaskQueue,
-            info.StartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue);
+        // RunStart: BLOCK_START kuralının "kuraldan sonra doğmuş" ayrımı (yoksa o kuralla durdurulan run görünmezdi).
+        var start = info.StartTime?.ToDateTimeOffset() ?? DateTimeOffset.MinValue;
+        var subject = new Core.Rules.RuleSubject(realm.Id, info.Type?.Name ?? "", info.Execution.WorkflowId, info.TaskQueue, start, start);
         if (node.Rules.HoldOf(subject) is not { } id)
         {
             return null;

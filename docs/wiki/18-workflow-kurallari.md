@@ -228,7 +228,7 @@ activity retry politikasına göre yeniden denenir.
 
 - `seyir_held_tasks`: düğümün lane'lerinde park edilmiş task'lar.
 - `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
-  başlamış olanlar). İlk cell'in sahibi dakikada bir görünürlük
+  başlamış olanlar: `StartTime > CreatedAt`, kural kitabıyla aynı sınır). İlk cell'in sahibi dakikada bir görünürlük
   deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L360)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan çalışan workflow sayısı (aynı sayım,
