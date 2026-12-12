@@ -91,6 +91,7 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagn
                         WorkflowType = step.WorkflowType,
                         Step = step.Step,
                         StartedTime = Timestamp.FromDateTimeOffset(step.StartedTime),
+                        Priority = step.Priority,
                     },
                 },
                 _ => new StartTaskResponse(), // bayat

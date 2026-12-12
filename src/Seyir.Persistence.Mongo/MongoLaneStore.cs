@@ -134,6 +134,7 @@ public sealed class MongoLaneStore(MongoContext db) : ILaneStore
         ArgumentOutOfRangeException.ThrowIfLessThan(limit, 1);
         var groups = await _tasks.Aggregate()
             .Match(new BsonDocument("_id", AllTasks(lane)))
+            .Sort(new BsonDocument("_id", 1)) // sınır öncelik sırasıyla: düşük seviyeler kırpılır (SQL store'larla aynı)
             .Limit(limit)
             .Group(new BsonDocument { { "_id", "$_id.q" }, { "n", new BsonDocument("$sum", 1L) } })
             .ToListAsync(ct);

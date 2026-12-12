@@ -204,8 +204,8 @@ public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long Bac
     int WaitingPollers = 0, TimeSpan? SinceLastPoll = null, TimeSpan? SinceLastDispatch = null, double BusyRate = 0, long BusyTotal = 0)
 {
     /// <summary>
-    /// Öncelik seviyesi başına sayılar (Temporal: <c>stats_by_priority_key</c>): backlog'u ya da son 30 sn'de işi olan
-    /// seviyeler, küçükten büyüğe. Boşsa bütün sayılar varsayılan seviyenindir.
+    /// Öncelik seviyesi başına sayılar (Temporal: <c>stats_by_priority_key</c>): varsayılan seviye ve backlog'u ya
+    /// da son 30 sn'de işi olan seviyeler, küçükten büyüğe. Boşsa bütün sayılar varsayılan seviyenindir.
     /// </summary>
     public IReadOnlyList<LaneLevelStats> Levels { get; init; } = [];
 
@@ -214,7 +214,9 @@ public sealed record LaneDescription(IReadOnlyList<LanePoller> Pollers, long Bac
         ArgumentNullException.ThrowIfNull(backlog);
         return new([], backlog.Values.Sum(), 0, 0)
         {
-            Levels = [.. backlog.Where(b => b.Value > 0).OrderBy(b => b.Key).Select(b => new LaneLevelStats(b.Key, b.Value, 0, 0))],
+            Levels = [.. backlog.Where(b => b.Value > 0 || b.Key == LaneSubqueues.Default)
+                .Append(new(LaneSubqueues.Default, 0)).DistinctBy(b => b.Key).OrderBy(b => b.Key)
+                .Select(b => new LaneLevelStats(b.Key, b.Value, 0, 0))],
         };
     }
 }
@@ -373,7 +375,7 @@ public sealed class Lane : IDisposable
                 var q = _subqueues[s - 1];
                 long count = backlog.GetValueOrDefault(s);
                 double added = q.Added?.Rate(now) ?? 0, dispatched = q.Dispatched?.Rate(now) ?? 0;
-                if (count > 0 || added > 0 || dispatched > 0)
+                if (count > 0 || added > 0 || dispatched > 0 || s == LaneSubqueues.Default) // varsayılan seviye hep (Temporal da)
                 {
                     levels.Add(new LaneLevelStats(s, count, added, dispatched));
                 }
@@ -1071,17 +1073,17 @@ public sealed class Lane : IDisposable
                 {
                     ThrowIfClosed(); // kapanmış lane'e yazılan iş kimsenin belleğine girmez; dispatch yeni sahibe yeniden denesin
                     var epoch = await EnsureEpochIoAsync(timeout.Token, batch.Count);
-                    if (_options.Fairness)
-                    {
-                        await LoadFairnessFloorsIoAsync(batch, timeout.Token);
-                    }
+                    await LoadFairnessFloorsIoAsync(batch, timeout.Token);
                     var tasks = new List<LaneTask>(batch.Count);
                     lock (_lock)
                     {
                         foreach (var (r, _) in batch)
                         {
                             short level = Priorities.Level(r.Priority);
-                            long pass = _options.Fairness ? NextPassLocked(_subqueues[level - 1], r.Priority) : 0;
+                            var q = _subqueues[level - 1];
+                            // Fairness kapalıyken iş seviyedeki bütün işlerin arkasına (geliş sırası): fairness açıkken yazılmış
+                            // pass'li işler yeni işlerin arkasında aç kalmasın.
+                            long pass = _options.Fairness ? NextPassLocked(q, r.Priority) : q.Floor ?? 0;
                             tasks.Add(new LaneTask((epoch.Value << TaskSeqBits) | _nextSeq++, FlowCodec.Encode(r), level, pass));
                         }
                     }
@@ -1092,7 +1094,20 @@ public sealed class Lane : IDisposable
                     }
                     catch
                     {
-                        MarkStoreMayHaveMore(); // sonucu belirsiz: yazılmış olabilir, sırası gelince store'dan okunsun
+                        // Sonucu belirsiz: yazılmış olabilir, sırası gelince store'dan okunsun. Okuma konumunun altına yazılmış
+                        // olabilecek (fairness) işler için konum geri çekilir, yoksa hiç okunmazlardı.
+                        lock (_lock)
+                        {
+                            foreach (var t in tasks)
+                            {
+                                var q = SubqueueOf(t);
+                                if (t.Cursor <= q.LoadedUpTo)
+                                {
+                                    RewindLocked(q, Before(t.Cursor));
+                                }
+                            }
+                            MarkStoreMayHaveMoreLocked();
+                        }
                         throw;
                     }
                     if (!written)
@@ -1244,11 +1259,12 @@ public sealed class Lane : IDisposable
         {
             await EnsureEpochIoAsync(ct);
             StartDeleterIfPending(); // epoch yokken birikmiş silmeler (poll'u bekletmeden)
-            if (!NeedsLoad())
+            // Konum tek kilitte okunur: NeedsLoad'dan sonra _io'suz bir yol (ReturnToBacklog, park, bekletilenler) backlog'u
+            // doldurmuş olabilir, o zaman okunacak seviye kalmaz.
+            if (LoadPosition() is not var (subqueue, after, generation, releases))
             {
                 return;
             }
-            var (subqueue, after, generation, releases) = LoadPosition();
             lock (_lock)
             {
                 _loading = true;
@@ -1411,9 +1427,16 @@ public sealed class Lane : IDisposable
         ThrowIfClosed(); // kapanmış lane devralmasın: yenisinin epoch'unu fence'lerdi ya da sahipsiz sticky kaydı açardı
         var acquired = await _store.AcquireAsync(_key, ct);
         _fenceDone = fence; // ancak başarıdan sonra: alma hata verirse yeniden doğrulama kaybolmasın
+        bool reacquired;
         lock (_lock)
         {
+            reacquired = _epoch is not null;
             _epoch = acquired; // silici _io'suz, kilit altında okur
+        }
+        if (reacquired && _options.Fairness)
+        {
+            // Arada lane'i alan başka bir sahip okuma konumumuzun altına iş yazmış olabilir (fairness pass'i): baştan okunur.
+            ResetMemory();
         }
         _nextSeq = 0;
         return acquired;
@@ -1430,19 +1453,21 @@ public sealed class Lane : IDisposable
     }
 
     /// <summary>
-    /// Store'dan okunacak seviye: bellekte işi olan bir seviyeden önce gelen, store'da işi olabilecek ilk seviye (yoksa 0).
-    /// Daha öncelikli işler okunmadan daha düşük öncelikli bir iş verilmez.
+    /// Store'dan okunacak seviye (yoksa 0). Seviyeler sırayla: verilebilir işi olan seviyeden önce gelen, okunması gereken
+    /// ilk seviye (<see cref="MustLoadLocked"/>). Daha öncelikli işler okunmadan daha düşük öncelikli bir iş verilmez.
+    /// <see cref="TakeTaskOrWait"/> aynı kurala uyar: biri "oku" derken öbürü okunacak seviye bulamazsa poll boşa döner.
     /// </summary>
     private short LoadTargetLocked()
     {
+        long now = _options.Time.GetTimestamp();
         for (short s = 1; s <= LaneSubqueues.Levels; s++)
         {
             var q = _subqueues[s - 1];
-            if (q.Backlog.Count > 0)
+            if (HasReadyLocked(q, now))
             {
                 return 0;
             }
-            if (q.StoreMayHaveMore)
+            if (MustLoadLocked(q))
             {
                 return s;
             }
@@ -1450,12 +1475,37 @@ public sealed class Lane : IDisposable
         return 0;
     }
 
-    private (short Subqueue, LaneCursor After, int Generation, int Releases) LoadPosition()
+    /// <summary>
+    /// Seviyede verilebilir iş yok ve store'da okunmamış iş olabilir: okunur. Belleği yalnızca bekletilen işlerle doluysa
+    /// (sahibine ulaşılamayan flow'lar) arkalarındaki işler de okunur, ama bellek sınırına kadar: sınırda bekletilenlerin
+    /// yeniden denenme anı beklenir.
+    /// </summary>
+    private bool MustLoadLocked(Subqueue q) =>
+        q.StoreMayHaveMore && (q.Backlog.Count == 0 || InMemoryLocked() < _options.MaxInMemoryBacklog);
+
+    /// <summary>Seviyede bekletilmeyen (ya da yeniden denenme anı gelmiş) bir iş var mı.</summary>
+    private bool HasReadyLocked(Subqueue q, long now)
+    {
+        if (_notBefore.Count == 0)
+        {
+            return q.Backlog.Count > 0;
+        }
+        foreach (var task in q.Backlog)
+        {
+            if (!_notBefore.TryGetValue(task.TaskNo, out long until) || until <= now)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private (short Subqueue, LaneCursor After, int Generation, int Releases)? LoadPosition()
     {
         lock (_lock)
         {
             short s = LoadTargetLocked();
-            return (s, _subqueues[s - 1].LoadedUpTo, _reloadWanted, _releases);
+            return s == 0 ? null : (s, _subqueues[s - 1].LoadedUpTo, _reloadWanted, _releases);
         }
     }
 
@@ -1725,9 +1775,9 @@ public sealed class Lane : IDisposable
                 {
                     return (task, null, null, false, 0);
                 }
-                if (q.Backlog.Count == 0 && q.StoreMayHaveMore)
+                if (MustLoadLocked(q))
                 {
-                    reload = true; // önce bu seviye okunur: daha düşük öncelikli bir iş verilmez
+                    reload = true; // önce bu seviye okunur: daha düşük öncelikli bir iş verilmez (LoadTargetLocked ile aynı kural)
                     break;
                 }
             }
@@ -1960,10 +2010,19 @@ public sealed class Lane : IDisposable
     /// <summary>Sahiplik kaybında: bellekteki backlog atılır ve bekleyenler dürtülür (store'dan yeniden yüklenir).</summary>
     private void ResetIo()
     {
-        List<Waiter> kicked = [];
         lock (_lock)
         {
             _epoch = null;
+        }
+        ResetMemory();
+    }
+
+    /// <summary>Bellekteki backlog ve okuma konumları atılır, bekleyenler dürtülür: her şey store'dan yeniden okunur.</summary>
+    private void ResetMemory()
+    {
+        List<Waiter> kicked = [];
+        lock (_lock)
+        {
             foreach (var q in _subqueues)
             {
                 q.Backlog.Clear();

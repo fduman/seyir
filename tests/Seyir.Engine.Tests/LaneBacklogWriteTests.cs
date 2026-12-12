@@ -201,6 +201,23 @@ public sealed class LaneBacklogWriteTests
     }
 
     [Fact]
+    public async Task Waiting_unreachable_tasks_do_not_hide_the_ready_tasks_behind_them_in_the_store()
+    {
+        // Bellekte yalnızca bekletilen işler kalınca arkalarındaki işler store'dan okunur; poll boşa dönmez, bekletmenin
+        // bitmesini de beklemez.
+        var starter = new UnreachableStarter { Unreachable = { "u1", "u2" } };
+        using var lane = new Lane(Key, new StickyLaneStore(), starter,
+            new LaneOptions { BacklogReadBatch = 2, UnavailableRetryDelay = TimeSpan.FromMinutes(1) });
+        foreach (var (id, key) in new[] { ("u1", 0), ("u2", 0), ("r1", 0), ("y1", 4) })
+        {
+            await lane.OfferAsync(Record(id, key), Ct);
+        }
+        var poll = lane.PollAsync(Poll(), LongPoll, Ct).AsTask();
+        Assert.Equal("r1", Assert.IsType<Started>(await poll.WaitAsync(TimeSpan.FromSeconds(5), Ct)).Flow.FlowId);
+        Assert.Equal("y1", await PollFlowAsync(lane));
+    }
+
+    [Fact]
     public async Task An_unreachable_high_priority_task_does_not_hold_back_the_rest()
     {
         var starter = new UnreachableStarter { Unreachable = { "x" } };

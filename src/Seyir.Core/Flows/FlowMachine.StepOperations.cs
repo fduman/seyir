@@ -177,6 +177,11 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
+        // Önceliğin tek alanını değiştiren yol öncelik ister (Temporal: "Priority is not provided").
+        if (!restoreOriginal && options.Priority is null && mask.Any(p => NormalizePath(p).StartsWith("priority.", StringComparison.Ordinal)))
+        {
+            return FlowOpResult.Invalid;
+        }
         // start_delay yalnızca standalone activity'de (Temporal).
         bool startDelay = !restoreOriginal && mask.Any(p => NormalizePath(p) == "startdelay");
         if (startDelay && (!IsStandaloneActivity || IsNegative(options.StartDelay) || IsTooLong(options.StartDelay)))
@@ -547,7 +552,8 @@ public sealed partial class FlowMachine
     [
         "taskqueue.name", "taskqueue", "scheduletoclosetimeout", "scheduletostarttimeout", "starttoclosetimeout", "heartbeattimeout",
         "retrypolicy", "retrypolicy.initialinterval", "retrypolicy.backoffcoefficient", "retrypolicy.maximuminterval",
-        "retrypolicy.maximumattempts", "retrypolicy.nonretryableerrortypes", "priority", "startdelay",
+        "retrypolicy.maximumattempts", "retrypolicy.nonretryableerrortypes", "priority", "priority.prioritykey",
+        "priority.fairnesskey", "priority.fairnessweight", "startdelay",
     ];
 
     /// <summary>Maske yolu: snake_case ya da camelCase kabul edilir.</summary>
@@ -579,6 +585,10 @@ public sealed partial class FlowMachine
                 target.RetryPolicy = NormalizeRetryPolicy(policy);
                 break;
             case "priority": target.Priority = source.Priority; break;
+            // Alan alan (Temporal: activityoptions.MergeActivityOptions); kaynakta öncelik yoksa istek baştan reddedilir.
+            case "priority.prioritykey": (target.Priority = target.Priority?.Clone() ?? new Priority()).PriorityKey = source.Priority.PriorityKey; break;
+            case "priority.fairnesskey": (target.Priority = target.Priority?.Clone() ?? new Priority()).FairnessKey = source.Priority.FairnessKey; break;
+            case "priority.fairnessweight": (target.Priority = target.Priority?.Clone() ?? new Priority()).FairnessWeight = source.Priority.FairnessWeight; break;
         }
     }
 }

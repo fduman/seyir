@@ -45,7 +45,11 @@ public sealed record StartedStep(
     FlowRef Flow,
     string WorkflowType,
     StepInfo Step,
-    DateTimeOffset StartedTime) : StartedTask(Flow);
+    DateTimeOffset StartedTime) : StartedTask(Flow)
+{
+    /// <summary>Activity task'ının önceliği: run'ınkiyle birleşmiş (Temporal: <c>Merge(run, activity)</c>); null ise activity'ninki.</summary>
+    public Temporalio.Api.Common.V1.Priority? Priority { get; init; }
+}
 
 /// <summary>
 /// İşleri motorda başlatır. Turn için yanıt, başlatma olayına kadar (dahil) journal'ı taşır: sticky kuyruktan alınan
@@ -260,7 +264,10 @@ public sealed class FlowTaskStarter(
                 // Ok ama StartedTime boş: activity kuralı step'i duraklattı (yazılır, görev düşer).
                 if (r == FlowOpResult.Ok && m.Steps.TryGetValue(dispatch.ScheduledEventId, out var step) && step.StartedTime is not null)
                 {
-                    started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset());
+                    started = new StartedStep(flow, m.Info.WorkflowType, step.Clone(), step.StartedTime.ToDateTimeOffset())
+                    {
+                        Priority = Priorities.Merge(m.Info.Priority, step.Scheduled.Priority),
+                    };
                 }
                 return r;
             }, ct);

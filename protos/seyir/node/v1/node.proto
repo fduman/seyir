@@ -323,4 +323,6 @@ message StartedStep {
   string workflow_type = 1;
   seyir.persistence.v1.StepInfo step = 2;
   google.protobuf.Timestamp started_time = 3;
+  // Activity task'ının önceliği: Merge(run, activity) (Temporal: RecordActivityTaskStarted). Eski düğüm boş bırakır.
+  temporal.api.common.v1.Priority priority = 4;
 }

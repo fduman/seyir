@@ -280,6 +280,23 @@ public sealed class FlowMachineStepOperationTests
     }
 
     [Fact]
+    public void Priority_fields_are_updated_one_by_one_with_sub_paths()
+    {
+        var (m, id, _) = WithActivityChanges(a => a.Priority = new Priority { FairnessKey = "kiracı-1", PriorityKey = 4 });
+        Assert.Equal(FlowOpResult.Ok, m.UpdateStepOptions(A1, new ActivityOptions { Priority = new Priority { PriorityKey = 1, FairnessKey = "yok-sayılır" } },
+            ["priority.priority_key"], false, T0, out var updated));
+        Assert.Equal((1, "kiracı-1"), (updated!.Priority.PriorityKey, updated.Priority.FairnessKey));
+        Assert.Single(Dispatches(m.TakeChanges()), d => d.Step.ScheduledEventId == id && d.Priority.PriorityKey == 1);
+
+        Assert.Equal(FlowOpResult.Ok, m.UpdateStepOptions(A1, new ActivityOptions { Priority = new Priority { FairnessKey = "kiracı-2", FairnessWeight = 3 } },
+            ["priority.fairnessKey", "priority.fairnessWeight"], false, T0, out updated));
+        Assert.Equal((1, "kiracı-2", 3f), (updated!.Priority.PriorityKey, updated.Priority.FairnessKey, updated.Priority.FairnessWeight));
+
+        // Alt yol öncelik ister (Temporal: "Priority is not provided").
+        Assert.Equal(FlowOpResult.Invalid, m.UpdateStepOptions(A1, new ActivityOptions(), ["priority.priorityKey"], false, T0, out _));
+    }
+
+    [Fact]
     public void Invalid_activity_priority_fails_the_turn()
     {
         var m = FlowMachine.Start(new FlowStartRequest(Realm, "order-2", "req-1", "OrderFlow", "orders", null, null,

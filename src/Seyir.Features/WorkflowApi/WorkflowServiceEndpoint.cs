@@ -703,7 +703,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 ActivityTasks =
                 {
                     (result.EagerSteps ?? []).Select(step => ActivityTask(token.RealmName,
-                        new StartedStep(FlowOf(token), result.WorkflowType ?? "", step, step.StartedTime.ToDateTimeOffset()))),
+                        new StartedStep(FlowOf(token), result.WorkflowType ?? "", step, step.StartedTime.ToDateTimeOffset())
+                        {
+                            Priority = Priorities.Merge(result.RunPriority, step.Scheduled.Priority),
+                        })),
                 },
             },
             // Temporal gibi: başarısızlık yazıldı, runner hatayı görüp önbelleğini atmalı.
@@ -800,7 +803,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             StartToCloseTimeout = scheduled.StartToCloseTimeout,
             HeartbeatTimeout = scheduled.HeartbeatTimeout,
             RetryPolicy = scheduled.RetryPolicy,
-            Priority = scheduled.Priority,
+            Priority = step.Priority ?? scheduled.Priority, // Temporal: Merge(run, activity)
         };
     }
 

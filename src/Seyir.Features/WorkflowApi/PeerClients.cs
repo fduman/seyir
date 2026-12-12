@@ -270,7 +270,10 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
                 Continuation = response.Turn.Continuation,
             },
             StartTaskResponse.StartedOneofCase.Step => new Core.Lanes.StartedStep(flow, response.Step.WorkflowType,
-                response.Step.Step, response.Step.StartedTime.ToDateTimeOffset()),
+                response.Step.Step, response.Step.StartedTime.ToDateTimeOffset())
+            {
+                Priority = response.Step.Priority, // eski düğüm boş bırakır: activity'ninki
+            },
             _ => null,
         };
     }

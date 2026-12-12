@@ -2,7 +2,10 @@ extern alias protocol;
 using Grpc.Net.Client;
 using protocol::Temporalio.Api.Enums.V1;
 using protocol::Temporalio.Api.WorkflowService.V1;
+using Temporalio.Activities;
 using Temporalio.Client;
+using Temporalio.Worker;
+using Temporalio.Workflows;
 using TaskQueue = protocol::Temporalio.Api.TaskQueue.V1.TaskQueue;
 using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 
@@ -90,5 +93,45 @@ public sealed class PriorityTests
             }
             Assert.Equal(3, order.Count(id => id.StartsWith("small", StringComparison.Ordinal)));
         });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task An_activity_sees_its_priority_merged_with_the_workflows(bool eager)
+    {
+        await using var server = await TestServer.StartAsync();
+        var client = await server.ConnectAsync();
+        string queue = $"merged-priority-{Guid.NewGuid():N}";
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue) { DisableEagerActivityExecution = !eager }
+            .AddWorkflow<PriorityEchoWorkflow>()
+            .AddActivity(PriorityEchoWorkflow.Priority));
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            // Run'ın anahtarı 2 ve fairness anahtarı; activity yalnızca ağırlık veriyor (Temporal: Merge(run, activity)).
+            string seen = await client.ExecuteWorkflowAsync((PriorityEchoWorkflow wf) => wf.RunAsync(), new WorkflowOptions($"{queue}-wf", queue)
+            {
+                Priority = new Temporalio.Common.Priority(priorityKey: 2, fairnessKey: "kiracı"),
+            });
+            Assert.Equal("2/kiracı/3", seen);
+        }), Ct);
+    }
+}
+
+[Workflow]
+public class PriorityEchoWorkflow
+{
+    [WorkflowRun]
+    public Task<string> RunAsync() => Workflow.ExecuteActivityAsync(() => Priority(), new ActivityOptions
+    {
+        StartToCloseTimeout = TimeSpan.FromSeconds(30),
+        Priority = new Temporalio.Common.Priority(fairnessWeight: 3),
+    });
+
+    [Activity]
+    public static string Priority()
+    {
+        var p = ActivityExecutionContext.Current.Info.Priority;
+        return $"{p.PriorityKey}/{p.FairnessKey}/{p.FairnessWeight}";
     }
 }
