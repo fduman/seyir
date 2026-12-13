@@ -1,6 +1,7 @@
 # Çökme ve kaos testlerinin ortak parçaları (eng/load/chaos2.sh, eng/load/chaos3.sh tarafından source edilir).
 # Kullanmadan önce: root (depo kökü), tag, dir, c (docker compose komutu, dizi; chaos_compose kurar) ve nodes (Seyir
-# servis adları, dizi).
+# servis adları, dizi). İsteğe bağlı: lg_args (yük ve doğrulama çağrılarına eklenen LoadGen argümanları, dizi; ör.
+# --Namespaces=...) ve verify_addr (doğrulamanın bağlandığı adres; varsayılan localhost:7233).
 # CHAOS_STORE: postgres (varsayılan) ya da mongodb. Her biri kendi docker projesinde (seyir-chaos-pg, seyir-chaos-mongo) koşar:
 # chaos_up'ın "down -v"si yük ortamının (seyir-load) verisine dokunmaz. Portlar ortaktır: ikisi aynı anda koşamaz.
 store=${CHAOS_STORE:-postgres}
@@ -111,7 +112,7 @@ chaos_load() {
   for s in "${scenarios[@]}"; do
     a=addr_$s; a=${!a:-localhost:7233}
     # shellcheck disable=SC2046
-    lg --Address=$a --Scenario=$s $(scenario_args $s) "${common[@]}" --RunId=$tag-$s --Output=$dir/$s.json > $dir/$s.log 2>&1 &
+    lg --Address=$a --Scenario=$s $(scenario_args $s) "${common[@]}" ${lg_args[@]+"${lg_args[@]}"} --RunId=$tag-$s --Output=$dir/$s.json > $dir/$s.log 2>&1 &
   done
 }
 
@@ -160,7 +161,8 @@ print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child',
     n=$(python3 -c "import json; print(json.load(open('$dir/$s.json'))[0]['Attempted'])")
     extra=()
     [ "$s" = signal ] && extra=(--Signals=5)
-    lg --Address=localhost:7233 --Mode=verify --RetryFor=00:03:00 --Scenario=$s --RunId=$tag-$s --VerifyCount="$n" ${extra[@]+"${extra[@]}"} > $dir/verify-$s.log 2>&1 || verify_exit=1
+    lg --Address=${verify_addr:-localhost:7233} --Mode=verify --RetryFor=00:03:00 --Scenario=$s --RunId=$tag-$s --VerifyCount="$n" \
+      ${extra[@]+"${extra[@]}"} ${lg_args[@]+"${lg_args[@]}"} > $dir/verify-$s.log 2>&1 || verify_exit=1
     grep -E "^verify|^SORUN" $dir/verify-$s.log | head -20
   done
   echo "verify-exit=$verify_exit"

@@ -73,7 +73,14 @@ public static class Scenarios
     /// </summary>
     public static Func<string, bool, Task> Iteration(ITemporalClient client, LoadOptions o, LatencyRecorder rec)
     {
-        var payload = new byte[o.PayloadBytes];
+        // Karışık namespace'te payload ve girdi bu istemcinin namespace'iyle işaretlenir (NamespaceMarker).
+        string? ns = o.MixedNamespaces ? client.Options.Namespace : null;
+        var payload = NamespaceMarker.Payload(o.PayloadBytes, ns);
+        LoadInput In(int count = 0, int every = 0, TimeSpan interval = default) => new(payload, count, every, 0, interval, ns);
+        // İfade ağacı yerel fonksiyon çağıramaz: girdiler önceden kurulur.
+        var plainInput = In();
+        var signalInput = In(o.Signals);
+        var childInput = In(o.Children);
         // Yeniden denemede başlatmanın tekrarı yeni istek kimliği taşır: ilk deneme commit edilip workflow tamamlandıysa
         // varsayılan politika ikinci bir run başlatırdı. Kapalı ID'nin yeniden kullanımı reddedilir, tekrar "zaten başladı" alır.
         var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue)
@@ -107,18 +114,18 @@ public static class Scenarios
         {
             "activity" => async (id, m) =>
             {
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<ActivityWorkflow>)await client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ActivityWorkflow>)await client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(plainInput), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "timer" => async (id, m) =>
             {
-                var input = new LoadInput(payload, Interval: o.Timer);
+                var input = In(interval: o.Timer);
                 var h = await StartAsync(id, m, async () => await client.StartWorkflowAsync((TimerWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "signal" => async (id, m) =>
             {
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<SignalWorkflow>)await client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Signals)), options(id)));
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<SignalWorkflow>)await client.StartWorkflowAsync((SignalWorkflow wf) => wf.RunAsync(signalInput), options(id)));
                 var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { client.Options.DataConverter.PayloadConverter.ToPayload(payload) } };
                 for (int i = 0; i < o.Signals; i++)
                 {
@@ -141,24 +148,24 @@ public static class Scenarios
             },
             "child" => async (id, m) =>
             {
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<ChildFanOutWorkflow>)await client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(new LoadInput(payload, o.Children)), options(id)));
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ChildFanOutWorkflow>)await client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(childInput), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "history" => async (id, m) =>
             {
-                var input = new LoadInput(payload, o.Activities, o.ContinueAsNewEvery);
+                var input = In(o.Activities, o.ContinueAsNewEvery);
                 var h = await StartAsync(id, m, async () => (WorkflowHandle<HistoryWorkflow>)await client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync(followRuns: true));
             },
             "heartbeat" => async (id, m) =>
             {
-                var input = new LoadInput(payload, o.Heartbeats, Interval: o.HeartbeatInterval);
+                var input = In(o.Heartbeats, interval: o.HeartbeatInterval);
                 var h = await StartAsync(id, m, async () => (WorkflowHandle<HeartbeatWorkflow>)await client.StartWorkflowAsync((HeartbeatWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "update" => async (id, m) =>
             {
-                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((UpdateWorkflow wf) => wf.RunAsync(new LoadInput(payload)), options(id)));
+                var h = await Timed(rec, "start", m, () => client.StartWorkflowAsync((UpdateWorkflow wf) => wf.RunAsync(plainInput), options(id)));
                 for (int i = 0; i < o.Updates; i++)
                 {
                     await Timed(rec, "query", m, () => h.QueryAsync(wf => wf.Updates));

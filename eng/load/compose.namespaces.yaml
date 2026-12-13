@@ -1,0 +1,49 @@
+# Karışık namespace yük testi (eng/load/namespaces.sh): compose.yaml + compose.rolling.yaml'ın üstüne eklenir. Üç düğüm,
+# önünde Envoy. Görev jetonu namespace denetimi zorlanır (Seyir:Namespaces:EnforceTokenNamespace=true): yanlış
+# namespace'le gelen jetonlu çağrı InvalidArgument alır.
+# Portlar ayrı (2xxxx): host'ta 7233'ü tutan başka bir Seyir ya da yük ortamı varken de koşar.
+#   Envoy 27300, düğümler 27233/27235/27236, PostgreSQL 25432, Aspire arayüzü http://localhost:28888 (OTLP 24317).
+# PostgreSQL yalnızca bu yük testinde disk gürültüsünü azaltan ayarlarla koşar (dayanıklı DEĞİL): fsync,
+# synchronous_commit ve full_page_writes kapalı, seyrek checkpoint. Ürün varsayılanı değildir.
+services:
+  postgres:
+    command: ["postgres", "-c", "max_connections=200", "-c", "shared_buffers=1GB",
+              "-c", "shared_preload_libraries=pg_stat_statements", "-c", "pg_stat_statements.track=all",
+              "-c", "synchronous_commit=off", "-c", "fsync=off", "-c", "full_page_writes=off",
+              "-c", "max_wal_size=16GB", "-c", "min_wal_size=2GB", "-c", "checkpoint_timeout=30min"]
+    ports: !override
+      - "25432:5432"
+
+  seyir:
+    environment:
+      Seyir__Namespaces__EnforceTokenNamespace: "true"
+    ports: !override
+      - "27233:7233"
+
+  seyir2:
+    environment:
+      Seyir__Namespaces__EnforceTokenNamespace: "true"
+    ports: !override
+      - "27235:7233"
+
+  seyir3:
+    environment:
+      Seyir__Namespaces__EnforceTokenNamespace: "true"
+    ports: !override
+      - "27236:7233"
+
+  seyir4:
+    environment:
+      Seyir__Namespaces__EnforceTokenNamespace: "true"
+    ports: !override
+      - "27237:7233"
+
+  envoy:
+    ports: !override
+      - "27300:7300"
+      - "29901:9901"
+
+  aspire:
+    ports: !override
+      - "28888:18888"
+      - "24317:18889"

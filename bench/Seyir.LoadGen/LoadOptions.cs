@@ -14,6 +14,23 @@ public sealed class LoadOptions
     public string Address { get; set; } = "localhost:7233";
     public string Namespace { get; set; } = "default";
 
+    /// <summary>
+    /// Karışık namespace: virgülle ayrılmış namespace'ler (ör. <c>default,tenant-a,tenant-b</c>). Verilirse
+    /// <see cref="Namespace"/> yerine kullanılır: kayıtlı değillerse kaydedilir, her biri için aynı task queue'da bir worker
+    /// koşar ve i'inci başlatma <c>i mod n</c>'inci namespace'e gider. Workflow ID'si <c>i / n</c> ile kurulur: aynı ID'ler
+    /// her namespace'te bulunur. Payload ve girdi namespace işareti taşır (<see cref="NamespaceMarker"/>); doğrulama
+    /// (--Mode=verify) her namespace'i ayrı doğrular ve namespace'ler arasında run kimliği tekrarını denetler.
+    /// </summary>
+    public string? Namespaces { get; set; }
+
+    /// <summary>Koşulacak namespace'ler: <see cref="Namespaces"/> verilmişse onlar, yoksa yalnızca <see cref="Namespace"/>.</summary>
+    public IReadOnlyList<string> NamespaceList => string.IsNullOrWhiteSpace(Namespaces)
+        ? [Namespace]
+        : [.. Namespaces.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)];
+
+    /// <summary>Karışık namespace koşusu mu (işaretler ve yalıtım denetimi açık).</summary>
+    public bool MixedNamespaces => !string.IsNullOrWhiteSpace(Namespaces);
+
     /// <summary>Task queue; boşsa <c>loadgen-&lt;senaryo&gt;</c>.</summary>
     public string? TaskQueue { get; set; }
 
@@ -99,7 +116,10 @@ public sealed class LoadOptions
     /// <summary>Koşu kimliği: workflow ID öneki ve rapor alanı.</summary>
     public string RunId { get; set; } = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fff", System.Globalization.CultureInfo.InvariantCulture);
 
-    /// <summary>--Mode=verify: doğrulanacak workflow sayısı (koşunun Attempted değeri; ID'ler {RunId}-0-{Scenario}-{i}).</summary>
+    /// <summary>
+    /// --Mode=verify: doğrulanacak workflow sayısı (koşunun Attempted değeri; ID'ler {RunId}-0-{Scenario}-{i}). Karışık
+    /// namespace'te toplam başlatma sayısıdır: j'inci namespace'e düşen pay ayrıca hesaplanır.
+    /// </summary>
     public int VerifyCount { get; set; }
 
     /// <summary>Rapora yazılan serbest etiket (ör. depo türü, commit, CPU sınırı).</summary>
@@ -127,6 +147,10 @@ public sealed class LoadOptions
         {
             // Doğrulayıcı workflow geçmişlerini okur; standalone activity'nin geçmişi yoktur.
             throw new ArgumentException("verify mode does not support the standalone scenario.");
+        }
+        if (NamespaceList.Count == 0 || NamespaceList.Distinct(StringComparer.Ordinal).Count() != NamespaceList.Count)
+        {
+            throw new ArgumentException("Namespaces must list at least one namespace, each once.");
         }
         if (RateSteps.Any(r => r <= 0) || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
         {

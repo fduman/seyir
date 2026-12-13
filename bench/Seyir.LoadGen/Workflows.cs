@@ -1,12 +1,88 @@
+using System.Text;
 using Temporalio.Activities;
+using Temporalio.Exceptions;
 using Temporalio.Workflows;
 
 namespace Seyir.LoadGen;
 
 #pragma warning disable CA1822 // Temporal workflow ve sorgu metotları örnek üyesi olmalı
 
-/// <summary>Senaryoların workflow'a verdiği girdi. Sayılar senaryoya göre kullanılır.</summary>
-public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int Done = 0, TimeSpan Interval = default);
+/// <summary>
+/// Senaryoların workflow'a verdiği girdi. Sayılar senaryoya göre kullanılır. <see cref="Namespace"/>: karışık namespace
+/// koşusunda (<see cref="LoadOptions.Namespaces"/>) workflow'u başlatan namespace; yalıtım denetimi içindir.
+/// </summary>
+public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int Done = 0, TimeSpan Interval = default, string? Namespace = null);
+
+/// <summary>
+/// Karışık namespace koşusunun yalıtım işaretleri. Payload <c>ns:&lt;ad&gt;\n</c> ile başlar (boyu değişmez, sığmazsa
+/// uzar); workflow girdisi <see cref="LoadInput.Namespace"/>'i taşır. Worker işi hangi namespace'in poller'ından
+/// aldıysa (<c>Workflow.Info.Namespace</c>, <c>ActivityInfo.Namespace</c>) işaret onunla aynı olmalıdır; değilse sunucu
+/// başka namespace'in işini vermiştir. Bu durumda yeniden denenmeyen <see cref="LeakErrorType"/> hatası atılır: workflow
+/// başarısız olur ve yük raporunda <c>NamespaceLeak</c> olarak sayılır. Doğrulayıcı aynı işaretleri saklanan geçmişte de
+/// denetler.
+/// </summary>
+public static class NamespaceMarker
+{
+    public const string LeakErrorType = "NamespaceLeak";
+
+    private static readonly byte[] Prefix = "ns:"u8.ToArray();
+
+    /// <summary>İşaretli payload; <paramref name="ns"/> null ise sıfırlarla dolu (işaretsiz).</summary>
+    public static byte[] Payload(int size, string? ns)
+    {
+        if (ns is null)
+        {
+            return new byte[size];
+        }
+        var marker = Encoding.UTF8.GetBytes($"ns:{ns}\n");
+        var payload = new byte[Math.Max(size, marker.Length)];
+        marker.CopyTo(payload, 0);
+        return payload;
+    }
+
+    /// <summary>Payload'daki namespace işareti; işaretsizse null.</summary>
+    public static string? Of(byte[]? payload)
+    {
+        if (payload is null || !payload.AsSpan().StartsWith(Prefix))
+        {
+            return null;
+        }
+        int end = payload.AsSpan(Prefix.Length).IndexOf((byte)'\n');
+        return end < 0 ? null : Encoding.UTF8.GetString(payload, Prefix.Length, end);
+    }
+
+    /// <summary>Workflow girdisinin ve payload'ının işareti bu workflow'u yürüten namespace'le aynı mı.</summary>
+    public static void CheckWorkflow(LoadInput input)
+    {
+        CheckWorkflow(input.Namespace, "input");
+        CheckWorkflow(Of(input.Payload), "payload");
+    }
+
+    public static void CheckWorkflow(string? marked, string what)
+    {
+        string running = Workflow.Info.Namespace;
+        if (marked is not null && marked != running)
+        {
+            throw new ApplicationFailureException(
+                $"namespace leak: workflow {Workflow.Info.WorkflowId} runs in {running} but its {what} belongs to {marked}",
+                LeakErrorType, nonRetryable: true);
+        }
+    }
+
+    /// <summary>Activity payload'ının işareti activity'yi alan worker'ın namespace'iyle aynı mı.</summary>
+    public static void CheckActivity(byte[] payload)
+    {
+        var info = ActivityExecutionContext.Current.Info;
+        string? marked = Of(payload);
+        if ((marked is not null && marked != info.Namespace)
+            || (info.IsWorkflowActivity && !string.IsNullOrEmpty(info.WorkflowNamespace) && info.WorkflowNamespace != info.Namespace))
+        {
+            throw new ApplicationFailureException(
+                $"namespace leak: activity {info.ActivityId} of {info.WorkflowId} polled in {info.Namespace} (workflow namespace {info.WorkflowNamespace}) but its payload belongs to {marked}",
+                LeakErrorType, nonRetryable: true);
+        }
+    }
+}
 
 public static class LoadActivities
 {
@@ -18,6 +94,7 @@ public static class LoadActivities
     public static byte[] Echo(byte[] payload)
     {
         RecordScheduleToStart();
+        NamespaceMarker.CheckActivity(payload);
         return payload;
     }
 
@@ -36,6 +113,7 @@ public static class LoadActivities
     public static async Task<int> HeartbeatAsync(byte[] payload, int count, TimeSpan interval)
     {
         RecordScheduleToStart();
+        NamespaceMarker.CheckActivity(payload);
         var ctx = ActivityExecutionContext.Current;
         for (int i = 0; i < count; i++)
         {
@@ -57,8 +135,11 @@ internal static class Opts
 public class ActivityWorkflow
 {
     [WorkflowRun]
-    public Task<byte[]> RunAsync(LoadInput input) =>
-        Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), Opts.Activity);
+    public Task<byte[]> RunAsync(LoadInput input)
+    {
+        NamespaceMarker.CheckWorkflow(input);
+        return Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), Opts.Activity);
+    }
 }
 
 /// <summary>timer: dayanıklı bir zamanlayıcı bekler.</summary>
@@ -66,7 +147,11 @@ public class ActivityWorkflow
 public class TimerWorkflow
 {
     [WorkflowRun]
-    public Task RunAsync(LoadInput input) => Workflow.DelayAsync(input.Interval);
+    public Task RunAsync(LoadInput input)
+    {
+        NamespaceMarker.CheckWorkflow(input);
+        return Workflow.DelayAsync(input.Interval);
+    }
 }
 
 /// <summary>signal: <see cref="LoadInput.Count"/> signal gelince biter.</summary>
@@ -78,6 +163,7 @@ public class SignalWorkflow
     [WorkflowRun]
     public async Task<int> RunAsync(LoadInput input)
     {
+        NamespaceMarker.CheckWorkflow(input);
         await Workflow.WaitConditionAsync(() => _received >= input.Count);
         return _received;
     }
@@ -85,6 +171,7 @@ public class SignalWorkflow
     [WorkflowSignal]
     public Task ApproveAsync(byte[] payload)
     {
+        NamespaceMarker.CheckWorkflow(NamespaceMarker.Of(payload), "signal");
         _received++;
         return Task.CompletedTask;
     }
@@ -97,6 +184,7 @@ public class ChildFanOutWorkflow
     [WorkflowRun]
     public async Task<int> RunAsync(LoadInput input)
     {
+        NamespaceMarker.CheckWorkflow(input);
         var children = new List<Task<byte[]>>(input.Count);
         for (int i = 0; i < input.Count; i++)
         {
@@ -115,6 +203,7 @@ public class HistoryWorkflow
     [WorkflowRun]
     public async Task<int> RunAsync(LoadInput input)
     {
+        NamespaceMarker.CheckWorkflow(input);
         int done = input.Done;
         int run = 0;
         while (done < input.Count)
@@ -137,8 +226,11 @@ public class HistoryWorkflow
 public class HeartbeatWorkflow
 {
     [WorkflowRun]
-    public Task<int> RunAsync(LoadInput input) =>
-        Workflow.ExecuteActivityAsync(() => LoadActivities.HeartbeatAsync(input.Payload, input.Count, input.Interval), Opts.Heartbeat);
+    public Task<int> RunAsync(LoadInput input)
+    {
+        NamespaceMarker.CheckWorkflow(input);
+        return Workflow.ExecuteActivityAsync(() => LoadActivities.HeartbeatAsync(input.Payload, input.Count, input.Interval), Opts.Heartbeat);
+    }
 }
 
 /// <summary>update: query ve update cevaplar; <see cref="FinishAsync"/> ile biter.</summary>
@@ -151,6 +243,7 @@ public class UpdateWorkflow
     [WorkflowRun]
     public async Task<int> RunAsync(LoadInput input)
     {
+        NamespaceMarker.CheckWorkflow(input);
         await Workflow.WaitConditionAsync(() => _finish);
         return _updates;
     }

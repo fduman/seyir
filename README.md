@@ -731,6 +731,11 @@ kesintisiz, her activity, timer, workflow task ve child için tek sonuç, signal
 başlatılan ID'nin workflow'u var ve tamamlanmış. Ayrıca açık run, zamanı gelmiş kuyruk görevi ve lane görevi kalmamalı.
 `CHAOS_STORE=mongodb` aynı testi (ve `chaos3.sh`'i) MongoDB ile koşar.
 
+Karışık namespace yük testi: `eng/load/namespaces.sh [etiket]` üç düğümlü kümede (Envoy, `localhost:27300`) beş
+senaryoyu `--Namespaces` ile birden çok namespace'te aynı task queue ve workflow ID'leriyle koşar ve yalıtımı denetler
+(namespace başına run sayısı, işaretli girdiler, run kimliği tekrarı, görev jetonu uyuşmazlığı). LoadGen'de
+`--Namespaces=default,tenant-a,tenant-b` tek başına da kullanılabilir.
+
 ## Çalıştırma
 
 ```bash

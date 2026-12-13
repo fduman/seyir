@@ -50,7 +50,8 @@ using var meters = otlp is null
 
 // SDK'nın kendi metrikleri (workflow/activity task schedule-to-start, poll, sticky önbelleği) aynı OTLP adresine,
 // SDK'nın yerleşik dışa aktarıcısıyla.
-var connect = new TemporalClientConnectOptions(options.Address) { Namespace = options.Namespace };
+var namespaces = options.NamespaceList;
+var connect = new TemporalClientConnectOptions(options.Address) { Namespace = namespaces[0] };
 if (otlp is not null)
 {
     connect.Runtime = new TemporalRuntime(new TemporalRuntimeOptions
@@ -62,22 +63,31 @@ if (otlp is not null)
     });
 }
 var client = await TemporalClient.ConnectAsync(connect);
+// Karışık namespace: aynı bağlantı üzerinde namespace başına bir istemci.
+var clients = namespaces.Select(ns => ns == client.Options.Namespace ? client : new TemporalClient(client.Connection, WithNamespace(client.Options, ns)))
+    .ToList();
 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-    $"{options.Address} / {options.Namespace} / {options.EffectiveTaskQueue}: {options.Scenario}, mod {options.Mode}, hız {string.Join(",", options.RateSteps)}/sn, basamak {options.Duration} (ısınma {options.Warmup})"));
+    $"{options.Address} / {string.Join(",", namespaces)} / {options.EffectiveTaskQueue}: {options.Scenario}, mod {options.Mode}, hız {string.Join(",", options.RateSteps)}/sn, basamak {options.Duration} (ısınma {options.Warmup})"));
+if (options.MixedNamespaces && options.Mode != "verify")
+{
+    await RegisterNamespacesAsync(client, namespaces);
+}
 
 var recorder = new LatencyRecorder(meter, options.Scenario);
 using var stopWorker = new CancellationTokenSource();
-using var worker = options.Mode is "load" or "verify" ? null : new TemporalWorker(client, Scenarios.WorkerOptions(options));
-if (worker is not null)
+List<TemporalWorker> workers = options.Mode is "load" or "verify" ? [] : clients.Select(c => new TemporalWorker(c, Scenarios.WorkerOptions(options))).ToList();
+if (workers.Count > 0)
 {
     LoadActivities.Recorder = recorder;
 }
-var workerRun = worker?.ExecuteAsync(stopWorker.Token) ?? Task.CompletedTask;
+var workerRuns = workers.Select(w => w.ExecuteAsync(stopWorker.Token)).ToList();
+// Herhangi bir worker durursa (hata ya da beklenmedik çıkış) yük durur; worker'sız modda bu görev bitmez.
+var workerRun = workerRuns.Count == 0 ? Task.Delay(Timeout.Infinite, stopWorker.Token) : Task.WhenAny(workerRuns).Unwrap();
 
 int exitCode = 0;
 if (options.Mode == "verify")
 {
-    exitCode = await Verifier.RunAsync(client, options);
+    exitCode = await Verifier.RunAsync(clients, options);
 }
 else if (options.Mode == "worker")
 {
@@ -89,11 +99,11 @@ else
     var outcomes = meter.CreateCounter<long>("seyir_loadgen.workflows", null, "Sonuçlanan workflow iterasyonları (outcome, scenario)");
     LoadRunner? current = null;
     meter.CreateObservableGauge("seyir_loadgen.in_flight", () => current?.InFlight ?? 0, null, "Bitmesi beklenen workflow'lar");
-    var iteration = Scenarios.Iteration(client, options, recorder);
+    var iterations = clients.Select(c => (c.Options.Namespace, Scenarios.Iteration(c, options, recorder))).ToList();
     var reports = new List<LoadReport>();
     for (int step = 0; step < options.RateSteps.Count && !stopLoad.IsCancellationRequested; step++)
     {
-        current = new LoadRunner(options, options.RateSteps[step], iteration, recorder, outcomes);
+        current = new LoadRunner(options, options.RateSteps[step], iterations, recorder, outcomes);
         var run = current.RunAsync(step, stopLoad.Token);
         if (await Task.WhenAny(run, workerRun) != run)
         {
@@ -132,7 +142,7 @@ else
 await stopWorker.CancelAsync();
 try
 {
-    await workerRun;
+    await Task.WhenAll(workerRuns);
 }
 catch (OperationCanceledException)
 {
@@ -144,4 +154,35 @@ catch (Exception e)
     Console.Error.WriteLine($"Worker hatası: {e.GetBaseException().Message}");
     exitCode = exitCode == 0 ? 2 : exitCode;
 }
+foreach (var w in workers)
+{
+    w.Dispose();
+}
 return exitCode;
+
+static TemporalClientOptions WithNamespace(TemporalClientOptions options, string ns)
+{
+    var copy = (TemporalClientOptions)options.Clone();
+    copy.Namespace = ns;
+    return copy;
+}
+
+// Karışık namespace koşusunun namespace'lerini kaydeder (zaten kayıtlıysa dokunmaz). Saklama süresi bir gün.
+static async Task RegisterNamespacesAsync(TemporalClient client, IReadOnlyList<string> namespaces)
+{
+    foreach (var ns in namespaces)
+    {
+        try
+        {
+            await client.Connection.WorkflowService.RegisterNamespaceAsync(new Temporalio.Api.WorkflowService.V1.RegisterNamespaceRequest
+            {
+                Namespace = ns,
+                WorkflowExecutionRetentionPeriod = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromDays(1)),
+            });
+            Console.WriteLine($"namespace {ns} kaydedildi");
+        }
+        catch (Temporalio.Exceptions.RpcException e) when (e.Code == Temporalio.Exceptions.RpcException.StatusCode.AlreadyExists)
+        {
+        }
+    }
+}

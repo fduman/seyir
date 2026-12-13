@@ -4,6 +4,7 @@ using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
 using Temporalio.Client;
 using Temporalio.Common;
+using Temporalio.Converters;
 using Temporalio.Exceptions;
 using Temporalio.Worker;
 
@@ -19,45 +20,68 @@ namespace Seyir.LoadGen;
 /// - signal senaryosunda zincir boyunca signal sayısı tam --Signals (tekrar ya da kayıp yok);
 /// - geçmiş SDK replayer'dan determinizm hatası olmadan geçer.
 /// Bulunamayan workflow'lar (başlatma isteği başarısız olmuş) ayrıca sayılır; --RetryFor verilmişse her biri sorundur.
+/// <para>
+/// Karışık namespace (<see cref="LoadOptions.Namespaces"/>): her namespace kendi istemcisiyle ve kendi payıyla (j'inci
+/// namespace'e <c>i mod n = j</c> olan başlatmalar düşer) ayrı doğrulanır. Ek olarak her run'ın başlama girdisindeki ve
+/// her activity girdisindeki namespace işareti (<see cref="NamespaceMarker"/>) okunan namespace'le aynı olmalı ve bir run
+/// kimliği yalnızca bir namespace'te görünmelidir.
+/// </para>
 /// </summary>
 public static class Verifier
 {
-    public static async Task<int> RunAsync(ITemporalClient client, LoadOptions o)
+    public static async Task<int> RunAsync(IReadOnlyList<ITemporalClient> clients, LoadOptions o)
     {
         var problems = new ConcurrentBag<string>();
         var histories = new ConcurrentBag<WorkflowHistory>();
-        int verified = 0, missing = 0;
-        await Parallel.ForEachAsync(Enumerable.Range(0, o.VerifyCount), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
+        var runOwners = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        int n = clients.Count;
+        for (int j = 0; j < n; j++)
         {
-            string id = $"{o.RunId}-0-{o.Scenario}-{i}";
-            var chain = await ChainAsync(client, id, problems);
-            if (chain is null)
+            var client = clients[j];
+            string ns = client.Options.Namespace;
+            string? marker = o.MixedNamespaces ? ns : null;
+            int count = o.VerifyCount > j ? (o.VerifyCount - j + n - 1) / n : 0;
+            int verified = 0, missing = 0;
+            int problemsBefore = problems.Count;
+            await Parallel.ForEachAsync(Enumerable.Range(0, count), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
             {
-                Interlocked.Increment(ref missing);
-                return;
-            }
-            Check(id, chain, o.Scenario, o.Signals, problems, histories);
-            if (o.Scenario == "child")
-            {
-                foreach (var started in chain.SelectMany(h => h.Events).Where(e => e.ChildWorkflowExecutionStartedEventAttributes is not null))
+                string id = $"{o.RunId}-0-{o.Scenario}-{i}";
+                var chain = await ChainAsync(client, id, problems);
+                if (chain is null)
                 {
-                    var childId = started.ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.WorkflowId;
-                    var child = await ChainAsync(client, childId, problems);
-                    if (child is null)
-                    {
-                        problems.Add($"{childId}: child'ın geçmişi yok");
-                        continue;
-                    }
-                    Check(childId, child, "activity", 0, problems, histories);
+                    Interlocked.Increment(ref missing);
+                    return;
                 }
-            }
-            Interlocked.Increment(ref verified);
-        });
+                Check(id, chain, o.Scenario, o.Signals, problems, histories);
+                CheckIsolation(client, ns, marker, id, chain, problems, runOwners);
+                if (o.Scenario == "child")
+                {
+                    foreach (var started in chain.SelectMany(h => h.Events).Where(e => e.ChildWorkflowExecutionStartedEventAttributes is not null))
+                    {
+                        var childId = started.ChildWorkflowExecutionStartedEventAttributes.WorkflowExecution.WorkflowId;
+                        var child = await ChainAsync(client, childId, problems);
+                        if (child is null)
+                        {
+                            problems.Add($"{ns}/{childId}: child'ın geçmişi yok");
+                            continue;
+                        }
+                        Check(childId, child, "activity", 0, problems, histories);
+                        CheckIsolation(client, ns, marker, childId, child, problems, runOwners);
+                    }
+                }
+                Interlocked.Increment(ref verified);
+            });
 
-        if (o.RetryFor > TimeSpan.Zero && missing > 0)
-        {
-            // Yük yeniden denemeyle koştuysa her başlatma ya oldu ya da hâlâ sürüyordu: bulunamayan workflow kayıptır.
-            problems.Add($"{missing} workflow bulunamadı (yük --RetryFor ile koştu)");
+            if (o.RetryFor > TimeSpan.Zero && missing > 0)
+            {
+                // Yük yeniden denemeyle koştuysa her başlatma ya oldu ya da hâlâ sürüyordu: bulunamayan workflow kayıptır.
+                problems.Add($"{ns}: {missing} workflow bulunamadı (yük --RetryFor ile koştu)");
+            }
+            if (o.MixedNamespaces)
+            {
+                Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
+                    $"verify-ns {o.Scenario} {ns}: beklenen {count}, doğrulanan {verified}, bulunamayan {missing}, sorun {problems.Count - problemsBefore}"));
+            }
         }
 
         // Replay: toplu, aynı worker seçenekleriyle (bütün yük workflow'ları kayıtlı).
@@ -80,7 +104,7 @@ public static class Verifier
             Console.WriteLine($"SORUN {p}");
         }
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
-            $"verify {o.Scenario} {o.RunId}: doğrulanan {verified}, bulunamayan {missing}, replay edilen geçmiş {replayed}, sorun {problems.Count}"));
+            $"verify {o.Scenario} {o.RunId}: namespace {n}, doğrulanan run {runOwners.Count}, replay edilen geçmiş {replayed}, sorun {problems.Count}"));
         return problems.IsEmpty ? 0 : 1;
     }
 
@@ -91,6 +115,52 @@ public static class Verifier
             yield return h;
         }
         await Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Yalıtım: her run kimliği tek bir namespace'te görünür; karışık namespace'te başlama girdisinin ve activity
+    /// girdilerinin işareti okunan namespace'tir.
+    /// </summary>
+    private static void CheckIsolation(ITemporalClient client, string ns, string? marker, string id, List<WorkflowHistory> chain,
+        ConcurrentBag<string> problems, ConcurrentDictionary<string, string> runOwners)
+    {
+        var converter = client.Options.DataConverter.PayloadConverter;
+        foreach (var history in chain)
+        {
+            var started = history.Events.FirstOrDefault()?.WorkflowExecutionStartedEventAttributes;
+            if (started is null)
+            {
+                continue;
+            }
+            string runId = started.OriginalExecutionRunId;
+            if (!runOwners.TryAdd(runId, ns) && runOwners[runId] != ns)
+            {
+                problems.Add($"{ns}/{id}: run {runId} {runOwners[runId]} namespace'inde de görünüyor");
+            }
+            if (marker is null)
+            {
+                continue;
+            }
+            if (started.Input?.Payloads_.FirstOrDefault() is { } input)
+            {
+                string? got = converter.ToValue<LoadInput>(input).Namespace;
+                if (got != marker)
+                {
+                    problems.Add($"{ns}/{id} run {runId}: başlama girdisi {got ?? "işaretsiz"} namespace'ine ait");
+                }
+            }
+            foreach (var e in history.Events)
+            {
+                if (e.ActivityTaskScheduledEventAttributes?.Input?.Payloads_.FirstOrDefault() is { } activityInput)
+                {
+                    string? got = NamespaceMarker.Of(converter.ToValue<byte[]>(activityInput));
+                    if (got != marker)
+                    {
+                        problems.Add($"{ns}/{id} run {runId}: activity {e.EventId} girdisi {got ?? "işaretsiz"} namespace'ine ait");
+                    }
+                }
+            }
+        }
     }
 
     /// <summary>

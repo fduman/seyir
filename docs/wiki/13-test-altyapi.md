@@ -159,6 +159,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
 | `eng/load/{chaos4.sh,compose.chaos4.mongodb.yaml}` | — | MongoDB birincil geçişi testi, üç üyeli replica set (§4.6). |
 | `eng/load/{chaos5.sh,compose.rolling.yaml,envoy/rolling*.yaml,analyze-rolling.py}` | — | Yük altında kesintisiz deploy ölçümü: üç düğüm Envoy arkasında, sırayla yeniden başlatma / öldürme / yerine koyma (§4.6a). |
+| `eng/load/{namespaces.sh,compose.namespaces.yaml}` | — | Karışık namespace yük testi: üç düğüm Envoy arkasında, beş senaryo aynı task queue ve workflow ID'leriyle birden çok namespace'te; yalıtım kapıları (§4.6b). |
 | `eng/load/chaos-lib.sh` | — | Çökme ve kaos testlerinin ortak parçaları: ortamı kaldırma, yük, kapılar (§4.5). |
 | `eng/sync-temporal-api.sh` | 17 | Temporal API proto'larını sabit etikette `protos/temporal` altına kopyalar. |
 
@@ -371,6 +372,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update`, `standalone` (workflow'suz activity: ham `StartActivityExecution` + `PollActivityExecution`; `verify` modu desteklemez) |
 | `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) / `verify` (geçmiş doğrulaması, §4.5) |
 | `Address` / `Namespace` / `TaskQueue` | `localhost:7233` / `default` / `loadgen-<senaryo>` | |
+| `Namespaces` | — | Karışık namespace (ör. `default,tenant-a,tenant-b`): verilirse `Namespace` yerine geçer. Namespace'ler kayıtlı değilse kaydedilir (saklama 1 gün); aynı bağlantı üzerinde namespace başına bir istemci ve aynı task queue'da bir worker koşar. i'inci başlatma `i mod n`'inci namespace'e, `i / n` sıralı ID'yle gider: aynı workflow ID'leri her namespace'te bulunur. Payload `ns:<ad>\n` ile, workflow girdisi `LoadInput.Namespace` ile işaretlenir ([NamespaceMarker](../../bench/Seyir.LoadGen/Workflows.cs)); worker işi aldığı namespace'le işaret farklıysa yeniden denenmeyen `NamespaceLeak` hatası atar (raporda `Errors.NamespaceLeak`). Rapor `Namespaces` alanında namespace başına `Attempted`/`Completed`/`Failed` verir. |
 | `Rate` / `Rates` | 50 / — | `Rates=50,100,200` doyma taraması; bir basamakta bitmeyen iş kalırsa tarama durur |
 | `Duration` / `Warmup` / `Drain` | 60 sn / 10 sn / 60 sn | `Warmup < Duration` zorunlu |
 | `MaxInFlight`, `PayloadBytes` | 10 000, 256 | |
@@ -474,7 +476,9 @@ olay kimlikleri 1'den kesintisiz; son run `WorkflowExecutionCompleted`, öncekil
 activity ve child için en çok bir başlama ve tam bir sonuç, her timer için tam bir `TimerFired`/`TimerCanceled`, her
 workflow task için en çok bir başlama ve bir sonuç (sonuç zorunlu değil); signal senaryosunda zincir boyunca signal sayısı
 tam `--Signals`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
-bulunamayan ID ve zincirin ortasında bulunamayan run sorundur.
+bulunamayan ID ve zincirin ortasında bulunamayan run sorundur. `--Namespaces` verilirse her namespace kendi payıyla (`VerifyCount` toplamdır; j'inci namespace'e `i mod n = j` olanlar
+düşer) ayrı doğrulanır (`verify-ns` satırı); ayrıca her run'ın başlama girdisindeki ve her activity girdisindeki işaret okunan
+namespace olmalı ve bir run kimliği yalnızca bir namespace'te görünmelidir.
 
 Kör noktalar (Fable incelemesi, düzeltilmedi): ileri zincir bağı (`NewExecutionRunId`) ve aynı ID'de ikinci bağımsız zincir
 denetlenmez (run sayısı kapısı bunu toplamda yakalar); history senaryosunda run ve activity sayısı tek tek denetlenmez;
@@ -573,6 +577,22 @@ loglarındaki `Connection refused` iletimlerini sayar.
 Envoy: gRPC health denetimi 1 sn'de bir, tek başarısızlıkta düğüm çıkar (`envoy/rolling.yaml`); `SEYIR_ENVOY_CONFIG=rolling-lag`
 eşiği 5'e çıkarır (Kubernetes endpoint güncellemesi gibi ~5 sn gecikmeli yük dengeleyici). Envoy'un varsayılan devre kesicisi
 (1024 eşzamanlı istek) yük altında taştığı için eşikler yükseltilmiştir.
+
+### 4.6b Karışık namespace yük testi (`eng/load/namespaces.sh`)
+
+`namespaces.sh [etiket]`, `compose.yaml` + `compose.rolling.yaml` + `compose.namespaces.yaml` ile üç düğümü Envoy'un
+arkasında `seyir-ns` projesinde kaldırır. Portlar ayrıdır (Envoy 27300, düğümler 27233/27235/27236, PostgreSQL 25432,
+Aspire 28888): host'ta 7233'ü tutan başka bir sunucu varken de koşar. Düğümlerde
+`Seyir:Namespaces:EnforceTokenNamespace=true`. PostgreSQL yalnızca bu testte dayanıksız ayarlarla koşar (fsync,
+`synchronous_commit`, `full_page_writes` kapalı, `max_wal_size=16GB`); ürün varsayılanı değildir. Beş senaryo (§4.5'teki
+hızlar ve `--RetryFor=00:03:00`) `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
+`SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; hızlar toplamdır, namespace'lere eşit bölünür.
+
+Kapılar: `chaos_gates`'in hepsi (doğrulama her namespace için, §4.5), namespace başına `flow_run` sayısı raporların
+namespace payından beklenenle aynı, düğüm loglarında görev jetonu namespace uyuşmazlığı (log 1501) yok, raporlarda
+`NamespaceLeak` yok. Her namespace'te bulunan workflow ID sayısı bilgi olarak basılır. `SEYIR_NS_KEEP=1` kümeyi koşudan
+sonra bırakır (arayüzle incelemek için). İzlemek için arayüz host'ta:
+`Seyir__Ui__Endpoint=http://localhost:27300 Seyir__Ui__ReadOnly=false dotnet run --project src/Seyir.Ui`.
 
 ### 4.7 Seyir–Temporal karşılaştırması (`eng/load/compare.sh`)
 
