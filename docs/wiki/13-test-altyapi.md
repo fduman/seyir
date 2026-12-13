@@ -149,7 +149,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `bench/Seyir.Benchmarks/Store/BenchStore.cs`, `FlowEngineStoreBenchmarks.cs` | 99 / 140 | `Store` kategorisi: SQLite geçici dosya (WAL) ya da PostgreSQL (Testcontainers). |
 | `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`, `Verifier` (geçmiş doğrulaması). |
 | `bench/Seyir.MemoryStore/*.cs` | 33–556 | Yalnızca test: bellek içi `InMemoryStoreSet` (kira, flow, journal, cell kuyruğu; her cell'in verisi kendi kilidi olan ayrı bir parçada, farklı cell'ler birbirini beklemez), `InMemoryLaneStore` (lane başına kilit; realm silme tek seferde bir tane çalışır ve o realm'in lane kilitlerini birlikte alır), `InMemoryCatalogStore` (görünürlük satırları kilitsiz sözlükte satır başına atomik; alias, scrub ve namespace tek kilitte), `InMemoryMembershipStore`, `InMemoryClusterSettingsStore`. Veriler süreç bitince kaybolur. |
-| `bench/Seyir.MemoryServer/Program.cs` | 26 | Bellek içi depolu tek düğümlü sunucu: depoyu `SeyirHost.BuildAsync`'e `StoreRegistration` ile verir, şema sürümü PostgreSQL şemasının son sürümü. |
+| `bench/Seyir.MemoryServer/Program.cs` | 27 | Bellek içi depolu tek düğümlü sunucu: depoyu `SeyirHost.BuildAsync`'e `StoreRegistration` ile verir, şema sürümü PostgreSQL şemasının son sürümü. |
 | `eng/allocation-budget.json`, `eng/check-allocation-budget.sh` | 22 / 41 | Core benchmark'larının bayt/işlem bütçeleri ve denetimi. |
 | `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
 | `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
