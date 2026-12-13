@@ -70,7 +70,7 @@ Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
     $"{options.Address} / {string.Join(",", namespaces)} / {options.EffectiveTaskQueue}: {options.Scenario}, mod {options.Mode}, hız {string.Join(",", options.RateSteps)}/sn, basamak {options.Duration} (ısınma {options.Warmup})"));
 if (options.MixedNamespaces && options.Mode != "verify")
 {
-    await RegisterNamespacesAsync(client, namespaces);
+    await RegisterNamespacesAsync(client, namespaces, options.Retention);
 }
 
 var recorder = new LatencyRecorder(meter, options.Scenario);
@@ -170,8 +170,8 @@ static TemporalClientOptions WithNamespace(TemporalClientOptions options, string
     return copy;
 }
 
-// Karışık namespace koşusunun namespace'lerini kaydeder (zaten kayıtlıysa dokunmaz). Saklama süresi bir gün.
-static async Task RegisterNamespacesAsync(TemporalClient client, IReadOnlyList<string> namespaces)
+// Karışık namespace koşusunun namespace'lerini kaydeder (zaten kayıtlıysa dokunmaz; saklama süresi --Retention).
+static async Task RegisterNamespacesAsync(TemporalClient client, IReadOnlyList<string> namespaces, TimeSpan retention)
 {
     foreach (var ns in namespaces)
     {
@@ -180,7 +180,7 @@ static async Task RegisterNamespacesAsync(TemporalClient client, IReadOnlyList<s
             await client.Connection.WorkflowService.RegisterNamespaceAsync(new Temporalio.Api.WorkflowService.V1.RegisterNamespaceRequest
             {
                 Namespace = ns,
-                WorkflowExecutionRetentionPeriod = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromDays(1)),
+                WorkflowExecutionRetentionPeriod = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(retention),
             });
             Console.WriteLine($"namespace {ns} kaydedildi");
         }

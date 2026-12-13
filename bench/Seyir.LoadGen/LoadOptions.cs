@@ -23,6 +23,9 @@ public sealed class LoadOptions
     /// </summary>
     public string? Namespaces { get; set; }
 
+    /// <summary>Karışık namespace'te kaydedilen namespace'lerin saklama süresi (retention; en az 1 sa). Var olanlarınki değişmez.</summary>
+    public TimeSpan Retention { get; set; } = TimeSpan.FromDays(1);
+
     /// <summary>Koşulacak namespace'ler: <see cref="Namespaces"/> verilmişse onlar, yoksa yalnızca <see cref="Namespace"/>.</summary>
     public IReadOnlyList<string> NamespaceList => string.IsNullOrWhiteSpace(Namespaces)
         ? [Namespace]
