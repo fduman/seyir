@@ -11,6 +11,7 @@
 #
 # Kullanım: eng/load/namespaces.sh [etiket]
 # Ortam: SEYIR_NAMESPACES (varsayılan default,tenant-a,tenant-b), SEYIR_NS_DURATION (varsayılan 01:00:00),
+#        SEYIR_NS_RATE_X (hız çarpanı, varsayılan 4), SEYIR_NS_RETRY_PERCENT (10), SEYIR_NS_FAIL_PERCENT (2),
 #        SEYIR_NS_KEEP=1: koşudan sonra küme kalır (arayüzle incelemek için; kapatma: docker compose -p seyir-ns down -v).
 # Çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/.
 # İzleme: Seyir arayüzü host'ta (ör. Seyir__Ui__Endpoint=http://localhost:27300), Aspire http://localhost:28888.
@@ -31,6 +32,10 @@ c=(docker compose -p $project -f eng/load/compose.yaml -f eng/load/compose.rolli
 lg_args=(--Namespaces=$namespaces --RetryPercent=${SEYIR_NS_RETRY_PERCENT:-10} --FailPercent=${SEYIR_NS_FAIL_PERCENT:-2})
 verify_addr=localhost:27300
 for s in "${scenarios[@]}"; do eval "addr_$s=localhost:27300"; done
+# Hız çarpanı: senaryo hızları (chaos-lib.sh) SEYIR_NS_RATE_X ile çarpılır (varsayılan 4: toplam ~340 başlatma/sn).
+rate_x=${SEYIR_NS_RATE_X:-4}
+eval "$(declare -f scenario_args | sed '1s/scenario_args/base_scenario_args/')"
+scenario_args() { base_scenario_args "$1" | awk -v x="$rate_x" '{for (i = 1; i <= NF; i++) if ($i ~ /^--Rate=/) { split($i, p, "="); $i = "--Rate=" p[2] * x } print}'; }
 nscount=$(echo "$namespaces" | tr ',' '\n' | grep -c .)
 
 {

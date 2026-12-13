@@ -588,8 +588,8 @@ arkasında `seyir-ns` projesinde kaldırır. Portlar ayrıdır (Envoy 27300, dü
 Aspire 28888): host'ta 7233'ü tutan başka bir sunucu varken de koşar. Düğümlerde
 `Seyir:Namespaces:EnforceTokenNamespace=true`. PostgreSQL yalnızca bu testte dayanıksız ayarlarla koşar (fsync,
 `synchronous_commit`, `full_page_writes` kapalı, `max_wal_size=16GB`); ürün varsayılanı değildir. Beş senaryo (§4.5'teki
-hızlar ve `--RetryFor=00:03:00`) `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
-`SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; hızlar toplamdır, namespace'lere eşit bölünür. Hata enjeksiyonu açıktır:
+senaryolar ve `--RetryFor=00:03:00`) `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
+`SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; senaryo hızları `SEYIR_NS_RATE_X` (varsayılan 4) ile çarpılır, toplamdır ve namespace'lere eşit bölünür. Hata enjeksiyonu açıktır:
 `SEYIR_NS_RETRY_PERCENT` (varsayılan 10, yeniden denemede tamamlanan) ve `SEYIR_NS_FAIL_PERCENT` (varsayılan 2, 3 denemeden
 sonra başarısız olan workflow).
 
