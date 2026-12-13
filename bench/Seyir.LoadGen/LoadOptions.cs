@@ -68,6 +68,18 @@ public sealed class LoadOptions
     /// </summary>
     public TimeSpan RetryFor { get; set; }
 
+    /// <summary>
+    /// Hata enjeksiyonu: iterasyonların bu yüzdesinde activity'nin ilk 1–2 denemesi hata verir, sonra tamamlanır
+    /// (activity, child, history senaryoları). Kararlıdır (ID'nin özeti): doğrulayıcı aynı ayarla bilir.
+    /// </summary>
+    public int RetryPercent { get; set; }
+
+    /// <summary>
+    /// Hata enjeksiyonu: iterasyonların bu yüzdesinde activity'nin 3 denemesinin hepsi hata verir ve workflow başarısız
+    /// olur (activity ve child senaryoları). Raporda <c>Errors.InjectedFailure</c>; beklenen sonuçtur.
+    /// </summary>
+    public int FailPercent { get; set; }
+
     /// <summary>signal senaryosu: workflow'un tamamlanmak için beklediği signal sayısı.</summary>
     public int Signals { get; set; } = 5;
 
@@ -151,6 +163,10 @@ public sealed class LoadOptions
         if (NamespaceList.Count == 0 || NamespaceList.Distinct(StringComparer.Ordinal).Count() != NamespaceList.Count)
         {
             throw new ArgumentException("Namespaces must list at least one namespace, each once.");
+        }
+        if (RetryPercent < 0 || FailPercent < 0 || RetryPercent + FailPercent > 100)
+        {
+            throw new ArgumentException("RetryPercent and FailPercent must be non-negative and add up to at most 100.");
         }
         if (RateSteps.Any(r => r <= 0) || Duration <= TimeSpan.Zero || Warmup < TimeSpan.Zero || Warmup >= Duration || MaxInFlight <= 0)
         {

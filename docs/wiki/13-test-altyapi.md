@@ -382,6 +382,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 | `StickyPollRatio` | SDK varsayılanı (0,2) | sticky açıkken workflow poller'larının normal kuyruğa ayrılan oranı (`NonStickyToStickyPollRatio`); her yeni workflow'un ilk task'ı normal kuyruktan alınır |
 | `Output`, `OtlpEndpoint`, `RunId`, `Label` | — | JSON rapor dosyası; istemci + SDK metrikleri OTLP'ye |
 | `RetryFor` | 0 (kapalı) | Geçici istemci hatalarında (`Unavailable`, `Unknown`, `DeadlineExceeded`, `ResourceExhausted`; bağlı düğüm ölünce SDK'nın kapanan bağlantı için bildirdiği `Cancelled`) saniyede bir yeniden deneme süresi. Açıkken başlatma `RejectDuplicate` politikasıyla gider (tekrar "zaten başladı" alır ve var olana bağlanır, ikinci run doğmaz); signal'lar sabit istek kimliğiyle ham `SignalWorkflowExecution` çağrısıyla gider (tekrarını sunucu tekilleştirir). Çökme testi içindir, ölçümde kapalı. |
+| `RetryPercent` / `FailPercent` | 0 / 0 | Hata enjeksiyonu ([FailureInjection](../../bench/Seyir.LoadGen/Workflows.cs)); kararı workflow ID'sinin FNV özeti verir (doğrulayıcı yeniden hesaplar). `RetryPercent`: activity'nin ilk 1–2 denemesi `InjectedFailure` hatası verir, sonra tamamlanır (activity, child, history). `FailPercent`: 3 denemenin hepsi hata verir, workflow başarısız olur (yalnızca activity ve child; history'de run sayısı kapısını bozardı). Enjeksiyonlu workflow'larda activity en çok 3 kez, 1 sn'den iki katına çıkan beklemeyle denenir; diğerleri varsayılan politikada. Kalıcı hatalar raporda `Errors.InjectedFailure` olarak sayılır, çıkış kodunu ve `chaos_gates`'in başarısızlık kapısını etkilemez. |
 | `VerifyCount` | 0 | `Mode=verify`: doğrulanacak iterasyon sayısı (raporun `Attempted` değeri) |
 
 Çıkış kodu: tek hızda bitmeyen/atlanan/hatalı iş varsa 1; taramada yalnızca hata 1; worker durursa 2. Rapor: işlem başına (`start`, `signal`, `query`, `update`, uçtan uca `workflow`, `schedule_lag`, `activity_schedule_to_start`) p50/p90/p95/p99/p99.9/max; eksik iş varsa yüzdelikler alt sınırdır (`LatencyIsLowerBound`).
@@ -478,7 +479,9 @@ workflow task için en çok bir başlama ve bir sonuç (sonuç zorunlu değil); 
 tam `--Signals`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
 bulunamayan ID ve zincirin ortasında bulunamayan run sorundur. `--Namespaces` verilirse her namespace kendi payıyla (`VerifyCount` toplamdır; j'inci namespace'e `i mod n = j` olanlar
 düşer) ayrı doğrulanır (`verify-ns` satırı); ayrıca her run'ın başlama girdisindeki ve her activity girdisindeki işaret okunan
-namespace olmalı ve bir run kimliği yalnızca bir namespace'te görünmelidir.
+namespace olmalı ve bir run kimliği yalnızca bir namespace'te görünmelidir. Hata enjeksiyonunda doğrulayıcı aynı `RetryPercent`/`FailPercent` ile çağrılmalıdır: enjeksiyonlu
+workflow'un her `ActivityTaskStarted` olayının denemesi `min(hata + 1, 3)` olmalı, kalıcı hatalıların zinciri
+`WorkflowExecutionFailed` ile bitmeli. Replay namespace başına, o namespace'in adıyla yapılır (`WorkflowReplayerOptions.Namespace`; işaret denetimi `Workflow.Info.Namespace`'e bakar).
 
 Kör noktalar (Fable incelemesi, düzeltilmedi): ileri zincir bağı (`NewExecutionRunId`) ve aynı ID'de ikinci bağımsız zincir
 denetlenmez (run sayısı kapısı bunu toplamda yakalar); history senaryosunda run ve activity sayısı tek tek denetlenmez;
@@ -586,7 +589,9 @@ Aspire 28888): host'ta 7233'ü tutan başka bir sunucu varken de koşar. Düğü
 `Seyir:Namespaces:EnforceTokenNamespace=true`. PostgreSQL yalnızca bu testte dayanıksız ayarlarla koşar (fsync,
 `synchronous_commit`, `full_page_writes` kapalı, `max_wal_size=16GB`); ürün varsayılanı değildir. Beş senaryo (§4.5'teki
 hızlar ve `--RetryFor=00:03:00`) `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
-`SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; hızlar toplamdır, namespace'lere eşit bölünür.
+`SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; hızlar toplamdır, namespace'lere eşit bölünür. Hata enjeksiyonu açıktır:
+`SEYIR_NS_RETRY_PERCENT` (varsayılan 10, yeniden denemede tamamlanan) ve `SEYIR_NS_FAIL_PERCENT` (varsayılan 2, 3 denemeden
+sonra başarısız olan workflow).
 
 Kapılar: `chaos_gates`'in hepsi (doğrulama her namespace için, §4.5), namespace başına `flow_run` sayısı raporların
 namespace payından beklenenle aynı, düğüm loglarında görev jetonu namespace uyuşmazlığı (log 1501) yok, raporlarda

@@ -145,9 +145,10 @@ import json
 n = {s: json.load(open('$dir/' + s + '.json'))[0]['Attempted'] for s in ['activity', 'signal', 'child', 'history', 'timer']}
 print(n['activity'] + n['signal'] + n['child'] * 6 + n['history'] * 4 + n['timer'])")
   echo "runs=$runs expected=$expected"
+  # Enjekte edilen kalıcı hata (--FailPercent, Errors.InjectedFailure) beklenen sonuçtur.
   local failed; failed=$(python3 -c "
 import json
-print(sum(r['Failed'] + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
+print(sum(r['Failed'] - r['Errors'].get('InjectedFailure', 0) + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
   echo "--- kuyruk işleyici hataları (istisna türüne göre)"
   for n in "${nodes[@]}"; do
     docker logs $project-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \

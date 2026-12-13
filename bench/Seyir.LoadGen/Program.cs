@@ -134,8 +134,8 @@ else
     if (exitCode == 0)
     {
         exitCode = options.RateSteps.Count == 1
-            ? reports.Any(r => r.Failed > 0 || r.Incomplete > 0 || r.Skipped > 0) ? 1 : 0
-            : reports.Any(r => r.Failed > 0) ? 1 : 0;
+            ? reports.Any(r => UnexpectedFailed(r) > 0 || r.Incomplete > 0 || r.Skipped > 0) ? 1 : 0
+            : reports.Any(r => UnexpectedFailed(r) > 0) ? 1 : 0;
     }
 }
 
@@ -159,6 +159,9 @@ foreach (var w in workers)
     w.Dispose();
 }
 return exitCode;
+
+// Enjekte edilen kalıcı hatalar (FailureInjection) beklenen sonuçtur.
+static long UnexpectedFailed(LoadReport r) => r.Failed - r.Errors.GetValueOrDefault(FailureInjection.ErrorType);
 
 static TemporalClientOptions WithNamespace(TemporalClientOptions options, string ns)
 {

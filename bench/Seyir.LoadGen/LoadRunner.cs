@@ -186,6 +186,14 @@ public sealed class LoadRunner
                 return NamespaceMarker.LeakErrorType;
             }
         }
+        // Beklenen sonuç: enjekte edilen hata bütün denemelerde sürdü (FailureInjection).
+        for (var x = e; x is not null; x = x.InnerException)
+        {
+            if (x is Temporalio.Exceptions.ApplicationFailureException { ErrorType: FailureInjection.ErrorType })
+            {
+                return FailureInjection.ErrorType;
+            }
+        }
         var inner = e is Temporalio.Exceptions.WorkflowFailedException { InnerException: { } cause } ? cause : e;
         return inner is Temporalio.Exceptions.RpcException rpc ? $"Rpc.{rpc.Code}" : inner.GetType().Name;
     }
@@ -202,6 +210,8 @@ public sealed class LoadRunner
         return new(StringComparer.Ordinal)
         {
             ["Mode"] = _o.Mode,
+            ["RetryPercent"] = _o.RetryPercent.ToString(CultureInfo.InvariantCulture),
+            ["FailPercent"] = _o.FailPercent.ToString(CultureInfo.InvariantCulture),
             ["Namespaces"] = string.Join(",", _iterations.Select(it => it.Namespace)),
             ["PayloadBytes"] = _o.PayloadBytes.ToString(CultureInfo.InvariantCulture),
             ["MaxInFlight"] = _o.MaxInFlight.ToString(CultureInfo.InvariantCulture),

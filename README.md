@@ -734,7 +734,9 @@ başlatılan ID'nin workflow'u var ve tamamlanmış. Ayrıca açık run, zamanı
 Karışık namespace yük testi: `eng/load/namespaces.sh [etiket]` üç düğümlü kümede (Envoy, `localhost:27300`) beş
 senaryoyu `--Namespaces` ile birden çok namespace'te aynı task queue ve workflow ID'leriyle koşar ve yalıtımı denetler
 (namespace başına run sayısı, işaretli girdiler, run kimliği tekrarı, görev jetonu uyuşmazlığı). LoadGen'de
-`--Namespaces=default,tenant-a,tenant-b` tek başına da kullanılabilir.
+`--Namespaces=default,tenant-a,tenant-b` tek başına da kullanılabilir. Hata enjeksiyonu: `--RetryPercent=10` iterasyonların
+%10'unda activity'yi 1–2 kez hata verdirip yeniden denemede tamamlatır, `--FailPercent=2` %2'sinde 3 denemenin hepsini
+hata verdirip workflow'u başarısız bırakır (namespaces.sh'de varsayılan açık).
 
 ## Çalıştırma
 

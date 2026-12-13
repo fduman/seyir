@@ -32,7 +32,7 @@ public static class Verifier
     public static async Task<int> RunAsync(IReadOnlyList<ITemporalClient> clients, LoadOptions o)
     {
         var problems = new ConcurrentBag<string>();
-        var histories = new ConcurrentBag<WorkflowHistory>();
+        int replayed = 0;
         var runOwners = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
         int n = clients.Count;
         for (int j = 0; j < n; j++)
@@ -43,6 +43,7 @@ public static class Verifier
             int count = o.VerifyCount > j ? (o.VerifyCount - j + n - 1) / n : 0;
             int verified = 0, missing = 0;
             int problemsBefore = problems.Count;
+            var histories = new ConcurrentBag<WorkflowHistory>();
             await Parallel.ForEachAsync(Enumerable.Range(0, count), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
             {
                 string id = $"{o.RunId}-0-{o.Scenario}-{i}";
@@ -52,7 +53,8 @@ public static class Verifier
                     Interlocked.Increment(ref missing);
                     return;
                 }
-                Check(id, chain, o.Scenario, o.Signals, problems, histories);
+                int fail = FailureInjection.FailAttemptsFor(id, o);
+                Check(id, chain, o.Scenario, o.Signals, problems, histories, fail);
                 CheckIsolation(client, ns, marker, id, chain, problems, runOwners);
                 if (o.Scenario == "child")
                 {
@@ -65,7 +67,7 @@ public static class Verifier
                             problems.Add($"{ns}/{childId}: child'ın geçmişi yok");
                             continue;
                         }
-                        Check(childId, child, "activity", 0, problems, histories);
+                        Check(childId, child, "activity", 0, problems, histories, fail);
                         CheckIsolation(client, ns, marker, childId, child, problems, runOwners);
                     }
                 }
@@ -77,25 +79,24 @@ public static class Verifier
                 // Yük yeniden denemeyle koştuysa her başlatma ya oldu ya da hâlâ sürüyordu: bulunamayan workflow kayıptır.
                 problems.Add($"{ns}: {missing} workflow bulunamadı (yük --RetryFor ile koştu)");
             }
+            // Replay: toplu, aynı worker seçenekleriyle (bütün yük workflow'ları kayıtlı) ve namespace'in adıyla (işaret
+            // denetimi Workflow.Info.Namespace'e bakar).
+            var replayer = new WorkflowReplayer(new WorkflowReplayerOptions { Namespace = ns }
+                .AddWorkflow<ActivityWorkflow>().AddWorkflow<TimerWorkflow>().AddWorkflow<SignalWorkflow>()
+                .AddWorkflow<ChildFanOutWorkflow>().AddWorkflow<HistoryWorkflow>().AddWorkflow<HeartbeatWorkflow>()
+                .AddWorkflow<UpdateWorkflow>());
+            await foreach (var result in replayer.ReplayWorkflowsAsync(ToAsync(histories)))
+            {
+                replayed++;
+                if (result.ReplayFailure is { } failure)
+                {
+                    problems.Add($"{ns}/{result.History.Id}: replay hatası: {failure.Message}");
+                }
+            }
             if (o.MixedNamespaces)
             {
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
                     $"verify-ns {o.Scenario} {ns}: beklenen {count}, doğrulanan {verified}, bulunamayan {missing}, sorun {problems.Count - problemsBefore}"));
-            }
-        }
-
-        // Replay: toplu, aynı worker seçenekleriyle (bütün yük workflow'ları kayıtlı).
-        var replayer = new WorkflowReplayer(new WorkflowReplayerOptions()
-            .AddWorkflow<ActivityWorkflow>().AddWorkflow<TimerWorkflow>().AddWorkflow<SignalWorkflow>()
-            .AddWorkflow<ChildFanOutWorkflow>().AddWorkflow<HistoryWorkflow>().AddWorkflow<HeartbeatWorkflow>()
-            .AddWorkflow<UpdateWorkflow>());
-        int replayed = 0;
-        await foreach (var result in replayer.ReplayWorkflowsAsync(ToAsync(histories)))
-        {
-            replayed++;
-            if (result.ReplayFailure is { } failure)
-            {
-                problems.Add($"{result.History.Id}: replay hatası: {failure.Message}");
             }
         }
 
@@ -196,8 +197,12 @@ public static class Verifier
         }
     }
 
+    /// <param name="failAttempts">
+    /// Hata enjeksiyonu (<see cref="FailureInjection"/>): 0 değilse her activity'nin son başlaması bu kadar hatadan sonraki
+    /// deneme olmalı; <see cref="FailureInjection.MaxAttempts"/> ise zincir <c>WorkflowExecutionFailed</c> ile biter.
+    /// </param>
     private static void Check(string id, List<WorkflowHistory> chain, string scenario, int expectedSignals, ConcurrentBag<string> problems,
-        ConcurrentBag<WorkflowHistory> histories)
+        ConcurrentBag<WorkflowHistory> histories, int failAttempts = 0)
     {
         int signals = 0;
         for (int r = 0; r < chain.Count; r++)
@@ -214,7 +219,16 @@ public static class Verifier
                 }
             }
             var last = events.Count > 0 ? events[^1].EventType : EventType.Unspecified;
-            var expected = r == chain.Count - 1 ? EventType.WorkflowExecutionCompleted : EventType.WorkflowExecutionContinuedAsNew;
+            var expected = r < chain.Count - 1 ? EventType.WorkflowExecutionContinuedAsNew
+                : failAttempts >= FailureInjection.MaxAttempts ? EventType.WorkflowExecutionFailed : EventType.WorkflowExecutionCompleted;
+            if (failAttempts > 0)
+            {
+                int attempt = Math.Min(failAttempts + 1, FailureInjection.MaxAttempts);
+                foreach (var e in events.Where(e => e.ActivityTaskStartedEventAttributes is { } a && a.Attempt != attempt))
+                {
+                    problems.Add($"{run}: activity başlaması deneme {e.ActivityTaskStartedEventAttributes.Attempt}, beklenen {attempt}");
+                }
+            }
             if (last != expected)
             {
                 problems.Add($"{run}: son olay {last}, beklenen {expected}");

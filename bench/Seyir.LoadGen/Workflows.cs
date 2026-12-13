@@ -11,7 +11,67 @@ namespace Seyir.LoadGen;
 /// Senaryoların workflow'a verdiği girdi. Sayılar senaryoya göre kullanılır. <see cref="Namespace"/>: karışık namespace
 /// koşusunda (<see cref="LoadOptions.Namespaces"/>) workflow'u başlatan namespace; yalıtım denetimi içindir.
 /// </summary>
-public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int Done = 0, TimeSpan Interval = default, string? Namespace = null);
+/// <see cref="FailAttempts"/>: hata enjeksiyonu (<see cref="FailureInjection"/>); activity'nin ilk bu kadar denemesi hata
+/// verir. 0 değilse activity en çok <see cref="FailureInjection.MaxAttempts"/> kez denenir: daha büyük değer workflow'u
+/// başarısız bırakır.
+public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int Done = 0, TimeSpan Interval = default, string? Namespace = null,
+    int FailAttempts = 0);
+
+/// <summary>
+/// Hata enjeksiyonu (<see cref="LoadOptions.RetryPercent"/>, <see cref="LoadOptions.FailPercent"/>): workflow ID'sinin
+/// kararlı özetine göre iterasyonların bir kısmında activity önce hata verip yeniden denemede tamamlanır, bir kısmında
+/// bütün denemeler hata verir ve workflow başarısız olur. Doğrulayıcı aynı kararı ID'den yeniden hesaplar.
+/// </summary>
+public static class FailureInjection
+{
+    public const string ErrorType = "InjectedFailure";
+    public const int MaxAttempts = 3;
+
+    /// <summary>Bu ID'nin activity'sinin kaç denemesi hata verir: 0 (hiç), 1–2 (yeniden denemede tamamlanır) ya da MaxAttempts.</summary>
+    public static int FailAttemptsFor(string workflowId, LoadOptions o)
+    {
+        if (o.RetryPercent <= 0 && o.FailPercent <= 0)
+        {
+            return 0;
+        }
+        uint h = 2166136261;
+        foreach (char ch in workflowId)
+        {
+            h = (h ^ ch) * 16777619;
+        }
+        int bucket = (int)(h % 100);
+        // Kalıcı hata yalnızca history'siz senaryolarda: history'de run sayısı (continue-as-new) kapısını bozardı.
+        if (bucket < o.FailPercent && o.Scenario is "activity" or "child")
+        {
+            return MaxAttempts;
+        }
+        return bucket >= 100 - o.RetryPercent ? 1 + (int)(h / 100 % 2) : 0;
+    }
+
+    public static ActivityOptions Options(LoadInput input) => input.FailAttempts == 0 ? Opts.Activity : Opts.Retrying;
+
+    public static void Check(byte[] payload)
+    {
+        var info = ActivityExecutionContext.Current.Info;
+        int fail = payload.Length > 0 ? payload[^1] : 0;
+        if (fail > 0 && info.Attempt <= fail)
+        {
+            throw new ApplicationFailureException($"injected failure (attempt {info.Attempt} of {fail} failing)", ErrorType);
+        }
+    }
+
+    /// <summary>Son baytı hata sayısını taşıyan payload kopyası.</summary>
+    public static byte[] Mark(byte[] payload, int failAttempts)
+    {
+        if (failAttempts == 0)
+        {
+            return payload;
+        }
+        var copy = (byte[])payload.Clone();
+        copy[^1] = (byte)failAttempts;
+        return copy;
+    }
+}
 
 /// <summary>
 /// Karışık namespace koşusunun yalıtım işaretleri. Payload <c>ns:&lt;ad&gt;\n</c> ile başlar (boyu değişmez, sığmazsa
@@ -35,7 +95,7 @@ public static class NamespaceMarker
             return new byte[size];
         }
         var marker = Encoding.UTF8.GetBytes($"ns:{ns}\n");
-        var payload = new byte[Math.Max(size, marker.Length)];
+        var payload = new byte[Math.Max(size, marker.Length + 1)]; // son bayt hata enjeksiyonunun (FailureInjection)
         marker.CopyTo(payload, 0);
         return payload;
     }
@@ -95,6 +155,7 @@ public static class LoadActivities
     {
         RecordScheduleToStart();
         NamespaceMarker.CheckActivity(payload);
+        FailureInjection.Check(payload);
         return payload;
     }
 
@@ -127,6 +188,16 @@ public static class LoadActivities
 internal static class Opts
 {
     public static readonly ActivityOptions Activity = new() { StartToCloseTimeout = TimeSpan.FromMinutes(1) };
+
+    /// <summary>Hata enjeksiyonunda: en çok 3 deneme, 1 sn'den başlayan iki katına çıkan bekleme.</summary>
+    public static readonly ActivityOptions Retrying = new()
+    {
+        StartToCloseTimeout = TimeSpan.FromMinutes(1),
+        RetryPolicy = new Temporalio.Common.RetryPolicy
+        {
+            MaximumAttempts = FailureInjection.MaxAttempts, InitialInterval = TimeSpan.FromSeconds(1), BackoffCoefficient = 2,
+        },
+    };
     public static readonly ActivityOptions Heartbeat = new() { StartToCloseTimeout = TimeSpan.FromMinutes(5), HeartbeatTimeout = TimeSpan.FromSeconds(30) };
 }
 
@@ -138,7 +209,7 @@ public class ActivityWorkflow
     public Task<byte[]> RunAsync(LoadInput input)
     {
         NamespaceMarker.CheckWorkflow(input);
-        return Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), Opts.Activity);
+        return Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), FailureInjection.Options(input));
     }
 }
 
@@ -213,7 +284,7 @@ public class HistoryWorkflow
                 var next = input with { Done = done };
                 throw Workflow.CreateContinueAsNewException((HistoryWorkflow wf) => wf.RunAsync(next));
             }
-            await Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), Opts.Activity);
+            await Workflow.ExecuteActivityAsync(() => LoadActivities.Echo(input.Payload), FailureInjection.Options(input));
             done++;
             run++;
         }

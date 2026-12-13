@@ -81,6 +81,12 @@ public static class Scenarios
         var plainInput = In();
         var signalInput = In(o.Signals);
         var childInput = In(o.Children);
+        // Hata enjeksiyonu: kararı ID verir (FailureInjection).
+        LoadInput Fail(LoadInput input, string id)
+        {
+            int f = FailureInjection.FailAttemptsFor(id, o);
+            return f == 0 ? input : input with { Payload = FailureInjection.Mark(input.Payload, f), FailAttempts = f };
+        }
         // Yeniden denemede başlatmanın tekrarı yeni istek kimliği taşır: ilk deneme commit edilip workflow tamamlandıysa
         // varsayılan politika ikinci bir run başlatırdı. Kapalı ID'nin yeniden kullanımı reddedilir, tekrar "zaten başladı" alır.
         var options = (string id) => new WorkflowOptions(id, o.EffectiveTaskQueue)
@@ -114,7 +120,8 @@ public static class Scenarios
         {
             "activity" => async (id, m) =>
             {
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<ActivityWorkflow>)await client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(plainInput), options(id)));
+                var input = Fail(plainInput, id);
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ActivityWorkflow>)await client.StartWorkflowAsync((ActivityWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "timer" => async (id, m) =>
@@ -148,12 +155,13 @@ public static class Scenarios
             },
             "child" => async (id, m) =>
             {
-                var h = await StartAsync(id, m, async () => (WorkflowHandle<ChildFanOutWorkflow>)await client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(childInput), options(id)));
+                var input = Fail(childInput, id);
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<ChildFanOutWorkflow>)await client.StartWorkflowAsync((ChildFanOutWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },
             "history" => async (id, m) =>
             {
-                var input = In(o.Activities, o.ContinueAsNewEvery);
+                var input = Fail(In(o.Activities, o.ContinueAsNewEvery), id);
                 var h = await StartAsync(id, m, async () => (WorkflowHandle<HistoryWorkflow>)await client.StartWorkflowAsync((HistoryWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync(followRuns: true));
             },
