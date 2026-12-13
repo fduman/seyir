@@ -96,6 +96,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Batch:MaxConcurrentOperations` | Batch başına aynı anda süren en çok işlem (varsayılan 32; 1: sırayla). Gerçek eşzamanlılık bunun altında gecikmeye göre uyarlanır: işlemler yavaşlarsa (canlı trafik ağırlaşırsa) azalır. |
 | `Seyir:Rules:ReleasesPerSecond` | Bir workflow kuralı (Hold) kalkınca ertelenen işlerin (timer, signal'la açılacak turn, yeniden denemeler) düğüm başına saniyede salınma hızı (varsayılan 500). Hepsi aynı anda salınırsa canlı trafik yavaşlar. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
+| `Seyir:Namespaces:EnforceTokenNamespace` | `true`: görev jetonlu bir çağrıda (`RespondWorkflowTaskCompleted`, `RespondActivityTask*`, `RecordActivityTaskHeartbeat`, `RespondQueryTaskCompleted`) istekteki namespace jetonun namespace'i değilse istek `InvalidArgument` ile reddedilir (Temporal: `frontend.enableTokenNamespaceEnforcement`). Varsayılan `false`: uyuşmazlık yalnızca `seyir_token_namespace_mismatch` ile sayılır ve uyarı loglanır; metrik sıfırsa açın. |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
 | `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
 | `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin ve kaldırılan search attribute sütunlarının temizlik turu aralığı (100 ms–10 dk, varsayılan 5 sn). |
@@ -129,7 +130,8 @@ Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors
 `seyir_cluster_live_members`, `seyir_speculative_workflow_task_lost` (spekülatif turn yazılamadan kayboldu; bekleyen
 update ve query'ler yeniden denenir), `seyir_held_workflows` (çalışan ve bir durdurma kuralına uyan workflow'lar; ilk
 cell'in sahibi dakikada bir sayar), `seyir_held_tasks` (düğümün lane'lerinde durdurulmuş task'lar),
-`seyir_rule_decode_failures` (düğümün okuyamayıp atladığı workflow kuralları, her biri bir kez). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
+`seyir_rule_decode_failures` (düğümün okuyamayıp atladığı workflow kuralları, her biri bir kez),
+`seyir_token_namespace_mismatch` (`operation`, `enforced`: başka namespace'in görev jetonuyla yapılan çağrılar). Workflow ve activity metrikleri yalnızca yazı commit edildikten sonra sayılır; sonucu
 belirsiz kalan bir yazının (hata verip yine de işlenmiş olabilecek) sonucu eksik sayılır, iki kez sayılmaz.
 
 Temporal'dan farklar:
@@ -344,7 +346,8 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Güvenlik:** düğümler arası trafik düz metin HTTP/2'dir ve iç port kimlik doğrulamasızdır. İç servis
   (`NodeService`) ve iletim işaretleri yalnızca iç porttan kabul edilir; iç portu güvenlik duvarıyla küme ağına
   kapatın. TLS (düğümler arası mTLS dahil) ve kimlik doğrulama daha sonra gelecek. SDK portunda da kimlik doğrulama
-  yok (namespace ve workflow silme dahil): `Seyir:Address` verilmemiş tek düğüm varsayılan olarak yalnızca bu makinede
+  yok (namespace ve workflow silme dahil; başka namespace'in görev jetonu da `Seyir:Namespaces:EnforceTokenNamespace`
+  açılmadıkça kabul edilir): `Seyir:Address` verilmemiş tek düğüm varsayılan olarak yalnızca bu makinede
   dinler (`Seyir:Bind`). Arayüzde de kimlik doğrulama yok: arayüze ulaşan herkes sunucunun bütün namespace'lerini görür
   (işlemler açıksa yapabilir); varsayılan olarak yalnızca localhost'ta dinler ve yalnızca yerel host adlarını kabul eder
   (`AllowedHosts`, DNS rebinding'e karşı). Resmî aspnet konteyner imajları `ASPNETCORE_HTTP_PORTS=8080` verir: orada

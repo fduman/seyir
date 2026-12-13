@@ -77,6 +77,14 @@ public interface INodeEvents
     {
     }
 
+    /// <summary>
+    /// Görev jetonlu bir RPC'de istekteki namespace (<paramref name="requestNamespace"/>) jetonun namespace'i
+    /// (<paramref name="tokenNamespace"/>) değil. <paramref name="enforced"/>: istek reddedildi.
+    /// </summary>
+    void TaskTokenNamespaceMismatch(string method, string requestNamespace, string tokenNamespace, bool enforced)
+    {
+    }
+
     /// <summary>Batch yürütücüsü beklenmedik bir hatayla durdu; işin sonraki uyanması (en geç bir kira süresi) onu yeniden başlatır.</summary>
     void BatchRunnerFailed(string realmId, string jobId, Exception error)
     {

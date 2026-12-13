@@ -656,7 +656,7 @@ döner (`ExternalWorkflowExecutionSignaled`, `ChildWorkflowExecutionStarted`, �
   journal'dan okur (aynı yazının diğer işleri için önbellek); `Delivery` kurup `IRelayTransport.DeliverAsync` ile gönderir;
   sonucu kaynak run'a yazar (`RecordLinkOutcome`, `RecordChildStarted`).
 - **Taşıma:** `SeyirNode` hedef cell bu düğümdeyse yerel motorla, değilse sahibine iç RPC (`NodeService/Deliver`) ile
-  `RelayTarget.ApplyAsync`'i çalıştırır ([SeyirNode.cs:363](../../src/Seyir.Features/Node/SeyirNode.cs#L628)).
+  `RelayTarget.ApplyAsync`'i çalıştırır ([SeyirNode.cs:363](../../src/Seyir.Features/Node/SeyirNode.cs#L637)).
   Devralınmakta olan ya da sahibi bilinmeyen cell → `RelayUnavailableException`.
 - **Hedef:** `RelayTarget.ApplyAsync` ([FlowRelay.cs:38](../../src/Seyir.Core/Flows/FlowRelay.cs#L38)) teslimi hedef flow'a
   `history-service` kimliğiyle uygular: `Signal`, `Cancel`, `Terminate`, `ChildClosed`, `WatchedClosed`, `Start`

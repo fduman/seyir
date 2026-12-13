@@ -43,6 +43,9 @@ replay'inde ortaya çıkar.
    `IsSystemFlowId`). Endpoint kimliği `ResolveRunAsync`/`UpdateExecutionAsync` üzerinden ya da başta kendisi denetlemeli;
    yoksa `Stale` genel eşlemede `Internal`'a düşer.
 7. Metrik: operation adı RPC adından otomatik gelir. OperatorService/AdminService ise `OperationOf` önekini kontrol et.
+   Yetkilendirme: RPC'yi `ApiMetadata`'ya ekle (Temporal RPC'si ise `common/api/metadata.go`'daki Scope/Access/Polling ile);
+   eksikse `ApiMetadataTests` kırılır. İstek `task_token` taşıyorsa jetonu `ReadLiveTokenAsync(…, request.Namespace, context)`
+   ile oku (namespace uyuşmazlığı denetimi) ve `ApiMetadata.TaskTokenMethods`'a ekle ([11](11-api.md)).
 8. Test: `tests/Seyir.Sdk.Tests` altında gerçek Temporal .NET SDK'sıyla bir test. İki düğümde de çalışmalıysa
    `MultiNodeTests`.
 9. README'deki ilgili bölümü güncelle.
@@ -158,7 +161,8 @@ tablosunu ve gerekiyorsa testlerdeki `TestServer` argümanlarını güncelle ([1
 
 `protos/seyir/node/v1/node.proto` (alan numarası asla yeniden kullanılmaz) → `NodeServiceEndpoint` (önce
 `RequireInternal`, sonra sahiplik denetimi) → `PeerClients` (süre sınırı ve hata çevirisi) → gerekirse `IPeerNodes`.
-Karışık sürümde eski düğüm `Unimplemented` döner; bunu ele al ([03](03-node-kume.md), [11](11-api.md)).
+Karışık sürümde eski düğüm `Unimplemented` döner; bunu ele al ([03](03-node-kume.md), [11](11-api.md)). `ApiMetadata`'ya
+`ApiScope.Internal` girdisini ekle.
 
 ### Lane / task queue davranışı
 

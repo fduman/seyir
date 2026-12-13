@@ -668,7 +668,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, request.Namespace, context);
         string? stickyQueue = node.Options.StickyExecution ? request.StickyAttributes?.WorkerTaskQueue?.Name : null;
         Require(string.IsNullOrEmpty(stickyQueue) || IsValidStickyName(stickyQueue), "Invalid sticky task queue name.");
         var engine = await EngineAsync(FlowOf(token), context);
@@ -745,7 +745,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, TurnToken, request.Namespace, context);
         var engine = await EngineAsync(FlowOf(token), context);
         var result = await engine.UpdateAsync(FlowOf(token),
             (m, now) => m.FailTurnByRunner(token.StartedEventId, request.Cause, request.Failure, request.Identity, now, StartedTimeOf(token)),
@@ -815,7 +815,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, request.Namespace, context);
         await UpdateStepAsync(token, (m, now) => m.CompleteStep(token.ScheduledEventId, request.Result, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCompletedResponse();
     }
@@ -828,7 +828,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, request.Namespace, context);
         await UpdateStepAsync(token, (m, now) => m.FailStep(token.ScheduledEventId,
             request.Failure ?? new Temporalio.Api.Failure.V1.Failure(), request.Identity, now, token.Attempt, request.LastHeartbeatDetails), context);
         return new RespondActivityTaskFailedResponse();
@@ -842,7 +842,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
         RequireIdentity(request.Identity);
-        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, request.Namespace, context);
         await UpdateStepAsync(token, (m, now) => m.CancelStep(token.ScheduledEventId, request.Details, request.Identity, now, token.Attempt), context);
         return new RespondActivityTaskCanceledResponse();
     }
@@ -858,7 +858,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, StepToken, request.Namespace, context);
         var engine = await EngineAsync(FlowOf(token), context);
         StepHeartbeatSignal signal = default;
         var result = await engine.UpdateAsync(FlowOf(token),
@@ -1406,16 +1406,27 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>
     /// Jetonu okur ve namespace'inin silinmediğini doğrular (Temporal: jetonlu RPC'lerde namespace durumu denetlenir;
-    /// silinmiş namespace NamespaceInvalidState).
+    /// silinmiş namespace NamespaceInvalidState). İstekteki namespace boşsa jetonunki kullanılır; doluysa jetonun realm'iyle
+    /// aynı namespace olmalı (Temporal: NamespaceValidatorInterceptor). Jeton imzasız protobuf'tur, istemci her alanını
+    /// yazabilir: karşılaştırma jetondaki ada değil, realm kimliğine göre yapılır.
     /// </summary>
-    private async ValueTask<TaskToken> ReadLiveTokenAsync(ByteString bytes, int kind, ServerCallContext context)
+    private async ValueTask<TaskToken> ReadLiveTokenAsync(ByteString bytes, int kind, string requestNamespace, ServerCallContext context)
     {
         var token = ReadToken(bytes, kind);
         var realm = new RealmId(Guid.ParseExact(token.RealmId, "N"));
         NamespaceRecord? record;
+        NamespaceRecord? requested = null;
+        // İletilmiş istekte karar giriş düğümünündür (orada sayıldı ya da reddedildi).
+        bool check = !string.IsNullOrEmpty(requestNamespace) && !peers.IsForwarded(context);
         try
         {
             record = await node.Namespaces.FindAsync(realm, context.CancellationToken);
+            // Sıcak yol: ad jetonun realm kaydının adıysa ek arama yok (kayıt adları realm başına tektir). Değilse ad
+            // önbellekteki listeden kimliğe çevrilir; bilinmeyen ad tabloyu en çok MissRefreshInterval'da bir yeniden okutur.
+            if (check && record?.Name != requestNamespace)
+            {
+                requested = await node.Namespaces.FindAsync(requestNamespace, context.CancellationToken);
+            }
         }
         catch (Exception ex) when (NamespaceErrors.ToRpc(ex) is { } rpc)
         {
@@ -1425,6 +1436,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             throw NamespaceErrors.ToRpc(new NamespaceInvalidStateException(record.Name, record.State,
                 [NamespaceState.Registered, NamespaceState.Deprecated]))!;
+        }
+        if (check && record?.Name != requestNamespace && requested?.Id != realm)
+        {
+            bool enforced = node.Options.EnforceTokenNamespace;
+            node.Events.TaskTokenNamespaceMismatch(context.Method, requestNamespace, record?.Name ?? token.RealmId, enforced);
+            if (enforced)
+            {
+                throw new RpcException(new Status(StatusCode.InvalidArgument, "Operation requested with a token from a different namespace."));
+            }
         }
         return token;
     }

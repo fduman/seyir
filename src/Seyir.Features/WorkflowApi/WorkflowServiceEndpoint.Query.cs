@@ -239,7 +239,7 @@ public sealed partial class WorkflowServiceEndpoint
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        var token = await ReadLiveTokenAsync(request.TaskToken, QueryToken, context);
+        var token = await ReadLiveTokenAsync(request.TaskToken, QueryToken, request.Namespace, context);
         Require(!string.IsNullOrEmpty(token.QueryId) && !string.IsNullOrEmpty(token.LaneName), "Invalid task token.");
         Require(request.CompletedType is QueryResultType.Answered or QueryResultType.Failed, "Invalid CompletedType.");
         var key = new LaneKey(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.LaneName, token.Sticky ? LaneKind.StickyTurn : LaneKind.Turn);

@@ -54,6 +54,7 @@ arası iç servisi sunar. Toplam 81 WorkflowService RPC'si uygulanmıştır; uyg
 | Dosya | Satır | Sorumluluk |
 | --- | ---: | --- |
 | [WorkflowServiceEndpoint.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs) | 1512 | Ana dosya: küme/sistem bilgisi, start/signal-with-start/signal/cancel/terminate/delete/reset/describe, workflow ve activity task'ları, history (sayfalı, long poll, ters), sticky; ortak yardımcılar (`RoutedAsync`, `EngineAsync`, `PollLaneAsync`, jeton, hata eşleme). |
+| [ApiMetadata.cs](../../src/Seyir.Features/WorkflowApi/ApiMetadata.cs) | 276 | Her RPC'nin etki alanı (`ApiScope`: Namespace/Cluster/Internal), erişim düzeyi (`ApiAccess`) ve long poll bilgisi, tam gRPC adıyla; özel namespace çözümleyicili ve görev jetonlu metotların listesi. Yetkilendirme (sonraki adım) için; çalışma anında henüz kullanılmıyor. |
 | [….Namespaces.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs) | 252 | `RealmAsync`; Register/Describe/List/Update/Deprecate Namespace; `NamespaceErrors`. |
 | [….Query.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs) | 357 | `QueryWorkflow` (tutarlı/doğrudan/sticky), `RespondQueryTaskCompleted`, query görevinin poll yanıtı; `Detailed()` zengin hata yardımcısı. |
 | [….Update.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs) | 236 | `UpdateWorkflowExecution`, `PollWorkflowExecutionUpdate`, aşama bekleme, update hata eşlemesi. |
@@ -86,7 +87,7 @@ arası iç servisi sunar. Toplam 81 WorkflowService RPC'si uygulanmıştır; uyg
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:400–389](../../src/Seyir.Server/SeyirHost.cs#L490) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:400–389](../../src/Seyir.Server/SeyirHost.cs#L492) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -104,7 +105,7 @@ classDiagram
         -EngineAsync(realm, flowId)
         -RealmAsync(ns, startsWork)
         -PollLaneAsync(...)
-        -ReadLiveTokenAsync(bytes, kind)
+        -ReadLiveTokenAsync(bytes, kind, requestNamespace)
         -Failure / ExecutionFailure / TaskFailure
     }
     class PeerClients {
@@ -151,8 +152,9 @@ classDiagram
 - **`TaskToken`** ([task_token.proto](../../protos/seyir/wire/v1/task_token.proto)): `realm_name`, `realm_id`, `flow_id`, `run_id`,
   `kind` (1 turn, 2 step, 3 query), `scheduled_event_id`, `started_event_id`, `attempt`; query için `lane_name`, `query_id`,
   `sticky`; turn için `started_time_ticks` (aynı olay kimlikleriyle yeniden açılmış spekülatif turn'e eski worker'ın cevabı
-  uygulanmasın). Jeton imzasızdır; içerik doğrulanır (`ReadToken`, [:1411](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1430)) ve
-  namespace'in silinmediği denetlenir (`ReadLiveTokenAsync`, [:1390](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1409)).
+  uygulanmasın). Jeton imzasızdır; içerik doğrulanır (`ReadToken`, [:1452](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1452)),
+  namespace'in silinmediği ve istekteki namespace'in jetonunkiyle aynı olduğu denetlenir (`ReadLiveTokenAsync`,
+  [:1413](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1413); bkz. "Görev jetonu ve task RPC'leri").
 - **`FlowDescription.Of`** ([FlowDescription.cs:20](../../src/Seyir.Features/WorkflowApi/FlowDescription.cs#L20)): `engine.ReadAsync` içinde
   kilit altında çağrılır; yanıt makinenin alt mesajlarını **kopyalamadan paylaşır** (makine mesajları yerinde değiştirmez, yeni
   nesne atar — bu kural değişirse `Clone` gerekir). Kapanmış run'da bekleyen işler gösterilmez.
@@ -196,12 +198,13 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
   ilettiği istekte `mustExist`: bilinmeyen ad önbelleği beklemeden tabloyu yeniden okutur (README: "başka düğümün ilettiği istekte
   her zaman"). Kayıtsız ad `NotFound` + `NamespaceNotFoundFailure`.
 - Görev jetonlu RPC'ler namespace'i jetondaki realm kimliğiyle bulur; silinmişse `FailedPrecondition` + `NamespaceInvalidStateFailure`.
+  İstekteki `namespace` dolu ve başka bir namespace ise uyuşmazlıktır (aşağıda).
 - `OperatorService` boş namespace'i kabul etmez (`Namespace is not set on request.`), `UpdateNamespace`/`DeprecateNamespace` de (Temporal: `errNamespaceNotSet`).
 - Komutların hedef namespace'leri (child, dış signal/iptal) `RespondWorkflowTaskCompleted`'da `TargetRealmsAsync` ile önceden çözülür ([:616](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L619)).
 
 ### İstek doğrulama
 
-- `Require(cond, msg)` → `InvalidArgument` ([:1520](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1574)). Mesajlar mümkün olduğunca Temporal'ınkiyle aynı (SDK testleri metne bakabilir).
+- `Require(cond, msg)` → `InvalidArgument` ([:1520](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1594)). Mesajlar mümkün olduğunca Temporal'ınkiyle aynı (SDK testleri metne bakabilir).
 - Öncelik: `RequireValidPriority` (`Priorities.Validate`): negatif `priority_key`, 64 baytı aşan `fairness_key`, negatif ağırlık → `InvalidArgument`, Temporal'ın metniyle (start, signal-with-start, multi-operation start, `UpdateActivityOptions`, `UpdateActivityExecutionOptions`; standalone activity başlatmada `invalid priorities: …`).
 - Süreler: `PositiveOrNull` — `null`/0 "ayarlanmamış" (Go/Java ayarsız süreyi 0 gönderir), negatif ya da > 100 yıl `InvalidArgument` ([:1234](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1253)).
 - Boyutlar `FlowMachineLimits`'ten: `MaxPayloadBytes` (input, header, memo, user metadata, signal input, update isteği), `MaxIdBytes` (identity, update id, sticky kuyruk adı, schedule/activity id).
@@ -212,7 +215,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 
 Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:93](../../src/Seyir.Core/Flows/FlowEngine.cs#L96)); handler'lar bunu bağlama göre çevirir:
 
-| Core sonucu / istisna | Genel eşleme (`Failure`, [:1539](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1606)) | Bağlama özgü |
+| Core sonucu / istisna | Genel eşleme (`Failure`, [:1539](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1626)) | Bağlama özgü |
 | --- | --- | --- |
 | `CellLost` | `Unavailable` "Shard ownership lost; retry." | — |
 | `LimitExceeded` | `ResourceExhausted` | Signal: "Too many pending signals" |
@@ -262,10 +265,10 @@ sequenceDiagram
     A-->>SDK: aynen (durum kodu + grpc-status-details-bin)
 ```
 
-- `RoutedAsync` ([:1472](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1491)) yerel çalıştırmayı dener;
-  `EngineAsync` ([:1447](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1466)) sahip başkaysa ve istek iletilmemişse
+- `RoutedAsync` ([:1472](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1511)) yerel çalıştırmayı dener;
+  `EngineAsync` ([:1447](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1486)) sahip başkaysa ve istek iletilmemişse
   özel `ForwardToOwnerException` fırlatır, `RoutedAsync` aynı isteği `remote` lambdasıyla sahibine gönderir.
-- `RoutedLongPollAsync` ([:1508](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1516)): uzun bekleyen RPC'ler
+- `RoutedLongPollAsync` ([:1508](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1536)): uzun bekleyen RPC'ler
   (`GetWorkflowExecutionHistory` `WaitNewEvent` ile, `PollActivityExecution`) için aynısı, ama iletilen istek bu düğümün boşaltılmasına
   (`SeyirNode.Draining`) bağlanır: düğüm kapanırken iletilmiş bekleme yereldeki boşaltma dalının döndüğü boş yanıtla hemen biter
   (`DrainedHistoryPage`: kapanış beklemesinde `"wait"` jetonu, diğerinde isteğin jetonu). Yoksa sunucu kapanışı sahibi başka
@@ -319,6 +322,36 @@ sequenceDiagram
 `PollWorkflowTaskQueue` jetonu `TurnToken` (kind=1) ile, `PollActivityTaskQueue` `StepToken` (kind=2) ile, query görevi kind=3 ile
 üretir. Cevap RPC'leri jetonu `ReadLiveTokenAsync` ile okur, `FlowOf(token)`'un motoruna gider; `StartedEventId`/`Attempt`
 uyuşmazlığı çekirdekte `Stale` → `NotFound` ("task not found") olur ve SDK görevi bırakır.
+
+**Jetonun namespace'i** (Temporal: `NamespaceValidatorInterceptor`). Jeton imzasız bir protobuf'tur: istemci içindeki her alanı
+yazabilir, başka bir namespace'in jetonunu da gönderebilir. `ReadLiveTokenAsync` jetonlu bütün RPC'lerde (`RespondWorkflowTask{Completed,Failed}`,
+`RespondActivityTask{Completed,Failed,Canceled}`, `RecordActivityTaskHeartbeat`, `RespondQueryTaskCompleted`; liste
+`ApiMetadata.TaskTokenMethods`, mimari testi `task_token` alanı olan her isteğin listede olduğunu denetler) şunu yapar:
+
+- İstekteki `namespace` boşsa jetonun namespace'i kullanılır, hata yok (Temporal: `setNamespaceIfNotPresent`).
+- Doluysa jetondaki realm kimliğinin kaydıyla karşılaştırılır. Jetondaki `realm_name`'e bakılmaz, kimlik esastır. Sıcak yolda ek
+  arama yoktur: istekteki ad, jetonun realm kaydının adıysa (kayıt adları realm başına tektir) eşleşir. Değilse ad önbellekteki
+  listeden kimliğe çevrilir (`NamespaceRegistry.FindAsync(name)`; bilinmeyen ad tabloyu en çok `MissRefreshInterval`'da bir
+  yeniden okutur) ve kimlikler karşılaştırılır. Bilinmeyen ad da uyuşmazlıktır (Temporal'da bulunamayan istek adı denetimi atlatır;
+  Seyir'de yetkilendirme istekteki ada bakacağı için reddedilir).
+- Uyuşmazlık `INodeEvents.TaskTokenNamespaceMismatch` ile bildirilir (`seyir_token_namespace_mismatch` sayacı + örneklenmiş uyarı,
+  bkz. [12](12-host-gozlem-ui.md)). `Seyir:Namespaces:EnforceTokenNamespace=true` ise istek `InvalidArgument` "Operation requested
+  with a token from a different namespace." ile reddedilir (Temporal: `frontend.enableTokenNamespaceEnforcement`, metin aynı).
+  Varsayılan kapalı: var olan kurulumlar önce metrikle gözlenir, sonra açılır.
+- İletilmiş istekte (`peers.IsForwarded`) denetim yapılmaz: kararı giriş düğümü verdi, uyuşmazlık iki kez sayılmasın.
+
+### Yetkilendirme tablosu (`ApiMetadata`)
+
+[ApiMetadata.cs](../../src/Seyir.Features/WorkflowApi/ApiMetadata.cs) her RPC'yi tam gRPC adıyla (`/paket.Servis/Metot`) tutar:
+`ApiScope` (Namespace: tek namespace'e dokunur; Cluster: bütün kümeye; Internal: yalnız iç port, NodeService), `ApiAccess`
+(ReadOnly/Write/Admin) ve `ApiPolling`. WorkflowService ve OperatorService girdileri Temporal sunucusunun `common/api/metadata.go`
+tablosundan birebir alındı (Temporal API v1.64.3 ile metot kümeleri aynı). AdminService girdileri Seyir'indir: `DescribeCluster` ve
+`AnalyzeCluster` küme/okuma; `Diagnose*`, `PreviewSchedule`, `ListWorkflowRules`, `DescribeWorkflowRule` namespace/okuma;
+`Create/Delete/ExtendWorkflowRule` namespace/yazma. `grpc.health.v1.Health/Check` ve `GetSystemInfo` her zaman serbest
+(`AlwaysAllowed`), `Health/Watch` değil. Tabloda olmayan metot `ApiMethodMetadata.Unknown` döner: yetkilendirme onu reddedecek
+(fail closed). Namespace'i `namespace` alanından düz okunamayanlar `CustomNamespaceResolvers`'ta (`DescribeNamespace`: id ile de
+sorulabilir; `ListWorkflowRules`: boş = hepsi) ve `TaskTokenMethods`'ta. Tablo bugün yalnızca veridir; kimlik doğrulama ve
+yetkilendirme interceptor'ı (sonraki adım) buna dayanacak.
 
 ## RPC → işleyici → Core API tablosu
 
@@ -701,6 +734,7 @@ sayılıp yükselir (park kararına girer).
 | `PeerClients`: offer / start / deliver / iletim varsayılan süresi | 30 sn / 10 sn / 10 sn / 2 dk | PeerClients.cs:39–146 |
 | `ClusterDescriber`: önbellek, üye süresi, eşzamanlılık, toplam | 1 sn, 3 sn, 16, 30 sn | AdminServiceEndpoint.cs:44–51 |
 | `NodeServiceEndpoint.StartLimit` | 10 sn | NodeServiceEndpoint.cs:22 |
+| `Seyir:Namespaces:EnforceTokenNamespace` | `false` | `SeyirNodeOptions.EnforceTokenNamespace`. Açıksa başka namespace'in görev jetonu `InvalidArgument` ile reddedilir; kapalıyken yalnızca sayılır. |
 | `Seyir:Port`, `Seyir:InternalPort`, `Seyir:Bind`, `Seyir:StickyExecution`, `Seyir:EagerActivityExecution`, `Seyir:ClusterName` | README "Küme" tablosu | `StickyExecution=false` ise `RespondWorkflowTaskCompleted` sticky kuyruğu yok sayar. `EagerActivityExecution=false` ise eager istekleri yok sayılır, activity'ler normal kuyruktan gider. |
 
 ## Testler
@@ -709,6 +743,8 @@ sayılıp yükselir (park kararına girer).
 | --- | --- |
 | [tests/Seyir.Sdk.Tests/DotnetSdkTests.cs](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs) | Resmî .NET SDK ile uçtan uca: activity, signal, timer, retry, cancel/terminate, continue-as-new, cron, signal-with-start, child, query, update, sticky, local activity, by-id tamamlama, upsert; `Node_service_is_refused_on_the_sdk_port`. |
 | [MultiNodeTests.cs](../../tests/Seyir.Sdk.Tests/MultiNodeTests.cs) | İki düğüm: iletim (`Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it`), task queue ve flow farklı düğümlerde, uzak `DescribeTaskQueue`, query, dış signal, reset, devralma, Faz 4 RPC'lerinin sahibi olmayan düğümden çalışması, worker heartbeat kaydı, admin servisi. |
+| [NamespaceIsolationTests.cs](../../tests/Seyir.Sdk.Tests/NamespaceIsolationTests.cs) | İki namespace aynı task queue adı ve workflow id ile: poll, describe, list yalıtımı; başka namespace'in jetonu (zorlama açık: `InvalidArgument`, kapalı: yalnızca sayılır), boş namespace'le jeton; update-with-start'ta işlem namespace'i uyuşmazlığı. |
+| [tests/Seyir.Architecture.Tests/ApiMetadataTests.cs](../../tests/Seyir.Architecture.Tests/ApiMetadataTests.cs) | Dört servisin her RPC'si `ApiMetadata`'da (fazlası da yok); bilinmeyen metot reddedilir; namespace kapsamlı isteklerde `namespace` alanı ya da bildirilmiş çözümleyici; küme kapsamlıda `namespace` alanı yok; `task_token`'lı istekler = `TaskTokenMethods`. |
 | [UpdateWithStartTests.cs](../../tests/Seyir.Sdk.Tests/UpdateWithStartTests.cs) | `ExecuteMultiOperation`: yeni run, UseExisting/Fail, kapanmış run, TerminateExisting, kayıtlı sonuç. |
 | [HistoryPagingTests.cs](../../tests/Seyir.Sdk.Tests/HistoryPagingTests.cs) | İleri/ters sayfalar, workflow task geçmiş devamı, bozuk jeton. |
 | [AdminServiceTests.cs](../../tests/Seyir.Sdk.Tests/AdminServiceTests.cs) | Ulaşılamayan üye ve başka süreç durumları. |
@@ -728,7 +764,9 @@ tek grup için `--filter "FullyQualifiedName~MultiNodeTests"`.
   sıra `Require` → `RealmAsync` → `EngineAsync` → motor işlemi → `FlowCallStatus` eşlemesi. İstemci kimliği üretilecekse
   **yönlendirmeden önce** üret. Hata metinlerini Temporal'ınkiyle aynı tut; SDK'nın tipli istisnası bir ayrıntı mesajı bekliyorsa
   `Detailed`/`AlreadyStarted` kullan. `GetSystemInfo`/`DescribeNamespace` yetenek bayrağı gerekiyorsa aç. Metrik işlem adı
-  otomatik (RPC adı). Kümede yeni kalıcı veri yazıyorsa `RequireFormat` ile kapıla.
+  otomatik (RPC adı). Kümede yeni kalıcı veri yazıyorsa `RequireFormat` ile kapıla. RPC'yi `ApiMetadata`'ya ekle (Temporal
+  RPC'si ise `metadata.go`'daki değerle); eklenmezse mimari testi kırılır, yetkilendirme açılınca da RPC reddedilir. İstek
+  `task_token` taşıyorsa jetonu `ReadLiveTokenAsync(…, request.Namespace, context)` ile oku ve `TaskTokenMethods`'a ekle.
 - **Yeni bir iç servis RPC'si:** node.proto'ya ekle (alan numarası asla yeniden kullanılmaz), `NodeServiceEndpoint`'te `RequireInternal`
   ile başla, sahiplik değilse `Unavailable`; `PeerClients`'te istemci tarafını ve `IsUnreachable` sınıflamasını yaz. Eski düğümler
   `Unimplemented` döner — geçici sayılır, karışık sürümde iş takılmaz ama ilerlemez.
@@ -749,6 +787,8 @@ tek grup için `--filter "FullyQualifiedName~MultiNodeTests"`.
 README "Bilinen eksikler"inden ve koddan bu alana ait olanlar:
 - **Güvenlik:** SDK portunda ve iç portta kimlik doğrulama yok, düğümler arası trafik düz metin HTTP/2 (TLS/mTLS sonra). İç servis
   yalnızca iç porttan kabul edilir; iç port güvenlik duvarıyla küme ağına kapatılmalı. Yönetim servisi düğüm adlarını ve iç adresleri gösterir.
+  Başka namespace'in görev jetonu varsayılan olarak yalnızca sayılır; `Seyir:Namespaces:EnforceTokenNamespace=true` ile reddedilir.
+  `DescribeNamespace` (id ile de) ve `ListNamespaces` her namespace'i gösterir; namespace başına yetki yetkilendirme adımıyla gelecek.
 - Uygulanmayan RPC grupları: Nexus, worker deployment ve versioning,
   `UpdateWorkflowExecutionOptions`, eski `ListOpen/ListClosed` (bkz. tablo).
 - Başlatmada `ContinuedFailure`/`LastCompletionResult`/`CompletionCallbacks`, standalone activity'de `completion_callbacks`,

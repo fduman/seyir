@@ -365,6 +365,8 @@ public static class SeyirHost
             // Geliştirme: kayıtsız namespace ilk kullanımda kaydedilir (Temporal'da kayıt zorunlu).
             AutoRegisterNamespaces = config["Seyir:Namespaces:AutoRegister"] is { } autoValue && (bool.TryParse(autoValue, out bool auto)
                 ? auto : throw new InvalidOperationException($"Seyir:Namespaces:AutoRegister must be true or false, not '{autoValue}'.")),
+            // Temporal: frontend.enableTokenNamespaceEnforcement. Kapalıyken görev jetonu namespace uyuşmazlığı yalnızca sayılır.
+            EnforceTokenNamespace = BoolOf(config, "Seyir:Namespaces:EnforceTokenNamespace", nodeOptions.EnforceTokenNamespace),
             // Temporal: worker.protectedNamespaces (virgülle ayrılmış). Verilmezse default ve temporal-system; boş değer hiçbirini korumaz.
             ProtectedNamespaces = config["Seyir:Namespaces:Protected"]?
                 .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),

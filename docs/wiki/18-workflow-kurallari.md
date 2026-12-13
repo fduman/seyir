@@ -71,7 +71,7 @@ Diğer kurallar yürürlüğe girer, düğüm cell almaya devam eder. Bozuk gird
 [`Encode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L275) onu sonraki yazılarda ham baytlarıyla geri yazar (yeni
 sürümün kuralı kaybolmasın). Yalnızca silinebilir; uzatma `InvalidArgument` döner, aynı kimlikte (ve okunabildiyse aynı namespace'te) yeni kural `AlreadyExists`.
 100 kural sınırına sayılır. Düğüm her bozuk girdiyi bir kez bildirir
-([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L295)): `Error` log (olay 1306) ve
+([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L304)): `Error` log (olay 1306) ve
 `seyir_rule_decode_failures` sayacı. Kaydın kendisi okunamazsa (depo hatası, base64 ya da üst düzey alanlar bozuk) eski
 davranış sürer: okuma hata verir, son bilinen kurallar yürürlükte kalır ve düğüm yeniden dener; hiç okuyamamış düğüm cell
 almaz.
@@ -270,11 +270,11 @@ activity retry politikasına göre yeniden denenir.
 - `seyir_rule_decode_failures`: düğümün çözemeyip atladığı kural girdileri (her biri bir kez; yukarıda).
 - `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
   başlamış olanlar: `StartTime > CreatedAt`, kural kitabıyla aynı sınır). İlk cell'in sahibi dakikada bir görünürlük
-  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L370)); diğer düğümler yazmaz.
+  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L379)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan açık workflow sayısı (`ExecutionStatus IN ('Running', 'Paused')`:
   duraklatılmış workflow görünürlükte `Paused`'tır ama açıktır; aynı sayım,
-  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L417)).
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L426)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
 
 ## Yeni başlatmayı engelleme (BLOCK_START)

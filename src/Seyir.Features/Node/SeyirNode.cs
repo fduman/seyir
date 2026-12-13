@@ -113,6 +113,12 @@ public sealed record SeyirNodeOptions
     public bool AutoRegisterNamespaces { get; init; }
 
     /// <summary>
+    /// Görev jetonlu RPC'de istekteki namespace jetonun namespace'iyle uyuşmazsa istek reddedilir (Temporal:
+    /// frontend.enableTokenNamespaceEnforcement). Kapalıyken (varsayılan) uyuşmazlık yalnızca sayılır ve loglanır.
+    /// </summary>
+    public bool EnforceTokenNamespace { get; init; }
+
+    /// <summary>
     /// Silinemeyen namespace'ler (Temporal: worker.protectedNamespaces); null ise
     /// <see cref="NamespaceRegistry.DefaultProtected"/>.
     /// </summary>
@@ -181,6 +187,9 @@ public sealed class SeyirNode(
     private readonly CancellationTokenSource _draining = new();
 
     public SeyirNodeOptions Options => options;
+
+    /// <summary>İşletim olayları (log ve metrik).</summary>
+    public INodeEvents Events => _events;
 
     /// <summary>
     /// Kayıtlı namespace'ler (kayıt zorunlu); <see cref="SeyirNodeOptions.AutoRegisterNamespaces"/> geliştirme için örtük

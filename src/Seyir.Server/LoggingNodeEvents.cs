@@ -8,6 +8,12 @@ namespace Seyir.Server;
 /// <summary>Çekirdek işletim olaylarını ILogger'a (kaynak üretilmiş, allocation'sız) ve metriklere bağlar.</summary>
 public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger, SeyirMetrics metrics) : INodeEvents
 {
+    /// <summary>Jeton namespace uyuşmazlığı uyarısının en sık yazılma aralığı (istemci her istekte tetikleyebilir).</summary>
+    private const long MismatchLogIntervalMs = 10_000;
+
+    private long _nextMismatchLog;
+    private long _suppressedMismatches;
+
     public void CellAcquired(CellId cell, Epoch epoch)
     {
         int id = cell.Value;
@@ -95,6 +101,21 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         LogWorkflowRuleUndecodable(nodeId, ruleId, error);
     }
 
+    public void TaskTokenNamespaceMismatch(string method, string requestNamespace, string tokenNamespace, bool enforced)
+    {
+        string operation = method[(method.LastIndexOf('/') + 1)..];
+        metrics.RecordTokenNamespaceMismatch(operation, enforced);
+        // Örneklenmiş: aralık başına bir uyarı, arada atlananların sayısıyla.
+        long now = Environment.TickCount64;
+        long next = Volatile.Read(ref _nextMismatchLog);
+        if (now < next || Interlocked.CompareExchange(ref _nextMismatchLog, now + MismatchLogIntervalMs, next) != next)
+        {
+            Interlocked.Increment(ref _suppressedMismatches);
+            return;
+        }
+        LogTokenNamespaceMismatch(operation, requestNamespace, tokenNamespace, enforced, Interlocked.Exchange(ref _suppressedMismatches, 0));
+    }
+
     public void JournalScavengeFailed(string nodeId, Exception error) => LogJournalScavengeFailed(error, nodeId);
 
     public void CellReleased(CellId cell, Epoch epoch) => LogCellReleased(cell.Value, epoch.Value);
@@ -157,6 +178,9 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
 
     [LoggerMessage(EventId = 1303, Level = LogLevel.Warning, Message = "Node {NodeId} could not delete orphan journal trees; retrying.")]
     private partial void LogJournalScavengeFailed(Exception error, string nodeId);
+
+    [LoggerMessage(EventId = 1501, Level = LogLevel.Warning, Message = "{Operation} was called for namespace {RequestNamespace} with a task token of namespace {TokenNamespace} (rejected: {Enforced}; {Suppressed} similar calls not logged since the last warning).")]
+    private partial void LogTokenNamespaceMismatch(string operation, string requestNamespace, string tokenNamespace, bool enforced, long suppressed);
 
     [LoggerMessage(EventId = 1401, Level = LogLevel.Warning, Message = "Batch job {JobId} (realm {Realm}) runner failed; its next wake restarts it.")]
     private partial void LogBatchRunnerFailed(Exception error, string realm, string jobId);
