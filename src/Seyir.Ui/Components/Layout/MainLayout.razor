@@ -17,7 +17,8 @@
         <a class="sy-brand" href="@Links.Workflows(_namespace)"><Icon Name="logo" Size="20" Stroke="2" /> Seyir</a>
 
         <div class="sy-side__label">Namespace</div>
-        <select class="sy-select" value="@_namespace" @onchange="ChangeNamespace" aria-label="Namespace">
+        @* Liste değişince yeniden kurulur: seçili seçenek listeden çıkıp yeniden girerse tarayıcı ilk seçeneğe düşer. *@
+        <select class="sy-select" @key="_namespaces" value="@_namespace" @onchange="ChangeNamespace" aria-label="Namespace">
             @if (_namespaces.All(n => n.Name != _namespace))
             {
                 <option value="@_namespace">@_namespace</option>
@@ -187,6 +188,11 @@
         try
         {
             _namespaces = await Api.ListNamespacesAsync(_disposed.Token);
+            if (_section is Section.Namespaces && !Navigation.ToBaseRelativePath(Navigation.Uri).Contains('/', StringComparison.Ordinal)
+                && _namespaces.Count > 0 && _namespaces.All(n => n.Name != _namespace))
+            {
+                _namespace = _namespaces.FirstOrDefault(n => n.Name == "default")?.Name ?? _namespaces[0].Name; // seçili olan silindi
+            }
             await InvokeAsync(StateHasChanged);
         }
         catch (Exception e) when (e is not OutOfMemoryException)
@@ -197,6 +203,10 @@
     private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
     {
         ReadLocation(e.Location);
+        if (_section == Section.Namespaces)
+        {
+            _ = LoadNamespacesAsync(); // oluşturma ve silme bu sayfalara götürür: seçici güncel kalsın
+        }
         _ = InvokeAsync(StateHasChanged);
     }
 

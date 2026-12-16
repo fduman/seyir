@@ -1,0 +1,159 @@
+@* Namespace işlemleri: Current verilmezse "Oluştur", verilirse "Düzenle" ve "Sil". Yalnızca ReadOnly=false iken. *@
+@using Temporalio.Api.WorkflowService.V1
+@implements IDisposable
+@inject SeyirApi Api
+@inject NavigationManager Navigation
+
+@if (!Api.ReadOnly)
+{
+    <div class="sy-actions" role="group" aria-label="Namespace işlemleri">
+        @if (Current is null)
+        {
+            <button type="button" class="sy-btn" @onclick="() => OpenAs(Op.Create)">Oluştur</button>
+        }
+        else
+        {
+            <button type="button" class="sy-btn" @onclick="() => OpenAs(Op.Edit)">Düzenle</button>
+            <button type="button" class="sy-btn sy-btn--danger" @onclick="() => OpenAs(Op.Delete)">Sil</button>
+        }
+    </div>
+
+    <Modal @bind-Open="_open" Title="@TitleOf(_op)" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            @if (_op == Op.Delete)
+            {
+                <p>Namespace <b class="sy-mono">@_original.Name</b> ve içindeki bütün workflow'lar, geçmişleri, schedule'lar ve activity'ler
+                    kalıcı olarak silinir. Çalışan workflow'lar da durur. <b>Bu işlem geri alınamaz.</b></p>
+                <label class="sy-field"><span>Onaylamak için namespace'in adını yazın</span>
+                    <input class="sy-input sy-input--mono" autocomplete="off" spellcheck="false" @bind="_confirm" @bind:event="oninput" /></label>
+            }
+            else
+            {
+                @if (_op == Op.Create)
+                {
+                    <label class="sy-field"><span>Ad (sonradan değiştirilemez)</span>
+                        <input class="sy-input sy-input--mono" maxlength="255" autocomplete="off" spellcheck="false" @bind="_name" @bind:event="oninput" /></label>
+                }
+                <label class="sy-field"><span>Saklama süresi</span>
+                    <input class="sy-input sy-input--mono" autocomplete="off" @bind="_retention" @bind:event="oninput" /></label>
+                <div class="sy-hint">Kapanan workflow'lar bu süre boyunca saklanır, sonra silinir. En az 1 saat; <span class="sy-mono">3d</span> ya da <span class="sy-mono">36h</span> gibi yazın.</div>
+                <label class="sy-field"><span>Açıklama (isteğe bağlı)</span>
+                    <textarea class="sy-input" rows="3" @bind="_description" @bind:event="oninput"></textarea></label>
+                <label class="sy-field"><span>Sahip e-postası (isteğe bağlı)</span>
+                    <input class="sy-input" autocomplete="off" @bind="_ownerEmail" @bind:event="oninput" /></label>
+                @if (ClearsField)
+                {
+                    <div class="sy-hint">Açıklama ve e-posta değiştirilebilir ama boşaltılamaz: boş bırakılan alan eski değerinde kalır.</div>
+                }
+            }
+            @if (_error is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_op == Op.Delete ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || !CanRun)">@(_busy ? "Gönderiliyor…" : _op switch { Op.Create => "Oluştur", Op.Edit => "Kaydet", _ => "Kalıcı olarak sil" })</button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    private enum Op { Create, Edit, Delete }
+
+    /// <summary>İşlem yapılacak namespace; null ise yeni oluşturulur.</summary>
+    [Parameter] public DescribeNamespaceResponse? Current { get; set; }
+
+    /// <summary>Ayarlar kaydedildi: sayfa yeniden okunur. Oluşturma ve silme başka sayfaya götürür.</summary>
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private Op _op;
+    private bool _open;
+    private bool _busy;
+    private string _id = "";
+    private NamespaceDraft _original = NamespaceDraft.New;
+    private string _name = "";
+    private string _retention = "";
+    private string _description = "";
+    private string _ownerEmail = "";
+    private string _confirm = "";
+    private (string Title, string Detail)? _error;
+
+    private NamespaceDraft Draft => new(_name, _retention, _description, _ownerEmail);
+
+    private bool ClearsField => (_original.Description.Length > 0 && string.IsNullOrWhiteSpace(_description))
+        || (_original.OwnerEmail.Length > 0 && string.IsNullOrWhiteSpace(_ownerEmail));
+
+    private bool CanRun => _op switch
+    {
+        Op.Delete => _confirm == _original.Name,
+        Op.Create => !string.IsNullOrWhiteSpace(_name) && !string.IsNullOrWhiteSpace(_retention),
+        _ => Draft != _original,
+    };
+
+    private static string TitleOf(Op op) => op switch
+    {
+        Op.Create => "Namespace oluştur",
+        Op.Edit => "Namespace'i düzenle",
+        _ => "Namespace'i sil",
+    };
+
+    private void OpenAs(Op op)
+    {
+        _id = Current?.NamespaceInfo.Id ?? "";
+        _original = Current is { } current ? NamespaceDraft.Of(current) : NamespaceDraft.New;
+        (_name, _retention, _description, _ownerEmail) = (_original.Name, _original.Retention, _original.Description, _original.OwnerEmail);
+        (_op, _confirm, _error, _open) = (op, "", null, true);
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy || !CanRun)
+        {
+            return;
+        }
+        (_busy, _error) = (true, null);
+        try
+        {
+            switch (_op)
+            {
+                case Op.Create:
+                    await Api.RegisterNamespaceAsync(Draft, _disposed.Token);
+                    Navigation.NavigateTo(Links.Namespace(_name.Trim()));
+                    break;
+                case Op.Edit:
+                    await Api.UpdateNamespaceAsync(_original, Draft, _disposed.Token);
+                    _open = false;
+                    await Changed.InvokeAsync();
+                    break;
+                default:
+                    await Api.DeleteNamespaceAsync(_id, _disposed.Token);
+                    Navigation.NavigateTo(Links.Namespaces);
+                    break;
+            }
+        }
+        catch (FormatException e)
+        {
+            _error = ("Saklama süresi geçersiz", e.Message);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = NamespaceOpText.Explain(e);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

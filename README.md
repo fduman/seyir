@@ -318,7 +318,8 @@ uyarı durur; askıdaki workflow'un sayfasında "Askıda (kural …)" rozeti gö
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update, duraklatma/devam ettirme; schedule'larda duraklat/devam, şimdi çalıştır,
-backfill, silme, oluşturma ve düzenleme; Nexus endpoint'lerinde oluşturma, düzenleme ve silme) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
+backfill, silme, oluşturma ve düzenleme; Nexus endpoint'lerinde ve namespace'lerde
+oluşturma, düzenleme ve silme; search attribute ekleme ve kaldırma) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
 kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalı ve `AllowedHosts`
 ile host adı sınırlanmalıdır (açılışta uyarı yazılır). Salt-okunur ayarda değiştiren çağrılar arayüzün servis katmanında da
 reddedilir. Signal, iptal ve sonlandırma olaylarında kimlik `seyir-ui` görünür (reset olaylarında Temporal'daki gibi

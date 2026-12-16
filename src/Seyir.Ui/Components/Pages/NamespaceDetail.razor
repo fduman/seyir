@@ -14,6 +14,10 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="NamespaceText.ColorOf(head.State)">@NamespaceText.NameOf(head.State)</MudChip>
     }
     <MudSpacer />
+    @if (_describe is { NamespaceInfo.State: not Temporalio.Api.Enums.V1.NamespaceState.Deleted } current)
+    {
+        <NamespaceActions Current="current" Changed="LoadAsync" />
+    }
     <MudButton Href="@Links.Workflows(Namespace)" Variant="Variant.Outlined" Size="Size.Small">Workflow'lar</MudButton>
     <MudTooltip Text="Yenile">
         <MudIconButton Icon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading" />
@@ -52,7 +56,14 @@
         </MudItem>
         <MudItem xs="12" md="6">
             <MudPaper Class="pa-4" Outlined="true">
-                <MudText Typo="Typo.subtitle1" Class="mb-2">Search attribute'lar</MudText>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
+                    <MudText Typo="Typo.subtitle1">Search attribute'lar</MudText>
+                    <MudSpacer />
+                    @if (info.State != Temporalio.Api.Enums.V1.NamespaceState.Deleted)
+                    {
+                        <SearchAttributeActions @ref="_attributeActions" Namespace="@Namespace" Changed="LoadAsync" />
+                    }
+                </MudStack>
                 @if (_attributesError is not null)
                 {
                     <MudAlert Severity="Severity.Warning" Dense="true">@_attributesError</MudAlert>
@@ -64,11 +75,18 @@
                 else
                 {
                     <MudSimpleTable Dense="true" Elevation="0">
-                        <thead><tr><th>Ad</th><th>Tip</th></tr></thead>
+                        <thead><tr><th>Ad</th><th>Tip</th>@if (!Api.ReadOnly) { <th aria-label="İşlemler"></th> }</tr></thead>
                         <tbody>
                             @foreach (var (name, type) in _custom)
                             {
-                                <tr><td class="seyir-mono">@name</td><td>@type</td></tr>
+                                <tr>
+                                    <td class="seyir-mono">@name</td>
+                                    <td>@type</td>
+                                    @if (!Api.ReadOnly)
+                                    {
+                                        <td style="text-align: right"><button type="button" class="sy-btn sy-btn--xs sy-btn--danger" aria-label="@($"{name} alanını kaldır")" @onclick="() => _attributeActions?.OpenRemove(name)">Kaldır</button></td>
+                                    }
+                                </tr>
                             }
                         </tbody>
                     </MudSimpleTable>
@@ -92,6 +110,7 @@
     private long? _count;
     private List<(string Name, string Type)> _custom = [];
     private List<string> _system = [];
+    private SearchAttributeActions? _attributeActions;
     private bool _loading = true;
     private string? _error;
     private string? _attributesError;

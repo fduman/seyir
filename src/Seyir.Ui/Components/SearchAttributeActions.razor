@@ -1,0 +1,105 @@
+@* Search attribute ekleme düğmesi ve ekleme/kaldırma diyaloğu. Kaldırma, satırdaki düğmeden OpenRemove ile açılır. Yalnızca ReadOnly=false iken. *@
+@using Temporalio.Api.Enums.V1
+@implements IDisposable
+@inject SeyirApi Api
+
+@if (!Api.ReadOnly)
+{
+    <button type="button" class="sy-btn" @onclick="OpenAdd">Ekle</button>
+
+    <Modal @bind-Open="_open" Title="@(_remove ? "Search attribute'u kaldır" : "Search attribute ekle")" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            @if (_remove)
+            {
+                <p><b class="sy-mono">@_name</b> kaldırılır ve workflow'lardaki değerleri silinir. Bu alanla arama yapan sorgular ve onu yazan
+                    workflow'lar hata alır. <b>Silinen değerler geri gelmez.</b></p>
+            }
+            else
+            {
+                <label class="sy-field"><span>Ad</span>
+                    <input class="sy-input sy-input--mono" maxlength="255" autocomplete="off" spellcheck="false" @bind="_name" @bind:event="oninput" /></label>
+                <label class="sy-field"><span>Tip (sonradan değiştirilemez)</span>
+                    <select class="sy-select" @bind="_type">
+                        @foreach (var (type, label) in SeyirApi.SearchAttributeTypes)
+                        {
+                            <option value="@type">@label</option>
+                        }
+                    </select></label>
+                <div class="sy-hint">Kümenin bütün düğümleri yeni alanı en geç 10 saniye içinde görür.</div>
+            }
+            @if (_error is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_remove ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || string.IsNullOrWhiteSpace(_name))">@(_busy ? "Gönderiliyor…" : _remove ? "Kaldır" : "Ekle")</button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    [Parameter, EditorRequired] public string Namespace { get; set; } = "";
+
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private bool _open;
+    private bool _busy;
+    private bool _remove;
+    private string _name = "";
+    private IndexedValueType _type = IndexedValueType.Keyword;
+    private (string Title, string Detail)? _error;
+
+    private void OpenAdd() => (_remove, _name, _type, _error, _open) = (false, "", IndexedValueType.Keyword, null, true);
+
+    public void OpenRemove(string name)
+    {
+        if (!_busy)
+        {
+            (_remove, _name, _error, _open) = (true, name, null, true);
+            StateHasChanged();
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy || string.IsNullOrWhiteSpace(_name))
+        {
+            return;
+        }
+        (_busy, _error) = (true, null);
+        try
+        {
+            if (_remove)
+            {
+                await Api.RemoveSearchAttributeAsync(Namespace, _name, _disposed.Token);
+            }
+            else
+            {
+                await Api.AddSearchAttributeAsync(Namespace, _name, _type, _disposed.Token);
+            }
+            _open = false;
+            await Changed.InvokeAsync();
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = NamespaceOpText.Explain(e);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}
