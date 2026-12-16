@@ -123,6 +123,10 @@ public sealed class NexusOutboundHandlerTests : IAsyncLifetime, INexusTransport
         Assert.Equal("abc", request.Header["trace-id"]);
         Assert.Equal(("Payments", "charge", "42"), (request.StartOperation.Service, request.StartOperation.Operation, request.StartOperation.Payload.Data.ToStringUtf8()));
         Assert.True(request.Capabilities.TemporalFailureResponses);
+        Assert.Equal(NexusCallbacks.SystemUrl, request.StartOperation.Callback);
+        var target = NexusCallbacks.TargetOf(new Callback { Nexus = new() { Url = request.StartOperation.Callback, Header = { request.StartOperation.CallbackHeader } } })!;
+        Assert.Equal((Realm.ToString(), "caller", flow.RunId.ToString(), call.Start.ScheduledEventId, request.StartOperation.RequestId),
+            (target.RealmId, target.FlowId, target.RunId, target.ScheduledEventId, target.RequestId));
         Assert.Contains($"/workflows/caller/{flow.RunId}/history", request.StartOperation.Links.Single().Url, StringComparison.Ordinal);
         Assert.Equal("ok", (await OutcomeAsync(flow))!.NexusOperationCompletedEventAttributes.Result.Data.ToStringUtf8());
 
@@ -172,5 +176,58 @@ public sealed class NexusOutboundHandlerTests : IAsyncLifetime, INexusTransport
         Assert.True(await _handler.DeferAsync(call, default, Ct));
         Assert.Equal(1, await _engine.ReadAsync(flow, m => m.NexusOperations.Values.Single().DeferAttempt, Ct));
         Assert.Equal(OutboundResult.NotCalled, await _handler.CallAsync(call, Ct)); // eski kayıt bayat
+    }
+
+    /// <summary>İşlemi başlatır ve iptalini ister; iptal çağrısının kaydını döner.</summary>
+    private async Task<(FlowRef Flow, OutboundRecord Call)> CancelAsync(Action<ScheduleNexusOperationCommandAttributes>? edit = null)
+    {
+        var (flow, start) = await ScheduleAsync(edit);
+        _answer = () => new(new Response { StartOperation = new() { AsyncSuccess = new() { OperationToken = "tok" } } }, null, null);
+        Assert.Equal(OutboundResult.Answered, await _handler.CallAsync(start, Ct));
+        _offers.Clear();
+        long scheduled = await _engine.ReadAsync(flow, m => m.Info.Turn.ScheduledEventId, Ct);
+        await _engine.UpdateAsync(flow, (m, now) => m.RecordTurnStarted(scheduled, "poll-2", "worker", now), Ct);
+        long startedId = await _engine.ReadAsync(flow, m => m.Info.Turn.StartedEventId, Ct);
+        var command = new Command
+        {
+            CommandType = CommandType.RequestCancelNexusOperation,
+            RequestCancelNexusOperationCommandAttributes = new() { ScheduledEventId = start.Start.ScheduledEventId },
+        };
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.CompleteTurn(startedId, new TurnCompletion([command], "worker"), now), Ct)).Status);
+        return (flow, (await CallsAsync()).Single(c => c.Cancel is not null));
+    }
+
+    [Fact]
+    public async Task Cancel_request_carries_the_token_and_the_headers_and_its_outcome_is_recorded()
+    {
+        var (flow, call) = await CancelAsync();
+        Reload();
+        _answer = () => new NexusOfferResult(null, null, null, TimedOut: true);
+        Assert.Equal(OutboundResult.TargetFailed, await _handler.CallAsync(call, Ct));
+        Assert.Equal(NexusCancellationState.BackingOff, await _engine.ReadAsync(flow, m => m.NexusOperations.Values.Single().Cancellation.State, Ct));
+        var request = _offers.Single().Task.Request;
+        Assert.Equal(("Payments", "charge", "tok", "abc"),
+            (request.CancelOperation.Service, request.CancelOperation.Operation, request.CancelOperation.OperationToken, request.Header["trace-id"]));
+        Assert.Equal(OutboundResult.NotCalled, await _handler.CallAsync(call, Ct)); // geri çekilen deneme
+    }
+
+    [Fact]
+    public async Task Delivered_cancel_request_is_reported_to_the_workflow()
+    {
+        var (flow, call) = await CancelAsync();
+        _answer = () => new(new Response { CancelOperation = new() }, null, null);
+        Assert.Equal(OutboundResult.Answered, await _handler.CallAsync(call, Ct));
+        Assert.Contains((await _engine.ReadHistoryAsync(flow, 1, Ct))!, e => e.EventType == EventType.NexusOperationCancelRequestCompleted);
+    }
+
+    [Fact]
+    public async Task Cancel_request_is_not_sent_when_the_operation_is_about_to_time_out()
+    {
+        var (flow, call) = await CancelAsync(a => a.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(10)));
+        _time.Advance(TimeSpan.FromSeconds(9));
+        Assert.Equal(OutboundResult.NotCalled, await _handler.CallAsync(call, Ct));
+        Assert.Empty(_offers);
+        var failed = (await _engine.ReadHistoryAsync(flow, 1, Ct))!.Single(e => e.EventType == EventType.NexusOperationCancelRequestFailed);
+        Assert.Equal(TimeoutType.StartToClose, failed.NexusOperationCancelRequestFailedEventAttributes.Failure.TimeoutFailureInfo.TimeoutType);
     }
 }

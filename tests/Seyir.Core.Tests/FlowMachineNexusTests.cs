@@ -291,4 +291,116 @@ public sealed class FlowMachineNexusTests
         Assert.Contains(message, failed.Failure.Message, StringComparison.Ordinal);
         Assert.Empty(m.NexusOperations);
     }
+
+    // ------------------------------------------------------------------ iptal
+
+    private static Command Cancel(long scheduledEventId) => new()
+    {
+        CommandType = CommandType.RequestCancelNexusOperation,
+        RequestCancelNexusOperationCommandAttributes = new() { ScheduledEventId = scheduledEventId },
+    };
+
+    /// <summary>Başlamış işlem; sıradaki turn de başlamıştır.</summary>
+    private static (FlowMachine Machine, NexusOperationInfo Operation) StartedOperation()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Started("tok", []), T0));
+        StartTurn(m);
+        m.TakeChanges();
+        return (m, operation);
+    }
+
+    [Fact]
+    public void Cancel_of_a_started_operation_is_sent_and_its_delivery_is_reported()
+    {
+        var (m, operation) = StartedOperation();
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Cancel(operation.ScheduledEventId)));
+        var changes = m.TakeChanges();
+        var requested = changes.Events.Single(e => e.EventType == EventType.NexusOperationCancelRequested);
+        Assert.Equal(operation.ScheduledEventId, requested.NexusOperationCancelRequestedEventAttributes.ScheduledEventId);
+        var call = Call(changes);
+        Assert.Equal((operation.ScheduledEventId, 1), (call.Cancel.ScheduledEventId, call.Cancel.Attempt));
+        Assert.Null(m.NexusCallOf(call)); // başlatma çağrısı değildir
+
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusCancellation(call, "başka", null, null, T0));
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusCancellation(call, operation.RequestId, null, null, T0));
+        changes = m.TakeChanges();
+        Assert.Equal([EventType.NexusOperationCancelRequestCompleted, EventType.WorkflowTaskScheduled], changes.Events.Select(e => e.EventType));
+        var completed = changes.Events[0];
+        Assert.True(completed.WorkerMayIgnore);
+        Assert.Equal((operation.ScheduledEventId, requested.EventId), (completed.NexusOperationCancelRequestCompletedEventAttributes.ScheduledEventId,
+            completed.NexusOperationCancelRequestCompletedEventAttributes.RequestedEventId));
+        Assert.Equal(NexusCancellationState.Succeeded, m.NexusOperations.Values.Single().Cancellation.State); // işlem sürüyor
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusCancellation(call, operation.RequestId, null, null, T0));
+    }
+
+    [Fact]
+    public void Cancel_requested_before_the_start_is_sent_once_the_operation_starts()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        SignalNow(m);
+        StartTurn(m);
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Cancel(operation.ScheduledEventId)));
+        Assert.DoesNotContain(m.TakeChanges().Tasks, t => t.Kind == CellQueueKind.Outbound);
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Started("tok", []), T0));
+        Assert.Equal(operation.ScheduledEventId, Call(m.TakeChanges()).Cancel.ScheduledEventId);
+    }
+
+    [Fact]
+    public void Cancel_is_refused_twice_and_for_an_unknown_operation()
+    {
+        var (m, operation) = StartedOperation();
+        long id = operation.ScheduledEventId;
+        Assert.Equal(FlowOpResult.Rejected, Complete(m, Cancel(id), Cancel(id)));
+        Assert.Equal((WorkflowTaskFailedCause.BadRequestCancelNexusOperationAttributes, $"cancelation was already requested for an operation with scheduled event ID {id}"),
+            (m.LastRejection!.Value.Cause, m.LastRejection.Value.Message));
+        StartTurn(m);
+        Assert.Equal(FlowOpResult.Rejected, Complete(m, Cancel(99)));
+        Assert.Equal("requested cancelation for a non-existing or already completed operation with scheduled event ID of 99", m.LastRejection!.Value.Message);
+    }
+
+    [Fact]
+    public void Cancel_of_an_operation_whose_result_is_buffered_is_written_without_a_call()
+    {
+        var (m, operation) = StartedOperation();
+        Assert.Equal(FlowOpResult.Ok, m.CompleteNexusOperation(new Protocol.Node.DeliverNexusCompletion
+        {
+            ScheduledEventId = operation.ScheduledEventId, Completed = new(),
+        }, operation.RequestId, T0));
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Cancel(operation.ScheduledEventId)));
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskCompleted, EventType.NexusOperationCancelRequested, EventType.NexusOperationCompleted, EventType.WorkflowTaskScheduled],
+            changes.Events.Select(e => e.EventType));
+        Assert.DoesNotContain(changes.Tasks, t => t.Kind == CellQueueKind.Outbound);
+    }
+
+    [Fact]
+    public void Cancel_request_backs_off_defers_and_fails_permanently()
+    {
+        var (m, operation) = StartedOperation();
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Cancel(operation.ScheduledEventId)));
+        var first = Call(m.TakeChanges());
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusCancellation(first, operation.RequestId, Busy, 1, T0));
+        var changes = m.TakeChanges();
+        Assert.Empty(changes.Events);
+        var retry = Alarms(changes).Single(a => a.NexusRetry is not null);
+        Assert.True(retry.NexusRetry.Cancellation);
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(retry, T0.AddSeconds(1)));
+        var second = Call(m.TakeChanges());
+        Assert.Equal(2, second.Cancel.Attempt);
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(retry, T0.AddSeconds(1)));
+
+        Assert.Equal(FlowOpResult.Ok, m.DeferNexusCall(second, TimeSpan.FromSeconds(5), T0));
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Alarms(m.TakeChanges()).Single(a => a.NexusRetry is not null), T0.AddSeconds(5)));
+        var third = Call(m.TakeChanges());
+        Assert.Equal((2, 1), (third.Cancel.Attempt, third.DeferAttempt));
+
+        var failure = NexusFailures.HandlerFailure("NOT_FOUND", "yok");
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusCancellation(third, operation.RequestId, failure, null, T0));
+        var failed = m.TakeChanges().Events[0];
+        Assert.Equal((EventType.NexusOperationCancelRequestFailed, failure), (failed.EventType, failed.NexusOperationCancelRequestFailedEventAttributes.Failure));
+        Assert.Equal(NexusCancellationState.Failed, m.NexusOperations.Values.Single().Cancellation.State);
+    }
 }

@@ -791,7 +791,7 @@ aşımı) sıradakini zamanlar. İptal ve sonlandırma cron'u durdurur. SDK'da `
   gecikme = sonraki zaman − şimdi (sıkı döngü koruması `MinRunBackoff` ile en az 1 sn ömür). Ardıl kapanışla aynı yazıda
   doğar; kapanış olayı `NewExecutionRunId` taşır. Girdi, header ve search attribute'lar motor tarafından önceki run'ın
   başlangıç olayından kopyalanır (`CompleteSuccessorAsync`).
-- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3490](../../src/Seyir.Core/Flows/FlowMachine.cs#L3554)).
+- Continue-as-new komutunda cron boşsa zincirinki sürer ([FlowMachine.cs:3496](../../src/Seyir.Core/Flows/FlowMachine.cs#L3560)).
 
 ```mermaid
 sequenceDiagram

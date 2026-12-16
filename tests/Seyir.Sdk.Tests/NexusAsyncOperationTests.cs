@@ -61,6 +61,38 @@ public class NexusOrderWorkflow
     }
 }
 
+/// <summary>Bekleyen işlemi verilen iptal türüyle iptal eder; "sonuç|geçmişteki iptal olayı görülmüş mü" döner.</summary>
+[Workflow]
+public class NexusOrderCancelingWorkflow
+{
+#pragma warning disable CA1849 // CancelAsync workflow'un zamanlayıcısı dışında çalışır
+    [WorkflowRun]
+    public async Task<string> RunAsync(string endpoint, string order, NexusOperationCancellationType type, bool startFirst)
+    {
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(Workflow.CancellationToken);
+        var options = new NexusWorkflowOperationOptions { CancellationType = type, CancellationToken = cancel.Token };
+        var client = Workflow.CreateNexusWorkflowClient<IOrderNexus>(endpoint);
+        try
+        {
+            if (startFirst)
+            {
+                var handle = await client.StartNexusOperationAsync(s => s.Process(order), options);
+                cancel.Cancel();
+                return await handle.GetResultAsync();
+            }
+            var pending = client.ExecuteNexusOperationAsync(s => s.Process(order), options);
+            await Workflow.DelayAsync(1); // komut gönderilsin; işlem başlamış da olabilir, olmamış da
+            cancel.Cancel();
+            return await pending;
+        }
+        catch (NexusOperationFailureException ex) when (ex.InnerException is CanceledFailureException)
+        {
+            return "iptal";
+        }
+    }
+#pragma warning restore CA1849
+}
+
 [Workflow]
 public class NexusOrderCallerWorkflow
 {
@@ -133,6 +165,41 @@ public sealed class NexusAsyncOperationTests
         });
     }
 
+    [Theory]
+    [InlineData(NexusOperationCancellationType.WaitCancellationCompleted, true)]
+    [InlineData(NexusOperationCancellationType.WaitCancellationCompleted, false)]
+    [InlineData(NexusOperationCancellationType.WaitCancellationRequested, true)]
+    [InlineData(NexusOperationCancellationType.TryCancel, true)]
+    [InlineData(NexusOperationCancellationType.Abandon, true)]
+    public async Task Canceled_operation_follows_the_cancellation_type(NexusOperationCancellationType type, bool startFirst)
+    {
+        await using var server = await TestServer.StartAsync();
+        await WithWorkersAsync(server, async (caller, handler, endpoint, queue) =>
+        {
+            string id = $"order-{Guid.NewGuid():N}";
+            var handle = await caller.StartWorkflowAsync((NexusOrderCancelingWorkflow w) => w.RunAsync(endpoint, id + "|wait", type, startFirst),
+                new(id: $"caller-{Guid.NewGuid():N}", taskQueue: queue));
+            Assert.Equal("iptal", await handle.GetResultAsync());
+            var events = (await handle.FetchHistoryAsync()).Events.Select(e => e.EventType.ToString()).ToList();
+            Assert.Equal(type != NexusOperationCancellationType.Abandon, events.Contains("NexusOperationCancelRequested"));
+            var order = handler.GetWorkflowHandle<NexusOrderWorkflow>(id);
+            if (type == NexusOperationCancellationType.WaitCancellationCompleted)
+            {
+                Assert.Contains("NexusOperationCanceled", events);
+                Assert.Equal("Canceled", (await order.DescribeAsync()).Status.ToString());
+            }
+            else if (type == NexusOperationCancellationType.WaitCancellationRequested)
+            {
+                Assert.Contains("NexusOperationCancelRequestCompleted", events);
+            }
+            else if (type == NexusOperationCancellationType.Abandon)
+            {
+                Assert.Equal("Running", (await order.DescribeAsync()).Status.ToString());
+                await order.TerminateAsync();
+            }
+        });
+    }
+
     internal static Task<WorkflowHandle<NexusOrderCallerWorkflow, string>> StartAsync(ITemporalClient client, string endpoint, string queue, string order) =>
         client.StartWorkflowAsync((NexusOrderCallerWorkflow w) => w.RunAsync(endpoint, order), new(id: $"caller-{Guid.NewGuid():N}", taskQueue: queue));
 
@@ -155,7 +222,7 @@ public sealed class NexusAsyncOperationTests
         string endpoint = "orders-" + Guid.NewGuid().ToString("N")[..8];
         using var channel = server.OpenChannel();
         await new OperatorServiceClient(channel).CreateNexusEndpointAsync(new() { Spec = NexusEndpointApiTests.Spec(endpoint, ns, queue) }, cancellationToken: Ct);
-        using var callerWorker = new TemporalWorker(caller, new TemporalWorkerOptions(queue).AddWorkflow<NexusOrderCallerWorkflow>());
+        using var callerWorker = new TemporalWorker(caller, new TemporalWorkerOptions(queue).AddWorkflow<NexusOrderCallerWorkflow>().AddWorkflow<NexusOrderCancelingWorkflow>());
         using var handlerWorker = new TemporalWorker(handler,
             new TemporalWorkerOptions(queue).AddNexusService(new OrderNexusHandler()).AddWorkflow<NexusOrderWorkflow>());
         await callerWorker.ExecuteAsync(() => handlerWorker.ExecuteAsync(() => Within(() => test(caller, handler, endpoint, queue)), Ct), Ct);

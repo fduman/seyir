@@ -16,7 +16,7 @@ Yapım aşamasında. Bugün var olanlar:
 | `StartWorkflowExecution.OnConflictOptions` ve linkler | Var: [05](05-flow-cekirdek.md) (handler'ın başlattığı workflow'un çakışmada paylaşılması) |
 | Nexus task queue'su (`PollNexusTaskQueue`, `RespondNexusTask*`) | Var (§3): lane, iç teslim, worker RPC'leri |
 | `ScheduleNexusOperation` komutu | Var (§4): çağrı, yeniden deneme, süreler, eşzamanlı sonuç |
-| `RequestCancelNexusOperation` komutu | Yok: turn `FeatureDisabled` |
+| `RequestCancelNexusOperation` komutu | Var (§4.6): istek handler'a iletilir, dört SDK iptal türü |
 | Tamamlanma geri çağrıları (`CompletionCallbacks`), eşzamansız işlemin sonucu | Var (§5): yalnızca küme içi adres (`temporal://system`) |
 | `GetSystemInfo` `capabilities.nexus` | Kapalı |
 
@@ -191,9 +191,9 @@ sequenceDiagram
 2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L111) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
    olaydadır; kayıt onu taşımaz. İstek kimliği 128 bit rastgeledir: handler tekrarı onunla tanır, geri çağrının
    kanıtı da odur (§5.4).
-3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L45) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
+3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L47) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
    bulur, isteği geri çağrının adresiyle (`Callback`, `CallbackHeader`) kurar ve hedefin lane'ine verir.
-4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L239) ile yazılır.
+4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L240) ile yazılır.
 
 Eşzamanlı işlem çağıranın flow'una iki yazıdır: zamanlama (turn'ün tamamlanmasıyla aynı yazı) ve sonuç.
 
@@ -221,7 +221,8 @@ stateDiagram-v2
   konur; durum `Scheduled` kalır, deneme sayısı artmaz.
 - **Süreler:** schedule-to-close run süresini, öbür ikisi schedule-to-close'u aşamaz. Çağrının süresi en çok 10 sn'dir ve
   kalan süreyi aşmaz (schedule-to-start önceliklidir); 1,5 sn'den az kaldıysa çağrı yapılmaz, süre dolmuş yazılır.
-- **Kapanış:** run kapanınca bekleyen işlemlerin kaydı silinir; süren çağrının sonucu atılır. Handler haberdar edilmez.
+- **Kapanış:** run kapanınca bekleyen işlemlerin kaydı silinir; süren çağrının sonucu atılır. Handler haberdar edilmez, gönderilmemiş
+  iptal isteği de düşer (Temporal ile aynı).
 - **Reset:** işlemler geçmişten aynı istek kimliğiyle kurulur, bekleyen yeniden çağrılır, süreler yeniden sayılır.
 
 ### 4.4 Hatalar
@@ -246,6 +247,34 @@ Hatanın `RetryBehavior` alanı türün varsayılanını ezer; bilinmeyen tür d
 başlıklar toplam 8 KB. Sunucunun kendi başlıkları (`request-timeout`, `xdc-redirection*`, `caller-name`, `caller-type`,
 `call-initiation`, `temporal-principal-*`) reddedilir. Girdi ve eşzamanlı sonuç `MaxPayloadBytes`'ı aşamaz (girdi aşarsa run
 sonlanır), eşzamansız işlem jetonu 4 096 bayttır.
+
+### 4.6 İptal
+
+Workflow süren bir işlemin iptalini `RequestCancelNexusOperation` komutuyla ister. İptal bir **istektir**: handler onu alıp yok
+sayabilir, işlemin nasıl bittiğini yine sonuç (çoğunlukla geri çağrı, §5) söyler. SDK'nın `WorkflowRunOperation`'ı isteği arkadaki
+workflow'un iptaline çevirir. Workflow `Canceled` biterse çağıran `NexusOperationCanceled` alır.
+
+```mermaid
+stateDiagram-v2
+    [*] --> Unspecified: komut, işlem henüz başlamadı
+    [*] --> Scheduled: komut, işlem başlamış
+    Unspecified --> Scheduled: işlem başladı
+    Scheduled --> BackingOff: yeniden denenebilir hata
+    BackingOff --> Scheduled: NexusRetry alarmı (cancellation)
+    Scheduled --> Succeeded: handler isteği aldı
+    Scheduled --> Failed: kalıcı hata ya da süre yetmiyor
+```
+
+- Durum işlemin kaydındadır (`NexusOperationInfo.cancellation`), kendi deneme ve erteleme sayaçlarıyla. Çağrı `OutboundRecord.cancel` olarak aynı
+  kuyruktan, aynı hedef kotası ve kesiciyle gider. Geri çekilme başlatmanınkiyle aynıdır (1 sn'den 1 saate).
+- Handler'ın jetonu olmadan istek gönderilemez: başlamamış işlemde bekler, işlem başlamadan biterse hiç gitmez.
+- [`NexusOutboundHandler.CancelAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L105) kullanıcının zamanlamada verdiği başlıkları da taşır. İşlemin süresine 1,5 sn'den az kaldıysa
+  istek gönderilmez, `TimeoutFailureInfo` ile başarısız yazılır.
+- Kesin sonuç `NexusOperationCancelRequestCompleted` ya da `NexusOperationCancelRequestFailed` olayıdır (`worker_may_ignore`) ve turn zamanlar: SDK'nın
+  `WaitCancellationRequested` türü onu bekler. Yinelenen denemeler geçmişe yazılmaz.
+- Komut reddedilir (`BadRequestCancelNexusOperationAttributes`): işlem yok ya da bitmiş, iptal zaten istenmiş. Sonucu gelen kutusunda
+  bekleyen işlemde kabul edilir: worker bittiğini bilemezdi, olay yazılır, istek gönderilmez.
+- Reset'te iletilmemiş istek yeniden gönderilir, iletilmiş olan gönderilmez.
 
 ## 5. Eşzamansız işlem: tamamlanma geri çağrıları
 
@@ -300,7 +329,7 @@ sequenceDiagram
 
 ### 5.4 Çağıran tarafı
 
-[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L326) sonucu uygular:
+[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L334) sonucu uygular:
 
 - **Kanıt** istek kimliğidir (128 bit rastgele). Jeton (`NexusCallbackToken`) realm, flow, run, zamanlama olayı ve istek
   kimliğini taşır, imzalı değildir; kimliği tutmayan sonuç `Invalid` olur.
@@ -333,6 +362,8 @@ parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken
 - `NexusTaskTests`: iç yoldan verilen istek gerçek .NET SDK worker'ından döner; jeton ve doğrulama.
 - `FlowMachineNexusTests`: zamanlama, doğrulama, sonuçlar, bayatlık, geri çekilme, erteleme, süreler, kapanış; reset için
   `FlowMachineRebuildTests.Nexus_operations_are_rebuilt_and_called_again`.
+- `NexusAsyncOperationTests.Canceled_operation_follows_the_cancellation_type`: dört iptal türü gerçek SDK ile. Durum makinesi için
+  `FlowMachineNexusTests`'in iptal bölümü, çağrı için `NexusOutboundHandlerTests`.
 - `NexusFailuresTests`: cevap sınıflandırması, hata ve link çevirisi.
 - `NexusOutboundHandlerTests`: gerçek SQLite ve sahte hedefle istek, sonuç, motorun yeniden yüklenmesi, erteleme.
 - `NexusOperationTests`: gerçek .NET SDK worker'ıyla workflow'dan çağrı: sonuç, yeniden deneme, hata, süre aşımı.
@@ -358,7 +389,7 @@ parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken
 ## 8. Bilinen eksikler
 
 - Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update ve standalone activity geri çağrıları, dış HTTP adresi yok.
-- İşlem iptal edilemez; `DescribeWorkflowExecution` bekleyen işlemleri ve geri çağrıları göstermez; duraklatılmış workflow'un çağrıları sürer.
+- `DescribeWorkflowExecution` bekleyen işlemleri ve geri çağrıları göstermez; duraklatılmış workflow'un çağrıları sürer.
 - Poll'daki worker sürümü alanları (`deployment_options`) yok sayılır; öbür poll'lardaki gibi.
 - Dış (`external`) hedefli endpoint kaydedilebilir ama çağrılamaz.
 - Arayüz endpoint oluşturmaz ve değiştirmez; Temporal CLI'ın `temporal operator nexus endpoint` komutları kullanılır.

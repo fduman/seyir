@@ -176,6 +176,39 @@ public sealed class FlowMachineRebuildTests
     }
 
     [Fact]
+    public void Nexus_cancellations_are_rebuilt_and_only_the_undelivered_one_is_sent_again()
+    {
+        var r = new Recorder();
+        r.StartTurn(T0);
+        Command Nexus() => new()
+        {
+            CommandType = CommandType.ScheduleNexusOperation,
+            ScheduleNexusOperationCommandAttributes = new() { Endpoint = "payments", Service = "Payments", Operation = "charge" },
+        };
+        Command Cancel(long id) => new()
+        {
+            CommandType = CommandType.RequestCancelNexusOperation,
+            RequestCancelNexusOperationCommandAttributes = new() { ScheduledEventId = id },
+        };
+        r.CompleteTurn(T0.AddSeconds(1), Nexus(), Nexus());
+        long[] ids = [.. r.Machine.NexusOperations.Keys.Order()];
+        string RequestId(long id) => r.Machine.NexusOperations[id].RequestId;
+        foreach (long id in ids)
+        {
+            string requestId = RequestId(id);
+            r.Do(m => m.RecordNexusOutcome(new OutboundRecord { Start = new NexusCall { ScheduledEventId = id, Attempt = 1 } }, requestId,
+                new NexusCallOutcome.Started("tok", []), T0.AddSeconds(2)));
+        }
+        r.StartTurn(T0.AddSeconds(3));
+        r.CompleteTurn(T0.AddSeconds(3), Cancel(ids[0]), Cancel(ids[1]));
+        string first = RequestId(ids[0]);
+        r.Do(m => m.RecordNexusCancellation(new OutboundRecord { Cancel = new NexusCall { ScheduledEventId = ids[0], Attempt = 1 } }, first, null, null, T0.AddSeconds(4)));
+        r.StartTurn(T0.AddSeconds(5));
+        var changes = r.RebuildHere(T0.AddSeconds(6)).TakeChanges();
+        Assert.Equal(ids[1], ((OutboundRecord)changes.Tasks.Single(t => t.Kind == CellQueueKind.Outbound).Record).Cancel.ScheduledEventId);
+    }
+
+    [Fact]
     public void Attached_start_requests_are_rebuilt_from_history()
     {
         var r = new Recorder();

@@ -335,6 +335,31 @@ message NexusOperationInfo {
   google.protobuf.Timestamp started_time = 19;
   // Girdinin boyutu (giden kuyruğun bellek sınırı için).
   int64 input_bytes = 20;
+  // Workflow işlemin iptalini istedi (Temporal: Cancelation).
+  NexusCancellation cancellation = 21;
+}
+
+enum NexusCancellationState {
+  // İstendi ama işlem henüz başlamadı: handler'ın jetonu olmadan gönderilemez, başlayınca gönderilir.
+  NEXUS_CANCELLATION_STATE_UNSPECIFIED = 0;
+  NEXUS_CANCELLATION_STATE_SCHEDULED = 1;
+  NEXUS_CANCELLATION_STATE_BACKING_OFF = 2;
+  // Handler isteği aldı; işlemin nasıl bittiğini yine geri çağrı söyler.
+  NEXUS_CANCELLATION_STATE_SUCCEEDED = 3;
+  NEXUS_CANCELLATION_STATE_FAILED = 4;
+}
+
+// İptal isteğinin handler'a gönderilmesi; işlemin kendi denemelerinden ayrı sayılır.
+message NexusCancellation {
+  int64 requested_event_id = 1;
+  google.protobuf.Timestamp requested_time = 2;
+  NexusCancellationState state = 3;
+  // İlk gönderimde 1.
+  int32 attempt = 4;
+  int32 defer_attempt = 5;
+  google.protobuf.Timestamp last_attempt_complete_time = 6;
+  temporal.api.failure.v1.Failure last_attempt_failure = 7;
+  google.protobuf.Timestamp next_attempt_time = 8;
 }
 
 // Tamamlanma geri çağrısının durumu (Temporal: CallbackState).
@@ -595,6 +620,8 @@ message NexusRetry {
   int64 scheduled_event_id = 1;
   int32 attempt = 2;
   int32 defer_attempt = 3;
+  // Yinelenen çağrı iptal isteğidir (sayaçlar NexusCancellation'ınkiler).
+  bool cancellation = 4;
 }
 
 // Ertelenen dağıtım (task queue'nun sahibine ulaşılamadı): turn ya da step hâlâ bekliyorsa dispatch kuyruğuna yeniden girer.

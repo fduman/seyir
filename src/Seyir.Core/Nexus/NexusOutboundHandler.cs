@@ -6,8 +6,10 @@ using Seyir.Core.Queues;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Enums.V1;
+using Temporalio.Api.Failure.V1;
 using Temporalio.Api.History.V1;
 using Temporalio.Api.Nexus.V1;
+using Failure = Temporalio.Api.Failure.V1.Failure;
 
 namespace Seyir.Core.Nexus;
 
@@ -50,6 +52,10 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
             // Bu sürümün tanımadığı çağrı türü. Biçim düzeyi bunu önler (RecordFormats); yine de kayıt silinmesin.
             throw new InvalidOperationException($"Unknown outbound call of {record.FlowId}/{record.RunId}.");
         }
+        if (record.WorkCase == OutboundRecord.WorkOneofCase.Cancel)
+        {
+            return await CancelAsync(record, ct);
+        }
         var source = SourceOf(record);
         var work = await engine.ReadAsync(source, m => m.NexusCallOf(record) is { } o ? new Work(o.Clone(), m.Info.RealmName) : null, ct);
         if (work is null)
@@ -90,6 +96,76 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
         var answer = await transport.OfferAsync(target, endpoint.Data.Worker.TaskQueue, task, limit < RequestTimeout ? limit : RequestTimeout, ct);
         var (outcome, targetFailed) = NexusFailures.Classify(answer, maxResultBytes, MaxTokenBytes, Random.Shared.NextDouble());
         return await RecordAsync(source, record, operation, outcome, targetFailed ? OutboundResult.TargetFailed : OutboundResult.Answered, ct);
+    }
+
+    /// <summary>
+    /// Başlamış işlemin iptal isteğini handler'a iletir (Temporal: cancelation task executor). Handler işlemi jetonundan tanır;
+    /// işlemin sonucu değişmediyse geri çağrıyla yine gelir.
+    /// </summary>
+    private async ValueTask<OutboundResult> CancelAsync(OutboundRecord record, CancellationToken ct)
+    {
+        var source = SourceOf(record);
+        if (await engine.ReadAsync(source, m => m.NexusCancellationOf(record)?.Clone(), ct) is not { } operation)
+        {
+            return OutboundResult.NotCalled;
+        }
+        async ValueTask<OutboundResult> RecordAsync(Failure? failure, bool retryable, OutboundResult result)
+        {
+            double? jitter = retryable ? Random.Shared.NextDouble() : null;
+            return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordNexusCancellation(record, operation.RequestId, failure, jitter, now), ct), record)
+                ? result
+                : OutboundResult.CellLost;
+        }
+
+        if (await transport.FindEndpointAsync(operation.EndpointId, operation.Endpoint, ct) is not { } endpoint)
+        {
+            return await RecordAsync(NexusFailures.HandlerFailure(NexusFailures.NotFound, "endpoint not registered"), retryable: false, OutboundResult.NotCalled);
+        }
+        if (endpoint.TargetRealm is not { } target)
+        {
+            return await RecordAsync(NexusFailures.HandlerFailure(NexusFailures.NotImplemented, "external endpoints are not supported by this Seyir server yet"),
+                retryable: false, OutboundResult.NotCalled);
+        }
+        var limit = RequestTimeout;
+        var type = TimeoutType.Unspecified;
+        var now = time.GetUtcNow();
+        if (Remaining(operation.StartToCloseTimeout, now - operation.StartedTime.ToDateTimeOffset()) is { } toClose && toClose < limit)
+        {
+            (limit, type) = (toClose, TimeoutType.StartToClose);
+        }
+        if (Remaining(operation.ScheduleToCloseTimeout, now - operation.ScheduledTime.ToDateTimeOffset()) is { } total && total < limit)
+        {
+            (limit, type) = (total, TimeoutType.ScheduleToClose);
+        }
+        if (limit < MinRequestTimeout)
+        {
+            return await RecordAsync(new Failure { Message = "operation timed out", TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type } },
+                retryable: false, OutboundResult.NotCalled);
+        }
+        if (await ScheduledEventAsync(source, operation, ct) is not { } scheduled)
+        {
+            return OutboundResult.NotCalled; // run bu arada silindi
+        }
+        var request = new Request
+        {
+            ScheduledTime = Timestamp.FromDateTimeOffset(now),
+            Endpoint = operation.Endpoint,
+            Capabilities = new Request.Types.Capabilities { TemporalFailureResponses = true },
+            CancelOperation = new CancelOperationRequest
+            {
+                Service = operation.Service,
+                Operation = operation.Operation,
+                OperationToken = operation.OperationToken,
+#pragma warning disable CS0612 // eski SDK'lar jetonu bu alandan okur (Temporal da ikisini doldurur)
+                OperationId = operation.OperationToken,
+#pragma warning restore CS0612
+            },
+        };
+        request.Header.Add(scheduled.NexusOperationScheduledEventAttributes.NexusHeader);
+        var answer = await transport.OfferAsync(target, endpoint.Data.Worker.TaskQueue,
+            new NexusTask { TaskId = Guid.CreateVersion7().ToString(), Request = request }, limit, ct);
+        var (failure, retryable) = NexusFailures.ClassifyCancel(answer);
+        return await RecordAsync(failure, retryable, retryable ? OutboundResult.TargetFailed : OutboundResult.Answered);
     }
 
     public async ValueTask<bool> DeferAsync(OutboundRecord record, OutboundDeferral reason, CancellationToken ct)

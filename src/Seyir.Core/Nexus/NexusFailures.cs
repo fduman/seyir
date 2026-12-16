@@ -35,23 +35,9 @@ public static class NexusFailures
     public static (NexusCallOutcome Outcome, bool TargetFailed) Classify(NexusOfferResult answer, int maxResultBytes, int maxTokenBytes, double jitter)
     {
         ArgumentNullException.ThrowIfNull(answer);
-        if (answer.TimedOut)
-        {
-            return FromHandlerFailure(HandlerFailure(UpstreamTimeout, "upstream timeout"), jitter);
-        }
-        if (answer.Failure is { } failure)
+        if (CallFailure(answer) is { } failure)
         {
             return FromHandlerFailure(failure, jitter);
-        }
-        if (answer.HandlerError is { } error)
-        {
-            var converted = HandlerFailure(error.ErrorType, "");
-            converted.NexusHandlerFailureInfo.RetryBehavior = error.RetryBehavior;
-            if (error.Failure is { } cause)
-            {
-                converted.Cause = ToTemporal(cause);
-            }
-            return FromHandlerFailure(converted, jitter);
         }
 #pragma warning disable CS0612 // eski SDK'ların alanları: Temporal hâlâ kabul ediyor
         var start = answer.Response?.StartOperation;
@@ -88,6 +74,38 @@ public static class NexusFailures
         }
 #pragma warning restore CS0612
         return FromHandlerFailure(HandlerFailure(Internal, "empty outcome"), jitter);
+    }
+
+    /// <summary>İptal isteğinin cevabı: handler isteği aldıysa null, almadıysa hatası ve yeniden denenip denenmeyeceği.</summary>
+    public static (Failure? Failure, bool Retryable) ClassifyCancel(NexusOfferResult answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        var failure = CallFailure(answer) ?? (answer.Response?.CancelOperation is null ? HandlerFailure(Internal, "empty outcome") : null);
+        return (failure, failure is not null && IsRetryable(failure.NexusHandlerFailureInfo));
+    }
+
+    /// <summary>Handler'ın hatası ya da cevap vermemesi; cevap verdiyse null.</summary>
+    private static Failure? CallFailure(NexusOfferResult answer)
+    {
+        if (answer.TimedOut)
+        {
+            return HandlerFailure(UpstreamTimeout, "upstream timeout");
+        }
+        if (answer.Failure is { } failure)
+        {
+            return failure;
+        }
+        if (answer.HandlerError is not { } error)
+        {
+            return null;
+        }
+        var converted = HandlerFailure(error.ErrorType, "");
+        converted.NexusHandlerFailureInfo.RetryBehavior = error.RetryBehavior;
+        if (error.Failure is { } cause)
+        {
+            converted.Cause = ToTemporal(cause);
+        }
+        return converted;
     }
 
     private static (NexusCallOutcome, bool) FromHandlerFailure(Failure failure, double jitter) => IsRetryable(failure.NexusHandlerFailureInfo)

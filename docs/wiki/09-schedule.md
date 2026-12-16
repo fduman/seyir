@@ -68,7 +68,7 @@ başlatılır; başlatılan zincir kapanınca kapanış "close watcher" mekanizm
 | İlgili: [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1681) | 1253 | `FlowRelayHandler`: olaysız bağlantı için "başlatan olay"ın durumdan kurulması, `DeliverScheduledStart`/`DeliverWatchedClosed` üretimi. |
 | İlgili: [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs) | 157 | Görünürlük kaydı: `TemporalScheduler` bölümü, `TemporalSchedulePaused`, `__temporal_schedule_info` memo'su. |
 | İlgili: [VisibilityQuery.cs](../../src/Seyir.Core/Visibility/VisibilityQuery.cs#L104) | 642 | `ParseScheduleQuery`: `ScheduleId` takma adı, bölüm ve `Running` filtresi. |
-| İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L407) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
+| İlgili: [flow.proto](../../protos/seyir/persistence/v1/flow.proto#L432) | 506 | `ScheduleState`, `ScheduleBufferedStart`, `ScheduleRunningStart`, `ScheduleBackfill`, `ScheduleWake`, `CloseWatcher`, `LinkKind.SCHEDULED_START`. |
 | İlgili: [node.proto](../../protos/seyir/node/v1/node.proto#L150) | 279 | `DeliverScheduledStart`, `DeliverWatchedClosed`. |
 | Ayrı motor: [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` (Cronos üzerinde) — schedule'larla kod paylaşmaz. |
 
@@ -180,7 +180,7 @@ ayrıca bir sonraki nominal anı geçemeyecek şekilde kırpılır ([ScheduleSpe
 `CatalogEntries.ScheduleListInfoOf`. Ardışık anlar aranırken bir sonraki arama **jitter'lı** an (`Next`) üzerinden yapılır
 (`t = next.Next`), nominal üzerinden değil.
 
-### `ScheduleState` ([flow.proto:289](../../protos/seyir/persistence/v1/flow.proto#L408))
+### `ScheduleState` ([flow.proto:289](../../protos/seyir/persistence/v1/flow.proto#L433))
 
 | Alan | Anlam |
 | --- | --- |

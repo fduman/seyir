@@ -3230,6 +3230,9 @@ public sealed partial class FlowMachine
             case CommandType.ScheduleNexusOperation:
                 return ValidateNexusOperation(command.ScheduleNexusOperationCommandAttributes);
 
+            case CommandType.RequestCancelNexusOperation:
+                return ValidateNexusCancellation(command.RequestCancelNexusOperationCommandAttributes, cancelRequested);
+
             default:
                 // Kapsam dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
                 // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez.
@@ -3399,7 +3402,7 @@ public sealed partial class FlowMachine
         or EventType.SignalExternalWorkflowExecutionInitiated or EventType.RequestCancelExternalWorkflowExecutionInitiated
         or EventType.UpsertWorkflowSearchAttributes or EventType.WorkflowPropertiesModified or EventType.WorkflowExecutionCompleted
         or EventType.WorkflowExecutionFailed or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionContinuedAsNew
-        or EventType.NexusOperationScheduled;
+        or EventType.NexusOperationScheduled or EventType.NexusOperationCancelRequested;
 
     private void ApplyCommandCore(Command command, long completedEventId, DateTimeOffset now)
     {
@@ -3413,6 +3416,9 @@ public sealed partial class FlowMachine
                 break;
             case CommandType.ScheduleNexusOperation:
                 ScheduleNexusOperation(command.ScheduleNexusOperationCommandAttributes, completedEventId, now);
+                break;
+            case CommandType.RequestCancelNexusOperation:
+                RequestNexusCancellation(command.RequestCancelNexusOperationCommandAttributes.ScheduledEventId, completedEventId, now);
                 break;
             case CommandType.StartTimer:
                 StartTimer(command.StartTimerCommandAttributes, completedEventId, now);

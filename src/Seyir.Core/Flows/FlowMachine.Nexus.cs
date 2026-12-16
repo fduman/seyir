@@ -176,6 +176,7 @@ public sealed partial class FlowMachine
             {
                 AddNexusTimeout(operation, TimeoutType.StartToClose, now + running);
             }
+            SendNexusCancellation(operation, now);
             return;
         }
         if (Positive(operation.ScheduleToStartTimeout) is { } toStart)
@@ -293,6 +294,12 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Closed;
         }
+        if (NexusCancellationOf(record) is { } canceling)
+        {
+            canceling.Cancellation.DeferAttempt++;
+            AddNexusCancellationRetry(canceling, now + delay);
+            return FlowOpResult.Ok;
+        }
         if (NexusCallOf(record) is not { } operation)
         {
             return FlowOpResult.Stale;
@@ -315,6 +322,7 @@ public sealed partial class FlowMachine
             AddNexusTimeout(operation, TimeoutType.StartToClose, now + toClose);
         }
         AddExternal(now, NexusStartedEvent(operation, outcome.Links, now));
+        SendNexusCancellation(operation, now);
     }
 
     /// <summary>
@@ -467,6 +475,10 @@ public sealed partial class FlowMachine
 
     private FlowOpResult RetryNexusCall(NexusRetry retry, DateTimeOffset now)
     {
+        if (retry.Cancellation)
+        {
+            return RetryNexusCancellation(retry, now);
+        }
         if (_nexus is null || !_nexus.TryGetValue(retry.ScheduledEventId, out var operation) || operation.NextAttemptTime is null
             || operation.Attempt != retry.Attempt || operation.DeferAttempt != retry.DeferAttempt)
         {
@@ -498,6 +510,186 @@ public sealed partial class FlowMachine
             RequestId = operation.RequestId,
         };
         FinishNexusOperation(operation, timedOut, now);
+    }
+
+    // ------------------------------------------------------------------ iptal
+
+    private TurnRejection? ValidateNexusCancellation(RequestCancelNexusOperationCommandAttributes? a, HashSet<long> cancelRequested)
+    {
+        static TurnRejection Bad(string message) => new(WorkflowTaskFailedCause.BadRequestCancelNexusOperationAttributes, message);
+
+        if (a is null)
+        {
+            return Bad("empty CancelNexusOperationCommandAttributes");
+        }
+        if (!NexusOperations.TryGetValue(a.ScheduledEventId, out var operation))
+        {
+            // Sonucu gelen kutusunda bekleyen işlem: worker bittiğini henüz bilemez, iptal etkisizdir.
+            return HasBufferedNexusOutcome(a.ScheduledEventId)
+                ? null
+                : Bad($"requested cancelation for a non-existing or already completed operation with scheduled event ID of {a.ScheduledEventId}");
+        }
+        return operation.Cancellation is null && cancelRequested.Add(a.ScheduledEventId)
+            ? null
+            : Bad($"cancelation was already requested for an operation with scheduled event ID {a.ScheduledEventId}");
+    }
+
+    private bool HasBufferedNexusOutcome(long scheduledEventId) =>
+        _inbox.Concat(PendingView.NewInbox).Any(e => e.AttributesCase switch
+        {
+            HistoryEvent.AttributesOneofCase.NexusOperationCompletedEventAttributes => e.NexusOperationCompletedEventAttributes.ScheduledEventId,
+            HistoryEvent.AttributesOneofCase.NexusOperationFailedEventAttributes => e.NexusOperationFailedEventAttributes.ScheduledEventId,
+            HistoryEvent.AttributesOneofCase.NexusOperationCanceledEventAttributes => e.NexusOperationCanceledEventAttributes.ScheduledEventId,
+            HistoryEvent.AttributesOneofCase.NexusOperationTimedOutEventAttributes => e.NexusOperationTimedOutEventAttributes.ScheduledEventId,
+            _ => 0,
+        } == scheduledEventId);
+
+    /// <summary>
+    /// Workflow işlemin iptalini istedi. Olay her durumda yazılır (SDK replay'de onu bekler). İstek handler'a ancak işlem
+    /// başlayınca gider; başlamadan biterse ya da run kapanırsa hiç gitmez (Temporal ile aynı).
+    /// </summary>
+    private void RequestNexusCancellation(long scheduledEventId, long completedEventId, DateTimeOffset now)
+    {
+        var requested = NewEvent(EventType.NexusOperationCancelRequested, now);
+        requested.NexusOperationCancelRequestedEventAttributes = new NexusOperationCancelRequestedEventAttributes
+        {
+            ScheduledEventId = scheduledEventId,
+            WorkflowTaskCompletedEventId = completedEventId,
+        };
+        Append(requested);
+        if (_nexus is null || !_nexus.TryGetValue(scheduledEventId, out var operation))
+        {
+            return;
+        }
+        operation.Cancellation = new NexusCancellation { RequestedEventId = requested.EventId, RequestedTime = Timestamp.FromDateTimeOffset(now) };
+        Pending.UpsertNexus.Add(scheduledEventId);
+        if (operation.State == NexusOperationState.Started)
+        {
+            SendNexusCancellation(operation, now);
+        }
+    }
+
+    /// <summary>İstenmiş ama gönderilmemiş iptal, başlamış işlemde giden kuyruğa girer.</summary>
+    private void SendNexusCancellation(NexusOperationInfo operation, DateTimeOffset now)
+    {
+        if (operation.Cancellation is not { State: NexusCancellationState.Unspecified } cancellation)
+        {
+            return;
+        }
+        cancellation.State = NexusCancellationState.Scheduled;
+        cancellation.Attempt = 1;
+        Pending.UpsertNexus.Add(operation.ScheduledEventId);
+        AddNexusCancellationCall(operation, now);
+    }
+
+    private void AddNexusCancellationCall(NexusOperationInfo operation, DateTimeOffset now) =>
+        Pending.Tasks.Add(new PendingTask(CellQueueKind.Outbound, now, new OutboundRecord
+        {
+            RealmId = Info.RealmId,
+            FlowId = Info.FlowId,
+            RunId = Info.RunId,
+            EndpointId = operation.EndpointId,
+            InputBytes = operation.InputBytes, // başlıklar için zamanlama olayı okunur
+            DeferAttempt = operation.Cancellation.DeferAttempt,
+            Cancel = new NexusCall { ScheduledEventId = operation.ScheduledEventId, Attempt = operation.Cancellation.Attempt },
+        }));
+
+    private void AddNexusCancellationRetry(NexusOperationInfo operation, DateTimeOffset at)
+    {
+        var cancellation = operation.Cancellation;
+        cancellation.NextAttemptTime = Timestamp.FromDateTimeOffset(at);
+        Pending.UpsertNexus.Add(operation.ScheduledEventId);
+        AddAlarmTask(at, NewAlarmRecord(r => r.NexusRetry = new NexusRetry
+        {
+            ScheduledEventId = operation.ScheduledEventId,
+            Attempt = cancellation.Attempt,
+            DeferAttempt = cancellation.DeferAttempt,
+            Cancellation = true,
+        }));
+    }
+
+    /// <summary>Kuyruktaki iptal kaydının gösterdiği işlem; istek artık gönderilmeyecekse (işlem bitti, başka deneme) null.</summary>
+    public NexusOperationInfo? NexusCancellationOf(OutboundRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        return IsRunning && record.Cancel is { } call && _nexus is not null && _nexus.TryGetValue(call.ScheduledEventId, out var operation)
+            && operation.Cancellation is { State: NexusCancellationState.Scheduled, NextAttemptTime: null } cancellation
+            && cancellation.Attempt == call.Attempt && cancellation.DeferAttempt == record.DeferAttempt
+            ? operation
+            : null;
+    }
+
+    /// <summary>
+    /// İptal isteğinin bir gönderiminin sonucu. Başarı yalnızca handler'ın isteği aldığını söyler; işlem sonra herhangi bir
+    /// biçimde bitebilir. Kesin sonuç workflow'a olayla bildirilir (SDK'nın "istek ulaşana kadar bekle" iptal türü için).
+    /// </summary>
+    /// <param name="failure">Null: handler isteği aldı.</param>
+    /// <param name="retryJitter">Yeniden denenecekse geri çekilmenin sapması [0, 1); null ise hata kalıcı.</param>
+    public FlowOpResult RecordNexusCancellation(OutboundRecord record, string requestId, Failure? failure, double? retryJitter, DateTimeOffset now)
+    {
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (NexusCancellationOf(record) is not { } operation || operation.RequestId != requestId)
+        {
+            return FlowOpResult.Stale;
+        }
+        var cancellation = operation.Cancellation;
+        cancellation.LastAttemptCompleteTime = Timestamp.FromDateTimeOffset(now);
+        cancellation.LastAttemptFailure = failure is null ? null : Compact(failure);
+        Pending.UpsertNexus.Add(operation.ScheduledEventId);
+        if (failure is not null && retryJitter is { } jitter)
+        {
+            cancellation.State = NexusCancellationState.BackingOff;
+            AddNexusCancellationRetry(operation, now + NexusRetryDelay(cancellation.Attempt, jitter));
+            return FlowOpResult.Ok;
+        }
+        HistoryEvent outcome;
+        if (failure is null)
+        {
+            cancellation.State = NexusCancellationState.Succeeded;
+            outcome = NewEvent(EventType.NexusOperationCancelRequestCompleted, now);
+            outcome.NexusOperationCancelRequestCompletedEventAttributes = new NexusOperationCancelRequestCompletedEventAttributes
+            {
+                ScheduledEventId = operation.ScheduledEventId,
+                RequestedEventId = cancellation.RequestedEventId,
+            };
+        }
+        else
+        {
+            cancellation.State = NexusCancellationState.Failed;
+            outcome = NewEvent(EventType.NexusOperationCancelRequestFailed, now);
+            outcome.NexusOperationCancelRequestFailedEventAttributes = new NexusOperationCancelRequestFailedEventAttributes
+            {
+                ScheduledEventId = operation.ScheduledEventId,
+                RequestedEventId = cancellation.RequestedEventId,
+                Failure = TooLarge(failure) ? Shortened(failure) : failure,
+            };
+        }
+        outcome.WorkerMayIgnore = true; // eski SDK'lar bu olayları tanımaz
+        AddExternal(now, outcome);
+        return FlowOpResult.Ok;
+    }
+
+    private FlowOpResult RetryNexusCancellation(NexusRetry retry, DateTimeOffset now)
+    {
+        if (_nexus is null || !_nexus.TryGetValue(retry.ScheduledEventId, out var operation)
+            || operation.Cancellation is not { NextAttemptTime: not null } cancellation
+            || cancellation.Attempt != retry.Attempt || cancellation.DeferAttempt != retry.DeferAttempt)
+        {
+            return FlowOpResult.Stale;
+        }
+        if (cancellation.State == NexusCancellationState.BackingOff)
+        {
+            cancellation.State = NexusCancellationState.Scheduled;
+            cancellation.Attempt++;
+            cancellation.DeferAttempt = 0;
+        }
+        cancellation.NextAttemptTime = null;
+        Pending.UpsertNexus.Add(operation.ScheduledEventId);
+        AddNexusCancellationCall(operation, now);
+        return FlowOpResult.Ok;
     }
 
     // ------------------------------------------------------------------ hatalar
@@ -556,6 +748,26 @@ public sealed partial class FlowMachine
                 started.State = NexusOperationState.Started;
                 started.OperationToken = e.NexusOperationStartedEventAttributes.OperationToken;
                 started.StartedTime = e.EventTime;
+                break;
+            case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestedEventAttributes
+                when _nexus is not null && _nexus.TryGetValue(e.NexusOperationCancelRequestedEventAttributes.ScheduledEventId, out var canceling):
+                // Gönderildiği aşağıdaki olaylardan anlaşılmazsa görevler kurulurken yeniden gönderilir.
+                canceling.Cancellation = new NexusCancellation { RequestedEventId = e.EventId, RequestedTime = e.EventTime };
+                break;
+            case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestCompletedEventAttributes
+                when _nexus is not null && _nexus.TryGetValue(e.NexusOperationCancelRequestCompletedEventAttributes.ScheduledEventId, out var sent)
+                    && sent.Cancellation is { } succeeded:
+                succeeded.State = NexusCancellationState.Succeeded;
+                succeeded.Attempt = 1;
+                succeeded.LastAttemptCompleteTime = e.EventTime;
+                break;
+            case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestFailedEventAttributes
+                when _nexus is not null && _nexus.TryGetValue(e.NexusOperationCancelRequestFailedEventAttributes.ScheduledEventId, out var refused)
+                    && refused.Cancellation is { } failed:
+                failed.State = NexusCancellationState.Failed;
+                failed.Attempt = 1;
+                failed.LastAttemptCompleteTime = e.EventTime;
+                failed.LastAttemptFailure = Compact(e.NexusOperationCancelRequestFailedEventAttributes.Failure ?? new Failure());
                 break;
             case HistoryEvent.AttributesOneofCase.NexusOperationCompletedEventAttributes:
                 _nexus?.Remove(e.NexusOperationCompletedEventAttributes.ScheduledEventId);

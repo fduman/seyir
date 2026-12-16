@@ -325,7 +325,8 @@ public sealed partial class FlowMachine
                 break;
 
             case EventType.NexusOperationScheduled or EventType.NexusOperationStarted or EventType.NexusOperationCompleted
-                or EventType.NexusOperationFailed or EventType.NexusOperationCanceled or EventType.NexusOperationTimedOut:
+                or EventType.NexusOperationFailed or EventType.NexusOperationCanceled or EventType.NexusOperationTimedOut
+                or EventType.NexusOperationCancelRequested or EventType.NexusOperationCancelRequestCompleted or EventType.NexusOperationCancelRequestFailed:
                 FoldNexus(e, nodeId, now);
                 break;
         }
