@@ -529,11 +529,13 @@ public abstract class StoreSetContract : IAsyncLifetime
     {
         var dispatch = new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 10), B(1));
         var alarm = new QueuedTask(CellQueueKind.Alarm, new QueueKey(500, 11), B(2));
-        var snap = Snapshot("tasks", tasks: [dispatch, alarm]);
+        var outbound = new QueuedTask(CellQueueKind.Outbound, new QueueKey(0, 12), B(3));
+        var snap = Snapshot("tasks", tasks: [dispatch, alarm, outbound]);
         await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
 
         Assert.Equal(new[] { dispatch.Key }, (await ReadQueue(CellQueueKind.Dispatch)).Tasks.Select(t => t.Key));
         Assert.Equal(new[] { alarm.Key }, (await ReadQueue(CellQueueKind.Alarm)).Tasks.Select(t => t.Key));
+        Assert.Equal(new[] { outbound.Key }, (await ReadQueue(CellQueueKind.Outbound)).Tasks.Select(t => t.Key));
     }
 
     [Fact]

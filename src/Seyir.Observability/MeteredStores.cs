@@ -200,6 +200,7 @@ public sealed class MeteredCellQueueStore(ICellQueueStore inner, SeyirMetrics me
                 CellQueueKind.Alarm => "Timer",
                 CellQueueKind.Relay => "Outbound",
                 CellQueueKind.Catalog => "Visibility",
+                CellQueueKind.Outbound => "Nexus",
                 _ => "Other",
             };
             names[i] = new StoreOp("ExecutionStore", string.Format(System.Globalization.CultureInfo.InvariantCulture, format, category));

@@ -130,6 +130,7 @@ public sealed partial class LoggingNodeEvents(ILogger<LoggingNodeEvents> logger,
         CellQueueKind.Alarm => "alarm",
         CellQueueKind.Relay => "relay",
         CellQueueKind.Catalog => "catalog",
+        CellQueueKind.Outbound => "outbound",
         _ => "other",
     };
 

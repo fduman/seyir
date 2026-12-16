@@ -399,6 +399,30 @@ message RelayRecord {
   int64 initiated_event_id = 4;
 }
 
+// Giden çağrı kuyruğu kaydı: bir worker'ın cevabını bekleyen Nexus çağrısı (Temporal: outbound kuyruğunun invocation ve
+// cancelation task'ları). Çağrının içeriği (girdi, başlıklar) kayıtta değil, gönderilirken flow'dan ve geçmişten okunur.
+message OutboundRecord {
+  string realm_id = 1;
+  string flow_id = 2;
+  string run_id = 3;
+  // Çağrının hedefi: kota ve devre kesici (realm_id, endpoint_id) başınadır.
+  string endpoint_id = 4;
+  // Çağrının girdisinin boyutu: pencere, açık çağrıların bellekte tuttuğu toplamı flow'u yüklemeden sınırlar.
+  int64 input_bytes = 5;
+  // Kaçıncı alarma erteleme (hedefin sırası dolu ya da kesici açık); işlemin deneme sayacından ayrıdır.
+  int32 defer_attempt = 6;
+  oneof work {
+    NexusCall start = 7;
+    NexusCall cancel = 8;
+  }
+}
+
+// Bir Nexus işleminin tek denemesi; flow'daki deneme farklıysa kayıt bayattır.
+message NexusCall {
+  int64 scheduled_event_id = 1;
+  int32 attempt = 2;
+}
+
 // Catalog (visibility) kuyruğu kaydı: run'ın görünürlük kaydı güncellenecek (Temporal: visibility task). Kayıt veri
 // taşımaz; işleyici run'ın o anki durumunu okur ve sürümüyle yazar (geç işlenen eski kayıt yeniyi ezmez).
 message CatalogRecord {

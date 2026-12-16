@@ -92,6 +92,9 @@ public sealed record QueueProcessorOptions
     /// </summary>
     public int RelayConcurrency { get; init; } = 1;
 
+    /// <summary>Giden çağrı (Nexus) kuyruğunun penceresi ve kotaları.</summary>
+    public OutboundOptions Outbound { get; init; } = new();
+
     /// <summary>Hata sonrası bekleme (sonsuz sıcak döngü yok).</summary>
     public TimeSpan ErrorDelay { get; init; } = TimeSpan.FromSeconds(1);
 
@@ -1403,7 +1406,10 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
     /// Cell epoch'uyla fence'li kuyruk işlemi. Reddedilirse: kendi kira yenilememiz araya girdiyse yeni epoch'la
     /// yeniden dener; değilse cell bırakılır ve <see cref="CellLostException"/> (işleyici durur).
     /// </summary>
-    private async ValueTask FencedAsync(Func<Epoch, ValueTask<bool>> operation)
+    private ValueTask FencedAsync(Func<Epoch, ValueTask<bool>> operation) => FencedAsync(cell, operation);
+
+    /// <inheritdoc cref="FencedAsync(Func{Epoch, ValueTask{bool}})"/>
+    internal static async ValueTask FencedAsync(CellContext cell, Func<Epoch, ValueTask<bool>> operation)
     {
         while (true)
         {
@@ -1419,7 +1425,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
         }
     }
 
-    private static QueueKey After(QueueKey key) => new(key.FireAtTicks, key.TaskId + 1);
+    internal static QueueKey After(QueueKey key) => new(key.FireAtTicks, key.TaskId + 1);
 }
 
 /// <summary>

@@ -35,10 +35,10 @@ public readonly record struct QueueReadSample(CellQueueKind Kind, QueueReadReaso
 /// </remarks>
 public sealed class QueueReadCounters
 {
-    private const int Kinds = 4; // CellQueueKind: Dispatch, Alarm, Catalog, Relay (1..4)
+    private const int Kinds = 5; // CellQueueKind: Dispatch, Alarm, Catalog, Relay, Outbound (1..5)
     private const int Reasons = 4;
     private const int Slots = Kinds * Reasons;
-    private const int Width = 64; // üç sayaç grubu (3 × 16) ve dolgu
+    private const int Width = 64; // üç sayaç grubu (3 × 20) ve dolgu
 
     private readonly long[] _values;
     private readonly int _mask;

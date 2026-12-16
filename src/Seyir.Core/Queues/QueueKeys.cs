@@ -14,6 +14,11 @@ public enum CellQueueKind : byte
     /// ayrıdır: yavaş ya da devredilmekte olan bir hedef cell, worker'lara iş dağıtımını bekletmesin.
     /// </summary>
     Relay = 4,
+    /// <summary>
+    /// Nexus çağrıları (Temporal: outbound): her biri worker'ın cevabını saniyelerce bekleyebilir. Relay'den ayrıdır: yavaş bir
+    /// handler signal ve child teslimini bekletmesin. İşleyicisi <see cref="OutboundProcessor"/>.
+    /// </summary>
+    Outbound = 5,
 }
 
 /// <summary>

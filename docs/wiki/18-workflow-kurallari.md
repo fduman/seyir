@@ -187,7 +187,7 @@ sonra `ReleaseParked`'ı kendisi çağırır; hâlâ durdurulanlar yeniden park 
 ### Alarmlar: erteleme
 
 `AlarmProcessor`, `IAlarmHandler.IsHeld` doğru dönen alarmı işlemez ve silmez
-([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L619)). `PageProcessor` biriken silme aralığını ertelenen alarmın
+([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L622)). `PageProcessor` biriken silme aralığını ertelenen alarmın
 önünde yazar ve arkasından yeniden başlatır: silinen aralık ertelenen alarmı hiçbir zaman kapsamaz. İşleyici ertelenen en
 küçük anahtarı hatırlar. `CellHost`, `Released` olayında işleyiciyi dürter. Cell el değiştirirse yeni sahip kuyruğu
 baştan okur.
@@ -200,7 +200,7 @@ turn açar, worker'lara gider) canlı trafik yavaşlar: 100K durdurulmuş ve ask
 
 - `HoldReleases` değişince `AlarmProcessor` okuma konumunu geri almaz. Ertelenen alarmların bölgesi (en küçük ertelenenden
   o anki konuma kadar) ayrı bir **salıverme geçişine** verilir
-  ([`ReleaseAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L761)). Geçişin kendi konumu (`_releaseFrom`) ve kendi
+  ([`ReleaseAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L764)). Geçişin kendi konumu (`_releaseFrom`) ve kendi
   silme aralığı (`_releasePages`) vardır. Ana konum yeni alarmları okumaya devam eder: salıverme sürerken kurulan timer
   sırasını beklemez.
 - Geçiş bölgeden sayfa okur. Hâlâ durdurulan alarm yine atlanır (`_heldMin`'e girer). Diğerleri için

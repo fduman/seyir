@@ -94,6 +94,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
 | `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
 | `WorkflowRuleTests.cs` | 451 | Workflow kurallarının koşul dili, düğümdeki görüntü ve bitiş, saklama ve yarış, düğümlere yayılma; çözülemeyen kural girdisi, `request_id`, namespace denetimi ([18](18-workflow-kurallari.md)). |
+| `OutboundProcessorTests.cs` | 365 | Giden çağrı kuyruğunun kayan penceresi, sahte hedeflerle: yalıtım, kota, kesici, erteleme, park, açıklık sınırı, sahiplik değişimi. |
 | `WorkflowHoldTests.cs` | 541 | Durdurma ve yeni başlatmayı engelleme uçtan uca: kayıt bilgisi, ertelenen turn, update/query reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme, lane'de park ve yeniden okuma, bilgisiz kayıtlar, zincir başlangıcı, kuyruk süresinin uzaması. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
 | `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 94 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, Describe üretimi. |
@@ -103,7 +104,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `StoreSetContract.cs` | 840 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme, commit edilmiş başlatma ve continue-as-new'in tekrarı). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
+| `StoreSetContract.cs` | 862 | Soyut: flow + journal + kuyruk store'ları aynı veritabanında (tek transaction, epoch fence, flow yazısıyla journal düğümleri, gelen kutusu, aralık silme, commit edilmiş başlatma ve continue-as-new'in tekrarı). Alt sınıf yalnızca `CreateStoresAsync`'i uygular. |
 | `CatalogStoreContract.cs` | 372 | Soyut: görünürlük deposu (sürüm korumalı upsert ve toplu upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |

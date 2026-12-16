@@ -42,7 +42,7 @@ Seyir aynı ayrımı, daha az tabloyla izler. Metrik ve span adları da bu eşle
 | --- | --- | --- | --- |
 | **ExecutionStore — execution kısmı** | `executions` (mutable state), `current_executions` (ID → güncel run), `activity_info_maps`, `timer_info_maps`, `child_execution_info_maps`, `signal_info_maps`, `request_cancel_info_maps`, `buffered_events` | `IFlowStore` | `flow_run`, `flow_current`, `flow_part` (tüm haritalar tek tabloda, `part_kind` ile), `flow_inbox` |
 | **ExecutionStore — history kısmı** (eski adı HistoryStore) | `history_node` (olay partileri), `history_tree` (dallar) | `IJournalStore` (+ `IFlowStore.DeleteJournalTreeAsync`, `ScanOrphanJournalTreesAsync`) | `journal_node`. Ayrı `history_tree` tablosu yok: ağaç kimliği `flow_run.journal_tree_id`'de, dal ataları `FlowInfo.journal_ancestors`'ta |
-| **ExecutionStore — task tabloları** | `transfer_tasks`, `timer_tasks`, `visibility_tasks`, `replication_tasks` | yazma: `IFlowStore` (aynı transaction'da); okuma/silme: `ICellQueueStore` | `cell_queue` (`queue_kind`: Dispatch=transfer, Alarm=timer, Catalog=visibility, Relay=outbound) |
+| **ExecutionStore — task tabloları** | `transfer_tasks`, `timer_tasks`, `visibility_tasks`, `replication_tasks` | yazma: `IFlowStore` (aynı transaction'da); okuma/silme: `ICellQueueStore` | `cell_queue` (`queue_kind`: Dispatch=transfer, Alarm=timer, Catalog=visibility, Relay ve Outbound=outbound) |
 | **ShardStore** | `shards` (`range_id` ile sahiplik) | `ICellLeaseStore` | `cell_lease` (`epoch` ≈ `range_id`) |
 | **TaskStore** (matching) | `task_queues` (kira, `range_id`), `tasks` (backlog) | `ILaneStore` | `lane_state`, `lane_task` |
 | **MetadataStore** | `namespaces` | `ICatalogStore` (namespace yöntemleri) | `namespaces`, `namespace_purge` |
@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L354)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L355)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -210,7 +210,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:497](../../protos/seyir/persistence/v1/flow.proto#L540)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:521](../../protos/seyir/persistence/v1/flow.proto#L564)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -303,8 +303,8 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
 `EnqueueAsync`) eklenir; bu port okur ve işlenmişleri siler.
 
 - Anahtar `QueueKey(FireAtTicks, TaskId)`; hemen kuyruklarda `FireAtTicks = 0`
-  ([QueueKeys.cs:34](../../src/Seyir.Core/Queues/QueueKeys.cs#L34)). Türler: `Dispatch=1`, `Alarm=2`, `Catalog=3`,
-  `Relay=4`; park edilmiş tür `0x40 | asıl tür` ([QueueKeys.cs:23](../../src/Seyir.Core/Queues/QueueKeys.cs#L23)).
+  ([QueueKeys.cs:39](../../src/Seyir.Core/Queues/QueueKeys.cs#L39)). Türler: `Dispatch=1`, `Alarm=2`, `Catalog=3`,
+  `Relay=4`, `Outbound=5`; park edilmiş tür `0x40 | asıl tür` ([QueueKeys.cs:28](../../src/Seyir.Core/Queues/QueueKeys.cs#L28)).
 - `ReadAsync`: `[min, max)` aralığından en çok `batchSize` task, anahtar sırasıyla; `batchSize+1` okunur, fazlası
   `NextKey` olur. Dispatch kuyruğunda üst sınır `CellContext.DispatchReadLimit`'i aşamaz (kural 1, çağıranın sorumluluğu).
 - `RangeCompleteAsync(cell, epoch, ...)`: aralığı **yalnızca kira hâlâ `epoch` ise** siler. Neden: cell'i kaybettiğini
@@ -377,7 +377,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1752](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2027)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1758](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2033)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -639,7 +639,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 | `flow_part` kind 3 | `LinkInfo` (signal/cancel/child/close/scheduled-start) |
 | `flow_inbox.data` | `InboxEntry` (`repeated HistoryEvent`) |
 | `journal_node.events` | `temporal.api.history.v1.History` (doğruluk kuralı 5: olaylar Temporal proto baytlarıdır; okuma yolunda parse edilmeden aktarılabilir) |
-| `cell_queue.payload` | `DispatchRecord`, `AlarmRecord` (oneof: timer, zaman aşımları, retry'lar, retention, journal cleanup, schedule wake, dispatch retry), `RelayRecord`, `CatalogRecord` |
+| `cell_queue.payload` | `DispatchRecord`, `AlarmRecord` (oneof: timer, zaman aşımları, retry'lar, retention, journal cleanup, schedule wake, dispatch retry), `RelayRecord`, `CatalogRecord`, `OutboundRecord` (Nexus çağrısı; henüz yazılmıyor) |
 | `lane_task.payload` | `DispatchRecord` (`priority`: işin birleştirilmiş önceliği; eski kayıtlarda yok) |
 | `cell_lease.state_blob` | `CellState` (boş bayt = varsayılan durum) |
 | `executions_visibility.info` | `temporal.api.workflow.v1.WorkflowExecutionInfo` |

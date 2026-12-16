@@ -469,13 +469,14 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         }
     }
 
-    /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir.</summary>
+    /// <summary>Temporal'ın task kategorisi adı: dispatch transfer'e, alarm timer'a, relay outbound'a karşılık gelir. Nexus çağrıları Temporal'da da outbound'dur; burada ayrı kuyruk oldukları için ayrı ad alır.</summary>
     public static string TaskCategoryOf(CellQueueKind kind) => kind switch
     {
         CellQueueKind.Dispatch => "transfer",
         CellQueueKind.Alarm => "timer",
         CellQueueKind.Relay => "outbound",
         CellQueueKind.Catalog => "visibility",
+        CellQueueKind.Outbound => "nexus",
         _ => "other",
     };
 
