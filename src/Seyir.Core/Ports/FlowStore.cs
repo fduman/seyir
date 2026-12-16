@@ -227,6 +227,9 @@ public sealed record FlowSnapshot(
 
     /// <summary>Sonucu beklenen Nexus işlemleri, zamanlama olayının kimliğiyle.</summary>
     public IReadOnlyDictionary<long, Blob> NexusOperations { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+
+    /// <summary>Tamamlanma geri çağrıları, sırasıyla; run'la birlikte silinir.</summary>
+    public IReadOnlyDictionary<long, Blob> Callbacks { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 }
 
 /// <summary>
@@ -260,6 +263,9 @@ public sealed record FlowMutation(
     public IReadOnlyDictionary<long, Blob> UpsertNexusOperations { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 
     public IReadOnlyCollection<long> DeleteNexusOperations { get; init; } = [];
+
+    /// <summary>Yeni ya da değişmiş geri çağrılar (<see cref="FlowSnapshot.Callbacks"/>); tek tek silinmezler.</summary>
+    public IReadOnlyDictionary<long, Blob> UpsertCallbacks { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 }
 
 /// <summary>Okunan çalıştırma: tam durum + gelen kutusundaki bekleyen kayıtlar (eklenme sırasıyla).</summary>

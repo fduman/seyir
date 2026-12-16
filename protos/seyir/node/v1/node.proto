@@ -216,6 +216,7 @@ message Delivery {
     DeliverWatchedClosed watched_closed = 19;
     DeliverVerifyChild verify_child = 21;
     DeliverForgetSignal forget_signal = 22;
+    DeliverNexusCompletion nexus_completion = 24;
   }
 }
 
@@ -232,6 +233,26 @@ message DeliverWatchedClosed {
   string key = 1;
   string first_run_id = 2;
   temporal.api.history.v1.HistoryEvent close_event = 3;
+}
+
+// Eşzamansız Nexus işleminin sonucu çağırana (Temporal: CompleteNexusOperation). Hedef işlemi bekleyen run'dır; kapanmış ya
+// da silinmişse flow'un güncel run'ı (reset çağıranın işlemini yeni run'a taşır). request_id işleminkiyle eşleşmeli.
+message DeliverNexusCompletion {
+  int64 scheduled_event_id = 1;
+  // İşlemin başladığı henüz yazılmadıysa başlama olayı bunlarla yazılır.
+  string operation_token = 2;
+  google.protobuf.Timestamp start_time = 3;
+  repeated temporal.api.common.v1.Link links = 4;
+  oneof outcome {
+    NexusCompletionResult completed = 5;
+    temporal.api.failure.v1.Failure failed = 6;
+    temporal.api.failure.v1.Failure canceled = 7;
+  }
+}
+
+message NexusCompletionResult {
+  // Workflow sonuç döndürmediyse yok.
+  temporal.api.common.v1.Payload result = 1;
 }
 
 // Teslim edilmiş signal'ın istek kimliği hedeften silinir (Temporal: RemoveSignalMutableState); kimlik request_id'dedir.

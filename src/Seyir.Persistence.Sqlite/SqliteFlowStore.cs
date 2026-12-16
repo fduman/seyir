@@ -197,6 +197,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         var links = new Dictionary<long, Blob>();
         var stepInputs = new Dictionary<long, Blob>();
         var nexusOperations = new Dictionary<long, Blob>();
+        var callbacks = new Dictionary<long, Blob>();
         await using (var parts = Command(conn, tx,
             "SELECT part_kind, part_key, data, data_codec, data_ver FROM flow_part " +
             "WHERE cell_no = $cell AND realm_id = $realm AND flow_id = $flow AND run_id = $run;"))
@@ -205,7 +206,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
             await using var r = await parts.ExecuteReaderAsync(ct);
             while (await r.ReadAsync(ct))
             {
-                FlowParts.Add((FlowPartKind)r.GetInt32(0), r.GetString(1), SqliteBlobs.Read(r, 2), steps, alarms, links, stepInputs, nexusOperations);
+                FlowParts.Add((FlowPartKind)r.GetInt32(0), r.GetString(1), SqliteBlobs.Read(r, 2), steps, alarms, links, stepInputs, nexusOperations, callbacks);
             }
         }
 
@@ -226,6 +227,7 @@ public sealed class SqliteFlowStore(SqliteDatabase db) : IFlowStore
         {
             StepInputs = stepInputs,
             NexusOperations = nexusOperations,
+            Callbacks = callbacks,
         };
         return new FlowRecord(snapshot, inbox);
     }

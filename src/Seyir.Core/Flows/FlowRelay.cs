@@ -30,6 +30,7 @@ public sealed class RelayUnavailableException(string message, Exception? inner =
 /// - child_workflow_only: hedef gönderenin child'ı değilse "bulunamadı"; first_run_id doluysa hedef o zincirin run'ı olmalı.
 /// - Child başlatma: aynı ID'yle çalışan (ya da politika gereği yeniden kullanılamayan) workflow varsa "zaten başladı".
 /// - Child kapanışı: ebeveyn kapanmışsa ya da child'ı artık beklemiyorsa "bulunamadı" (bildirim atılır).
+/// - Nexus işleminin sonucu: işlem o run'da ya da güncel run'da aynı istek kimliğiyle beklenmiyorsa "bulunamadı".
 /// Run ID'siz teslim güncel run'a gider. Hedef başlatan olaydan sonra continue-as-new yaptıysa signal'ın tekilleştirmesi
 /// önceki run'ların kimliklerine de bakar (Temporal'da tekilleştirme run başınadır, tekrar yeni run'a yazılabilir).
 /// </summary>
@@ -51,6 +52,10 @@ public static class RelayTarget
         if (delivery.WorkCase == Delivery.WorkOneofCase.VerifyChild)
         {
             return await VerifyChildAsync(engine, realm, delivery, ct);
+        }
+        if (delivery.WorkCase == Delivery.WorkOneofCase.NexusCompletion)
+        {
+            return await CompleteNexusAsync(engine, realm, delivery, ct);
         }
 
         bool Guard(FlowMachine m, out FlowOpResult refused)
@@ -156,6 +161,34 @@ public static class RelayTarget
             _ => throw new InvalidOperationException($"Delivery to {delivery.FlowId} failed: {result.Status}."),
         };
         return new DeliverResponse { Outcome = outcome };
+    }
+
+    /// <summary>
+    /// Eşzamansız Nexus işleminin sonucu çağırana. İşlemin run'ı kapanmış, silinmiş ya da işlemi artık taşımıyorsa bir kez de
+    /// güncel run'a bakılır: reset işlemi aynı istek kimliğiyle yeni run'a taşır (Temporal: run ID'siz ikinci deneme). İstek
+    /// kimliği tutmuyorsa bakılmaz. İşlem bulunamadıysa sonucu bekleyen yoktur.
+    /// </summary>
+    private static async ValueTask<DeliverResponse> CompleteNexusAsync(FlowEngine engine, RealmId realm, Delivery delivery, CancellationToken ct)
+    {
+        FlowOpResult Op(FlowMachine m, DateTimeOffset now) => m.CompleteNexusOperation(delivery.NexusCompletion, delivery.RequestId, now);
+
+        var result = await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), Op, ct);
+        if (result.Status is FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Stale)
+        {
+            result = await engine.UpdateCurrentAsync(realm, delivery.FlowId,
+                (m, now) => m.Info.RunId == delivery.RunId ? FlowOpResult.Stale : Op(m, now), ct);
+        }
+        return new DeliverResponse
+        {
+            Outcome = result.Status switch
+            {
+                FlowCallStatus.Ok => DeliverOutcome.Delivered,
+                FlowCallStatus.Closed or FlowCallStatus.NotFound or FlowCallStatus.Stale or FlowCallStatus.Invalid => DeliverOutcome.NotFound,
+                FlowCallStatus.LimitExceeded or FlowCallStatus.CellLost or FlowCallStatus.Conflict =>
+                    throw new RelayUnavailableException($"Nexus completion for {delivery.FlowId} is not possible yet: {result.Status}."),
+                _ => throw new InvalidOperationException($"Nexus completion for {delivery.FlowId} failed: {result.Status}."),
+            },
+        };
     }
 
     private static bool IsScheduleSource(Delivery delivery) => delivery.Source is { } s && FlowMachine.IsScheduleFlowId(s.WorkflowId);

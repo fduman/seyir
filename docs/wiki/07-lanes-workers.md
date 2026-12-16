@@ -212,7 +212,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   `IPeerNodes.OfferAsync` ile sahibin `OfferTask` iç RPC'sine götürür. Alan düğüm kendini sahip saymıyorsa lane'i açmaz,
   `Unavailable` döner ([NodeServiceEndpoint.cs:45](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L45)):
   açsaydı doğru sahibin epoch'unu fence'lerdi.
-- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1313) lane yerelse
+- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1323) lane yerelse
   bekler, uzaksa poll'u sahibine iletir (bölüm `seyir-partition` başlığıyla taşınır). Sahip bilinmiyorsa ya da iletilmiş
   poll'u bu düğüm sahiplenmiyorsa 1 sn (`NotOwnedPollWait`) bekleyip boş yanıt döner: SDK sıcak döngüye girmeden yeniden
   poll eder.
@@ -331,7 +331,7 @@ sequenceDiagram
     EP-->>SDK: PollWorkflowTaskQueueResponse (boş ya da dolu)
 ```
 
-Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1327](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1346)):
+Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1337](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1356)):
 long poll süresi `SeyirNodeOptions.LongPollTimeout` (55 sn,
 [SeyirNode.cs:43](../../src/Seyir.Features/Node/SeyirNode.cs#L44)); istemcinin gRPC deadline'ı daha yakınsa `deadline - 1 sn`.
 Her poll için yeni bir `RequestId` (GUID) üretilir: aynı turn başka bir poll'a ikinci kez verilmez. Lane istisnaları
@@ -433,7 +433,7 @@ sequenceDiagram
   devralınıyorsa `TaskStartUnavailableException`: iş backlog'da kalır.
 - Turn ([StartTurnAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L133)): `FlowMachine.RecordTurnStarted` idempotenttir:
   turn zaten başlamışsa ve `RequestId` aynıysa `Ok`, farklıysa `Stale` döner
-  ([FlowMachine.cs:719](../../src/Seyir.Core/Flows/FlowMachine.cs#L739)). Sticky kayıt sticky olmayan bir turn'e ya da
+  ([FlowMachine.cs:734](../../src/Seyir.Core/Flows/FlowMachine.cs#L755)). Sticky kayıt sticky olmayan bir turn'e ya da
   sticky'si sıfırlanmış run'a verilmez (`Stale`); başka worker alırsa sticky kapanır. Ayrıntı [06](06-flow-ozellikler.md).
 - History: sticky kuyruktan alınmış, sticky'si hâlâ açık ve önceden tamamlanmış turn'ü olan run'da yalnızca son
   tamamlanan turn'den sonraki olaylar okunur (kısmi). Diğerlerinde baştan replay: en çok `MaxTurnHistoryPage = 1000`
@@ -445,7 +445,7 @@ sequenceDiagram
   query'ler ve update mesajları ölü turn'e bağlanmaz.
 - Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L255)): `RecordStepStarted(scheduledEventId,
   requestId, identity, now, attempt)`; deneme numarası tutmazsa (önceki denemenin geç dağıtımı), step geri çekilmedeyse
-  ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:961](../../src/Seyir.Core/Flows/FlowMachine.cs#L961)).
+  ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:977](../../src/Seyir.Core/Flows/FlowMachine.cs#L977)).
   Temporal workflow rule'u step'i bu anda duraklatırsa sonuç `Ok` döner (duraklatma yazılsın) ama `StartedTime` boş kalır:
   `StartStepAsync` bunu başlamamış sayar ve iş atılır ([18](18-workflow-kurallari.md)).
 - Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L282)): `Stale`, `Closed`, `NotFound`, `Invalid`

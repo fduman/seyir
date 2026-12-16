@@ -72,7 +72,11 @@ public sealed class FlowMachineRebuildTests
         Assert.Equal(live.Info.LastCompletedTurnStartedId, rebuilt.Info.LastCompletedTurnStartedId);
         Assert.Equal(live.Info.SignalCount, rebuilt.Info.SignalCount);
         Assert.Equal(live.Info.SignalRequestIds, rebuilt.Info.SignalRequestIds);
-        Assert.Equal(live.Info.AttachedRequests, rebuilt.Info.AttachedRequests);
+        // 1. olayı gösteren, workflow'u başlatan istektir: run'ın oluşturma kimliği artık reset'inkidir.
+        Assert.Equal(new AttachedRequest { RequestId = live.Info.CreateRequestId, EventId = 1 }, rebuilt.Info.AttachedRequests[0]);
+        Assert.Equal(live.Info.AttachedRequests, rebuilt.Info.AttachedRequests.Skip(1));
+        Assert.Equal(live.Callbacks.OrderBy(c => c.Key).Select(c => (c.Key, c.Value.Callback, c.Value.RequestId, c.Value.State)),
+            rebuilt.Callbacks.OrderBy(c => c.Key).Select(c => (c.Key, c.Value.Callback, c.Value.RequestId, c.Value.State)));
         Assert.Equal(live.Info.CancelRequested, rebuilt.Info.CancelRequested);
         Assert.Equal(live.Info.HistorySizeBytes, rebuilt.Info.HistorySizeBytes);
         Assert.Equal((live.Info.Turn.ScheduledEventId, live.Info.Turn.StartedEventId, live.Info.Turn.Attempt),
@@ -175,7 +179,7 @@ public sealed class FlowMachineRebuildTests
     public void Attached_start_requests_are_rebuilt_from_history()
     {
         var r = new Recorder();
-        r.Do(m => m.AttachToRun("start-2", [], T0)); // turn zamanlanmış, başlamamış: doğrudan geçmişe
+        r.Do(m => m.AttachToRun("start-2", [], T0, [new Callback { Nexus = new() { Url = "temporal://system" } }])); // turn zamanlanmış, başlamamış: doğrudan geçmişe
         r.StartTurn(T0);
         r.RebuildHere(T0.AddSeconds(1));
         r.Do(m => m.AttachToRun("start-3", [], T0.AddSeconds(1))); // turn sürüyor: gelen kutusunda

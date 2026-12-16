@@ -11,6 +11,8 @@ public enum FlowPartKind : byte
     StepInput = 4,
     /// <summary>Sonucu beklenen Nexus işlemi (zamanlama olayının kimliğiyle).</summary>
     NexusOperation = 5,
+    /// <summary>Tamamlanma geri çağrısı (sırasıyla).</summary>
+    Callback = 6,
 }
 
 /// <summary>Snapshot ve mutation haritalarını flow_part satırlarına çeviren ortak yardımcı (adapter'lar arası).</summary>
@@ -24,6 +26,7 @@ public static class FlowParts
         foreach (var (k, v) in s.Alarms) yield return (FlowPartKind.Alarm, k, v);
         foreach (var (k, v) in s.Links) yield return (FlowPartKind.Link, Key(k), v);
         foreach (var (k, v) in s.NexusOperations) yield return (FlowPartKind.NexusOperation, Key(k), v);
+        foreach (var (k, v) in s.Callbacks) yield return (FlowPartKind.Callback, Key(k), v);
     }
 
     public static IEnumerable<(FlowPartKind Kind, string Key, Blob Data)> Upserts(FlowMutation m)
@@ -34,6 +37,7 @@ public static class FlowParts
         foreach (var (k, v) in m.UpsertAlarms) yield return (FlowPartKind.Alarm, k, v);
         foreach (var (k, v) in m.UpsertLinks) yield return (FlowPartKind.Link, Key(k), v);
         foreach (var (k, v) in m.UpsertNexusOperations) yield return (FlowPartKind.NexusOperation, Key(k), v);
+        foreach (var (k, v) in m.UpsertCallbacks) yield return (FlowPartKind.Callback, Key(k), v);
     }
 
     public static IEnumerable<(FlowPartKind Kind, string Key)> Deletes(FlowMutation m)
@@ -52,8 +56,9 @@ public static class FlowParts
     /// <summary>Okunan satırları snapshot haritalarına geri dağıtır.</summary>
     public static void Add(FlowPartKind kind, string key, Blob data,
         Dictionary<long, Blob> steps, Dictionary<string, Blob> alarms, Dictionary<long, Blob> links, Dictionary<long, Blob> stepInputs,
-        Dictionary<long, Blob> nexusOperations)
+        Dictionary<long, Blob> nexusOperations, Dictionary<long, Blob> callbacks)
     {
+        ArgumentNullException.ThrowIfNull(callbacks);
         ArgumentNullException.ThrowIfNull(nexusOperations);
         ArgumentNullException.ThrowIfNull(stepInputs);
         ArgumentNullException.ThrowIfNull(steps);
@@ -66,6 +71,7 @@ public static class FlowParts
             case FlowPartKind.Link: links[long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)] = data; break;
             case FlowPartKind.StepInput: stepInputs[long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)] = data; break;
             case FlowPartKind.NexusOperation: nexusOperations[long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)] = data; break;
+            case FlowPartKind.Callback: callbacks[long.Parse(key, System.Globalization.CultureInfo.InvariantCulture)] = data; break;
             default: throw new InvalidOperationException($"Unknown flow part kind {kind}.");
         }
     }

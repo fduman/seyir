@@ -137,13 +137,15 @@ public sealed class InMemoryStoreSet : ICellLeaseStore, IFlowStore, IJournalStor
             Upsert(alarms, m.UpsertAlarms);
             Upsert(links, m.UpsertLinks);
             Upsert(nexus, m.UpsertNexusOperations);
+            var callbacks = CopyMap(record.Snapshot.Callbacks);
+            Upsert(callbacks, m.UpsertCallbacks);
             var inbox = m.ClearInbox ? new List<Blob>() : record.Inbox.ToList();
             if (m.AppendInbox is { } append) inbox.Add(Copy(append));
             var updated = record.Snapshot with
             {
                 Status = m.Status, ExecutionStatus = m.ExecutionStatus, StateVersion = m.ExpectedStateVersion + 1,
                 NextEntryId = m.NextEntryId, LastWriteVersion = m.LastWriteVersion, Info = Copy(m.Info),
-                Steps = steps, StepInputs = inputs, Alarms = alarms, Links = links, NexusOperations = nexus,
+                Steps = steps, StepInputs = inputs, Alarms = alarms, Links = links, NexusOperations = nexus, Callbacks = callbacks,
             };
             var newRun = request.NewRun is null ? null : CopySnapshot(request.NewRun);
             CommitJournal(nodes);
@@ -370,7 +372,8 @@ public sealed class InMemoryStoreSet : ICellLeaseStore, IFlowStore, IJournalStor
     private static FlowSnapshot CopySnapshot(FlowSnapshot snapshot) => snapshot with
     {
         Info = Copy(snapshot.Info), Steps = CopyMap(snapshot.Steps), StepInputs = CopyMap(snapshot.StepInputs),
-        Alarms = CopyMap(snapshot.Alarms), Links = CopyMap(snapshot.Links), NexusOperations = CopyMap(snapshot.NexusOperations), Tasks = [],
+        Alarms = CopyMap(snapshot.Alarms), Links = CopyMap(snapshot.Links), NexusOperations = CopyMap(snapshot.NexusOperations),
+        Callbacks = CopyMap(snapshot.Callbacks), Tasks = [],
     };
     private static int CompareGuid(Guid a, Guid b)
     {

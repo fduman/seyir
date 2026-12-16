@@ -68,7 +68,13 @@ public sealed partial class FlowMachine
         info.HistorySizeBytes = 0;
         info.SignalCount = 0;
         info.SignalRequestIds.Clear();
+        // Workflow'u başlatan istek: tekrarı yeni run'ı bulsun (StartedByRequest).
+        string startRequest = baseInfo.AttachedRequests.FirstOrDefault(r => r.EventId == 1)?.RequestId ?? baseInfo.CreateRequestId;
         info.AttachedRequests.Clear();
+        if (startRequest.Length > 0)
+        {
+            info.AttachedRequests.Add(new AttachedRequest { RequestId = startRequest, EventId = 1 });
+        }
         info.CancelRequested = false;
         info.Pause = null; // Temporal: reset run'ı duraklatmayı devralmaz
         // Tabanın silme isteği yeni run'a geçmez: geçseydi yeni run kapanınca saklama alarmı kurulmaz, hiç silinmezdi.
@@ -156,6 +162,9 @@ public sealed partial class FlowMachine
         var at = e.EventTime?.ToDateTimeOffset() ?? now;
         switch (e.EventType)
         {
+            case EventType.WorkflowExecutionStarted when e.WorkflowExecutionStartedEventAttributes.CompletionCallbacks.Count > 0:
+                AddCallbacks(e.WorkflowExecutionStartedEventAttributes.CompletionCallbacks, Info.AttachedRequests.FirstOrDefault()?.RequestId ?? "", at);
+                break;
             case EventType.WorkflowTaskScheduled:
                 var s = e.WorkflowTaskScheduledEventAttributes;
                 Info.Turn = new TurnInfo
@@ -289,6 +298,7 @@ public sealed partial class FlowMachine
                 if (e.WorkflowExecutionOptionsUpdatedEventAttributes.AttachedRequestId is { Length: > 0 } attached && !HasAttachedRequest(attached))
                 {
                     Info.AttachedRequests.Add(new AttachedRequest { RequestId = attached, EventId = e.EventId });
+                    AddCallbacks(e.WorkflowExecutionOptionsUpdatedEventAttributes.AttachedCompletionCallbacks, attached, at);
                 }
                 break;
             case EventType.WorkflowExecutionCancelRequested:

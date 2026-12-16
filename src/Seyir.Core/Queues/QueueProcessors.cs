@@ -1704,6 +1704,10 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         ArgumentNullException.ThrowIfNull(record);
         var source = new FlowRef(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId,
             Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+        if (record.CallbackIndex > 0)
+        {
+            return await HandleCallbackAsync(source, record, ct);
+        }
         long id = record.InitiatedEventId;
         Work? work;
         HistoryEvent? initiated;
@@ -1778,6 +1782,77 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
         // silinmiş olsaydı signal ikinci kez yazılırdı. Kimlikler run başına signal sınırıyla sınırlı, run'la birlikte gider.
         return recorded;
     }
+
+    private sealed record CallbackWork(CompletionCallbackInfo Callback, long LastNode, string RealmName, Google.Protobuf.WellKnownTypes.Timestamp StartTime, bool Attached);
+
+    /// <summary>
+    /// Biten zincirin sonucunu geri çağrıya bildirir (Temporal: callback InvocationTask). Kaynak run kapalıdır. Teslim en az bir
+    /// kezdir: teslim edilip sonucu yazılamayan geri çağrı yinelenir, hedef ikincisini tanımaz ve kayıt Failed görünebilir.
+    /// </summary>
+    private async ValueTask<bool> HandleCallbackAsync(FlowRef source, RelayRecord record, CancellationToken ct)
+    {
+        long index = record.CallbackIndex;
+        try
+        {
+            var work = await engine.ReadAsync(source, m => m.CallbackToDeliver(index) is { } c
+                ? new CallbackWork(c.Clone(), m.Info.LastJournalNodeId, m.Info.RealmName, m.Info.StartTime, m.HasAttachedRequest(c.RequestId) && !m.StartedByRequest(c.RequestId))
+                : null, ct);
+            if (work is null)
+            {
+                return true; // sonucu yazıldı ya da run silindi
+            }
+            string? refused;
+            if (Nexus.NexusCallbacks.TargetOf(work.Callback.Callback) is not { } target)
+            {
+                refused = "invalid callback token";
+            }
+            else
+            {
+                var events = await engine.ReadHistoryAsync(source, work.LastNode, ct); // kapanış son yazının düğümünde
+                if (events is null)
+                {
+                    return true; // run bu arada silindi
+                }
+                var link = Nexus.NexusCallbacks.StartLink(work.RealmName, source, work.Attached ? work.Callback.RequestId : null);
+                var completion = events.Count > 0 && events[^1] is { } close
+                    ? Nexus.NexusCallbacks.CompletionOf(close, target, work.Callback.Callback, (work.StartTime, link))
+                    : null;
+                if (completion is null)
+                {
+                    throw new InvalidOperationException($"Run {source.FlowId}/{source.RunId} has no close event.");
+                }
+                var response = await transport.DeliverAsync(new Delivery
+                {
+                    RealmId = target.RealmId,
+                    FlowId = target.FlowId,
+                    RunId = target.RunId,
+                    Source = new Temporalio.Api.Common.V1.WorkflowExecution { WorkflowId = source.FlowId, RunId = source.RunId.ToString() },
+                    SourceRealmId = source.Realm.ToString(),
+                    SourceRealmName = work.RealmName,
+                    RequestId = target.RequestId,
+                    NexusCompletion = completion,
+                }, ct);
+                refused = response.Outcome == DeliverOutcome.Delivered ? null : "operation not found";
+            }
+            var failure = refused is null ? null : CallbackFailure(refused, retryable: false);
+            return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordCallbackOutcome(index, failure, now), ct), record);
+        }
+        catch (CellLostException)
+        {
+            return false;
+        }
+        catch (RelayUnavailableException ex)
+        {
+            double jitter = Random.Shared.NextDouble();
+            return Recorded(await engine.UpdateAsync(source, (m, now) => m.RetryCallback(index, CallbackFailure(ex.Message, retryable: true), jitter, now), ct), record);
+        }
+    }
+
+    private static Temporalio.Api.Failure.V1.Failure CallbackFailure(string message, bool retryable) => new()
+    {
+        Message = message,
+        ServerFailureInfo = new Temporalio.Api.Failure.V1.ServerFailureInfo { NonRetryable = !retryable },
+    };
 
     /// <summary>
     /// Reset run'ının devraldığı başlamış child (base kapalıyken kapanış bildirimi düşmüş olabilir): zincir kapandıysa

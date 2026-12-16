@@ -94,7 +94,7 @@ yazmadan önce belge boyutunu ölçmez, sunucunun boyut hataları kesin `StateTo
 | `cell_queue` | ikili 22 bayt: cell(4) · tür(2) · fire_at(8) · task_no(8) | `p` (blob) |
 | `journal_node` | ikili 52 bayt: cell(4) · ağaç(16) · dal(16) · düğüm(8) · ~txn(8) | `t` (txn), `p` (prev_txn), `v` (event_version), `e` (blob) |
 | `flow_current` | `{c, r, f}` | `run`, `req`, `st`, `es`, `start` (UTC tick), `lwv` |
-| `flow_run` | `{c, r, f, u}` | `tree`, `req`, `st`, `es`, `start`, `ver`, `ne`, `lwv`, `info`, `steps`/`alarms`/`links` (anahtar → blob), `nexus` (aynı biçim; yalnızca Nexus işlemi olmuş run'da), `inbox` (blob dizisi), `pin` (reset tabanı sayacı) |
+| `flow_run` | `{c, r, f, u}` | `tree`, `req`, `st`, `es`, `start`, `ver`, `ne`, `lwv`, `info`, `steps`/`alarms`/`links` (anahtar → blob), `nexus` (aynı biçim; yalnızca Nexus işlemi olmuş run'da), `callbacks` (aynı biçim; yalnızca tamamlanma geri çağrısı olan run'da), `inbox` (blob dizisi), `pin` (reset tabanı sayacı) |
 | `flow_input` | `{c, r, f, u, k}` | `d` (blob) |
 | `lane_state` | epoch belgesi `{r, n, k}`, şerit `{r, n, k, s}` | `epoch`; şeritte ayrıca `w` |
 | `lane_task` | seviye 1–2 `{r, n, k, q, a, t}` (subqueue, pass, task_no); seviye 3 pass 0 `{r, n, k, t}` (öncelikten önceki biçim); diğerleri `{r, n, k, u, a, t}` (§3.10) | `p` (blob) |
@@ -119,6 +119,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
 | 5 | `contract_format_lane_priority` | Contract | Şema değişikliği yok; küme biçim düzeyi 5 (`RecordFormats.LanePriority`): o zamana kadar lane yalnızca `{r, n, k, t}` biçimini yazar (§3.10). PostgreSQL/SQLite'taki `0005_contract_format_lane_priority` ile aynı sürüm |
 | 6 | `nexus_endpoints` | Expand | `nexus_endpoints` ve `nexus_endpoints_version` koleksiyonları, tekil `name` indeksi. Sürüm belgesi ilk yazıda oluşur |
 | 7 | `contract_format_nexus_operation` | Contract | Şema değişikliği yok; küme biçim düzeyi 7 (`RecordFormats.NexusOperation`). PostgreSQL/SQLite'taki `0007_contract_format_nexus_operation` ile aynı sürüm |
+| 8 | `contract_format_nexus_callback` | Contract | Şema değişikliği yok; küme biçim düzeyi 8 (`RecordFormats.NexusCallback`). PostgreSQL/SQLite'taki `0008_contract_format_nexus_callback` ile aynı sürüm |
 
 - **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
   indeks tanımı değişirse uygulanmış veritabanı açılmaz (alfa'da baseline yerinde düzenlenir, [10 §13.1](10-persistence.md)).
@@ -130,7 +131,7 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
   Çöken düğümün kilidi süre dolunca devralınır. Alınamazsa 1 sn aralıkla 5 dk denenir, sonra `TimeoutException`.
   `DisposeAsync` kendi kilidini siler.
 - **Geri alma karşılığı:** Mongo DDL'i transaction'a alınamaz. Geçmiş kayıtları bellekte toplanır ve
-  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L278)'te yazılır; commit edilmeden kapanan oturumun
+  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L284)'te yazılır; commit edilmeden kapanan oturumun
   adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
   (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
 
@@ -175,14 +176,14 @@ Bulk'ın başında denetimler, koşullu yazılar olarak durur:
 | --- | --- | --- | --- | --- |
 | [CreateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L30) | fence | current: BrandNew'de `$setOnInsert` upsert (eklendi mi?), ReplaceClosed'da `{run: önceki, st: Closed}` koşullu taşıma | — | — |
 | [UpdateAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L73) | fence | run: `{_id, ver: beklenen}` koşullu güncelleme | current: `{run: bu run}` koşulu | reset tabanı: `$inc pin` |
-| [DeleteRunAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L320) | fence | run: `{_id, ver}` koşullu silme | — | — |
+| [DeleteRunAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L327) | fence | run: `{_id, ver}` koşullu silme | — | — |
 
 Ardından journal düğümleri (`$setOnInsert` upsert), run yazıları, input'lar ve görevler gelir.
 
-- **Karar** ([Decide](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L546)): eşleşmeyen koşul hata vermez, eşleşme
+- **Karar** ([Decide](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L559)): eşleşmeyen koşul hata vermez, eşleşme
   sayısı 0 olur. Fence tutmazsa `LeaseLost`, başka bir denetim tutmazsa `ConditionFailed`; transaction iptal edilir. Sıralı
   bulk bir yazı hatasında durur ve kısmi sonuç önceki modellerin sonuçlarını taşır
-  ([ExecuteAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L528)); böylece sonucu belirsiz bir yazının
+  ([ExecuteAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L541)); böylece sonucu belirsiz bir yazının
   tekrarında (run ya da görev zaten var, yinelenen anahtar hatası) karar yine denetimlere göre verilir. Denetimler tuttuğu
   halde bir yazı hata verdiyse hata gerçektir ve yayılır. Hata bir denetim modelindeyse sonuçları eksiktir, hata yayılır.
 - **Gelen kutusu:** ekleme `$push`'tur (yerine geçmez); temizle + ekle tek `$set inbox: [yeni]` olur (aynı alana `$set`
@@ -195,7 +196,7 @@ Ardından journal düğümleri (`$setOnInsert` upsert), run yazıları, input'la
   sonucu, current'ı taşıyan eşzamanlı yazıdan önce sıralanmasıyla aynıdır.
 - **Reset tabanı** bir okuma değil gerçek yazıdır (`$inc pin`): tabanı silen eşzamanlı yazıyla aynı belgeye yazdığı için
   çarpışır ve sıralanır (PostgreSQL'de tabanın `FOR SHARE` kilidi).
-- **Okuma** ([GetAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L204)): snapshot oturumu, run belgesi ve
+- **Okuma** ([GetAsync](../../src/Seyir.Persistence.Mongo/MongoFlowStore.cs#L205)): snapshot oturumu, run belgesi ve
   input'lar aynı anlık görüntüden.
 - **Silmeler:** `DeleteRealmRunsAsync` ve `DeleteJournalTreeAsync` transaction içinde önce kimlikleri okur, sonra `$in` ile
   siler (Mongo'da `deleteMany` limit almaz). Ağacın kullanımda olup olmadığı `flow_run_by_tree` indeksiyle bakılır.

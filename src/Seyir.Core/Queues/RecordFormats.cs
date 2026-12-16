@@ -49,6 +49,13 @@ public static class RecordFormats
     /// </summary>
     public const int NexusOperation = 7;
 
+    /// <summary>
+    /// Tamamlanma geri çağrıları (<c>0008_contract_format_nexus_callback.sql</c>): kaydı (<c>FlowPartKind.Callback</c>; eski
+    /// düğüm onu taşıyan run'ı yükleyemez), relay kaydının <c>callback_index</c> alanı ve sonucun teslimi. Düzey gelene kadar
+    /// <c>completion_callbacks</c>'li başlatma reddedilir.
+    /// </summary>
+    public const int NexusCallback = 8;
+
     /// <summary>Flow türleri (<see cref="FlowInfo.Kind"/>): eski düğüm bilmediği türü workflow sanıp işlerdi.</summary>
     public static IReadOnlyDictionary<int, int> FlowKinds { get; } = new Dictionary<int, int>
     {
@@ -114,6 +121,7 @@ public static class RecordFormats
         [Delivery.WorkOneofCase.WatchedClosed] = Ungated,
         [Delivery.WorkOneofCase.VerifyChild] = Ungated,
         [Delivery.WorkOneofCase.ForgetSignal] = Ungated,
+        [Delivery.WorkOneofCase.NexusCompletion] = NexusCallback,
     };
 
     /// <summary>Bu sürüm bağlantı türünü tanıyor mu.</summary>

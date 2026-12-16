@@ -1,0 +1,163 @@
+extern alias protocol;
+extern alias sdk;
+using NexusRpc;
+using NexusRpc.Handlers;
+using Temporalio.Client;
+using Temporalio.Exceptions;
+using Temporalio.Nexus;
+using Temporalio.Worker;
+using Temporalio.Workflows;
+using OperatorServiceClient = protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient;
+using ResetRequest = protocol::Temporalio.Api.WorkflowService.V1.ResetWorkflowExecutionRequest;
+using ConflictPolicy = sdk::Temporalio.Api.Enums.V1.WorkflowIdConflictPolicy;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
+
+namespace Seyir.Sdk.Tests;
+
+/// <summary>Arkasında workflow çalışan (eşzamansız) işlem.</summary>
+[NexusService]
+public interface IOrderNexus
+{
+    /// <summary>Girdi "workflow kimliği|davranış".</summary>
+    [NexusOperation("process")]
+    string Process(string order);
+}
+
+[NexusServiceHandler(typeof(IOrderNexus))]
+public sealed class OrderNexusHandler
+{
+    [NexusOperationHandler]
+    public IOperationHandler<string, string> Process() => WorkflowRunOperationHandler.FromHandleFactory<string, string>((context, order) =>
+        context.StartWorkflowAsync((NexusOrderWorkflow w) => w.RunAsync(order),
+            new() { Id = order.Split('|')[0], IdConflictPolicy = ConflictPolicy.UseExisting }));
+}
+
+[Workflow]
+public class NexusOrderWorkflow
+{
+    private bool _finish;
+
+    [WorkflowRun]
+    public async Task<string> RunAsync(string order)
+    {
+        switch (order.Split('|')[1])
+        {
+            case "fail":
+                throw new ApplicationFailureException("stok yok", errorType: "Stock");
+            case "continue":
+                throw Workflow.CreateContinueAsNewException((NexusOrderWorkflow w) => w.RunAsync(order.Replace("continue", "devam", StringComparison.Ordinal)));
+            case "wait":
+                await Workflow.WaitConditionAsync(() => _finish);
+                break;
+        }
+        return "bitti:" + order.Split('|')[1];
+    }
+
+    [WorkflowSignal]
+    public Task FinishAsync()
+    {
+        _finish = true;
+        return Task.CompletedTask;
+    }
+}
+
+[Workflow]
+public class NexusOrderCallerWorkflow
+{
+    [WorkflowRun]
+    public async Task<string> RunAsync(string endpoint, string order)
+    {
+        try
+        {
+            return await Workflow.CreateNexusWorkflowClient<IOrderNexus>(endpoint).ExecuteNexusOperationAsync(s => s.Process(order));
+        }
+        catch (NexusOperationFailureException ex)
+        {
+            return $"{ex.InnerException?.GetType().Name}:{ex.InnerException?.Message}:{ex.InnerException?.InnerException?.Message}";
+        }
+    }
+}
+
+/// <summary>Eşzamansız Nexus işlemi uçtan uca: çağıran ile handler ayrı namespace'lerde, gerçek SDK worker'larıyla.</summary>
+public sealed class NexusAsyncOperationTests
+{
+    [Fact]
+    public async Task Operation_backed_by_a_workflow_returns_its_result()
+    {
+        await using var server = await TestServer.StartAsync();
+        await WithWorkersAsync(server, async (caller, handler, endpoint, queue) =>
+        {
+            async Task<(string Result, List<string> Events)> RunAsync(string behaviour)
+            {
+                var handle = await StartAsync(caller, endpoint, queue, $"order-{Guid.NewGuid():N}|{behaviour}");
+                string result = await handle.GetResultAsync();
+                return (result, [.. (await handle.FetchHistoryAsync()).Events.Select(e => e.EventType.ToString()).Where(e => e.StartsWith("Nexus", StringComparison.Ordinal))]);
+            }
+
+            var (result, events) = await RunAsync("hemen");
+            Assert.Equal("bitti:hemen", result);
+            Assert.Equal(["NexusOperationScheduled", "NexusOperationStarted", "NexusOperationCompleted"], events);
+            Assert.Equal("bitti:devam", (await RunAsync("continue")).Result); // sonuç zincirin son run'ından
+            Assert.Contains("stok yok", (await RunAsync("fail")).Result, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
+    public async Task Callers_sharing_a_workflow_get_its_result_even_after_it_is_reset()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        await WithWorkersAsync(server, async (caller, handler, endpoint, queue) =>
+        {
+            string id = $"order-{Guid.NewGuid():N}";
+            var first = await StartAsync(caller, endpoint, queue, id + "|wait");
+            await StartedAsync(first);
+            var second = await StartAsync(caller, endpoint, queue, id + "|wait");
+            await StartedAsync(second);
+
+            var order = handler.GetWorkflowHandle<NexusOrderWorkflow>(id);
+            var history = (await order.FetchHistoryAsync()).Events.ToList();
+            Assert.Single(history, e => e.EventType.ToString() == "WorkflowExecutionOptionsUpdated"); // ikinci çağıran eklendi
+            var api = new WorkflowServiceClient(channel);
+            await api.ResetWorkflowExecutionAsync(new ResetRequest
+            {
+                Namespace = handler.Options.Namespace,
+                WorkflowExecution = new() { WorkflowId = id },
+                WorkflowTaskFinishEventId = history.First(e => e.EventType.ToString() == "WorkflowTaskCompleted").EventId,
+                Reason = "deneme",
+                RequestId = Guid.NewGuid().ToString(),
+            }, cancellationToken: Ct);
+            await order.SignalAsync(w => w.FinishAsync());
+            Assert.Equal("bitti:wait", await first.GetResultAsync());
+            Assert.Equal("bitti:wait", await second.GetResultAsync());
+        });
+    }
+
+    internal static Task<WorkflowHandle<NexusOrderCallerWorkflow, string>> StartAsync(ITemporalClient client, string endpoint, string queue, string order) =>
+        client.StartWorkflowAsync((NexusOrderCallerWorkflow w) => w.RunAsync(endpoint, order), new(id: $"caller-{Guid.NewGuid():N}", taskQueue: queue));
+
+    private static async Task StartedAsync(WorkflowHandle handle)
+    {
+        while (!(await handle.FetchHistoryAsync()).Events.Any(e => e.EventType.ToString() == "NexusOperationStarted"))
+        {
+            await Task.Delay(50, Ct);
+        }
+    }
+
+    /// <summary>Çağıran varsayılan namespace'te, handler kendi namespace'inde.</summary>
+    internal static async Task WithWorkersAsync(TestServer server, Func<ITemporalClient, ITemporalClient, string, string, Task> test)
+    {
+        var caller = await server.ConnectAsync();
+        string ns = $"handler-{Guid.NewGuid():N}";
+        await Operator.RegisterNamespaceAsync(caller, ns);
+        var handler = await TemporalClient.ConnectAsync(new($"localhost:{server.Port}") { Namespace = ns });
+        string queue = $"nexus-{Guid.NewGuid():N}";
+        string endpoint = "orders-" + Guid.NewGuid().ToString("N")[..8];
+        using var channel = server.OpenChannel();
+        await new OperatorServiceClient(channel).CreateNexusEndpointAsync(new() { Spec = NexusEndpointApiTests.Spec(endpoint, ns, queue) }, cancellationToken: Ct);
+        using var callerWorker = new TemporalWorker(caller, new TemporalWorkerOptions(queue).AddWorkflow<NexusOrderCallerWorkflow>());
+        using var handlerWorker = new TemporalWorker(handler,
+            new TemporalWorkerOptions(queue).AddNexusService(new OrderNexusHandler()).AddWorkflow<NexusOrderWorkflow>());
+        await callerWorker.ExecuteAsync(() => handlerWorker.ExecuteAsync(() => Within(() => test(caller, handler, endpoint, queue)), Ct), Ct);
+    }
+}

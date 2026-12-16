@@ -4,7 +4,7 @@ Nexus, Temporal'da bir workflow'un **başka bir namespace'teki** işlemi (operat
 işlemin hangi namespace'te, hangi task queue'da çalıştığını bilmez; yalnızca bir **endpoint** adı bilir. Endpoint, küme
 genelinde kayıtlı bir addır ve bir hedefe bağlanır: bir namespace ve task queue (worker hedefi) ya da dış bir HTTP adresi.
 İşlemi hedef task queue'yu dinleyen worker'daki Nexus handler'ı yapar. Handler hemen sonuç dönebilir (eşzamanlı işlem) ya da
-bir workflow başlatıp sonucu o bitince bildirebilir (eşzamansız işlem).
+bir workflow başlatıp sonucu o bitince bildirebilir (eşzamansız işlem, §5).
 
 ## 1. Durum
 
@@ -15,9 +15,9 @@ Yapım aşamasında. Bugün var olanlar:
 | Endpoint kaydı (bu sayfa, §2) | Var: depo, önbellek, yönetim RPC'leri, arayüz listesi |
 | `StartWorkflowExecution.OnConflictOptions` ve linkler | Var: [05](05-flow-cekirdek.md) (handler'ın başlattığı workflow'un çakışmada paylaşılması) |
 | Nexus task queue'su (`PollNexusTaskQueue`, `RespondNexusTask*`) | Var (§3): lane, iç teslim, worker RPC'leri |
-| `ScheduleNexusOperation` komutu | Var (§4): çağrı, yeniden deneme, süreler, eşzamanlı sonuç. Eşzamansız işlem başlar ama sonucu henüz gelemez |
+| `ScheduleNexusOperation` komutu | Var (§4): çağrı, yeniden deneme, süreler, eşzamanlı sonuç |
 | `RequestCancelNexusOperation` komutu | Yok: turn `FeatureDisabled` |
-| Tamamlanma geri çağrıları (`CompletionCallbacks`) | Yok: reddedilir ([11](11-api.md)) |
+| Tamamlanma geri çağrıları (`CompletionCallbacks`), eşzamansız işlemin sonucu | Var (§5): yalnızca küme içi adres (`temporal://system`) |
 | `GetSystemInfo` `capabilities.nexus` | Kapalı |
 
 ## 2. Endpoint kaydı
@@ -188,12 +188,12 @@ sequenceDiagram
 
 1. API komutlardaki endpoint adlarını kayıttan çözer (`TurnCompletion.NexusEndpoints`). Kümede biçim düzeyi 7
    (`RecordFormats.NexusOperation`) yoksa çözmez ve makine komutu `FeatureDisabled` ile reddeder.
-2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L110) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
-   olaydadır; kayıt onu taşımaz. İstek kimliği 128 bit rastgeledir: handler tekrarı onunla tanır, ileride geri çağrının
-   kanıtı da odur.
+2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L111) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
+   olaydadır; kayıt onu taşımaz. İstek kimliği 128 bit rastgeledir: handler tekrarı onunla tanır, geri çağrının
+   kanıtı da odur (§5.4).
 3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L45) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
-   bulur, isteği kurar ve hedefin lane'ine verir.
-4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L238) ile yazılır.
+   bulur, isteği geri çağrının adresiyle (`Callback`, `CallbackHeader`) kurar ve hedefin lane'ine verir.
+4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L239) ile yazılır.
 
 Eşzamanlı işlem çağıranın flow'una iki yazıdır: zamanlama (turn'ün tamamlanmasıyla aynı yazı) ve sonuç.
 
@@ -207,7 +207,8 @@ stateDiagram-v2
     Scheduled --> Started: eşzamansız başladı
     Scheduled --> [*]: sonuç, kalıcı hata ya da süre aşımı
     BackingOff --> [*]: süre aşımı
-    Started --> [*]: süre aşımı
+    Started --> [*]: geri çağrı ya da süre aşımı
+    BackingOff --> [*]: geri çağrı
 ```
 
 - **Kayıt** `FlowPartKind.NexusOperation` parçasıdır (MongoDB'de `flow_run.nexus`) ve yalnızca işlem sürerken durur. Makinedeki sözlük
@@ -246,7 +247,83 @@ başlıklar toplam 8 KB. Sunucunun kendi başlıkları (`request-timeout`, `xdc-
 `call-initiation`, `temporal-principal-*`) reddedilir. Girdi ve eşzamanlı sonuç `MaxPayloadBytes`'ı aşamaz (girdi aşarsa run
 sonlanır), eşzamansız işlem jetonu 4 096 bayttır.
 
-## 5. Testler
+## 5. Eşzamansız işlem: tamamlanma geri çağrıları
+
+Uzun süren işlemde handler bir workflow başlatır ve hemen bir **jetonla** (operation token) döner; işlem `Started` olur.
+Çağıran sonucu beklerken hiçbir çağrı açık tutulmaz. Workflow bitince sonucunu bildireceği yer, başlatma isteğindeki
+**tamamlanma geri çağrısıdır** (Temporal: completion callback): bir adres ve başlıkları.
+
+### 5.1 Anahtar dosyalar
+
+| Dosya | Sorumluluk |
+| --- | --- |
+| [NexusCallbacks.cs](../../src/Seyir.Core/Nexus/NexusCallbacks.cs) | Adres ve jeton, kapanış olayının işlem sonucuna çevrilmesi, başlangıç linki |
+| [FlowMachine.Callbacks.cs](../../src/Seyir.Core/Flows/FlowMachine.Callbacks.cs) | Handler workflow'undaki kayıt: durumlar, ardıla taşıma, teslimin zamanlanması ve geri çekilmesi |
+| [CompletionCallbacks.cs](../../src/Seyir.Features/WorkflowApi/CompletionCallbacks.cs) | Başlatma isteğindeki geri çağrıların doğrulanması |
+| [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs) | `FlowRelayHandler.HandleCallbackAsync`: teslimi yapar ([04](04-cell-kuyruklar.md)) |
+| [FlowRelay.cs](../../src/Seyir.Core/Flows/FlowRelay.cs) | `RelayTarget.CompleteNexusAsync`: sonucu çağıranın run'ına uygular |
+
+### 5.2 Akış
+
+```mermaid
+sequenceDiagram
+    participant C as Çağıran run
+    participant W as Handler worker'ı (SDK)
+    participant H as Handler'ın workflow'u
+    participant R as Relay kuyruğu (handler'ın cell'i)
+    C->>W: StartOperation (callback = temporal://system, jeton)
+    W->>H: StartWorkflowExecution (completion_callbacks)
+    W-->>C: eşzamansız başladı (operation token)
+    Note over C: NexusOperationStarted
+    H->>H: zincir bitti, geri çağrı Scheduled
+    H->>R: RelayRecord (callback_index), kapanışla aynı yazı
+    R->>R: kapanış olayını journal'dan oku
+    R->>C: DeliverNexusCompletion (gerekirse düğümler arası)
+    Note over C: NexusOperationCompleted / Failed / Canceled, yeni turn
+    R->>H: Succeeded yazılır
+```
+
+### 5.3 Handler tarafı
+
+- **Kayıt:** `CompletionCallbackInfo` (`FlowPartKind.Callback`, MongoDB'de `flow_run.callbacks`), 1'den başlayan sıra numarasıyla. Başlatmayla ya
+  da çalışan run'a eklemeyle (`OnConflictOptions.AttachCompletionCallbacks`, [05](05-flow-cekirdek.md) §4.2) doğar, run silinene kadar durur. Sözlük yalnızca
+  geri çağrısı olan run'da kurulur.
+- **Durumlar:** `Standby` → `Scheduled` (zincir bitti) → `Succeeded` ya da `Failed`. Hedefe ulaşılamazsa `BackingOff`, sonra yeniden
+  `Scheduled`: 1 sn'den 1 saate, alarm `RelayRetry` (`callback_index`). Hepsi **kapanmış run'da** olur.
+- **Zincir:** continue-as-new, retry ve cron'da geri çağrılar ardıl run'a kopyalanır ve kapanan run bildirmez; sonuç zincirin son
+  run'ından gider. Reset'te de yeni run devralır: reset noktasından önce eklenenler geçmişten, sonrakiler yeniden uygulanarak.
+  Sonlandırılan run yalnızca yeni run'ın devralmadıklarını (reset başka zincirin run'ından yapıldıysa) bildirir.
+- **Silme:** `HasPendingCallbacks` olan run silinmez (`DeleteRunAsync` `Busy` döner). Son geri çağrı kesinleşince bekleyen
+  silme hemen sürer (`ResumeDeletion`).
+- **Sonuç:** tamamlanmada ilk payload; başarısızlıkta hata olduğu gibi; iptalde `operation canceled`; sonlandırma ve zaman
+  aşımında yalnızca tür (`operation terminated`, `operation exceeded internal timeout`): iç neden başka namespace'e söylenmez.
+
+### 5.4 Çağıran tarafı
+
+[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L326) sonucu uygular:
+
+- **Kanıt** istek kimliğidir (128 bit rastgele). Jeton (`NexusCallbackToken`) realm, flow, run, zamanlama olayı ve istek
+  kimliğini taşır, imzalı değildir; kimliği tutmayan sonuç `Invalid` olur.
+- **Erken sonuç:** workflow, başlatma çağrısının cevabından önce bitebilir. O zaman `NexusOperationStarted` olayı geri çağrıdaki
+  jeton, başlama zamanı ve linkle önce yazılır. Geç gelen cevap `Stale` olur.
+- **Reset edilmiş çağıran:** işlem jetondaki run'da yoksa ya da run kapalıysa bir kez güncel run'a bakılır; reset işlemi aynı
+  istek kimliğiyle taşımıştır. İstek kimliği tutmadıysa bakılmaz.
+- **Bekleyen yoksa** (çağıran kapandı, işlem süresi doldu, ikinci teslim) teslim `NotFound` döner, geri çağrı `Failed` olur ve
+  yinelenmez.
+- 2 MB'ı aşan sonuç işlemi başarısız bitirir.
+
+Teslim **en az bir kezdir**: sonuç çağırana yazılıp kaydın `Succeeded` yapılması arasında düğüm düşerse yineleme `NotFound` alır ve kayıt
+`Failed` görünür. Çağıranın sonucu yine doğrudur.
+
+### 5.5 Sınırlar ve biçim kapısı
+
+Run başına en çok 32 geri çağrı (`FlowMachineLimits.MaxCallbacks`), adres 1 000 bayt, başlıklar 8 192 bayt. `temporal://system` dışındaki adres
+`InvalidArgument`'tır. Başlık adları küçük harfe çevrilir; geri çağrının taşıdığı link istekte de varsa olaya bir kez yazılır.
+
+Küme biçim düzeyi 8 (`RecordFormats.NexusCallback`) gelene kadar `completion_callbacks`'li başlatma `FailedPrecondition` alır: eski düğüm bu
+parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken eşzamansız işlem başlatılamaz, çağrı geri çekilerek bekler.
+
+## 6. Testler
 
 - `NexusEndpointStoreContract`: bellek içi depo, SQLite, PostgreSQL ve MongoDB'de aynı sözleşme ([13](13-test-altyapi.md)).
 - `NexusEndpointRegistryTests`: önbellek ne zaman depoya gider, depo hatası, geç biten okuma.
@@ -260,8 +337,13 @@ sonlanır), eşzamansız işlem jetonu 4 096 bayttır.
 - `NexusOutboundHandlerTests`: gerçek SQLite ve sahte hedefle istek, sonuç, motorun yeniden yüklenmesi, erteleme.
 - `NexusOperationTests`: gerçek .NET SDK worker'ıyla workflow'dan çağrı: sonuç, yeniden deneme, hata, süre aşımı.
 - `MultiNodeTests.A_nexus_request_offered_on_either_node_returns_from_the_worker_of_the_other`: teslim iki düğümden de yapılır.
+- `NexusCallbackTests`: geri çağrılar gerçek SQLite ile: erken ve olağan sonuç, yanlış istek kimliği, ulaşılamayan çağıran, silmenin
+  beklemesi, zincir, paylaşılan workflow, iki tarafın reset'i, bozuk jeton, hata türleri.
+- `NexusAsyncOperationTests`: .NET SDK'nın `WorkflowRunOperationHandler`'ı, çağıran ve handler ayrı namespace'lerde.
+- `MultiNodeTests.Nexus_operations_finish_when_the_caller_and_the_handler_live_on_different_nodes`: sonuç düğüm değiştirir.
+- `StartMetadataTests.Completion_callbacks_are_validated_normalized_and_written_to_the_start_event`: API doğrulaması.
 
-## 6. Değişiklik yaparken dikkat
+## 7. Değişiklik yaparken dikkat
 
 - `INexusEndpointStore`'a yeni bir yazı eklersen tablo sürümünü aynı transaction'da artırmalı; yoksa diğer düğümler
   değişikliği hiç görmez (yalnızca sürüme bakarlar).
@@ -270,11 +352,13 @@ sonlanır), eşzamansız işlem jetonu 4 096 bayttır.
 - İşlemin durumunu değiştiren yeni bir yol `Pending.UpsertNexus`'a eklemeli ve bekleyen çağrı kaydını bayatlatmalı (deneme ya da
   erteleme sayısı); yoksa kuyruktaki eski kayıt ikinci bir çağrı yapar.
 - `NexusCallOutcome` rastgelelik (sapma) dışarıdan alır: makine belirlenimci kalmalı.
+- Run'ı kapatan ya da ardıl run doğuran yeni bir yol geri çağrıları ya teslim etmeli ya da ardıla taşımalı (`ScheduleCallbacks`,
+  `CallbacksToCarry`); ikisi birden olursa çağıran sonucu erken alır, hiçbiri olmazsa süresiz bekler.
 
-## 7. Bilinen eksikler
+## 8. Bilinen eksikler
 
-- Eşzamansız işlemin sonucu gelemez (geri çağrı yok): handler jeton dönerse işlem `Started` kalır, süresi yoksa run kapanana kadar.
-- İşlem iptal edilemez; `DescribeWorkflowExecution` bekleyen işlemleri göstermez; duraklatılmış workflow'un çağrıları sürer.
+- Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update ve standalone activity geri çağrıları, dış HTTP adresi yok.
+- İşlem iptal edilemez; `DescribeWorkflowExecution` bekleyen işlemleri ve geri çağrıları göstermez; duraklatılmış workflow'un çağrıları sürer.
 - Poll'daki worker sürümü alanları (`deployment_options`) yok sayılır; öbür poll'lardaki gibi.
 - Dış (`external`) hedefli endpoint kaydedilebilir ama çağrılamaz.
 - Arayüz endpoint oluşturmaz ve değiştirmez; Temporal CLI'ın `temporal operator nexus endpoint` komutları kullanılır.

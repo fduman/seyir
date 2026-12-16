@@ -644,12 +644,16 @@ public sealed partial class FlowEngine
                     return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, // aynı isteğin tekrarı (Temporal: Started = true)
                         RunStatus: currentStatus), null);
                 }
-                if (request.OnConflict is { RequestId: true } && await ReadAsync(currentRef, m => m.HasAttachedRequest(request.RequestId), ct))
+                if ((request.OnConflict is { RequestId: true } || request.Callbacks.Count > 0)
+                    && await ReadAsync(currentRef, m => (Known: m.HasAttachedRequest(request.RequestId), Start: m.StartedByRequest(request.RequestId)), ct)
+                        is { Known: true } attachedRequest)
                 {
                     // Bu run'a eklenmiş isteğin tekrarı, run kapanmış olsa da (Temporal: RequestIds denetimi yeniden kullanım
                     // politikasından önce). Yalnızca ekleme isteyen isteklerde bakılır: diğerlerinin ek okuma maliyeti olmasın.
-                    return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus) { Attached = true },
-                        null);
+                    return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus)
+                    {
+                        Attached = !attachedRequest.Start,
+                    }, null);
                 }
                 if (current.Status == FlowRunStatus.Running)
                 {
@@ -674,7 +678,8 @@ public sealed partial class FlowEngine
                             break;
                         case WorkflowIdConflictPolicy.UseExisting when request.OnConflict is { } attach:
                             string attachedId = attach.RequestId ? request.RequestId : "";
-                            result = await UpdateAsync(running, (m, now) => m.AttachToRun(attachedId, attach.Links ? request.Links : [], now), ct);
+                            result = await UpdateAsync(running, (m, now) => m.AttachToRun(attachedId, attach.Links ? request.Links : [], now,
+                                attach.Callbacks ? request.Callbacks : []), ct);
                             if (result.Status == FlowCallStatus.Ok)
                             {
                                 return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false) { Attached = attach.RequestId }, null);
@@ -1212,6 +1217,7 @@ public sealed partial class FlowEngine
         long Size() => (started.Input?.CalculateSize() ?? 0) + (started.Header?.CalculateSize() ?? 0)
             + (successor.Request.Memo?.CalculateSize() ?? 0) + (started.SearchAttributes?.CalculateSize() ?? 0)
             + (continuation?.ContinuedFailure?.CalculateSize() ?? 0)
+            + successor.Request.Callbacks.Sum(c => c.CalculateSize())
             + (continuation?.LastCompletionResult?.CalculateSize() ?? 0);
         if (continuation is not null && Size() > budget && continuation.ContinuedFailure is { } failure)
         {
@@ -1785,7 +1791,7 @@ public sealed partial class FlowEngine
     /// Kapanmış run'ı kalıcı olarak siler (saklama süresi ya da DeleteWorkflowExecution; Temporal: DeleteExecutionTask).
     /// Aynı yazıda görünürlük kaydının silinmesi (catalog) ve journal ağacının temizliği (hemen ateşlenen alarm) kuyruğa
     /// girer: ağaç büyük olabilir, parça parça ve kullanılmıyorsa silinir. Çalışan run silinmez; kapanış işleri (ebeveyne
-    /// bildirim, child'lara kapanış politikası) bitmediyse <see cref="FlowDeleteStatus.Busy"/>. <paramref name="requested"/>
+    /// bildirim, child'lara kapanış politikası, tamamlanma geri çağrıları) bitmediyse <see cref="FlowDeleteStatus.Busy"/>. <paramref name="requested"/>
     /// değilse (saklama süresi) süre yeniden hesaplanır; dolmadıysa <see cref="FlowDeleteStatus.NotDue"/> ve zamanı.
     /// </summary>
     public async ValueTask<FlowDeleteResult> DeleteRunAsync(FlowRef flow, bool requested, CancellationToken ct)
@@ -1813,7 +1819,7 @@ public sealed partial class FlowEngine
                         return new FlowDeleteResult(FlowDeleteStatus.Running);
                     }
                     // Kapanış işi ya da türü tanınmayan (daha yeni bir düğümün) bekleyen bağlantı varsa run silinmez.
-                    if (machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close || !Queues.FlowRelayHandler.IsKnownKind(l.Kind)))
+                    if (machine.HasPendingCallbacks || machine.Links.Values.Any(l => l.Kind == Protocol.Persistence.LinkKind.Close || !Queues.FlowRelayHandler.IsKnownKind(l.Kind)))
                     {
                         return new FlowDeleteResult(FlowDeleteStatus.Busy);
                     }

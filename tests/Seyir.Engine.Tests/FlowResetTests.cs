@@ -136,11 +136,11 @@ public sealed class FlowResetTests : IAsyncLifetime
         var reset = await ResetAsync(flow, 5, reapply: reapplySignals);
         Assert.Equal(FlowCallStatus.Ok, reset.Status);
         var newRun = flow with { RunId = reset.RunId };
-        Assert.Equal(["before", "after", "buffered"],
+        Assert.Equal([(await _engine.ReadAsync(flow, m => m.Info.CreateRequestId, Ct))!, "before", "after", "buffered"], // ilki workflow'u başlatan istek
             await _engine.ReadAsync(newRun, m => m.Info.AttachedRequests.Select(a => a.RequestId).ToArray(), Ct) ?? []);
         var history = await HistoryAsync(newRun);
         Assert.Equal(await _engine.ReadAsync(newRun, m => m.Info.AttachedRequests.Select(a => a.EventId).ToArray(), Ct) ?? [],
-            history.Where(e => e.EventType == EventType.WorkflowExecutionOptionsUpdated).Select(e => e.EventId));
+            history.Where(e => e.EventType is EventType.WorkflowExecutionStarted or EventType.WorkflowExecutionOptionsUpdated).Select(e => e.EventId));
         Assert.Equal(reapplySignals ? 1 : 0, history.Count(e => e.EventType == EventType.WorkflowExecutionSignaled));
     }
 

@@ -66,6 +66,9 @@ public sealed record FlowStartRequest(
     /// <summary>UseExisting çalışan run'ı bulunca isteğin ona eklenecek kısımları (Temporal: OnConflictOptions); null ise run değişmez.</summary>
     public FlowAttachOptions? OnConflict { get; init; }
 
+    /// <summary>Zincir bitince sonucun bildirileceği yerler (Temporal: completion_callbacks); ardıl run'lara taşınır.</summary>
+    public IReadOnlyList<Callback> Callbacks { get; init; } = [];
+
     /// <summary>Realm'in adı (Temporal: namespace); hedef namespace'i boş komutların olaylarına yazılır.</summary>
     public string? RealmName { get; init; }
 
@@ -105,7 +108,8 @@ public sealed record FlowStartRequest(
 /// <summary>Başlatma isteğinin çalışan run'a eklenecek kısımları (Temporal: OnConflictOptions).</summary>
 /// <param name="RequestId">İstek kimliği eklenir: aynı isteğin tekrarı bu run'ı bulur.</param>
 /// <param name="Links">İsteğin linkleri <c>WorkflowExecutionOptionsUpdated</c> olayına yazılır.</param>
-public sealed record FlowAttachOptions(bool RequestId, bool Links);
+/// <param name="Callbacks">İsteğin tamamlanma geri çağrıları eklenir (Temporal: istek kimliğini eklemeyi de gerektirir).</param>
+public sealed record FlowAttachOptions(bool RequestId, bool Links, bool Callbacks = false);
 
 /// <summary>Eager başlatmada ilk turn'ü alacak worker (poll kimliği ve istek kimliği).</summary>
 public sealed record FlowEagerTurn(string Identity, string RequestId);
@@ -339,6 +343,9 @@ public sealed record FlowMachineLimits
     /// </summary>
     public int MaxAttachedRequests { get; init; } = 2_000;
 
+    /// <summary>Bir run'ın tamamlanma geri çağrıları (Temporal: system.maxCallbacksPerWorkflow, varsayılan 32).</summary>
+    public int MaxCallbacks { get; init; } = 32;
+
     /// <summary>
     /// Realm'in saklama süresi (Temporal: namespace retention): run kapanırken kapanış zamanı + bu süreye silme alarmı kurulur.
     /// Null dönerse (süre henüz bilinmiyor) alarm <see cref="FlowMachine.UnknownRetentionRecheck"/> sonraya kurulur ve
@@ -419,9 +426,11 @@ public sealed record FlowChanges(
 
     public IReadOnlyCollection<long> DeleteNexusOperations { get; init; } = [];
 
+    public IReadOnlyCollection<long> UpsertCallbacks { get; init; } = [];
+
     public bool IsEmpty => Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
         && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && UpsertLinks.Count == 0 && DeleteLinks.Count == 0 && Tasks.Count == 0
-        && UpsertNexusOperations.Count == 0 && DeleteNexusOperations.Count == 0;
+        && UpsertNexusOperations.Count == 0 && DeleteNexusOperations.Count == 0 && UpsertCallbacks.Count == 0;
 }
 
 /// <summary>
@@ -627,6 +636,11 @@ public sealed partial class FlowMachine
         };
         started.UserMetadata = request.UserMetadata;
         started.Links.AddRange(request.Links);
+        if (request.Callbacks.Count > 0)
+        {
+            started.WorkflowExecutionStartedEventAttributes.CompletionCallbacks.AddRange(request.Callbacks);
+            machine.AddCallbacks(request.Callbacks, request.RequestId, now);
+        }
         if (request.Parent is { } parent)
         {
             var attrs = started.WorkflowExecutionStartedEventAttributes;
@@ -705,7 +719,8 @@ public sealed partial class FlowMachine
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
     public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms,
         IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null, IEnumerable<LinkInfo>? links = null,
-        Func<long, bool>? storedInput = null, IEnumerable<NexusOperationInfo>? nexusOperations = null)
+        Func<long, bool>? storedInput = null, IEnumerable<NexusOperationInfo>? nexusOperations = null,
+        IEnumerable<CompletionCallbackInfo>? callbacks = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(steps);
@@ -720,6 +735,7 @@ public sealed partial class FlowMachine
             storedInput)
         {
             _nexus = nexusOperations?.ToDictionary(o => o.ScheduledEventId),
+            _callbacks = callbacks?.ToDictionary(c => c.Index),
         };
     }
 
@@ -1353,7 +1369,7 @@ public sealed partial class FlowMachine
         }
         if (record.WorkCase == AlarmRecord.WorkOneofCase.RelayRetry)
         {
-            return RequeueLink(record.RelayRetry, now); // kapanış işleri kapanmış run'da da sürer
+            return record.RelayRetry.CallbackIndex > 0 ? RequeueCallback(record.RelayRetry, now) : RequeueLink(record.RelayRetry, now); // kapanış işleri kapanmış run'da da sürer
         }
         if (!IsRunning)
         {
@@ -1411,6 +1427,7 @@ public sealed partial class FlowMachine
         {
             _closedNow = false;
             AddCloseLink();
+            ScheduleCallbacks();
             AddRetentionAlarm();
         }
         if (_catalogChanged)
@@ -1448,6 +1465,7 @@ public sealed partial class FlowMachine
             UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
             UpsertNexusOperations = Pending.UpsertNexus.Count == 0 ? [] : [.. Pending.UpsertNexus],
             DeleteNexusOperations = Pending.DeleteNexus.Count == 0 ? [] : [.. Pending.DeleteNexus],
+            UpsertCallbacks = Pending.UpsertCallbacks.Count == 0 ? [] : [.. Pending.UpsertCallbacks],
         };
         _inbox.AddRange(Pending.NewInbox);
         Pending.NewEvents.Clear();
@@ -1461,6 +1479,7 @@ public sealed partial class FlowMachine
         Pending.DeleteLinks.Clear();
         Pending.UpsertNexus.Clear();
         Pending.DeleteNexus.Clear();
+        Pending.UpsertCallbacks.Clear();
         Pending.Tasks.Clear();
         ReleasePendingIfEmpty(); // gözlem yoksa koleksiyonlar şimdi, varsa TakeObservations'ta havuza döner
         return changes;
@@ -1920,6 +1939,7 @@ public sealed partial class FlowMachine
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
             Watcher = Info.CloseWatcher,
+            Callbacks = CallbacksToCarry(),
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult, ChainStart),
@@ -2001,11 +2021,7 @@ public sealed partial class FlowMachine
         if (_links.TryGetValue(initiatedEventId, out var closing) && closing.Kind == LinkKind.Close)
         {
             RemoveLink(initiatedEventId); // kapanış işleri bitti (run kapalıdır)
-            if (Info.DeletionRequested && !_links.Values.Any(l => l.Kind == LinkKind.Close))
-            {
-                // Silme bunu bekliyordu: ertelemenin dolmasını beklemeden.
-                AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry { Requested = true }));
-            }
+            ResumeDeletion(now);
             return FlowOpResult.Ok;
         }
         if (!IsRunning)
@@ -2086,6 +2102,15 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 #pragma warning restore CS0612
+
+    /// <summary>İstenen silme kapanış işlerini bekliyordu: sonuncusu bittiyse ertelemenin dolmasını beklemeden silinir.</summary>
+    private void ResumeDeletion(DateTimeOffset now)
+    {
+        if (Info.DeletionRequested && !HasPendingCallbacks && !_links.Values.Any(l => l.Kind == LinkKind.Close))
+        {
+            AddAlarmTask(now, NewAlarmRecord(r => r.Retention = new RetentionExpiry { Requested = true }));
+        }
+    }
 
     /// <summary>Hedef realm'in adı ve kimliği: komutta namespace yoksa bu çalıştırmanınki (Temporal ile aynı).</summary>
     private (string Name, string Id) TargetRealm(string ns) =>
@@ -3577,6 +3602,7 @@ public sealed partial class FlowMachine
             RealmName = Info.RealmName,
             Parent = ParentOf(Info),
             Watcher = Info.CloseWatcher,
+            Callbacks = CallbacksToCarry(),
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult, ChainStart),

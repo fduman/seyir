@@ -152,6 +152,7 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         foreach (var (k, v) in m.UpsertAlarms) set["alarms." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in m.UpsertLinks) set["links." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in m.UpsertNexusOperations) set["nexus." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
+        foreach (var (k, v) in m.UpsertCallbacks) set["callbacks." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         // Aynı yazıda hem silinen hem eklenen anahtarda ekleme kazanır (PostgreSQL'de silmeler önce uygulanır).
         foreach (long k in m.DeleteSteps) if (!m.UpsertSteps.ContainsKey(k)) unset["steps." + MongoKeys.Field(k)] = "";
         foreach (string k in m.DeleteAlarms) if (!m.UpsertAlarms.ContainsKey(k)) unset["alarms." + MongoKeys.Field(k)] = "";
@@ -225,6 +226,11 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         {
             foreach (var e in nexus.AsBsonDocument) nexusOperations[MongoKeys.UnfieldLong(e.Name)] = MongoKeys.AsBlob(e.Value);
         }
+        var callbacks = new Dictionary<long, Blob>();
+        if (run.TryGetValue("callbacks", out var stored))
+        {
+            foreach (var e in stored.AsBsonDocument) callbacks[MongoKeys.UnfieldLong(e.Name)] = MongoKeys.AsBlob(e.Value);
+        }
         foreach (var doc in inputs) stepInputs[doc["_id"]["k"].AsInt64] = MongoKeys.AsBlob(doc["d"]);
         var inbox = run["inbox"].AsBsonArray.Select(MongoKeys.AsBlob).ToList();
 
@@ -233,6 +239,7 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         {
             StepInputs = stepInputs,
             NexusOperations = nexusOperations,
+            Callbacks = callbacks,
             JournalTreeId = MongoKeys.AsGuid(run["tree"]),
         };
         return new FlowRecord(snapshot, inbox);
@@ -458,6 +465,12 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
             var nexus = new BsonDocument();
             foreach (var (k, v) in s.NexusOperations) nexus[MongoKeys.Field(k)] = MongoKeys.Blob(v);
             run["nexus"] = nexus;
+        }
+        if (s.Callbacks.Count > 0)
+        {
+            var callbacks = new BsonDocument();
+            foreach (var (k, v) in s.Callbacks) callbacks[MongoKeys.Field(k)] = MongoKeys.Blob(v);
+            run["callbacks"] = callbacks;
         }
         models.Add(new BulkWriteInsertOneModel<BsonDocument>(Ns(MongoNames.FlowRun), run));
         foreach (var (k, v) in s.StepInputs)

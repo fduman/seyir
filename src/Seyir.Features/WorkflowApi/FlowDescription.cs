@@ -54,7 +54,10 @@ internal static class FlowDescription
         {
             response.WorkflowExtendedInfo.RequestIdInfos[attached.RequestId] = new RequestIdInfo
             {
-                EventType = EventType.WorkflowExecutionOptionsUpdated, EventId = attached.EventId, Buffered = attached.EventId == 0,
+                // Reset run'ında 1: workflow'u başlatan istek.
+                EventType = attached.EventId == 1 ? EventType.WorkflowExecutionStarted : EventType.WorkflowExecutionOptionsUpdated,
+                EventId = attached.EventId,
+                Buffered = attached.EventId == 0,
             };
         }
         if (!m.IsRunning)

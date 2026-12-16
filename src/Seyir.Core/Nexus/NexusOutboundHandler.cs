@@ -139,6 +139,9 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
                 Operation = attributes.Operation,
                 RequestId = work.Operation.RequestId,
                 Payload = attributes.Input,
+                // Eşzamansız işlemin sonucu bu adrese gelir (RelayTarget).
+                Callback = NexusCallbacks.SystemUrl,
+                CallbackHeader = { [NexusCallbacks.TokenHeader] = NexusCallbacks.TokenOf(source, work.Operation) },
                 Links = { NexusLinks.ToEvent(work.RealmName, source.FlowId, source.RunId.ToString(), scheduled.EventId, scheduled.EventType) },
             },
         };

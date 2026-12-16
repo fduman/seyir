@@ -79,6 +79,7 @@ public sealed partial class WorkflowServiceEndpoint
                 start.SearchAttributes, start.Header, start.WorkflowStartDelay)
             {
                 UserMetadata = start.UserMetadata, Priority = start.Priority, Links = start.Links, OnConflict = start.OnConflictOptions,
+                Callbacks = start.CompletionCallbacks,
             };
             (engine, startRequest) = await PrepareStartAsync(fields, signal: null, context);
         }
@@ -161,9 +162,9 @@ public sealed partial class WorkflowServiceEndpoint
         {
             return InvalidArgument("Operation namespace did not match request's namespace.");
         }
-        if (start.ContinuedFailure is not null || start.LastCompletionResult is not null || start.CompletionCallbacks.Count > 0)
+        if (start.ContinuedFailure is not null || start.LastCompletionResult is not null)
         {
-            return new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult/CompletionCallbacks are not supported by this Seyir server yet."));
+            return new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult are not supported by this Seyir server yet."));
         }
         if (!string.IsNullOrEmpty(start.CronSchedule))
         {

@@ -6,6 +6,7 @@ using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Core.Queues;
 using Seyir.Core.Realms;
 using Seyir.Core.Visibility;
 using Seyir.Features.Node;
@@ -105,9 +106,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(context);
-        if (request.ContinuedFailure is not null || request.LastCompletionResult is not null || request.CompletionCallbacks.Count > 0)
+        if (request.ContinuedFailure is not null || request.LastCompletionResult is not null)
         {
-            throw new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult/CompletionCallbacks are not supported by this Seyir server yet."));
+            throw new RpcException(new Status(StatusCode.Unimplemented, "ContinuedFailure/LastCompletionResult are not supported by this Seyir server yet."));
         }
         var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
             request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
@@ -115,6 +116,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             request.SearchAttributes, request.Header, request.WorkflowStartDelay)
         {
             UserMetadata = request.UserMetadata, Priority = request.Priority, Links = request.Links, OnConflict = request.OnConflictOptions,
+            Callbacks = request.CompletionCallbacks,
         };
         var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
         bool eager = request.RequestEagerExecution && start.FirstTurnDelay is null && start.CronSchedule is null;
@@ -135,7 +137,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 Link = StartLink(request.Namespace, start, result),
             },
             FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.FailedPrecondition,
-                "Cannot attach the request to the running workflow: its attached request or history limit was reached.")),
+                "Cannot attach the request to the running workflow: its attached request, callback or history limit was reached.")),
             FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result),
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
             FlowCallStatus.Blocked => throw Blocked(result),
@@ -244,6 +246,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         public Google.Protobuf.Collections.RepeatedField<Link> Links { get; init; } = [];
 
         public Temporalio.Api.Workflow.V1.OnConflictOptions? OnConflict { get; init; }
+
+        public Google.Protobuf.Collections.RepeatedField<Callback> Callbacks { get; init; } = [];
     }
 
     /// <summary>Başlatma yanıtının linki (Temporal): run'ın başlangıç olayı ya da isteğin eklendiği olay.</summary>
@@ -261,6 +265,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
         RequireValidPriority(f.Priority);
         RequestLinks.Validate(f.Links);
+        var callbacks = CompletionCallbacks.Validate(f.Callbacks, node.Options.Engine.MachineLimits.MaxCallbacks);
+        if (callbacks.Count > 0)
+        {
+            RequireFormat(RecordFormats.NexusCallback, "CompletionCallbacks");
+        }
         Require(f.OnConflict is not { AttachCompletionCallbacks: true, AttachRequestId: false },
             "attaching request ID is required for attaching completion callbacks");
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
@@ -344,8 +353,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             RealmName = NamespaceOf(f.Namespace),
             UserMetadata = f.UserMetadata,
             Priority = f.Priority,
-            Links = signal is null ? f.Links : [], // signal-with-start'ta linkler signal olayına yazılır (Temporal)
-            OnConflict = f.OnConflict is { } attach ? new FlowAttachOptions(attach.AttachRequestId, attach.AttachLinks) : null,
+            Links = signal is null ? CompletionCallbacks.WithoutDuplicates(f.Links, callbacks) : [], // signal-with-start'ta linkler signal olayına yazılır (Temporal)
+            OnConflict = f.OnConflict is { } attach ? new FlowAttachOptions(attach.AttachRequestId, attach.AttachLinks, attach.AttachCompletionCallbacks) : null,
+            Callbacks = callbacks,
         };
         return (engine, start);
     }
@@ -551,7 +561,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>
     /// Özellik, kümedeki bütün düğümler onu tanıyana kadar kapalı (<see cref="ClusterFormat"/>): kademeli yükseltme
-    /// sürerken eski bir düğüm yazılanı yanlış okurdu. Şu an kapılı özellik yok; yeni bir contract adımıyla gelen özellik
+    /// sürerken eski bir düğüm yazılanı yanlış okurdu. Yeni bir contract adımıyla gelen özellik
     /// bununla açılır. Bekleyen bir contract adımı sonraki expand adımlarını da bekletir: bir özellik o adımlardan birinin
     /// tablosuna dayanıyorsa <see cref="ClusterFormat.AppliedVersion"/>'a da bakmalı.
     /// </summary>

@@ -239,8 +239,14 @@ public static class MongoSchema
     /// </summary>
     public static MongoSchemaStep FormatNexusOperation { get; } = new(7, "contract_format_nexus_operation", MigrationPhase.Contract, [], []);
 
+    /// <summary>
+    /// Sürüm 8 (contract): bütün düğümler tamamlanma geri çağrılarını tanıyor (<c>RecordFormats.NexusCallback</c>, PostgreSQL:
+    /// 0008_contract_format_nexus_callback). <c>flow_run</c> belgesinin <c>callbacks</c> alanında dururlar; alan ilkiyle oluşur.
+    /// </summary>
+    public static MongoSchemaStep FormatNexusCallback { get; } = new(8, "contract_format_nexus_callback", MigrationPhase.Contract, [], []);
+
     public static IReadOnlyList<ISchemaStep> Steps { get; } =
-        [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority, NexusEndpoints, FormatNexusOperation];
+        [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority, NexusEndpoints, FormatNexusOperation, FormatNexusCallback];
 }
 
 /// <summary>

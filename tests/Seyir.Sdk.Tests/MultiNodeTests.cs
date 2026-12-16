@@ -118,6 +118,22 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Nexus_operations_finish_when_the_caller_and_the_handler_live_on_different_nodes()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        await SplitAsync(a, b);
+        await NexusAsyncOperationTests.WithWorkersAsync(a, async (caller, _, endpoint, queue) =>
+        {
+            // Kimlikler rastgele: çağıran ile handler'ın cell'leri iki düğüme dağılır, sonuçların bir kısmı düğüm değiştirir.
+            var handles = await Task.WhenAll(Enumerable.Range(0, 12).Select(i =>
+                NexusAsyncOperationTests.StartAsync(caller, endpoint, queue, $"order-{Guid.NewGuid():N}|{i}")));
+            var results = await Task.WhenAll(handles.Select(h => h.GetResultAsync()));
+            Assert.Equal(Enumerable.Range(0, 12).Select(i => $"bitti:{i}"), results);
+        });
+    }
+
+    [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
         using var spans = new SpanRecorder();

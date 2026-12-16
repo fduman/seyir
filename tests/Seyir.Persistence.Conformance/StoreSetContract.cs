@@ -434,6 +434,27 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Completion_callbacks_are_stored_with_the_run_and_updated()
+    {
+        var snap = Snapshot("callbacks") with { Callbacks = new Dictionary<long, Blob> { [1] = B(1), [2] = B(2) } };
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        Assert.Equal(new long[] { 1, 2 }, (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.Callbacks.Keys.Order());
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1)
+            with { UpsertCallbacks = new Dictionary<long, Blob> { [2] = B(22) } }), Ct);
+        var updated = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(new long[] { 1, 2 }, updated.Callbacks.Keys.Order());
+        Assert.Equal(new byte[] { 22 }, updated.Callbacks[2].Data.ToArray());
+
+        // Geri çağrısız başlayan run'a sonradan eklenir.
+        var plain = Snapshot("callbacks-later");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, plain), Ct);
+        Assert.Empty((await Stores.Flows.GetAsync(Cell, plain.Flow, Ct))!.Snapshot.Callbacks);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(plain.Flow, 1)
+            with { UpsertCallbacks = new Dictionary<long, Blob> { [1] = B(1) } }), Ct);
+        Assert.Equal(new byte[] { 1 }, (await Stores.Flows.GetAsync(Cell, plain.Flow, Ct))!.Snapshot.Callbacks[1].Data.ToArray());
+    }
+
+    [Fact]
     public async Task Update_mode_must_match_whether_the_run_is_current()
     {
         var snap = Snapshot("mode");

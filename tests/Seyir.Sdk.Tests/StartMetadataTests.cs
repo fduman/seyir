@@ -167,6 +167,46 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task Completion_callbacks_are_validated_normalized_and_written_to_the_start_event()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            static Callback To(string url, int headerBytes = 10) =>
+                new() { Nexus = new Callback.Types.Nexus { Url = url, Header = { ["X-Test"] = new string('a', headerBytes) } } };
+            async Task RefusedAsync(string message, params Callback[] callbacks)
+            {
+                var request = Start($"callback-{Guid.NewGuid():N}");
+                request.CompletionCallbacks.Add(callbacks);
+                var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct));
+                Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, error.StatusCode);
+                Assert.Contains(message, error.Status.Detail, StringComparison.Ordinal);
+            }
+            await RefusedAsync("more than 32 callbacks", [.. Enumerable.Repeat(To("temporal://system"), 33)]);
+            await RefusedAsync("does not match any configured callback address", To("https://example.com/cb"));
+            await RefusedAsync("header size longer", To("temporal://system", 9_000));
+
+            string id = $"callback-{Guid.NewGuid():N}";
+            var link = new Link { WorkflowEvent = new Link.Types.WorkflowEvent { Namespace = "default", WorkflowId = "caller", RunId = Guid.NewGuid().ToString() } };
+            var start = Start(id);
+            var callback = To("temporal://system");
+            callback.Links.Add(link);
+            start.CompletionCallbacks.Add(callback);
+            start.Links.Add(link); // SDK'lar linki ikisine de koyar
+            await workflows.StartWorkflowExecutionAsync(start, cancellationToken: Ct);
+            var first = (await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id },
+            }, cancellationToken: Ct)).History.Events[0];
+            Assert.Empty(first.Links);
+            var written = Assert.Single(first.WorkflowExecutionStartedEventAttributes.CompletionCallbacks);
+            Assert.Equal(("x-test", link), (written.Nexus.Header.Keys.Single(), written.Links.Single()));
+        });
+    }
+
+    [Fact]
     public async Task Signal_with_start_keeps_summary_details_and_priority_of_the_new_run()
     {
         await using var server = await TestServer.StartAsync();

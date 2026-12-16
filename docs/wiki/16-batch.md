@@ -31,7 +31,7 @@ alarmı** (`BatchWake`) başlatır.
 | [IBatchWakes.cs](../../src/Seyir.Features/Node/IBatchWakes.cs) | Cell'in alarm işleyicisinden yürütücüye köprü (`CellHostServices.BatchWakes`) |
 | [WorkflowServiceEndpoint.Batch.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs) | Start/Describe/Stop/List RPC'leri, doğrulama, eşzamanlılık sınırı |
 | [BatchOptions.cs](../../src/Seyir.Features/Node/BatchOptions.cs) | Sınırlar (`Seyir:Batch:*`) |
-| [flow.proto `BatchState`](../../protos/seyir/persistence/v1/flow.proto#L344) | Kalıcı durum |
+| [flow.proto `BatchState`](../../protos/seyir/persistence/v1/flow.proto#L386) | Kalıcı durum |
 | [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs#L70) | Görünürlük kaydı: bölüm, iş kimliği, memo'lar |
 | `Schema/0002_contract_format_batch.sql` (iki depo) | Küme biçim düzeyi 2 (şema değişikliği yok) |
 | [BatchTests.cs](../../tests/Seyir.Sdk.Tests/BatchTests.cs) | Uçtan uca API testleri |

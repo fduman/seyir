@@ -4,6 +4,7 @@ using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Nexus;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
 using Temporalio.Api.Common.V1;
@@ -252,35 +253,13 @@ public sealed partial class FlowMachine
                 StartNexusOperation(operation, started, now);
                 break;
             case NexusCallOutcome.Completed completed:
-                var done = NewEvent(EventType.NexusOperationCompleted, now);
-                done.NexusOperationCompletedEventAttributes = new NexusOperationCompletedEventAttributes
-                {
-                    ScheduledEventId = operation.ScheduledEventId,
-                    Result = completed.Result,
-                    RequestId = operation.RequestId,
-                };
-                done.Links.AddRange(completed.Links);
-                FinishNexusOperation(operation, done, now);
+                FinishNexusOperation(operation, NexusCompletedEvent(operation, completed.Result, completed.Links, now), now);
                 break;
             case NexusCallOutcome.Failed failed:
-                var failure = NewEvent(EventType.NexusOperationFailed, now);
-                failure.NexusOperationFailedEventAttributes = new NexusOperationFailedEventAttributes
-                {
-                    ScheduledEventId = operation.ScheduledEventId,
-                    Failure = NexusFailure(operation, failed.Cause),
-                    RequestId = operation.RequestId,
-                };
-                FinishNexusOperation(operation, failure, now);
+                FinishNexusOperation(operation, NexusFailedEvent(operation, failed.Cause, now), now);
                 break;
             case NexusCallOutcome.Canceled canceled:
-                var cancel = NewEvent(EventType.NexusOperationCanceled, now);
-                cancel.NexusOperationCanceledEventAttributes = new NexusOperationCanceledEventAttributes
-                {
-                    ScheduledEventId = operation.ScheduledEventId,
-                    Failure = NexusFailure(operation, canceled.Cause),
-                    RequestId = operation.RequestId,
-                };
-                FinishNexusOperation(operation, cancel, now);
+                FinishNexusOperation(operation, NexusCanceledEvent(operation, canceled.Cause, now), now);
                 break;
             case NexusCallOutcome.TimedOut timedOut:
                 TimeOutNexusOperation(operation, timedOut.Timeout, now);
@@ -335,15 +314,110 @@ public sealed partial class FlowMachine
         {
             AddNexusTimeout(operation, TimeoutType.StartToClose, now + toClose);
         }
+        AddExternal(now, NexusStartedEvent(operation, outcome.Links, now));
+    }
+
+    /// <summary>
+    /// Eşzamansız işlemin sonucu geldi (Temporal: CompletionHandler): handler'ın başlattığı workflow bitti. İşlemin başladığı
+    /// henüz yazılmadıysa (sonuç, başlatma çağrısının cevabını geçti) başlama olayı aynı yazıda sonuçtan önce eklenir; geç
+    /// gelen cevap sonra bayat sayılır. İşlem yoksa <see cref="FlowOpResult.Stale"/> (reset onu yeni run'a taşımış olabilir),
+    /// istek kimliği tutmuyorsa <see cref="FlowOpResult.Invalid"/>.
+    /// </summary>
+    public FlowOpResult CompleteNexusOperation(DeliverNexusCompletion completion, string requestId, DateTimeOffset now)
+    {
+        ArgumentNullException.ThrowIfNull(completion);
+        if (!IsRunning)
+        {
+            return FlowOpResult.Closed;
+        }
+        if (_nexus is null || !_nexus.TryGetValue(completion.ScheduledEventId, out var operation))
+        {
+            return FlowOpResult.Stale;
+        }
+        if (requestId.Length == 0 || operation.RequestId != requestId)
+        {
+            return FlowOpResult.Invalid;
+        }
+        HistoryEvent? started = null;
+        if (operation.State != NexusOperationState.Started)
+        {
+            operation.OperationToken = completion.OperationToken; // hata olayı da taşır
+            started = NexusStartedEvent(operation, completion.Links, now);
+            started.EventTime = completion.StartTime ?? started.EventTime;
+        }
+        var outcome = completion.OutcomeCase switch
+        {
+            DeliverNexusCompletion.OutcomeOneofCase.Completed when TooLarge(completion.Completed.Result) =>
+                NexusFailedEvent(operation, ServerFailure("The result of the Nexus operation exceeds size limit."), now),
+            DeliverNexusCompletion.OutcomeOneofCase.Completed => NexusCompletedEvent(operation, completion.Completed.Result, [], now),
+            DeliverNexusCompletion.OutcomeOneofCase.Canceled => NexusCanceledEvent(operation, completion.Canceled, now),
+            DeliverNexusCompletion.OutcomeOneofCase.Failed => NexusFailedEvent(operation, completion.Failed, now),
+            _ => null,
+        };
+        if (outcome is null)
+        {
+            return FlowOpResult.Invalid;
+        }
+        RemoveNexusOperation(operation.ScheduledEventId);
+        if (started is null)
+        {
+            AddExternal(now, outcome);
+        }
+        else
+        {
+            AddExternal(now, started, outcome);
+        }
+        return FlowOpResult.Ok;
+    }
+
+    private HistoryEvent NexusStartedEvent(NexusOperationInfo operation, IEnumerable<Link> links, DateTimeOffset now)
+    {
         var started = NewEvent(EventType.NexusOperationStarted, now);
         started.NexusOperationStartedEventAttributes = new NexusOperationStartedEventAttributes
         {
             ScheduledEventId = operation.ScheduledEventId,
-            OperationToken = outcome.Token,
+            OperationToken = operation.OperationToken,
             RequestId = operation.RequestId,
         };
-        started.Links.AddRange(outcome.Links);
-        AddExternal(now, started);
+        started.Links.AddRange(links);
+        return started;
+    }
+
+    private HistoryEvent NexusCompletedEvent(NexusOperationInfo operation, Payload? result, IEnumerable<Link> links, DateTimeOffset now)
+    {
+        var completed = NewEvent(EventType.NexusOperationCompleted, now);
+        completed.NexusOperationCompletedEventAttributes = new NexusOperationCompletedEventAttributes
+        {
+            ScheduledEventId = operation.ScheduledEventId,
+            Result = result,
+            RequestId = operation.RequestId,
+        };
+        completed.Links.AddRange(links);
+        return completed;
+    }
+
+    private HistoryEvent NexusFailedEvent(NexusOperationInfo operation, Failure cause, DateTimeOffset now)
+    {
+        var failed = NewEvent(EventType.NexusOperationFailed, now);
+        failed.NexusOperationFailedEventAttributes = new NexusOperationFailedEventAttributes
+        {
+            ScheduledEventId = operation.ScheduledEventId,
+            Failure = NexusFailure(operation, cause),
+            RequestId = operation.RequestId,
+        };
+        return failed;
+    }
+
+    private HistoryEvent NexusCanceledEvent(NexusOperationInfo operation, Failure cause, DateTimeOffset now)
+    {
+        var canceled = NewEvent(EventType.NexusOperationCanceled, now);
+        canceled.NexusOperationCanceledEventAttributes = new NexusOperationCanceledEventAttributes
+        {
+            ScheduledEventId = operation.ScheduledEventId,
+            Failure = NexusFailure(operation, cause),
+            RequestId = operation.RequestId,
+        };
+        return canceled;
     }
 
     /// <summary>İşlem bitti: kayıt silinir, sonuç olayı workflow'a gider.</summary>

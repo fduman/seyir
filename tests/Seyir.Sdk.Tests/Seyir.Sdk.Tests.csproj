@@ -9,7 +9,7 @@
       <PrivateAssets>all</PrivateAssets>
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
-    <PackageReference Include="Temporalio" />
+    <PackageReference Include="Temporalio" Aliases="global,sdk" />
     <PackageReference Include="Testcontainers.PostgreSql" />
     <PackageReference Include="Testcontainers.MongoDb" />
     <ProjectReference Include="../../src/Seyir.Server/Seyir.Server.csproj" />

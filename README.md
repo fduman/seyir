@@ -37,8 +37,7 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 dahil), `CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`,
 `SignalExternalWorkflowExecution`, `RequestCancelExternalWorkflowExecution`, `StartChildWorkflowExecution`,
 `ProtocolMessage` (update), `UpsertWorkflowSearchAttributes` ve `ModifyWorkflowProperties` (memo; `Workflow.Patched`
-bunları kullanır) ve `ScheduleNexusOperation` (bugün yalnızca hemen sonuç dönen işlemler; iptal ve eşzamansız sonuç
-henüz yok). Search attribute'lar kayda göre doğrulanır (bkz. Görünürlük), run'da saklanır, Describe'da döner
+bunları kullanır) ve `ScheduleNexusOperation` (hemen sonuç dönen ve arkasında workflow çalışan işlemler; iptal henüz yok). Search attribute'lar kayda göre doğrulanır (bkz. Görünürlük), run'da saklanır, Describe'da döner
 ve görünürlüğe yazılır.
 Diğer komutlar (`RequestCancelNexusOperation`) turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
@@ -408,7 +407,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   RejectDuplicate, eski TerminateIfRunning) ve `WorkflowIdConflictPolicy` (Fail, UseExisting, TerminateExisting;
   sonlandırma ve yeni run tek transaction'da) ve kayıtlı `SearchAttributes` desteklenir. `OnConflictOptions` ile istek
   kimliği ve linkler UseExisting'in bulduğu çalışan run'a eklenir (`WorkflowExecutionOptionsUpdated`); aynı isteğin tekrarı
-  run kapanmış olsa da onu döner. `CompletionCallbacks` henüz desteklenmez.
+  run kapanmış olsa da onu döner. `CompletionCallbacks` (workflow bitince sonucun bildirileceği yerler; run başına en çok 32)
+  yalnızca küme içi `temporal://system` adresiyle kabul edilir: eşzamansız Nexus işlemleri bunu kullanır. Geri çağrılar ardıl
+  run'lara ve reset'e taşınır; bekleyen geri çağrısı olan run silinmez.
 - **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
   başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. Yeni run doğarsa `UserMetadata` ve `Priority` başlangıç
@@ -578,7 +579,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus'ta eşzamansız işlemlerin sonucu, iptal ve `DescribeWorkflowExecution`'daki bekleyen işlemler; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus'ta iptal, dış HTTP adresleri ve `DescribeWorkflowExecution`'daki bekleyen işlemler; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği

@@ -315,6 +315,7 @@ public static class FlowCodec
             JournalTreeId = new Guid(info.JournalTreeId.Span),
             StepInputs = EncodeInputs(machine, machine.Steps.Keys),
             NexusOperations = EncodeNexus(machine, machine.NexusOperations.Keys),
+            Callbacks = EncodeCallbacks(machine, machine.Callbacks.Keys),
         };
     }
 
@@ -359,6 +360,7 @@ public static class FlowCodec
             UpsertStepInputs = EncodeInputs(machine, changes.UpsertStepInputs),
             UpsertNexusOperations = EncodeNexus(machine, changes.UpsertNexusOperations),
             DeleteNexusOperations = changes.DeleteNexusOperations,
+            UpsertCallbacks = EncodeCallbacks(machine, changes.UpsertCallbacks),
         };
     }
 
@@ -374,6 +376,20 @@ public static class FlowCodec
             (operations ??= [])[id] = Encode(machine.NexusOperations[id]);
         }
         return operations ?? (IReadOnlyDictionary<long, Blob>)System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+    }
+
+    private static IReadOnlyDictionary<long, Blob> EncodeCallbacks(FlowMachine machine, IEnumerable<long> indexes)
+    {
+        if (machine.Callbacks.Count == 0)
+        {
+            return System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+        }
+        Dictionary<long, Blob>? callbacks = null;
+        foreach (long index in indexes)
+        {
+            (callbacks ??= [])[index] = Encode(machine.Callbacks[index]);
+        }
+        return callbacks ?? (IReadOnlyDictionary<long, Blob>)System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
     }
 
     private static IReadOnlyDictionary<long, Blob> EncodeInputs(FlowMachine machine, IEnumerable<long> ids)
@@ -434,7 +450,8 @@ public static class FlowCodec
             limits,
             s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)),
             s.StepInputs.Count == 0 ? static _ => false : s.StepInputs.ContainsKey,
-            s.NexusOperations.Count == 0 ? null : s.NexusOperations.Values.Select(b => Decode(b, NexusOperationInfo.Parser)));
+            s.NexusOperations.Count == 0 ? null : s.NexusOperations.Values.Select(b => Decode(b, NexusOperationInfo.Parser)),
+            s.Callbacks.Count == 0 ? null : s.Callbacks.Values.Select(b => Decode(b, CompletionCallbackInfo.Parser)));
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>

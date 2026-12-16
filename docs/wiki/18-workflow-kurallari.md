@@ -230,10 +230,10 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
   signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
   ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
-  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1238)).
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1254)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
-  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1372)); `PlanQuery` `NotReady` döner (#L1427).
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1378)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
 - Durdurulmuşken biten activity denemesi (worker hatası, SDK'nın "duraklatıldı" üzerine bıraktığı denemenin iptal hatası,
   `StartToClose` ya da `Heartbeat` zaman aşımı) deneme hakkı tüketmez
@@ -280,7 +280,7 @@ activity retry politikasına göre yeniden denenir.
 ## Yeni başlatmayı engelleme (BLOCK_START)
 
 Karar başlatma yazısından önce, motorun başlatma kararında verilir
-([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L756)): yeni bir workflow run'ı doğacaksa (kayıt yok,
+([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L761)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
 uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L192) ile bulunur.
@@ -317,7 +317,7 @@ sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler
 
 **Değerlendirme** (Temporal'daki üç yer):
 
-1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L961), yalnızca `attempt`
+1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L977), yalnızca `attempt`
    ≤ 1). Uyarsa duraklatma yazılır (sonuç `Ok`, ama `StartedTime` boş kalır) ve lane'in görevi düşer; worker'a iş
    verilmez (`FlowTaskStarter.StartStepAsync` başlamayı `StartedTime`'a bakarak anlar). Eager activity'de de
    değerlendirilir (Temporal'da eager başlatma bu yoldan geçmez). Elle sürdürülen (`UnpauseActivity`) ilk deneme, kural
