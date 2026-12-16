@@ -85,7 +85,7 @@ public sealed class OutboundBreakersTests
     }
 
     [Fact]
-    public void The_defer_delay_doubles_up_to_ten_minutes_and_never_ends_before_the_breaker_does()
+    public void The_defer_delay_doubles_up_to_three_minutes_and_never_ends_before_the_breaker_does()
     {
         var open = TimeSpan.FromSeconds(60);
         Assert.Equal(TimeSpan.FromSeconds(1), OutboundProcessor.DeferDelay(OutboundDeferral.QueueFull, 0, open, 0));
@@ -94,7 +94,7 @@ public sealed class OutboundBreakersTests
         Assert.Equal(TimeSpan.FromSeconds(72), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, 0, open, 1));
         Assert.Equal(TimeSpan.FromSeconds(1), OutboundProcessor.DeferDelay(OutboundDeferral.Unreachable, 0, open, 0));
         Assert.Equal(TimeSpan.FromSeconds(30), OutboundProcessor.DeferDelay(OutboundDeferral.Unreachable, 9, open, 0));
-        Assert.Equal(TimeSpan.FromMinutes(10), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, int.MaxValue, open, 0));
+        Assert.Equal(TimeSpan.FromMinutes(3), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, int.MaxValue, open, 0));
     }
 
     [Fact]

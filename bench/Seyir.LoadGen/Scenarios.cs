@@ -238,6 +238,8 @@ public static class Scenarios
     /// <summary>Geçici istemci hatalarında süre sınırlı yeniden deneme (<see cref="LoadOptions.RetryFor"/>).</summary>
     private sealed class Retrier(TimeSpan retryFor)
     {
+        private static readonly TimeSpan LongAttempt = TimeSpan.FromSeconds(30);
+
         public async Task RunAsync(Func<Task> call) => await RunAsync(async () => { await call(); return true; });
 
         public async Task<T> RunAsync<T>(Func<Task<T>> call)
@@ -245,12 +247,18 @@ public static class Scenarios
             long start = Stopwatch.GetTimestamp();
             while (true)
             {
+                long attempt = Stopwatch.GetTimestamp();
                 try
                 {
                     return await call();
                 }
-                catch (Exception e) when (retryFor > TimeSpan.Zero && IsTransient(e) && Stopwatch.GetElapsedTime(start) < retryFor)
+                catch (Exception e) when (retryFor > TimeSpan.Zero && IsTransient(e)
+                    && (Stopwatch.GetElapsedTime(attempt) > LongAttempt || Stopwatch.GetElapsedTime(start) < retryFor))
                 {
+                    if (Stopwatch.GetElapsedTime(attempt) > LongAttempt)
+                    {
+                        start = Stopwatch.GetTimestamp(); // sonucu uzun bekleyen çağrı koptu: kesinti yeni başladı
+                    }
                     await Task.Delay(TimeSpan.FromSeconds(1));
                 }
             }

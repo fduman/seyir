@@ -92,7 +92,8 @@ public sealed class OutboundProcessor
     /// <summary>Deneme çağrısının sonucu başka bir cell'den gelebilir: beklenirken bu aralıkla bakılır.</summary>
     private static readonly TimeSpan ProbeRecheck = TimeSpan.FromSeconds(1);
 
-    private static readonly TimeSpan MaxDeferDelay = TimeSpan.FromMinutes(10);
+    /// <summary>Hedef düzeldikten sonra ertelenmiş bir çağrının en çok bekleyeceği süre (Temporal: yeniden zamanlamanın üst sınırı 3 dk).</summary>
+    private static readonly TimeSpan MaxDeferDelay = TimeSpan.FromMinutes(3);
 
     /// <summary>Ulaşılamayan lane genellikle saniyeler içinde yeni sahibine kavuşur: ertelemesi uzamaz.</summary>
     private static readonly TimeSpan MaxUnreachableDelay = TimeSpan.FromSeconds(30);
@@ -173,7 +174,7 @@ public sealed class OutboundProcessor
 
     /// <summary>
     /// Ertelenen task'ın alarmının gecikmesi: kesici açıksa açık kalma süresinden, yoksa 1 sn'den başlar; her ertelemede iki
-    /// katına çıkar, en çok 10 dk (lane'e ulaşılamıyorsa 30 sn). Sapma yalnızca yukarıdır (%20'ye kadar): kesici açılmadan dönülmez.
+    /// katına çıkar, en çok 3 dk (lane'e ulaşılamıyorsa 30 sn). Sapma yalnızca yukarıdır (%20'ye kadar): kesici açılmadan dönülmez.
     /// </summary>
     public static TimeSpan DeferDelay(OutboundDeferral reason, int previousDeferrals, TimeSpan openDuration, double jitter)
     {

@@ -503,7 +503,7 @@ Giden çağrı kuyruğu (`QueueProcessorOptions.Outbound`, cell başına):
 | `MaxDeferrals` | 8 | Aynı anda yazılan erteleme |
 | `IdleDelay` | 60 sn | Bildirim kaçarsa güvence okuması (Nexus'suz kümede boş okuma az olsun) |
 
-Erteleme gecikmesi (`DeferDelay`): sıra doluysa ya da lane'e ulaşılamıyorsa 1 sn'den, kesici açıksa 60 sn'den başlar, ikiye katlanır, en çok 10 dk (ulaşılamayan lane'de 30 sn); %20'ye kadar yukarı sapma.
+Erteleme gecikmesi (`DeferDelay`): sıra doluysa ya da lane'e ulaşılamıyorsa 1 sn'den, kesici açıksa 60 sn'den başlar, ikiye katlanır, en çok 3 dk (ulaşılamayan lane'de 30 sn); %20'ye kadar yukarı sapma.
 
 Kodda sabit: `DispatchProcessor.UnreachableCooldown` 5 sn, `MaxUnreachableCooldown` 5 dk, 1024 girdi; `FlowAlarmHandler.DeletionRetryDelay` 1 dk, `JournalCleanupBatchesPerAlarm` 5; `FlowRelayHandler` kapanışta child'lara 16 paralel teslim; alarm "zamanı geldi ama tutuluyor" yeniden denemesi 10 ms.
 
