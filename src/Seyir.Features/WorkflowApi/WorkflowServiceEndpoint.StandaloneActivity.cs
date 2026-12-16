@@ -121,6 +121,7 @@ public sealed partial class WorkflowServiceEndpoint
         {
             // Uzun bekleme: durum jetondakinden değişene, activity kapanana ya da süre dolana kadar beklenir.
             var deadline = HistoryPollDeadline(context);
+            using var wake = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, node.Draining);
             while (true)
             {
                 using var watch = engine.WatchChange(flow);
@@ -134,13 +135,7 @@ public sealed partial class WorkflowServiceEndpoint
                 {
                     break;
                 }
-                try
-                {
-                    await watch.Closed.WaitAsync(left < HistoryRecheck ? left : HistoryRecheck, node.Options.Time, context.CancellationToken);
-                }
-                catch (TimeoutException)
-                {
-                }
+                await WaitForSignalAsync(watch, left, wake.Token, context.CancellationToken);
             }
         }
         return await engine.ReadAsync(flow, m => DescribeActivity(m, request), context.CancellationToken)
@@ -241,6 +236,7 @@ public sealed partial class WorkflowServiceEndpoint
         ArgumentNullException.ThrowIfNull(context);
         var (engine, flow) = await ActivityFlowAsync(request.Namespace, request.ActivityId, request.RunId, context);
         var deadline = HistoryPollDeadline(context);
+        using var wake = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken, node.Draining);
         while (true)
         {
             using var watch = engine.WatchClose(flow);
@@ -255,13 +251,7 @@ public sealed partial class WorkflowServiceEndpoint
             {
                 return new PollActivityExecutionResponse { RunId = flow.RunId.ToString() };
             }
-            try
-            {
-                await watch.Closed.WaitAsync(left < HistoryRecheck ? left : HistoryRecheck, node.Options.Time, context.CancellationToken);
-            }
-            catch (TimeoutException)
-            {
-            }
+            await WaitForSignalAsync(watch, left, wake.Token, context.CancellationToken);
         }
     }
 

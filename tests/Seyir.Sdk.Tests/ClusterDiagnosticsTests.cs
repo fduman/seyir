@@ -86,6 +86,10 @@ public sealed class ClusterDiagnosticsTests
         Assert.True(monitor.Collect().DbPendingRequests >= 5_000); // değişim yokken de bekleyenler sürer
         pending.Add(-5_000);
         Assert.True(monitor.Collect().DbPendingRequests < 5_000);
+
+        // Üyeliğin ayrı havuzu iş yükünün göstergelerine karışmaz.
+        pending.Add(5_000, new KeyValuePair<string, object?>("db.client.connection.pool.name", NodeLoadMonitor.MembershipPool));
+        Assert.True(monitor.Collect().DbPendingRequests < 5_000);
     }
 
     [Fact]

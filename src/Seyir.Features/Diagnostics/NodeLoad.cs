@@ -85,6 +85,12 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     internal const string KestrelMeter = "Microsoft.AspNetCore.Server.Kestrel";
     internal const string NpgsqlMeter = "Npgsql";
 
+    /// <summary>
+    /// Üyeliğin ayrı bağlantı havuzunun adı. Havuz göstergeleri iş yükünün havuzunu anlatır: bu havuz sayılsaydı boş duran
+    /// bağlantıları dolu bir iş havuzunu gizlerdi (heartbeat'in gecikmesi üyelik tazeliğinden görünür).
+    /// </summary>
+    public const string MembershipPool = "seyir-membership";
+
     /// <summary>Süresi çağıranın ya da worker'ın beklemesiyle belirlenen RPC'ler (Temporal'ın long poll API'leri; query worker'ı bekler).</summary>
     private static readonly FrozenSet<string> LongPolls = new[]
     {
@@ -281,6 +287,10 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     private void Record<T>(Instrument instrument, Target target, T value, ReadOnlySpan<KeyValuePair<string, object?>> tags)
         where T : struct, IConvertible
     {
+        if (target is Target.DbCount or Target.DbMax or Target.DbPending or Target.DbTimeouts && IsMembershipPool(tags))
+        {
+            return;
+        }
         double v = value.ToDouble(System.Globalization.CultureInfo.InvariantCulture);
         switch (target)
         {
@@ -376,6 +386,18 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
             if (tag.Key == "db.client.connection.state")
             {
                 return tag.Value is string state && state == "used";
+            }
+        }
+        return false;
+    }
+
+    private static bool IsMembershipPool(ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    {
+        foreach (var tag in tags)
+        {
+            if (tag.Key == "db.client.connection.pool.name")
+            {
+                return tag.Value is string pool && pool == MembershipPool;
             }
         }
         return false;

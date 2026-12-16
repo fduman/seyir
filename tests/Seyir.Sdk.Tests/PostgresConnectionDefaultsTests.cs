@@ -17,6 +17,17 @@ public sealed class PostgresConnectionDefaultsTests
         Assert.Equal("db", built.Host);
     }
 
+    [Fact]
+    public void Membership_has_its_own_small_pool_whatever_the_workload_pool_is()
+    {
+        using var pool = SeyirHost.MembershipDataSource("Host=db;Username=u;Minimum Pool Size=20;Maximum Pool Size=100;Application Name=app");
+        var built = new NpgsqlConnectionStringBuilder(pool.ConnectionString);
+        Assert.Equal(SeyirHost.MembershipPoolSize, built.MaxPoolSize);
+        Assert.Equal(0, built.MinPoolSize);
+        Assert.True(built.NoResetOnClose);
+        Assert.Equal("app", built.ApplicationName);
+    }
+
     [Theory]
     [InlineData("Host=db;No Reset On Close=false;Max Auto Prepare=0;Options=")]
     [InlineData("Host=db;NoResetOnClose=false;MaxAutoPrepare=0;Options=")]

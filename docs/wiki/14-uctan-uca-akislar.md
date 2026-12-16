@@ -59,15 +59,15 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L212) |
-| Store seçimi | [SeyirHost.cs:243](../../src/Seyir.Server/SeyirHost.cs#L260) (`Seyir:Store`: `sqlite` / `postgres` / `mongodb`; ya da dışarıdan `StoreRegistration`) |
-| Migration | [SeyirHost.cs:436](../../src/Seyir.Server/SeyirHost.cs#L499) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L628), iki geçiş: [SeyirHost.cs:576–611](../../src/Seyir.Server/SeyirHost.cs#L715) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L634) (şema doğrulama temsilcisi [SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L668)) |
-| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:439](../../src/Seyir.Server/SeyirHost.cs#L502)) |
-| Default namespace | [SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L513) |
-| Servis eşlemeleri | [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L522) |
+| Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L230) |
+| Store seçimi | [SeyirHost.cs:243](../../src/Seyir.Server/SeyirHost.cs#L278) (`Seyir:Store`: `sqlite` / `postgres` / `mongodb`; ya da dışarıdan `StoreRegistration`) |
+| Migration | [SeyirHost.cs:436](../../src/Seyir.Server/SeyirHost.cs#L519) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L648), iki geçiş: [SeyirHost.cs:576–611](../../src/Seyir.Server/SeyirHost.cs#L741) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L634) (şema doğrulama temsilcisi [SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L688)) |
+| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:439](../../src/Seyir.Server/SeyirHost.cs#L522)) |
+| Default namespace | [SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L533) |
+| Servis eşlemeleri | [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L542) |
 
-Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:227](../../src/Seyir.Server/SeyirHost.cs#L244), [L425](../../src/Seyir.Server/SeyirHost.cs#L493)).
+Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:227](../../src/Seyir.Server/SeyirHost.cs#L262), [L425](../../src/Seyir.Server/SeyirHost.cs#L513)).
 
 ## 2. Her RPC'nin ortak girişi ve yönlendirme
 
@@ -102,8 +102,8 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | Telemetri girişi | [`TelemetryInterceptor.UnaryServerHandler`](../../src/Seyir.Server/TelemetryInterceptor.cs#L30) |
-| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1543) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L597) |
-| Yerel ya da ilet | [`RoutedAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1568) → [`PeerClients.ForwardAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L153) |
+| Motoru bul | [`EngineAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1548) → [`SeyirNode.EngineForAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L597) |
+| Yerel ya da ilet | [`RoutedAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1573) → [`PeerClients.ForwardAsync`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L153) |
 | Döngü koruması | [`PeerClients.IsForwarded`](../../src/Seyir.Features/WorkflowApi/PeerClients.cs#L85): iletilmiş istek bir daha iletilmez |
 | İstemci tarafı span | [`TracingClientInterceptor`](../../src/Seyir.Server/TracingClientInterceptor.cs#L16) |
 
@@ -135,7 +135,7 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L97) |
+| RPC | [`StartWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L100) |
 | Motor | [`FlowEngine.StartAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L563) → `DecideStartAsync` (L506) → `TryCreateAsync` (L669) |
 | Makine | [`FlowMachine.Start`](../../src/Seyir.Core/Flows/FlowMachine.cs#L546) |
 | Yazı | [`TryWriteNewAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L844) → [`CellContext.BeginWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L242) → `IFlowStore.CreateAsync` ([FlowEngine.cs:824](../../src/Seyir.Core/Flows/FlowEngine.cs#L872)) → [`CompleteWriteAsync`](../../src/Seyir.Core/Cells/CellContext.cs#L312) |
@@ -219,7 +219,7 @@ sequenceDiagram
 
 | Adım | Kod |
 | --- | --- |
-| RPC | [`PollWorkflowTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L598) → `PollLaneAsync` (L1237) → `PollAsync` (L1270) |
+| RPC | [`PollWorkflowTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L601) → `PollLaneAsync` (L1237) → `PollAsync` (L1270) |
 | Lane sahibi | [`SeyirNode.RouteLane`](../../src/Seyir.Features/Node/SeyirNode.cs#L512) |
 | Lane | [`Lane.PollAsync`](../../src/Seyir.Core/Lanes/Lane.cs#L683) |
 | Başlatıcı | [`FlowTaskStarter.TryStartAsync`](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L67) → `StartTurnAsync` (L98) |
@@ -241,7 +241,7 @@ Ayrıntı: [05 §4.3–4.5](05-flow-cekirdek.md), [06](06-flow-ozellikler.md).
 
 | Adım | Kod |
 | --- | --- |
-| RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L714): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
+| RPC | [`RespondWorkflowTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L717): jetonu oku, sticky kuyruğu al, search attribute şeması ve hedef realm'leri çöz |
 | Motor | [`FlowEngine.CompleteTurnAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1264) |
 | Makine | [`FlowMachine.CompleteTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L828): komutları doğrula (`ValidateCommand`), uygula (`ApplyCommandCore`), gelen kutusunu boşalt |
 | Yazı | `WriteAsync` ([FlowEngine.cs:1605](../../src/Seyir.Core/Flows/FlowEngine.cs#L1672)) |
@@ -295,8 +295,8 @@ yeniden denemeler her zaman normal kuyruktan gider.
 | Adım | Kod |
 | --- | --- |
 | Başlatma | `FlowTaskStarter.StartStepAsync` → [`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L982) |
-| Poll RPC | [`PollActivityTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L807) |
-| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L858) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1032) |
+| Poll RPC | [`PollActivityTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L810) |
+| Tamamlama | [`RespondActivityTaskCompleted`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L861) → `UpdateStepAsync` → [`CompleteStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1032) |
 | Hata | [`FailStep`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1050) |
 
 `ActivityTaskStarted` olayı sonuç olayıyla birlikte yazılır. Ara denemeler history'ye girmez (Temporal ile aynı).
@@ -321,7 +321,7 @@ ve "işlendi" sayılır. Bütün alarm türleri bu kurala uyar ([05 §9](05-flow
 
 | Adım | Kod |
 | --- | --- |
-| RPC | [`SignalWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L381) → `RoutedAsync` (bölüm 2) |
+| RPC | [`SignalWorkflowExecution`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L384) → `RoutedAsync` (bölüm 2) |
 | Makine | [`FlowMachine.Signal`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1170): `RequestId` ile tekilleştirme, sınırlar |
 | Olay | Turn çalışmıyorsa `WorkflowExecutionSignaled` hemen yazılır ve turn zamanlanır. Çalışıyorsa olay gelen kutusuna (inbox) girer ve turn bitince yazılır. Run bir workflow kuralıyla durduruluyorsa olay yazılır ama turn kural kalkana kadar ertelenir ([18](18-workflow-kurallari.md)). |
 
@@ -332,7 +332,7 @@ ile çağırır.
 
 | Adım | Kod |
 | --- | --- |
-| RPC | [`GetWorkflowExecutionHistory`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L931), kapanış olayı ve bekleme: L853–979 |
+| RPC | [`GetWorkflowExecutionHistory`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L934), kapanış olayı ve bekleme: L853–979 |
 | Motor | `WatchChange` / `WatchClose`: makinenin değişikliğinde uyanan bekleyiciler ([05 §4.12](05-flow-cekirdek.md)) |
 
 Bekleme bellektedir. Cell başka düğüme geçerse istemci yeniden dener ve yeni sahibe yönlenir.
@@ -431,7 +431,7 @@ Ayrıntı: [09](09-schedule.md).
 
 Ayrıntı: [06](06-flow-ozellikler.md) (Reset, Rebuild).
 
-1. `ResetWorkflowExecution` ([WorkflowServiceEndpoint.cs:488](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L491)) →
+1. `ResetWorkflowExecution` ([WorkflowServiceEndpoint.cs:488](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L494)) →
    [`FlowEngine.ResetAsync`](../../src/Seyir.Core/Flows/FlowEngine.Reset.cs#L35).
 2. Yeni run'ın durumu, base run'ın journal'ından reset noktasına kadar **kilit dışında** yeniden kurulur
    (`FlowMachine.Rebuild`, [FlowMachine.Rebuild.cs:38](../../src/Seyir.Core/Flows/FlowMachine.Rebuild.cs#L38)). Journal dalı

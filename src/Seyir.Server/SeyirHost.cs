@@ -7,6 +7,7 @@ using OpenTelemetry.Metrics;
 using OpenTelemetry.Resources;
 using OpenTelemetry.Trace;
 using Seyir.Core.Ports;
+using Seyir.Features.Diagnostics;
 using Seyir.Features.Node;
 using Seyir.Features.WorkflowApi;
 using Seyir.Observability;
@@ -193,6 +194,23 @@ public static class SeyirHost
         }
     }
 
+    /// <summary>Üyelik havuzunun üst sınırı: heartbeat ve canlı üye listesi (şema izleyicisi, küme sayfası) aynı anda koşabilsin.</summary>
+    public const int MembershipPoolSize = 2;
+
+    /// <summary>
+    /// Üyeliğin (heartbeat) kendi küçük bağlantı havuzu. İş yükünün havuzu dolduğunda heartbeat bağlantı sırasında beklemez;
+    /// yoksa yoğun ama sağlıklı düğümler birbirini ölü sayar, cell'ler sürekli el değiştirir ve küme kendini toparlayamaz.
+    /// </summary>
+    public static NpgsqlDataSource MembershipDataSource(string configured)
+    {
+        var settings = new NpgsqlConnectionStringBuilder(PostgresConnectionString(configured))
+        {
+            MinPoolSize = 0, // iş havuzu için verilen alt sınır bu havuzun üst sınırını aşabilir
+            MaxPoolSize = MembershipPoolSize,
+        };
+        return new NpgsqlDataSourceBuilder(settings.ConnectionString) { Name = NodeLoadMonitor.MembershipPool }.Build();
+    }
+
     /// <summary>Port ayarı: verilmemişse null; geçersizse açılış durur (sessizce varsayılana düşmez).</summary>
     private static int? PortOf(ConfigurationManager config, string key) =>
         config[key] is not { } text ? null
@@ -277,10 +295,12 @@ public static class SeyirHost
                         SqliteClusterSettingsStore, SqliteCatalogStore, SqliteNexusEndpointStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                     break;
                 case "postgres":
-                    builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(
-                        config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required."))));
+                    string PostgresSetting() =>
+                        config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required.");
+                    builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(PostgresSetting())));
+                    builder.Services.AddKeyedSingleton(NodeLoadMonitor.MembershipPool, (_, _) => MembershipDataSource(PostgresSetting()));
                     AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
-                        PostgresClusterSettingsStore, PostgresCatalogStore, PostgresNexusEndpointStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
+                        PostgresClusterSettingsStore, PostgresCatalogStore, PostgresNexusEndpointStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredKeyedService<NpgsqlDataSource>(NodeLoadMonitor.MembershipPool)));
                     break;
                 case "mongodb":
                     builder.Services.AddSingleton(_ => MongoContext.Create(
@@ -701,7 +721,13 @@ public static class SeyirHost
         app.Lifetime.ApplicationStarted.Register(() =>
             _ = WatchSchemaAsync(runner, open, members, nodeOptions, operatorOpenedGate, format, watch, app.Lifetime, app.Logger,
                 // Şema değişti: havuzdaki bağlantıların sunucuda hazırlanmış ifadeleri eski tabloya göre; yeniden açılsınlar.
-                store == "postgres" ? app.Services.GetRequiredService<NpgsqlDataSource>().Clear : null));
+                store == "postgres"
+                    ? () =>
+                    {
+                        app.Services.GetRequiredService<NpgsqlDataSource>().Clear();
+                        app.Services.GetRequiredKeyedService<NpgsqlDataSource>(NodeLoadMonitor.MembershipPool).Clear();
+                    }
+                    : null));
         return verifySchema;
     }
 

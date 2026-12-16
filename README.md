@@ -768,4 +768,6 @@ belirgin düşürür. Şema izleyicisi şema sürümünün değiştiğini görü
 tabloya göre kalmasın). PgBouncer gibi bir havuzlayıcı transaction modunda kullanılıyorsa, havuzlayıcı hazırlanmış ifadeleri
 desteklemiyorsa bağlantı dizesine `Max Auto Prepare=0` ekleyin. Seyir ayrıca `Options=-c idle_in_transaction_session_timeout=10s`
 kullanır (transaction ortasında donan düğümün cell kirası kilidi kalmasın); PgBouncer başlangıç seçeneklerini reddeder,
-arkasında `Options=` verip zaman aşımını sunucuda ya da havuzlayıcıda (`idle_transaction_timeout`) ayarlayın.
+arkasında `Options=` verip zaman aşımını sunucuda ya da havuzlayıcıda (`idle_transaction_timeout`) ayarlayın. Her düğüm,
+bağlantı dizesindeki `Maximum Pool Size`'a ek olarak küme üyeliği (heartbeat) için en çok 2 bağlantılık ayrı bir havuz açar:
+yoğun yükte iş havuzu dolsa da düğüm kümede kalır. `max_connections`'ı buna göre ayırın.

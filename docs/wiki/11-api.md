@@ -88,7 +88,7 @@ arası iç servisi sunar. Toplam 84 WorkflowService RPC'si uygulanmıştır; uyg
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L522) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L542) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -147,15 +147,15 @@ classDiagram
 
 - **`WorkflowServiceEndpoint`** ([WorkflowServiceEndpoint.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L28)):
   primary constructor bağımlılıkları `SeyirNode`, `PeerClients`, `ClusterFormat` (kademeli yükseltme kapısı: `RequireFormat`, tek
-  kapılı özellik batch işleri, [:584](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L587)) ve `ICatalogStore` (görünürlük).
-  Sunucu sürümü olarak `1.25.0-seyir.0` bildirir ([:47](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L47)); SDK'ların
+  kapılı özellik batch işleri, [:584](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L590)) ve `ICatalogStore` (görünürlük).
+  Sunucu sürümü olarak `1.25.0-seyir.0` bildirir ([:47](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L50)); SDK'ların
   sürüm denetimleri buna bakar.
 - **`TaskToken`** ([task_token.proto](../../protos/seyir/wire/v1/task_token.proto)): `realm_name`, `realm_id`, `flow_id`, `run_id`,
   `kind` (1 turn, 2 step, 3 query), `scheduled_event_id`, `started_event_id`, `attempt`; query için `lane_name`, `query_id`,
   `sticky`; turn için `started_time_ticks` (aynı olay kimlikleriyle yeniden açılmış spekülatif turn'e eski worker'ın cevabı
-  uygulanmasın). Jeton imzasızdır; içerik doğrulanır (`ReadToken`, [:1509](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1509)),
+  uygulanmasın). Jeton imzasızdır; içerik doğrulanır (`ReadToken`, [:1509](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1514)),
   namespace'in silinmediği ve istekteki namespace'in jetonunkiyle aynı olduğu denetlenir (`ReadLiveTokenAsync`,
-  [:1470](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1470); bkz. "Görev jetonu ve task RPC'leri").
+  [:1470](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1475); bkz. "Görev jetonu ve task RPC'leri").
 - **`FlowDescription.Of`** ([FlowDescription.cs:21](../../src/Seyir.Features/WorkflowApi/FlowDescription.cs#L21)): `engine.ReadAsync` içinde
   kilit altında çağrılır; yanıt makinenin alt mesajlarını **kopyalamadan paylaşır** (makine mesajları yerinde değiştirmez, yeni
   nesne atar — bu kural değişirse `Clone` gerekir). Kapanmış run'da bekleyen işler gösterilmez.
@@ -185,14 +185,14 @@ private async Task<XResponse> XLocalAsync(...)
 
 `EngineAsync` handler'da **ilk yan etkili adım**dır: yönlendirme hiçbir yerel yan etkiden önce yapılır (README kuralı). Bu yüzden
 istemcinin vermediği kimlikler (`RequestId` start/signal-with-start/multi-op'ta, `UpdateId`; UUIDv7) yönlendirmeden **önce** üretilir
-([:100](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L100), [MultiOperation.cs:36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.MultiOperation.cs#L36)):
+([:100](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L103), [MultiOperation.cs:36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.MultiOperation.cs#L36)):
 belirsiz bir iletimden sonra istemcinin yeniden denemesi aynı kimliği taşır ve idempotent kalır. (`UpdateWorkflowExecution`'da ise
 kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L36); iletim
 `request` nesnesini sahibine olduğu gibi gönderdiğinden kimliği sahip düğüm üretir.)
 
 ### Namespace çözümleme
 
-- `NamespaceOf(ns)`: boş ad → `default` ([:1416](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1435)).
+- `NamespaceOf(ns)`: boş ad → `default` ([:1416](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1440)).
 - `RealmAsync(ns, context, startsWork)` ([Namespaces.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Namespaces.cs#L28)) →
   `node.Namespaces.ResolveAsync(name, startsWork, ct, mustExist: peers.IsForwarded(context))`. `startsWork: true` (Start,
   SignalWithStart, multi-op'un başlatması, StartActivityExecution, CreateSchedule) Deprecated namespace'i reddeder. Başka düğümün
@@ -201,13 +201,13 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 - Görev jetonlu RPC'ler namespace'i jetondaki realm kimliğiyle bulur; silinmişse `FailedPrecondition` + `NamespaceInvalidStateFailure`.
   İstekteki `namespace` dolu ve başka bir namespace ise uyuşmazlıktır (aşağıda).
 - `OperatorService` boş namespace'i kabul etmez (`Namespace is not set on request.`), `UpdateNamespace`/`DeprecateNamespace` de (Temporal: `errNamespaceNotSet`).
-- Komutların hedef namespace'leri (child, dış signal/iptal) `RespondWorkflowTaskCompleted`'da `TargetRealmsAsync` ile, Nexus endpoint'leri `NexusEndpointsAsync` ile önceden çözülür ([:665](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L668)).
+- Komutların hedef namespace'leri (child, dış signal/iptal) `RespondWorkflowTaskCompleted`'da `TargetRealmsAsync` ile, Nexus endpoint'leri `NexusEndpointsAsync` ile önceden çözülür ([:665](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L671)).
 
 ### İstek doğrulama
 
-- `Require(cond, msg)` → `InvalidArgument` ([:1577](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1651)). Mesajlar mümkün olduğunca Temporal'ınkiyle aynı (SDK testleri metne bakabilir).
+- `Require(cond, msg)` → `InvalidArgument` ([:1577](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1656)). Mesajlar mümkün olduğunca Temporal'ınkiyle aynı (SDK testleri metne bakabilir).
 - Öncelik: `RequireValidPriority` (`Priorities.Validate`): negatif `priority_key`, 64 baytı aşan `fairness_key`, negatif ağırlık → `InvalidArgument`, Temporal'ın metniyle (start, signal-with-start, multi-operation start, `UpdateActivityOptions`, `UpdateActivityExecutionOptions`; standalone activity başlatmada `invalid priorities: …`).
-- Süreler: `PositiveOrNull` — `null`/0 "ayarlanmamış" (Go/Java ayarsız süreyi 0 gönderir), negatif ya da > 100 yıl `InvalidArgument` ([:1291](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1310)).
+- Süreler: `PositiveOrNull` — `null`/0 "ayarlanmamış" (Go/Java ayarsız süreyi 0 gönderir), negatif ya da > 100 yıl `InvalidArgument` ([:1291](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1315)).
 - Boyutlar `FlowMachineLimits`'ten: `MaxPayloadBytes` (input, header, memo, user metadata, signal input, update isteği), `MaxIdBytes` (identity, update id, sticky kuyruk adı, schedule/activity id).
 - Ayrılmış adlar: `FlowMachine.IsSystemFlowId` (standalone activity, schedule ve batch önekleri) workflow RPC'lerinden saklanır; `LanePartitions.IsValidName` ayrılmış task queue adlarını reddeder; `TemporalNamespaceDivision` değeri olarak `TemporalScheduler`/activity bölümü verilemez.
 - Retry politikası `FlowMachine.ValidateRetryPolicy`, cron `CronValidation.Validate` ile doğrulanır.
@@ -216,18 +216,18 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 
 Çekirdek istisna fırlatmak yerine çoğunlukla `FlowCallStatus` döner ([FlowEngine.cs:93](../../src/Seyir.Core/Flows/FlowEngine.cs#L96)); handler'lar bunu bağlama göre çevirir:
 
-| Core sonucu / istisna | Genel eşleme (`Failure`, [:1596](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1683)) | Bağlama özgü |
+| Core sonucu / istisna | Genel eşleme (`Failure`, [:1596](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1688)) | Bağlama özgü |
 | --- | --- | --- |
 | `CellLost` | `Unavailable` "Shard ownership lost; retry." | — |
 | `LimitExceeded` | `ResourceExhausted` | Signal: "Too many pending signals" |
 | `Conflict` | `Aborted` "Concurrent update; retry." | — |
 | `NotFound` | `NotFound` "workflow execution not found" | Schedule: "schedule not found"; activity: "activity execution not found" |
-| `Closed` | (genel eşlemede yok → `Internal`) | `ExecutionFailure` ([:571](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L574)): `NotFound` "workflow execution already completed"; RequestCancel'da **başarı** (Temporal); signal'da `NotFound`. |
+| `Closed` | (genel eşlemede yok → `Internal`) | `ExecutionFailure` ([:571](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L577)): `NotFound` "workflow execution already completed"; RequestCancel'da **başarı** (Temporal); signal'da `NotFound`. |
 | `Stale` | — | `ExecutionFailure`: `NotFound` (ör. `first_execution_run_id` uyuşmadı); task RPC'lerinde `TaskFailure` → `NotFound` "… task not found."; activity operatörlerinde "activity not found". |
 | `Invalid` | — | Sınır/boyut aşımı → `InvalidArgument`; task RPC'lerinde `NotFound`. |
 | `Rejected` | — | Turn tamamlama: `InvalidArgument` (`UnhandledCommand` metni sdk-core'un sessiz yolu için birebir), heartbeat zaman aşımında `NotFound`; activity iptali: `InvalidArgument` "unable to mark activity as canceled…"; schedule update: `FailedPrecondition` "mismatched conflict token". |
 | `Blocked` | — | Başlatma (`StartWorkflowExecution`, signal-with-start, multi-op): `FailedPrecondition`, mesajda kural kimliği (`Blocked`; workflow kuralı `BLOCK_START`, [18](18-workflow-kurallari.md)). |
-| `AlreadyRunning` / `ReuseRejected` | — | `AlreadyExists` + `WorkflowExecutionAlreadyStartedFailure` (`AlreadyStarted`, [:1309](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1328)); standalone activity'de `ActivityExecutionAlreadyStartedFailure`. |
+| `AlreadyRunning` / `ReuseRejected` | — | `AlreadyExists` + `WorkflowExecutionAlreadyStartedFailure` (`AlreadyStarted`, [:1309](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1333)); standalone activity'de `ActivityExecutionAlreadyStartedFailure`. |
 | `CellNotOwnedException` (`EngineForAsync`) | iletilmemiş istekte → iletim; iletilmişse ya da adres yoksa `Unavailable` (iç adres sızmasın) | — |
 | `NodeUnavailableException` | `Unavailable` | — |
 | `CellLostException` (okuma sırasında) | `RoutedAsync` → `Unavailable` "moved to another node" | — |
@@ -240,7 +240,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 | `OperationCanceledException` (istemci süresi) | Query/Update: `DeadlineExceeded` | — |
 | Diğer her istisna | Grpc.AspNetCore'un varsayılanı: `Unknown` | — |
 
-Zengin ayrıntı üreten yardımcılar: `AlreadyStarted` ([:1309](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1328)),
+Zengin ayrıntı üreten yardımcılar: `AlreadyStarted` ([:1309](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1333)),
 `Detailed(code, msg, detail)` ([Query.cs:361](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L361)), `NamespaceErrors.Rich`,
 `MultiOperationFailed`. Hepsi `Seyir.Protocol.Rpc.Status`'ı (`google.rpc.Status`) `grpc-status-details-bin` trailer'ına yazar.
 
@@ -266,10 +266,10 @@ sequenceDiagram
     A-->>SDK: aynen (durum kodu + grpc-status-details-bin)
 ```
 
-- `RoutedAsync` ([:1529](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1568)) yerel çalıştırmayı dener;
-  `EngineAsync` ([:1504](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1543)) sahip başkaysa ve istek iletilmemişse
+- `RoutedAsync` ([:1529](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1573)) yerel çalıştırmayı dener;
+  `EngineAsync` ([:1504](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1548)) sahip başkaysa ve istek iletilmemişse
   özel `ForwardToOwnerException` fırlatır, `RoutedAsync` aynı isteği `remote` lambdasıyla sahibine gönderir.
-- `RoutedLongPollAsync` ([:1565](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1593)): uzun bekleyen RPC'ler
+- `RoutedLongPollAsync` ([:1565](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1598)): uzun bekleyen RPC'ler
   (`GetWorkflowExecutionHistory` `WaitNewEvent` ile, `PollActivityExecution`) için aynısı, ama iletilen istek bu düğümün boşaltılmasına
   (`SeyirNode.Draining`) bağlanır: düğüm kapanırken iletilmiş bekleme yereldeki boşaltma dalının döndüğü boş yanıtla hemen biter
   (`DrainedHistoryPage`: kapanış beklemesinde `"wait"` jetonu, diğerinde isteğin jetonu). Yoksa sunucu kapanışı sahibi başka
@@ -284,7 +284,7 @@ sequenceDiagram
 - Hangi RPC'ler nasıl yönlendirilir:
   - **Flow'a bağlı** (start, signal, cancel, terminate, describe, history, query, update, reset, delete, task cevapları, activity
     by-id/operatör, standalone activity, schedule'ın tekil RPC'leri): `RoutedAsync` + cell sahibi.
-  - **Poll'lar**: `PollLaneAsync` ([:1329](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1348)) lane'in sahibine iletir;
+  - **Poll'lar**: `PollLaneAsync` ([:1329](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1353)) lane'in sahibine iletir;
     bölümü ilk düğüm seçer (`LanePartitions.Pick()`) ve `seyir-partition` başlığıyla taşır; sticky kuyruk bölümsüzdür.
   - **`RespondQueryTaskCompleted`, `RespondNexusTaskCompleted`, `RespondNexusTaskFailed`**: jetondaki lane'in sahibine (cevabı bekleyen çağrı orada).
   - **Worker heartbeat RPC'leri**: namespace'in ayrılmış "worker registry lane"inin sahibine (`OnWorkerRegistryAsync`, [Workers.cs:153](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153)).
@@ -297,12 +297,12 @@ sequenceDiagram
 
 | Yer | Bekleme | İptal / sınır davranışı |
 | --- | --- | --- |
-| `PollWorkflowTaskQueue`, `PollActivityTaskQueue` (`PollAsync`, [:1362](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1381)) | `min(LongPollTimeout = 55 sn, deadline − 1 sn)` | İstemci gitti → `null` → boş yanıt. Düğüm kapanıyor (`IsDraining`) → hemen boş yanıt; iletilmiş poll `node.Draining` ile bağlı iptal edilir ve boş döner. Lane sahibi bilinmiyorsa `NotOwnedPollWait = 1 sn` bekleyip boş yanıt (SDK sıcak döngüye girmesin). Her poll yeni bir poll istek kimliği alır (aynı turn iki poll'a verilmez). |
-| `GetWorkflowExecutionHistory` `WaitNewEvent` ([:954](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L971)) | `HistoryPollDeadline`: `min(20 sn, deadline − 1 sn)` | Önce izleyici (`WatchChange`/`WatchClose`), sonra durum okunur (arada commit edilen kapanış kaçmaz); bildirim gelmese de (cell devri) en geç 1 sn'de bir yeniden okunur. Süre dolarsa boş sayfa ve aynı jeton (`CloseEvent`'te `"wait"`). |
+| `PollWorkflowTaskQueue`, `PollActivityTaskQueue` (`PollAsync`, [:1362](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1386)) | `min(LongPollTimeout = 55 sn, deadline − 1 sn)` | İstemci gitti → `null` → boş yanıt. Düğüm kapanıyor (`IsDraining`) → hemen boş yanıt; iletilmiş poll `node.Draining` ile bağlı iptal edilir ve boş döner. Lane sahibi bilinmiyorsa `NotOwnedPollWait = 1 sn` bekleyip boş yanıt (SDK sıcak döngüye girmesin). Her poll yeni bir poll istek kimliği alır (aynı turn iki poll'a verilmez). |
+| `GetWorkflowExecutionHistory` `WaitNewEvent` ([:954](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L974)) | `HistoryPollDeadline`: `min(20 sn, deadline − 1 sn)` | Önce izleyici (`WatchChange`/`WatchClose`), sonra durum okunur (arada commit edilen kapanış kaçmaz); bildirim gelmese de (cell devri) en geç 5 sn'de bir yeniden okunur (`WaitForSignalAsync`; sürenin dolması istisna fırlatmaz, düğümün kapanışı bekleyeni hemen uyandırır). Aralık bilerek seyrek: yük birikince binlerce istek bekler, her okuma flow'u önbellekte taze tutar. Süre dolarsa boş sayfa ve aynı jeton (`CloseEvent`'te `"wait"`). |
 | `UpdateWorkflowExecution`/`PollWorkflowExecutionUpdate` | `UpdateSoftTimeout = 20 sn` | Süre dolunca ulaşılan aşamayla boş sonuç (SDK yeniden sorar); istemci süresi dolarsa `DeadlineExceeded`. |
 | `QueryWorkflow` | istemci süresi, yoksa 1 dk | Lane'de bekleme sonu süreden 1 sn önce ("no poller seen" `FailedPrecondition`); iptal → `DeadlineExceeded`. Sticky deneme kendi sticky süresiyle. |
 | `DescribeActivityExecution` (long poll token), `PollActivityExecution` | `HistoryPollDeadline` | Aynı izleyici + 1 sn yeniden okuma kalıbı. |
-| `IdleAsync` ([:1268](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1287)) | `min(max ?? LongPollTimeout, deadline − 2 sn)` | İstemci iptali ve `node.Draining` ile bağlı bekleme. |
+| `IdleAsync` ([:1268](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1292)) | `min(max ?? LongPollTimeout, deadline − 2 sn)` | İstemci iptali ve `node.Draining` ile bağlı bekleme. |
 
 ### Multi-operation: update-with-start ve signal-with-start
 
@@ -314,7 +314,7 @@ sequenceDiagram
   `PrepareStartAsync` (Start ile ortak doğrulama) → `FlowEngine.StartWithUpdateAsync` (run yoksa yeni run update ile birlikte
   yazılır; varsa update çalışan run'a verilir). Var olan run update'i görmeden kapanırsa bir kez daha denenir. Yeni run doğup update
   başarısız olursa başlatmanın durumu OK'dır (`startSucceeded`).
-- **`SignalWithStartWorkflowExecution`** ([:195](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L196)): ayrı bir
+- **`SignalWithStartWorkflowExecution`** ([:195](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L199)): ayrı bir
   multi-op değil, `FlowStartRequest.InitialSignal`'lı tek bir `StartAsync`. Varsayılan çakışma politikası `UseExisting`
   (`Fail` reddedilir); signal'ın istek kimliği başlatmanınkidir (yeniden deneme signal'ı ikinci kez yazmaz).
 
@@ -381,8 +381,8 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `GetSystemInfo` | [WorkflowServiceEndpoint.cs:75](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L75) | — | — | Yetenekler: signal/query header, internal error differentiation, encoded failure attributes, sdk metadata, activity failure heartbeat, upsert memo, eager start, count group by status, `nexus` (biçim düzeyi 8'den itibaren). |
-| `GetClusterInfo` | [:53](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L53) | `node.Snapshot()`, `node.ClusterIdAsync` | — | Shard sayısı = cell sayısı; düğüm hazır değilse `Unavailable`. |
+| `GetSystemInfo` | [WorkflowServiceEndpoint.cs:75](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L78) | — | — | Yetenekler: signal/query header, internal error differentiation, encoded failure attributes, sdk metadata, activity failure heartbeat, upsert memo, eager start, count group by status, `nexus` (biçim düzeyi 8'den itibaren). |
+| `GetClusterInfo` | [:53](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L56) | `node.Snapshot()`, `node.ClusterIdAsync` | — | Shard sayısı = cell sayısı; düğüm hazır değilse `Unavailable`. |
 
 ### Namespace
 
@@ -398,47 +398,47 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `StartWorkflowExecution` | [:97](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L97) | `PrepareStartAsync` → `FlowEngine.StartAsync(FlowStartRequest)`; eager'da `FlowTaskStarter.StartAsync` | C | `OnConflictOptions`: istek kimliği ve linkler çalışan run'a eklenir ([05 §4.2](05-flow-cekirdek.md)). `ContinuedFailure`/`LastCompletionResult` → `Unimplemented`. Eager turn başlatma yazısında başlatılır, yanıtta döner. |
-| `SignalWithStartWorkflowExecution` | [:195](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L196) | `FlowEngine.StartAsync` (`InitialSignal`) | C | |
+| `StartWorkflowExecution` | [:97](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L100) | `PrepareStartAsync` → `FlowEngine.StartAsync(FlowStartRequest)`; eager'da `FlowTaskStarter.StartAsync` | C | `OnConflictOptions`: istek kimliği ve linkler çalışan run'a eklenir ([05 §4.2](05-flow-cekirdek.md)). `ContinuedFailure`/`LastCompletionResult` → `Unimplemented`. Eager turn başlatma yazısında başlatılır, yanıtta döner. |
+| `SignalWithStartWorkflowExecution` | [:195](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L199) | `FlowEngine.StartAsync` (`InitialSignal`) | C | |
 | `ExecuteMultiOperation` | [MultiOperation.cs:24](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.MultiOperation.cs#L24) | `FlowEngine.StartWithUpdateAsync`, update bekleme | C | Yalnızca [Start, Update]. |
-| `SignalWorkflowExecution` | [:378](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L381) | `UpdateCurrentAsync`/`UpdateAsync` → `FlowMachine.Signal` | C | Kapanmış/olmayan run `NotFound`; sistem flow kimliği baştan `NotFound` (`Stale` da `NotFound`'a eşlenir). |
-| `RequestCancelWorkflowExecution` | [:416](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L419) | `UpdateExecutionAsync` → `FlowMachine.RequestCancel` | C | Kapanmış run'a başarı. |
-| `TerminateWorkflowExecution` | [:434](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L437) | `UpdateExecutionAsync` → `FlowMachine.Terminate` | C | |
-| `DeleteWorkflowExecution` | [:455](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L458) | `DeleteFlowAsync` → `FlowMachine.RequestDeletion` | C | Beklemeden döner; silme alarmla. |
-| `ResetWorkflowExecution` | [:488](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L491) | `FlowEngine.ResetAsync(FlowResetRequest)` | C | `RequestId` zorunlu; `PostResetOperations` → `Unimplemented`. Hariç tutulabilenler: signal, update, Nexus sonuçları. |
-| `DescribeWorkflowExecution` | [:527](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L530) | `ResolveRunAsync` + `ReadAsync(FlowDescription.Of)` | C | Bekleyen Nexus işlemleri ve tamamlanma geri çağrıları dahil ([19](19-nexus.md) §6.1). |
+| `SignalWorkflowExecution` | [:378](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L384) | `UpdateCurrentAsync`/`UpdateAsync` → `FlowMachine.Signal` | C | Kapanmış/olmayan run `NotFound`; sistem flow kimliği baştan `NotFound` (`Stale` da `NotFound`'a eşlenir). |
+| `RequestCancelWorkflowExecution` | [:416](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L422) | `UpdateExecutionAsync` → `FlowMachine.RequestCancel` | C | Kapanmış run'a başarı. |
+| `TerminateWorkflowExecution` | [:434](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L440) | `UpdateExecutionAsync` → `FlowMachine.Terminate` | C | |
+| `DeleteWorkflowExecution` | [:455](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L461) | `DeleteFlowAsync` → `FlowMachine.RequestDeletion` | C | Beklemeden döner; silme alarmla. |
+| `ResetWorkflowExecution` | [:488](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L494) | `FlowEngine.ResetAsync(FlowResetRequest)` | C | `RequestId` zorunlu; `PostResetOperations` → `Unimplemented`. Hariç tutulabilenler: signal, update, Nexus sonuçları. |
+| `DescribeWorkflowExecution` | [:527](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L533) | `ResolveRunAsync` + `ReadAsync(FlowDescription.Of)` | C | Bekleyen Nexus işlemleri ve tamamlanma geri çağrıları dahil ([19](19-nexus.md) §6.1). |
 | `PauseWorkflowExecution` | [Pause.cs:20](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Pause.cs#L20) | `UpdateExecutionAsync` → `FlowMachine.PauseWorkflow` | C | İkinci duraklatma (başka `request_id`) `FailedPrecondition` "workflow is already paused."; kapalı/olmayan run `NotFound`; 1000 bayttan uzun alan `InvalidArgument`. Ayrıntı [06 §10](06-flow-ozellikler.md). |
 | `UnpauseWorkflowExecution` | [Pause.cs:39](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Pause.cs#L39) | `UpdateExecutionAsync` → `FlowMachine.UnpauseWorkflow` | C | Duraklatılmamış run `FailedPrecondition` "workflow is not paused.". |
-| `ResetStickyTaskQueue` | [:1247](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1266) | `FlowMachine.ResetSticky` | C | Sticky yoksa da başarı. |
+| `ResetStickyTaskQueue` | [:1247](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1271) | `FlowMachine.ResetSticky` | C | Sticky yoksa da başarı. |
 
 ### History
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `GetWorkflowExecutionHistory` | [:925](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L931) | `ReadHistoryPageAsync`, `ReadHistoryAsync` (yalnızca son düğüm, `CloseEvent`; duraklatılmış run'da Temporal gibi son olay döner, CLI `workflow describe` buna dayanır), `WatchChange`/`WatchClose` | C | Sayfa ≤ 1000; jeton `seyir-history:<run>:<olay>:<txn>` (run'a ve journal yazısına bağlı); `seyir-turn-history:` önekli jeton workflow task geçmişinin devamıdır (`TurnHistoryPageAsync`, spekülatif olayları ekler). |
-| `GetWorkflowExecutionHistoryReverse` | [:1068](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1087) | `ReadHistoryPageReverseAsync` | C | Jeton `seyir-history-reverse:`. İki history RPC'si de sistem flow kimliğinde (jetonlu da) `NotFound`. |
+| `GetWorkflowExecutionHistory` | [:925](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L934) | `ReadHistoryPageAsync`, `ReadHistoryAsync` (yalnızca son düğüm, `CloseEvent`; duraklatılmış run'da Temporal gibi son olay döner, CLI `workflow describe` buna dayanır), `WatchChange`/`WatchClose` | C | Sayfa ≤ 1000; jeton `seyir-history:<run>:<olay>:<txn>` (run'a ve journal yazısına bağlı); `seyir-turn-history:` önekli jeton workflow task geçmişinin devamıdır (`TurnHistoryPageAsync`, spekülatif olayları ekler). |
+| `GetWorkflowExecutionHistoryReverse` | [:1068](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1092) | `ReadHistoryPageReverseAsync` | C | Jeton `seyir-history-reverse:`. İki history RPC'si de sistem flow kimliğinde (jetonlu da) `NotFound`. |
 
 ### Workflow worker
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `PollWorkflowTaskQueue` | [:595](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L598) | `node.RouteLaneAsync`, `LaneRegistry.Get(key).PollAsync` → `StartedTurn`/`StartedQuery` | L | Query görevi gelirse history flow sahibinden okunur (`ReadQueryHistoryAsync`). Turn ve step yanıtları lane'in poller ölçekleme önerisini taşır (`PollerScalingDecision`, [07 §4.4](07-lanes-workers.md)). |
-| `RespondWorkflowTaskCompleted` | [:711](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L714) | `FlowEngine.CompleteTurnAsync(TurnCompletion)`; inline turn için `FlowTaskStarter.InlineTurnAsync` | C | Sticky kuyruk, attribute şeması, hedef realm'ler önceden çözülür. `ReturnNewWorkflowTask` ise yeni turn yanıtta. Eager başlatılan activity'ler (`FlowCallResult.EagerSteps`, `SeyirNodeOptions.EagerActivityExecution`) `activity_tasks` alanında döner. |
-| `RespondWorkflowTaskFailed` | [:784](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L790) | `FlowMachine.FailTurnByRunner` | C | |
+| `PollWorkflowTaskQueue` | [:595](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L601) | `node.RouteLaneAsync`, `LaneRegistry.Get(key).PollAsync` → `StartedTurn`/`StartedQuery` | L | Query görevi gelirse history flow sahibinden okunur (`ReadQueryHistoryAsync`). Turn ve step yanıtları lane'in poller ölçekleme önerisini taşır (`PollerScalingDecision`, [07 §4.4](07-lanes-workers.md)). |
+| `RespondWorkflowTaskCompleted` | [:711](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L717) | `FlowEngine.CompleteTurnAsync(TurnCompletion)`; inline turn için `FlowTaskStarter.InlineTurnAsync` | C | Sticky kuyruk, attribute şeması, hedef realm'ler önceden çözülür. `ReturnNewWorkflowTask` ise yeni turn yanıtta. Eager başlatılan activity'ler (`FlowCallResult.EagerSteps`, `SeyirNodeOptions.EagerActivityExecution`) `activity_tasks` alanında döner. |
+| `RespondWorkflowTaskFailed` | [:784](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L793) | `FlowMachine.FailTurnByRunner` | C | |
 | `PollNexusTaskQueue` | [Nexus.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L30) | `Lane.PollAsync` (`LaneKind.Nexus`) | P | Kalan süreler `request-timeout` ve `operation-timeout` başlıklarında. Sahip eski sürümse boş yanıt. |
 | `RespondNexusTaskCompleted`, `RespondNexusTaskFailed` | [Nexus.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L152) | `Lane.AnswerNexus` | L (jetondaki lane) | Bilinmeyen görev `NotFound`. |
 | `RespondQueryTaskCompleted` | [Query.cs:249](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L249) | `Lane.AnswerQuery` | L (jetondaki lane) | Sınırı aşan cevap query'yi başarısız kılar. |
-| `ShutdownWorker` | [:1200](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1219) | `LaneRegistry.Remove(sticky key)`, `node.Workers.Record` (son heartbeat) | L, W | En iyi çaba, hata dönmez. |
+| `ShutdownWorker` | [:1200](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1224) | `LaneRegistry.Remove(sticky key)`, `node.Workers.Record` (son heartbeat) | L, W | En iyi çaba, hata dönmez. |
 
 ### Activity worker
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `PollActivityTaskQueue` | [:801](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L807) | `Lane.PollAsync` → `StartedStep` | L | `MaxTasksPerSecond` lane'e iletilir; standalone'da `ActivityRunId`. Yanıtın `priority`'si run'ınkiyle birleşmiş öncelik (`StartedStep.Priority`, Temporal: `RecordActivityTaskStarted`'ta `Merge(run, activity)`); eager activity'lerde de. |
-| `RespondActivityTaskCompleted` | [:852](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L858) | `FlowMachine.CompleteStep` | C | |
-| `RespondActivityTaskFailed` | [:865](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L871) | `FlowMachine.FailStep` | C | |
-| `RespondActivityTaskCanceled` | [:879](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L885) | `FlowMachine.CancelStep` | C | |
-| `RecordActivityTaskHeartbeat` | [:896](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L902) | `FlowMachine.RecordStepHeartbeat` | C | Yanıt: `cancel_requested`, `activity_paused`, `activity_reset`. |
+| `PollActivityTaskQueue` | [:801](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L810) | `Lane.PollAsync` → `StartedStep` | L | `MaxTasksPerSecond` lane'e iletilir; standalone'da `ActivityRunId`. Yanıtın `priority`'si run'ınkiyle birleşmiş öncelik (`StartedStep.Priority`, Temporal: `RecordActivityTaskStarted`'ta `Merge(run, activity)`); eager activity'lerde de. |
+| `RespondActivityTaskCompleted` | [:852](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L861) | `FlowMachine.CompleteStep` | C | |
+| `RespondActivityTaskFailed` | [:865](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L874) | `FlowMachine.FailStep` | C | |
+| `RespondActivityTaskCanceled` | [:879](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L888) | `FlowMachine.CancelStep` | C | |
+| `RecordActivityTaskHeartbeat` | [:896](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L905) | `FlowMachine.RecordStepHeartbeat` | C | Yanıt: `cancel_requested`, `activity_paused`, `activity_reset`. |
 | `RespondActivityTaskCompletedById` | [ActivityById.cs:19](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityById.cs#L19) | `CompleteStep(forceStart: true)` | C | Başlamamış activity'yi sunucu adına başlatıp tamamlar. Workflow id boşsa standalone activity. |
 | `RespondActivityTaskFailedById` | [ActivityById.cs:31](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityById.cs#L31) | `FailStep` | C | |
 | `RespondActivityTaskCanceledById` | [ActivityById.cs:44](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.ActivityById.cs#L44) | `CancelStep` | C | |
@@ -480,16 +480,16 @@ yarışı bitmezse `Unavailable`.
 | --- | --- | --- | --- |
 | `StartActivityExecution` | [StandaloneActivity.cs:28](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L28) | `FlowMachine.ValidateStandaloneActivity`, `FlowEngine.StartAsync(Activity=...)` | C |
 | `DescribeActivityExecution` | [:110](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L114) | `ReadAsync`, `WatchChange` (long poll token: olay sayısı, durum, deneme, başlama/pause, son heartbeat. Kapanmış activity'de boştur ve jetonlu çağrı beklemez) | C |
-| `PollActivityExecution` | [:231](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L235) | `WatchClose` + `ReadAsync` | C |
-| `ListActivityExecutions` | [:265](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L270) | `VisibilityQueries.ParseActivityQuery`, `ICatalogStore.ListAsync` | — |
-| `CountActivityExecutions` | [:300](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L305) | `ICatalogStore.CountAsync` | — |
-| `RequestCancelActivityExecution` | [:330](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L335) | `FlowMachine.RequestCancelStandalone` | C |
-| `TerminateActivityExecution` | [:344](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L349) | `FlowMachine.Terminate` | C |
-| `DeleteActivityExecution` | [:356](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L361) | `FlowMachine.RequestDeletion` | C |
-| `PauseActivityExecution` | [:373](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L378) | `PauseSteps(All)`; workflow id verilirse `PauseActivity` yolu | C |
-| `UnpauseActivityExecution` | [:393](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L398) | `UnpauseSteps` | C |
-| `ResetActivityExecution` | [:414](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L419) | `ResetSteps` | C |
-| `UpdateActivityExecutionOptions` | [:437](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L442) | `UpdateStepOptions` | C |
+| `PollActivityExecution` | [:231](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L230) | `WatchClose` + `ReadAsync` | C |
+| `ListActivityExecutions` | [:265](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L260) | `VisibilityQueries.ParseActivityQuery`, `ICatalogStore.ListAsync` | — |
+| `CountActivityExecutions` | [:300](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L295) | `ICatalogStore.CountAsync` | — |
+| `RequestCancelActivityExecution` | [:330](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L325) | `FlowMachine.RequestCancelStandalone` | C |
+| `TerminateActivityExecution` | [:344](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L339) | `FlowMachine.Terminate` | C |
+| `DeleteActivityExecution` | [:356](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L351) | `FlowMachine.RequestDeletion` | C |
+| `PauseActivityExecution` | [:373](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L368) | `PauseSteps(All)`; workflow id verilirse `PauseActivity` yolu | C |
+| `UnpauseActivityExecution` | [:393](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L388) | `UnpauseSteps` | C |
+| `ResetActivityExecution` | [:414](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L409) | `ResetSteps` | C |
+| `UpdateActivityExecutionOptions` | [:437](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.StandaloneActivity.cs#L432) | `UpdateStepOptions` | C |
 
 ### Schedule ([09-schedule.md](09-schedule.md))
 
@@ -544,8 +544,8 @@ sürümündeki (`protos/TEMPORAL_API_VERSION` = `v1.64.3`, `protos/temporal/temp
 | Diğer | `PollWorkflowExecutionTimeSkipping` |
 
 Uygulanan RPC'lerin içinde de `Unimplemented` dönen alanlar vardır: Start'ta `ContinuedFailure`/`LastCompletionResult`
-([:112](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L112)), multi-op'ta aynısı, Reset'te
-`PostResetOperations` ([:501](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L504)). StartActivityExecution'da
+([:112](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L115)), multi-op'ta aynısı, Reset'te
+`PostResetOperations` ([:501](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L507)). StartActivityExecution'da
 `CompletionCallbacks` `InvalidArgument` ile reddedilir.
 
 ## OperatorService
@@ -687,7 +687,7 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 
   **Doğrulama** ([eng/load/diagnose/run.sh](../../eng/load/diagnose/run.sh), ayrı docker projesi): bağlantı havuzu 3 → `node.db_pool_exhausted` (işlenen 142 → 46 workflow/sn); PostgreSQL 25 sn duraklatma → `node.store_slow` (kritik), `node.db_pool_exhausted` (kritik, zaman aşımları), `node.queue_behind` (≈30 sn), `node.store_errors`, `node.task_errors`, `cluster.membership_stale`, `cluster.view_unavailable` (analiz duraklama boyunca cevap verdi); SQLite'a 300/sn → `node.sqlite_writer_busy` (32 ms) ve `node.queue_behind`; `MaxCachedFlows=10` → `node.flow_cache_churn`. Thread pool tıkanması yük altında oluşturulmadı (Seyir zaman uyumsuz çalışır); kural birim testiyle sınanır. Npgsql'in `pending_requests` enstrümanı denemelerde hep 0 geldi (doğrulanmadı: neden); havuz kuralı kullanım oranına da bakar. SDK varsayılan poller'larıyla 200/sn activity (`pollers` senaryosu, 2026-12-03) → `node.schedule_to_start_high` "Workflow task'ları worker'a geç veriliyor", p95 9,9 sn, işlemci %60–80, store p95 2–5 ms; diğer senaryolar worker darboğaz olmasın diye 20 poller'la koşar.
 
-  Npgsql bağlantı sayısını gözlenebilir enstrümanla, bağlantı bekleyen istekleri (`pending_requests`) ise düz `UpDownCounter`'la yayımlar: örnekleyici ikincisinin değişimlerini toplar.
+  Npgsql bağlantı sayısını gözlenebilir enstrümanla, bağlantı bekleyen istekleri (`pending_requests`) ise düz `UpDownCounter`'la yayımlar: örnekleyici ikincisinin değişimlerini toplar. Üyeliğin ayrı havuzu (`NodeLoadMonitor.MembershipPool`) sayılmaz: göstergeler iş yükünün havuzunu anlatır.
   Npgsql'in meter'ı süreç geneldir: aynı süreçte birden çok sunucu (testler) havuzlarını birlikte görür. Örnekleyici yalnızca son 10 dakikayı bilir; daha uzun geçmiş için OTLP metrikleri.
 
 ## NodeService (iç servis)
@@ -750,9 +750,9 @@ sayılıp yükselir (park kararına girer).
 | Sabit / ayar | Değer | Yer |
 | --- | --- | --- |
 | `SeyirNodeOptions.LongPollTimeout` | 55 sn | [SeyirNode.cs:43](../../src/Seyir.Features/Node/SeyirNode.cs#L44) |
-| `HistoryLongPoll` / `HistoryRecheck` | 20 sn / 1 sn | [WorkflowServiceEndpoint.cs:33–36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L33) |
-| `NotOwnedPollWait` | 1 sn | [:42](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L42) |
-| `MaxHistoryPageSize` | 1000 | [:1173](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1192) |
+| `HistoryLongPoll` / `HistoryRecheck` | 20 sn / 5 sn | [WorkflowServiceEndpoint.cs:33–36](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L33) |
+| `NotOwnedPollWait` | 1 sn | [:42](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L45) |
+| `MaxHistoryPageSize` | 1000 | [:1173](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1197) |
 | `MaxVisibilityPageSize` | 1000 | Visibility.cs:22 |
 | `UpdateSoftTimeout` | 20 sn | Update.cs:21 |
 | `MaxQueryWait` / `QueryHistoryLimit` | 1 dk / 30 sn | Query.cs:33–36 |

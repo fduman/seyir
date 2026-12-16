@@ -461,7 +461,7 @@ aşımına düşerdi); tabanın silme isteği yeni run'a geçmez.
   `WorkflowExecutionUpdateAdmitted` (origin `REAPPLY`) olarak yazılır (`AdmitUpdateInHistory`,
   [FlowMachine.Updates.cs:232](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L232)); runner isteği olaydan okur, mesaj
   gönderilmez. Güncel run'ın **bellekteki** (kabul edilmemiş) update'leri yeniden uygulanmaz, kapanışla iptal edilir.
-  `ResetReapplyType`/`ExcludeTypes` eşlemesi API ucunda ([WorkflowServiceEndpoint.cs:509](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L512)).
+  `ResetReapplyType`/`ExcludeTypes` eşlemesi API ucunda ([WorkflowServiceEndpoint.cs:509](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L515)).
 - **Nexus sonuçları:** base'in R'den sonra yazdığı işlem sonuçları yeni run'a da yazılır (`ReapplyNexusEvent`; `ReapplyNexus=false`
   ise işlem yeniden çağrılır). Ayrıntı: [19](19-nexus.md) §6.2.
 - **Ebeveyn bildirimi:** sonlanan run'ın yeni run'ı aynı ebeveynin aynı child'ıysa ebeveyne bildirim yapılmaz

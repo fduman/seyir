@@ -262,7 +262,7 @@ ve standalone activity'ler (`__temporal_activity`) düz workflow listesinde çı
 `ParseScheduleQuery` (ek takma ad `ScheduleId`, yalnızca çalışan schedule'lar) ve `ParseActivityQuery` (ek `ActivityId`,
 `ActivityType`) kendi bölüm koşullarını ekler; bkz. [09](09-schedule.md) ve [06](06-flow-ozellikler.md). Kullanıcı
 başlatmada bu iki ayrılmış bölüm değerini veremez
-([WorkflowServiceEndpoint.cs:272](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L293)).
+([WorkflowServiceEndpoint.cs:272](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L296)).
 
 Temporal'ın paylaşılan sorgu test vakaları
 [TemporalQueryVectors.cs](../../tests/Seyir.Core.Tests/Visibility/TemporalQueryVectors.cs)'ta Seyir'in testlerinde koşar.
@@ -389,7 +389,7 @@ sequenceDiagram
   Datetime RFC 3339; NUL karakterli metin geçersiz çünkü PostgreSQL jsonb kabul etmez); değer başına 2 KB, toplam 40 KB
   (`SizeLimit`: komutta workflow sonlandırılır). Boş değer (`null`, `[]`, `binary/null`) upsert'te alanı siler.
 - **Doğrulamanın çağrıldığı yerler:** başlatma ve signal-with-start
-  ([WorkflowServiceEndpoint.cs:298](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L301)), standalone
+  ([WorkflowServiceEndpoint.cs:298](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L304)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
   [FlowMachine.cs:3140](../../src/Seyir.Core/Flows/FlowMachine.cs#L3204); başka realm'e giden child'da yalnızca boyut).
@@ -467,7 +467,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L513)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L533)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 

@@ -661,7 +661,7 @@ sequenceDiagram
 - **Long-poll**: `WatchChange` ([FlowEngine.cs:399](../../src/Seyir.Core/Flows/FlowEngine.cs#L418)) her commit'te,
   `WatchClose` ([365](../../src/Seyir.Core/Flows/FlowEngine.cs#L412)) kapanış ya da silmede tamamlanan paylaşılan bir
   `TaskCompletionSource` döner. Kural: **önce izleyici, sonra durum** — arada commit edilen yazı kaçmaz. Bildirim
-  yalnızca bu düğümde commit edilen yazılar içindir; cell devrinde bildirim gelmez, bu yüzden uç nokta en geç 1 sn'de
+  yalnızca bu düğümde commit edilen yazılar içindir; cell devrinde bildirim gelmez, bu yüzden uç nokta en geç 5 sn'de
   bir durumu yeniden okur (`HistoryRecheck`) ve 20 sn'de (`HistoryLongPoll`) boş sayfa + aynı jetonla döner
   (`src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs:874-923`). `_changeWatchers` sayacı, izleyici yokken
   commit yolunda kilit alınmasını önler ([408-424](../../src/Seyir.Core/Flows/FlowEngine.cs#L455)).

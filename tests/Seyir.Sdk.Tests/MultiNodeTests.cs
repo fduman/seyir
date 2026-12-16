@@ -29,7 +29,7 @@ public abstract class MultiNodeTests : IAsyncLifetime
     public virtual ValueTask DisposeAsync() => ValueTask.CompletedTask;
 
     /// <summary>İki düğüm cell'leri bölüşene kadar bekler.</summary>
-    private static async Task<(SeyirNode A, SeyirNode B)> SplitAsync(TestServer a, TestServer b)
+    protected static async Task<(SeyirNode A, SeyirNode B)> SplitAsync(TestServer a, TestServer b)
     {
         var nodeA = a.Services.GetRequiredService<SeyirNode>();
         var nodeB = b.Services.GetRequiredService<SeyirNode>();
@@ -262,6 +262,34 @@ public abstract class MultiNodeTests : IAsyncLifetime
         // Giriş düğümü kapanmaya başlayınca iletilmiş bekleme boş sayfayla hemen biter (sunucu kapanışı onu beklemez).
         nodeA.BeginDrain();
         var page = await poll.WaitAsync(TimeSpan.FromSeconds(5), Ct);
+        Assert.Empty(page.History.Events);
+        Assert.Equal("wait", page.NextPageToken.ToStringUtf8());
+    }
+
+    [Fact]
+    public async Task Waiting_requests_end_at_once_when_their_own_node_drains()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        var node = a.Services.GetRequiredService<SeyirNode>();
+        await WaitUntilAsync(() => node.HostedCells.Count == Cells);
+        string id = $"drain-local-{Guid.NewGuid():N}";
+        var client = await a.ConnectAsync();
+        await client.StartWorkflowAsync((GreetingWorkflow wf) => wf.RunAsync("Seyir"), new WorkflowOptions(id, id)); // worker yok: açık kalır
+        using var channel = a.OpenChannel();
+        var api = new Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient(channel);
+        var poll = api.GetWorkflowExecutionHistoryAsync(new Api.WorkflowService.V1.GetWorkflowExecutionHistoryRequest
+        {
+            Namespace = "default",
+            Execution = new Api.Common.V1.WorkflowExecution { WorkflowId = id },
+            WaitNewEvent = true,
+            HistoryEventFilterType = Api.Enums.V1.HistoryEventFilterType.CloseEvent,
+        }, deadline: DateTime.UtcNow.AddSeconds(60), cancellationToken: Ct).ResponseAsync;
+        await Task.Delay(500, Ct);
+        Assert.False(poll.IsCompleted);
+
+        // Kapanış, durumun yeniden okunma aralığını (5 sn) beklemeden bekleyeni uyandırır.
+        node.BeginDrain();
+        var page = await poll.WaitAsync(TimeSpan.FromSeconds(3), Ct);
         Assert.Empty(page.History.Events);
         Assert.Equal("wait", page.NextPageToken.ToStringUtf8());
     }
@@ -978,6 +1006,42 @@ public sealed class PostgresMultiNodeTests(SdkPostgresFixture postgres) : MultiN
     protected override Task<TestServer> StartNodeAsync(string nodeId, params string[] extra) =>
         TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), deleteOnDispose: false,
             NodeArgs(nodeId, ["--Seyir:Store=postgres", $"--Seyir:Postgres:ConnectionString={_connectionString}", .. extra]));
+
+    [Fact]
+    public async Task A_node_stays_a_member_while_its_workload_connection_pool_is_exhausted()
+    {
+        _connectionString += ";Maximum Pool Size=8";
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+        var cells = nodeA.HostedCells.OrderBy(c => c.Value).ToArray();
+
+        // node-a'nın iş havuzunun bütün bağlantıları üyelik süresinden (TTL) uzun tutulur: heartbeat kendi havuzundan sürer.
+        var pool = a.Services.GetRequiredService<Npgsql.NpgsqlDataSource>();
+        var held = new List<Npgsql.NpgsqlConnection>();
+        try
+        {
+            for (int i = 0; i < 8; i++)
+            {
+                held.Add(await pool.OpenConnectionAsync(Ct));
+            }
+            var until = DateTime.UtcNow + nodeA.Options.MembershipTtl + TimeSpan.FromSeconds(2);
+            while (DateTime.UtcNow < until)
+            {
+                Assert.True(nodeA.Snapshot().MembershipFresh);
+                Assert.Empty(nodeB.HostedCells.Intersect(cells)); // node-b, node-a'yı ölü sayıp cell'lerini almadı
+                await Task.Delay(200, Ct);
+            }
+        }
+        finally
+        {
+            foreach (var connection in held)
+            {
+                await connection.DisposeAsync();
+            }
+        }
+        Assert.Equal(cells, nodeA.HostedCells.OrderBy(c => c.Value));
+    }
 }
 
 /// <summary>SDK testleri için tek PostgreSQL konteyneri; her test kendi boş veritabanını alır (migration'ı sunucu yapar).</summary>
