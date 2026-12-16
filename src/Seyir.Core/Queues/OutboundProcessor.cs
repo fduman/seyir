@@ -418,13 +418,19 @@ public sealed class OutboundProcessor
     {
         OutboundResult result = default;
         Exception? error = null;
-        try
+        var record = entry.Record!;
+        using (var span = SeyirTracing.Source.HasListeners()
+            ? SeyirTracing.StartDetachedTask("NexusOperationInvocation", record.FlowId, record.RunId, entry.Key.TaskId) : null)
         {
-            result = await _handler.CallAsync(entry.Record!, ct);
-        }
-        catch (Exception ex) when (ex is not OutOfMemoryException)
-        {
-            error = ex;
+            try
+            {
+                result = await _handler.CallAsync(record, ct);
+            }
+            catch (Exception ex) when (ex is not OutOfMemoryException)
+            {
+                error = ex;
+                SeyirTracing.Fail(span, ex, PageProcessor.IsTransient(ex));
+            }
         }
         _finished.Enqueue(new Finished(entry, permit, result, error));
         _wake.Set();

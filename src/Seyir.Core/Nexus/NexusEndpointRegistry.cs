@@ -65,6 +65,12 @@ public sealed class NexusEndpointRegistry(INexusEndpointStore store, TimeProvide
         return (await SnapshotAsync(ct)).ByName.GetValueOrDefault(name);
     }
 
+    /// <summary>
+    /// Önceden çözülmüş endpoint: kimliğiyle, o kayıt silindiyse adıyla (aynı adla yeniden kurulmuş olabilir). Yoksa null.
+    /// </summary>
+    public async ValueTask<NexusEndpoint?> FindAsync(Guid id, string name, CancellationToken ct) =>
+        (await SnapshotAsync(ct)).ById.GetValueOrDefault(id) ?? await FindAsync(name, ct);
+
     /// <summary>Bütün endpoint'ler, kimlik sırasıyla; depodaki güncel hâli (yönetim çağrıları için).</summary>
     public async ValueTask<IReadOnlyList<NexusEndpoint>> ListAsync(CancellationToken ct) => (await CurrentAsync(ct)).All;
 

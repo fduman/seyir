@@ -411,6 +411,29 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Nexus_operations_are_stored_with_the_run_updated_and_deleted()
+    {
+        var snap = Snapshot("nexus") with { NexusOperations = new Dictionary<long, Blob> { [5] = B(5), [6] = B(6) } };
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        Assert.Equal(new long[] { 5, 6 }, (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot.NexusOperations.Keys.Order());
+
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(snap.Flow, 1)
+            with { UpsertNexusOperations = new Dictionary<long, Blob> { [5] = B(55), [7] = B(7) }, DeleteNexusOperations = [6] }), Ct);
+        var updated = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(new long[] { 5, 7 }, updated.NexusOperations.Keys.Order());
+        Assert.Equal(new byte[] { 55 }, updated.NexusOperations[5].Data.ToArray());
+
+        // İşlemsiz başlayan run'a sonradan eklenir.
+        var plain = Snapshot("nexus-later");
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, plain), Ct);
+        Assert.Empty((await Stores.Flows.GetAsync(Cell, plain.Flow, Ct))!.Snapshot.NexusOperations);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(plain.Flow, 1)
+            with { UpsertNexusOperations = new Dictionary<long, Blob> { [5] = B(5) } }), Ct);
+        await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, Mutation(plain.Flow, 2) with { DeleteNexusOperations = [5] }), Ct);
+        Assert.Empty((await Stores.Flows.GetAsync(Cell, plain.Flow, Ct))!.Snapshot.NexusOperations);
+    }
+
+    [Fact]
     public async Task Update_mode_must_match_whether_the_run_is_current()
     {
         var snap = Snapshot("mode");

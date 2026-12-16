@@ -710,6 +710,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 ? await node.SearchAttributes.GetAsync(FlowOf(token).Realm, names, context.CancellationToken, force: peers.IsForwarded(context))
                 : null,
             TargetRealms = await TargetRealmsAsync(request.Commands, context),
+            NexusEndpoints = await NexusEndpointsAsync(request.Commands, context),
         };
         var result = await engine.CompleteTurnAsync(FlowOf(token), token.StartedEventId, completion, request.QueryResults, context.CancellationToken);
         return result.Status switch

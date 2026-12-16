@@ -127,20 +127,23 @@ public sealed class InMemoryStoreSet : ICellLeaseStore, IFlowStore, IJournalStor
             var inputs = CopyMap(record.Snapshot.StepInputs);
             var alarms = CopyMap(record.Snapshot.Alarms);
             var links = CopyMap(record.Snapshot.Links);
+            var nexus = CopyMap(record.Snapshot.NexusOperations);
             foreach (var key in m.DeleteSteps) { steps.Remove(key); inputs.Remove(key); }
             foreach (var key in m.DeleteAlarms) alarms.Remove(key);
             foreach (var key in m.DeleteLinks) links.Remove(key);
+            foreach (var key in m.DeleteNexusOperations) nexus.Remove(key);
             Upsert(steps, m.UpsertSteps);
             Upsert(inputs, m.UpsertStepInputs);
             Upsert(alarms, m.UpsertAlarms);
             Upsert(links, m.UpsertLinks);
+            Upsert(nexus, m.UpsertNexusOperations);
             var inbox = m.ClearInbox ? new List<Blob>() : record.Inbox.ToList();
             if (m.AppendInbox is { } append) inbox.Add(Copy(append));
             var updated = record.Snapshot with
             {
                 Status = m.Status, ExecutionStatus = m.ExecutionStatus, StateVersion = m.ExpectedStateVersion + 1,
                 NextEntryId = m.NextEntryId, LastWriteVersion = m.LastWriteVersion, Info = Copy(m.Info),
-                Steps = steps, StepInputs = inputs, Alarms = alarms, Links = links,
+                Steps = steps, StepInputs = inputs, Alarms = alarms, Links = links, NexusOperations = nexus,
             };
             var newRun = request.NewRun is null ? null : CopySnapshot(request.NewRun);
             CommitJournal(nodes);
@@ -367,7 +370,7 @@ public sealed class InMemoryStoreSet : ICellLeaseStore, IFlowStore, IJournalStor
     private static FlowSnapshot CopySnapshot(FlowSnapshot snapshot) => snapshot with
     {
         Info = Copy(snapshot.Info), Steps = CopyMap(snapshot.Steps), StepInputs = CopyMap(snapshot.StepInputs),
-        Alarms = CopyMap(snapshot.Alarms), Links = CopyMap(snapshot.Links), Tasks = [],
+        Alarms = CopyMap(snapshot.Alarms), Links = CopyMap(snapshot.Links), NexusOperations = CopyMap(snapshot.NexusOperations), Tasks = [],
     };
     private static int CompareGuid(Guid a, Guid b)
     {

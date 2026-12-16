@@ -53,12 +53,15 @@ public sealed partial class FlowMachine
         public HashSet<string> DeleteAlarms { get; } = [];
         public HashSet<long> UpsertLinks { get; } = [];
         public HashSet<long> DeleteLinks { get; } = [];
+        public HashSet<long> UpsertNexus { get; } = [];
+        public HashSet<long> DeleteNexus { get; } = [];
         public List<PendingTask> Tasks { get; } = [];
         public List<FlowObservation> Observations { get; } = [];
 
         /// <summary>Kalıcı yazıya girecek bir değişiklik var (gözlemler sayılmaz).</summary>
         public bool HasChanges => NewEvents.Count > 0 || NewInbox.Count > 0 || UpsertSteps.Count > 0 || DeleteSteps.Count > 0
-            || UpsertAlarms.Count > 0 || DeleteAlarms.Count > 0 || UpsertLinks.Count > 0 || DeleteLinks.Count > 0 || Tasks.Count > 0;
+            || UpsertAlarms.Count > 0 || DeleteAlarms.Count > 0 || UpsertLinks.Count > 0 || DeleteLinks.Count > 0 || Tasks.Count > 0
+            || UpsertNexus.Count > 0 || DeleteNexus.Count > 0;
 
         public bool IsEmpty => !HasChanges && Observations.Count == 0;
 
@@ -91,6 +94,7 @@ public sealed partial class FlowMachine
             || Tasks.Capacity > MaxPooledCapacity || Observations.Capacity > MaxPooledCapacity
             || UpsertSteps.EnsureCapacity(0) > MaxPooledCapacity || DeleteSteps.EnsureCapacity(0) > MaxPooledCapacity
             || UpsertAlarms.EnsureCapacity(0) > MaxPooledCapacity || DeleteAlarms.EnsureCapacity(0) > MaxPooledCapacity
-            || UpsertLinks.EnsureCapacity(0) > MaxPooledCapacity || DeleteLinks.EnsureCapacity(0) > MaxPooledCapacity;
+            || UpsertLinks.EnsureCapacity(0) > MaxPooledCapacity || DeleteLinks.EnsureCapacity(0) > MaxPooledCapacity
+            || UpsertNexus.EnsureCapacity(0) > MaxPooledCapacity || DeleteNexus.EnsureCapacity(0) > MaxPooledCapacity;
     }
 }

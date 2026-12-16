@@ -37,9 +37,10 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
 dahil), `CompleteWorkflowExecution`, `FailWorkflowExecution`, `CancelWorkflowExecution`, `ContinueAsNewWorkflowExecution`,
 `SignalExternalWorkflowExecution`, `RequestCancelExternalWorkflowExecution`, `StartChildWorkflowExecution`,
 `ProtocolMessage` (update), `UpsertWorkflowSearchAttributes` ve `ModifyWorkflowProperties` (memo; `Workflow.Patched`
-bunları kullanır). Search attribute'lar kayda göre doğrulanır (bkz. Görünürlük), run'da saklanır, Describe'da döner
+bunları kullanır) ve `ScheduleNexusOperation` (bugün yalnızca hemen sonuç dönen işlemler; iptal ve eşzamansız sonuç
+henüz yok). Search attribute'lar kayda göre doğrulanır (bkz. Görünürlük), run'da saklanır, Describe'da döner
 ve görünürlüğe yazılır.
-Diğer komutlar (Nexus) turn'ü `FeatureDisabled` nedeniyle ve
+Diğer komutlar (`RequestCancelNexusOperation`) turn'ü `FeatureDisabled` nedeniyle ve
 komut adını içeren bir mesajla başarısız kılar (SDK uyarı loglar, turn yeniden denenir).
 
 ## Sınırlar
@@ -577,7 +578,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus işlemleri (endpoint kaydı ve worker tarafı var, workflow'dan çağrı henüz yok); worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus'ta eşzamansız işlemlerin sonucu, iptal ve `DescribeWorkflowExecution`'daki bekleyen işlemler; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği

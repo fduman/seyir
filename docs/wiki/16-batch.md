@@ -31,7 +31,7 @@ alarmı** (`BatchWake`) başlatır.
 | [IBatchWakes.cs](../../src/Seyir.Features/Node/IBatchWakes.cs) | Cell'in alarm işleyicisinden yürütücüye köprü (`CellHostServices.BatchWakes`) |
 | [WorkflowServiceEndpoint.Batch.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Batch.cs) | Start/Describe/Stop/List RPC'leri, doğrulama, eşzamanlılık sınırı |
 | [BatchOptions.cs](../../src/Seyir.Features/Node/BatchOptions.cs) | Sınırlar (`Seyir:Batch:*`) |
-| [flow.proto `BatchState`](../../protos/seyir/persistence/v1/flow.proto#L299) | Kalıcı durum |
+| [flow.proto `BatchState`](../../protos/seyir/persistence/v1/flow.proto#L344) | Kalıcı durum |
 | [CatalogEntries.cs](../../src/Seyir.Core/Flows/CatalogEntries.cs#L70) | Görünürlük kaydı: bölüm, iş kimliği, memo'lar |
 | `Schema/0002_contract_format_batch.sql` (iki depo) | Küme biçim düzeyi 2 (şema değişikliği yok) |
 | [BatchTests.cs](../../tests/Seyir.Sdk.Tests/BatchTests.cs) | Uçtan uca API testleri |
@@ -117,7 +117,7 @@ sequenceDiagram
 - **Başlatma:** [StartBatch](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L49) hemen ateşlenecek bir `BatchWake{0}` kurar.
 - **Uyanma** ([FireBatchWake](../../src/Seyir.Core/Flows/FlowMachine.Batch.cs#L66)): iş çalışıyor ve alarmın sürümü işin
   `progress_version`'ına eşitse bir sonraki uyanmayı `BatchLease` (30 sn) sonrasına kurar ve `Ok` döner; değilse bayat
-  (arada checkpoint yazıldı, o kendi uyanmasını kurdu). `Ok` üzerine [FlowAlarmHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1507)
+  (arada checkpoint yazıldı, o kendi uyanmasını kurdu). `Ok` üzerine [FlowAlarmHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1509)
   düğüme haber verir (`batchWake` geri çağrısı → `IBatchWakes.Wake`). Böylece yürütücü çalışırken de her 30 sn'de bir uyanma
   olur; yürütücü zaten çalışıyorsa bir şey yapılmaz. Düğüm çökerse ya da cell taşınırsa yeni sahipte en geç 30 sn sonra
   bir uyanma yürütücüyü başlatır (Temporal: activity heartbeat zaman aşımı).

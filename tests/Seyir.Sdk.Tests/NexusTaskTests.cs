@@ -30,10 +30,13 @@ public interface IEchoNexus
 [NexusServiceHandler(typeof(IEchoNexus))]
 public sealed class EchoNexusHandler
 {
+    private int _flaky;
+
     [NexusOperationHandler]
     public IOperationHandler<string, string> Echo() => OperationHandler.Sync<string, string>((_, value) => value switch
     {
         "bad" => throw new HandlerException(HandlerErrorType.BadRequest, "kötü istek"),
+        "flaky" when Interlocked.Increment(ref _flaky) < 3 => throw new HandlerException(HandlerErrorType.Unavailable, "birazdan"),
         "fail" => throw OperationException.CreateFailed("işlem olmadı"),
         _ => value + "!",
     });

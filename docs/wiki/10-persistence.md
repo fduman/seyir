@@ -126,6 +126,8 @@ düğüm başka seviyedeki ya da pass'li işleri sırasız okur (MongoDB'de hiç
 `LaneOptions.PriorityEnabled`, `SeyirHost`'ta `format.Supports(RecordFormats.LanePriority)`'ye bağlanır; düzey gelince
 öncelik ve fairness sıralaması yeniden başlatma gerekmeden açılır ([07](07-lanes-workers.md) §4.11).
 `0006_nexus_endpoints.sql` (expand) Nexus endpoint tablosunu ve tek satırlık tablo sürümünü ekler ([19](19-nexus.md) §2.2).
+`0007_contract_format_nexus_operation.sql` (contract; şema değişikliği yok) küme biçim düzeyi 7'yi (`RecordFormats.NexusOperation`)
+işaretler: giden kuyruk, işlem parçası (`part_kind` 5) ve Nexus alarmları ancak o zaman yazılır.
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -196,7 +198,7 @@ classDiagram
   (Temporal: `ConditionFailedError`). Flow yazısıyla gelen düğümde (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`)
   bütün yazı geri alınır; sonuç kesindir (motor bunu belirsiz saymaz).
 - **Blob'lar** `ReadOnlyMemory<byte>` olarak geçer; adapter mümkünse kopyalamadan sürücüye verir (Postgres:
-  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L602)).
+  `NpgsqlParameter<ReadOnlyMemory<byte>>`; SQLite: segment tam dizi ise dizinin kendisi, [SqliteFlowStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L604)).
 - Hiçbir port `IClock` almaz; zaman ya veritabanı saatinden ya da çağırandan gelir (istisnalar §5.4'te).
 
 ### 4.2 `ICellLeaseStore` — cell kirası (Temporal: ShardStore)
@@ -210,7 +212,7 @@ classDiagram
 | `AssertLeaseAsync(cell, expected, owner)` | Epoch **ve** jeton eşitse `Held`. |
 
 `state` blob'u `CellState` mesajıdır: kuyrukların ack seviyeleri ve kapatılmış (silinen namespace'lerin) realm'leri
-([flow.proto:521](../../protos/seyir/persistence/v1/flow.proto#L564)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
+([flow.proto:584](../../protos/seyir/persistence/v1/flow.proto#L627)). Kira akışı [03-node-kume.md](03-node-kume.md) ve
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md)'de.
 
 ### 4.3 `IFlowStore` — run durumu (Temporal: ExecutionStore'un execution kısmı)
@@ -223,10 +225,10 @@ koşul olarak taşır (numaralı "doğruluk kuralları" koddaki yorumlarda anıl
 Veri tipleri:
 
 - `FlowSnapshot` (Temporal: WorkflowSnapshot): tam durum. Yeni run'ın `StateVersion`'ı 1'dir. `Steps`, `Alarms`, `Links`,
-  `StepInputs` haritaları; `Tasks` (aynı transaction'da kuyruğa yazılacak `QueuedTask`'lar); `JournalTreeId`.
+  `StepInputs`, `NexusOperations` haritaları; `Tasks` (aynı transaction'da kuyruğa yazılacak `QueuedTask`'lar); `JournalTreeId`.
 - `FlowMutation` (Temporal: WorkflowMutation): delta. Haritalar *upsert + delete* kümeleri; `AppendInbox` bir
   **eklemedir, değiştirme değil**; `ClearInbox` eklemeden önce uygulanır (yorum: "Mongo plugin'indeki buffered events
-  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L230)). Koşul: kayıttaki `state_version ==
+  dersi", [FlowStore.cs:200](../../src/Seyir.Core/Ports/FlowStore.cs#L233)). Koşul: kayıttaki `state_version ==
   ExpectedStateVersion`; yazıdan sonra sürüm `+1`.
 - `CurrentRun` (Temporal: `current_executions`): run kimliği, `CreateRequestId` (aynı start isteğinin tekrarını tanımak),
   `Status` (Running/Closed), `ExecutionStatus` (Temporal enum değeri), `StartTime`, `LastWriteVersion`. ID yeniden kullanım
@@ -248,7 +250,7 @@ Veri tipleri:
 
 **PostgreSQL: tablo taraması yasağı.** `flow_part` ve `flow_inbox`'a dokunan transaction'lar (`GetAsync`, parça ya da
 gelen kutusu yazan `UpdateAsync`, `DeleteRunAsync`, `DeleteRealmRunsAsync`) batch'lerine `SET LOCAL enable_seqscan = off`
-koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L572)). Bu tablolarda az canlı satır, çok
+koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L574)). Bu tablolarda az canlı satır, çok
 yazma ve silme vardır: satır sayısı tahmini sıfıra yakınken ölü kayıtlarla şişmiş indeks planlayıcıya pahalı görünür ve tam
 anahtarla yapılan silme bütün tabloyu tarar (yükte onlarca saniyelik tıkanma). Ayar transaction'la biter, havuzdaki
 bağlantıda kalmaz (test: `Run_parts_are_never_found_by_scanning_the_table`). Bu tabloların birine yeni bir sorgu ekleyen
@@ -266,7 +268,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
 
 `FlowParts` ([FlowParts.cs](../../src/Seyir.Core/Ports/FlowParts.cs)) haritaları `flow_part` satırlarına çevirir; anahtar
 `long` ise invariant kültürle metne yazılır. Önemli ayrıntı: **step silinince `StepInput` parçası da silinir**
-([FlowParts.cs:38](../../src/Seyir.Core/Ports/FlowParts.cs#L38)). `FlowPartKind` değerleri şemada saklanır, değiştirilmez.
+([FlowParts.cs:42](../../src/Seyir.Core/Ports/FlowParts.cs#L42)). `FlowPartKind` değerleri şemada saklanır, değiştirilmez.
 
 ### 4.4 `IJournalStore` — geçmiş (Temporal: history_node)
 
@@ -377,7 +379,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
 
 | Yöntem grubu | Sözleşme |
 | --- | --- |
-| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1758](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2033)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
+| `UpsertAsync(CatalogEntry)` | En az bir kez gelir (catalog kuyruğu işleyicisi, [QueueProcessors.cs:1760](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2035)). `ON CONFLICT ... DO UPDATE ... WHERE excluded.version >= version`: eski sürüm sessizce yok sayılır. |
 | `UpsertManyAsync(entries)` | Toplu hâli; atomik, tek dayanıklı commit (catalog işleyicisi bir sayfanın run'larını böyle yazar). Aynı run birden çok kez gelebilir, sürüm kuralı satır başına. PostgreSQL: aynı ifadelerden bir `NpgsqlBatch` (örtük tek transaction); SQLite: tek yazı transaction'ı. Varsayılan arayüz uygulaması tek tek yazar. |
 | `DeleteExecutionAsync`, `DeleteRealmVisibilityAsync(realm, limit)` | Kayıt yoksa no-op. Realm silmede kayıt kalmadıysa (`deleted < limit`) takma ad ve scrub kayıtları da silinir. |
 | `ListAsync(CatalogListRequest)` | Temporal SQL sırası: `COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC`; imleç (`CatalogCursor`) son satır, satır-değer karşılaştırmasıyla sayfalar (önceki sayfalar taranmaz). `PageSize+1` okunur. |
@@ -559,7 +561,7 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `journal_node` | `(cell_no, tree_id, branch_id, node_no, txn_no)` | PK; orphan taraması `(cell_no, tree_id)` önekini kullanır. `tree_id` UUIDv7: eklemeler indeksin sağ ucunda toplanır | `IJournalStore`; silme/tarama `IFlowStore` | `events`: Temporal `History` mesajı. `events_ver DEFAULT 1` |
 | `flow_current` | `(cell_no, realm_id, flow_id)` | — | `IFlowStore` | Temporal `current_executions`. `start_time`: SQLite Unix **ms**, Postgres `timestamptz` |
 | `flow_run` | `(cell_no, realm_id, flow_id, run_id)` | `flow_run_by_tree (cell_no, journal_tree_id)` | `IFlowStore` | `state_version` her yazıda +1; `info` = `FlowInfo` (değişen alanlar önce, nadiren değişenler sonda: HOT güncellemede sabit son WAL'a girmez, [05](05-flow-cekirdek.md)); `journal_tree_id` silmede ağacı bulmak için |
-| `flow_part` | `(cell_no, realm_id, flow_id, run_id, part_kind, part_key)` | — | `IFlowStore` | `part_kind`: 1 Step, 2 Alarm, 3 Link ("subflow"), 4 StepInput. **Şema yorumu yalnızca 1–3'ü anar** ([0001_baseline.sql:80](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql#L80)); 4 koddadır ([FlowParts.cs:11](../../src/Seyir.Core/Ports/FlowParts.cs#L11)) |
+| `flow_part` | `(cell_no, realm_id, flow_id, run_id, part_kind, part_key)` | — | `IFlowStore` | `part_kind`: 1 Step, 2 Alarm, 3 Link ("subflow"), 4 StepInput, 5 NexusOperation. **Şema yorumu yalnızca 1–3'ü anar** ([0001_baseline.sql:80](../../src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql#L80)); 4 ve 5 koddadır ([FlowParts.cs:11](../../src/Seyir.Core/Ports/FlowParts.cs#L11)) |
 | `flow_inbox` | `(cell_no, realm_id, flow_id, run_id, seq)` | — | `IFlowStore` | Temporal `buffered_events`; `seq = MAX(seq)+1` ile eklenir; yalnızca eklenir ya da toptan silinir |
 | `lane_state` | `(realm_id, lane_name, lane_kind)` | — | `ILaneStore` | `epoch` |
 | `lane_task` | `(realm_id, lane_name, lane_kind, subqueue, pass, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` (workflow'larınki `HoldFacts` taşır, [18](18-workflow-kurallari.md)) |
@@ -633,7 +635,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 | --- | --- |
 | `flow_run.info` | `FlowInfo` ([flow.proto:21](../../protos/seyir/persistence/v1/flow.proto#L21)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`; sorgulu terminate'in yeniden tarama sayısı `rescans`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`); workflow duraklatması
 (`pause` = `FlowPause`: zaman, kimlik, gerekçe, istek kimliği; [06 §10](06-flow-ozellikler.md)) |
-| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:375](../../src/Seyir.Core/Flows/FlowCodec.cs#L375)) |
+| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:388](../../src/Seyir.Core/Flows/FlowCodec.cs#L388)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
 | `flow_part` kind 3 | `LinkInfo` (signal/cancel/child/close/scheduled-start) |
@@ -703,7 +705,7 @@ Ayrıntılar:
   yazı commit edildiyse, yeni sahip ondan sonra devralır ([PostgresCellLeaseStore.cs:11](../../src/Seyir.Persistence.Postgres/PostgresCellLeaseStore.cs#L11)).
 - Current işaretçisi asla koşulsuz yazılmaz: taşıma `UPDATE ... WHERE run_id = önceki`. SQLite'ta taşıma 1 satırı
   değiştirmezse `InvalidOperationException` ("Current run changed inside a write transaction") atılır; tek yazar kilidi
-  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:451](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L476)).
+  nedeniyle olmaması gerekir ([SqliteFlowStore.cs:453](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L478)).
 - SQLite'ın tek yazar kapısında beklenen süre ([SqliteDatabase.cs:62](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L62)) düğümün `NodeCounters`'ına yazılır (composition root verir); küme analizi bundan `node.sqlite_writer_busy` bulgusunu üretir.
 - SQLite'ta her yazı `SqliteDatabase.WriteAsync` içinde `BEGIN IMMEDIATE` transaction'ıdır; koşullar tek tek okunur ama
   tek yazar olduğundan transaction boyunca değişmez ([SqliteFlowStore.cs:7](../../src/Seyir.Persistence.Sqlite/SqliteFlowStore.cs#L7)).
@@ -1119,7 +1121,7 @@ Sözleşmenin adapter'dan beklediği garantiler (kontrol listesi):
   sürüm düğümlerin `task_no`'ya göre okumaları yeni anahtarın ön ekini kullanamaz (lane taraması); contract adımı 5
   gelene kadar sürer.
 - SQLite yazıları tek yazar iş parçacığına / grup commit'e taşınmadı (sınıf yorumundaki plan).
-- Şema yorumlarında eksik: `flow_part.part_kind` 4 (StepInput) anılmıyor; `lane_kind` 3 (StickyTurn, bellekte) anılmıyor.
+- Şema yorumlarında eksik: `flow_part.part_kind` 4 (StepInput) ve 5 (NexusOperation) anılmıyor; `lane_kind` 3 (StickyTurn, bellekte) anılmıyor.
 - Görünürlükte metin uzunlukları sınırsız (README); `StateTransitionCount` hep NULL.
 - Eski sürümlerin başarısız yazılarından (ya da tek başına `AppendAsync`'ten) kalmış sahipsiz journal düğümleri namespace
   silmede silinmez (README "Namespace'ler"); scavenger yalnızca epoch'u geçmiş, hiçbir run'ın kullanmadığı ağaçları siler.

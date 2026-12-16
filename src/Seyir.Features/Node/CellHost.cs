@@ -1,6 +1,7 @@
 using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
+using Seyir.Core.Nexus;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Core.Visibility;
@@ -17,6 +18,8 @@ namespace Seyir.Features.Node;
 /// <param name="Catalog">Görünürlük deposu; yoksa catalog görevleri yazılmadan silinir (kuyruk büyümesin).</param>
 /// <param name="SearchAttributes">Search attribute şemaları (görünürlük kaydının sütunları); yoksa depodan okunur.</param>
 /// <param name="BatchWakes">Batch işlerinin yürütücüsü; yoksa batch işleri uyanır ama ilerlemez.</param>
+/// <param name="Nexus">Nexus çağrılarının yolu; yoksa giden kuyruk işlenmez (Nexus kapalı, kuyruğa kimse yazmaz).</param>
+/// <param name="Breakers">Nexus hedeflerinin devre kesicileri; düğümün bütün cell'leri paylaşır.</param>
 public sealed record CellHostServices(
     ICellLeaseStore Leases,
     IFlowStore Flows,
@@ -33,7 +36,9 @@ public sealed record CellHostServices(
     TimeProvider Time,
     ICatalogStore? Catalog = null,
     SearchAttributeRegistry? SearchAttributes = null,
-    IBatchWakes? BatchWakes = null);
+    IBatchWakes? BatchWakes = null,
+    INexusTransport? Nexus = null,
+    OutboundBreakers? Breakers = null);
 
 /// <summary>
 /// Tek bir cell'in bu düğümdeki yaşamı (Temporal: shard context + shard'ın kuyruk işleyicileri). Cell'i devralır;
@@ -185,7 +190,15 @@ public sealed class CellHost : IAsyncDisposable
             var relay = new RelayProcessor(cell, _services.Queue, new FlowRelayHandler(engine, _services.Relay), queues);
             var catalog = new CatalogProcessor(cell, _services.Queue,
                 _services.Catalog is { } store ? new FlowCatalogHandler(engine, store, SearchAttributeRegistryOf(store)) : DiscardCatalogHandler.Instance, queues);
-            _lags = [(CellQueueKind.Dispatch, dispatch.Lag), (CellQueueKind.Alarm, alarms.Lag), (CellQueueKind.Relay, relay.Lag), (CellQueueKind.Catalog, catalog.Lag)];
+            OutboundProcessor? outbound = null;
+            if (_services.Nexus is { } nexus)
+            {
+                var breakers = _services.Breakers ?? new OutboundBreakers(_services.Time);
+                outbound = new OutboundProcessor(cell, _services.Queue,
+                    new NexusOutboundHandler(engine, nexus, breakers, _services.Engine.MachineLimits.MaxPayloadBytes, _services.Time), breakers, queues);
+            }
+            _lags = [(CellQueueKind.Dispatch, dispatch.Lag), (CellQueueKind.Alarm, alarms.Lag), (CellQueueKind.Relay, relay.Lag), (CellQueueKind.Catalog, catalog.Lag),
+                .. outbound is null ? [] : new[] { (CellQueueKind.Outbound, outbound.Lag) }];
             engine.DirectDispatch = _services.Dispatch.DispatchAsync; // spekülatif turn kalıcı dispatch kaydı olmadan
             engine.AfterWrite = () =>
             {
@@ -193,6 +206,10 @@ public sealed class CellHost : IAsyncDisposable
                 alarms.Notify();
                 relay.Notify();
                 catalog.Notify();
+                if (cell.QueuedHigh(CellQueueKind.Outbound) > 0)
+                {
+                    outbound?.Notify(); // Nexus kullanmayan cell'de işleyici her yazıda uyanmasın
+                }
             };
             // Workflow kuralı kalkınca ertelenen alarmlar beklemeden yeniden okunsun.
             var rules = _services.Engine.MachineLimits.Rules;
@@ -217,7 +234,7 @@ public sealed class CellHost : IAsyncDisposable
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
                 var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token),
-                    catalog.RunAsync(owned.Token));
+                    catalog.RunAsync(owned.Token), outbound?.RunAsync(owned.Token) ?? Task.CompletedTask);
                 await Task.WhenAny(processors, cell.Released);
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin

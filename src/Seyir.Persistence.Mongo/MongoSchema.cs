@@ -233,8 +233,14 @@ public static class MongoSchema
         [MongoNames.NexusEndpoints, MongoNames.NexusEndpointsVersion],
         [new(MongoNames.NexusEndpoints, "nexus_endpoints_name", Asc("name"), Unique: true)]);
 
+    /// <summary>
+    /// Sürüm 7 (contract): bütün düğümler Nexus işlemlerini tanıyor (<c>RecordFormats.NexusOperation</c>, PostgreSQL:
+    /// 0007_contract_format_nexus_operation). İşlemler <c>flow_run</c> belgesinin <c>nexus</c> alanında durur; alan ilk işlemle oluşur.
+    /// </summary>
+    public static MongoSchemaStep FormatNexusOperation { get; } = new(7, "contract_format_nexus_operation", MigrationPhase.Contract, [], []);
+
     public static IReadOnlyList<ISchemaStep> Steps { get; } =
-        [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority, NexusEndpoints];
+        [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority, NexusEndpoints, FormatNexusOperation];
 }
 
 /// <summary>

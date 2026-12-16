@@ -314,6 +314,7 @@ public static class FlowCodec
         {
             JournalTreeId = new Guid(info.JournalTreeId.Span),
             StepInputs = EncodeInputs(machine, machine.Steps.Keys),
+            NexusOperations = EncodeNexus(machine, machine.NexusOperations.Keys),
         };
     }
 
@@ -356,7 +357,23 @@ public static class FlowCodec
             tasks)
         {
             UpsertStepInputs = EncodeInputs(machine, changes.UpsertStepInputs),
+            UpsertNexusOperations = EncodeNexus(machine, changes.UpsertNexusOperations),
+            DeleteNexusOperations = changes.DeleteNexusOperations,
         };
+    }
+
+    private static IReadOnlyDictionary<long, Blob> EncodeNexus(FlowMachine machine, IEnumerable<long> ids)
+    {
+        if (machine.NexusOperations.Count == 0)
+        {
+            return System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+        }
+        Dictionary<long, Blob>? operations = null;
+        foreach (long id in ids)
+        {
+            (operations ??= [])[id] = Encode(machine.NexusOperations[id]);
+        }
+        return operations ?? (IReadOnlyDictionary<long, Blob>)System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
     }
 
     private static IReadOnlyDictionary<long, Blob> EncodeInputs(FlowMachine machine, IEnumerable<long> ids)
@@ -416,7 +433,8 @@ public static class FlowCodec
             inbox,
             limits,
             s.Links.Values.Select(b => Decode(b, LinkInfo.Parser)),
-            s.StepInputs.Count == 0 ? static _ => false : s.StepInputs.ContainsKey);
+            s.StepInputs.Count == 0 ? static _ => false : s.StepInputs.ContainsKey,
+            s.NexusOperations.Count == 0 ? null : s.NexusOperations.Values.Select(b => Decode(b, NexusOperationInfo.Parser)));
     }
 
     private static FlowRunStatus RunStatus(FlowMachine machine) =>

@@ -313,6 +313,11 @@ public sealed partial class FlowMachine
                 update.CompletedEventId = e.EventId;
                 update.CompletedBatchId = nodeId; // düğüm başı: sonuç buradan okunur
                 break;
+
+            case EventType.NexusOperationScheduled or EventType.NexusOperationStarted or EventType.NexusOperationCompleted
+                or EventType.NexusOperationFailed or EventType.NexusOperationCanceled or EventType.NexusOperationTimedOut:
+                FoldNexus(e, nodeId, now);
+                break;
         }
     }
 
@@ -339,6 +344,11 @@ public sealed partial class FlowMachine
             // Başlamamış child yeniden başlatılır (çalışan aynı child'a bağlanılır); başlamışın canlılığı doğrulanır (base
             // kapalıyken gelen kapanış bildirimi düşmüş olabilir).
             AddRelayTask(link.InitiatedEventId, now);
+        }
+        foreach (var operation in NexusOperations.Values)
+        {
+            Pending.UpsertNexus.Add(operation.ScheduledEventId);
+            AddNexusTasks(operation, now);
         }
         // Run süresi yeni run'dan sayılır; zincirin bitişini aşamaz.
         DateTimeOffset? runEnd = Info.RunTimeout is { } run && run.ToTimeSpan() > TimeSpan.Zero ? now + run.ToTimeSpan() : null;

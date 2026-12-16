@@ -74,6 +74,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
+| `FlowMachineNexusTests.cs` | 294 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler. |
+| `Nexus/NexusFailuresTests.cs` | 131 | Worker cevabının sınıflandırılması, hata ve link çevirisi. |
 | `Nexus/NexusEndpointRegistryTests.cs` | 138 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |
 | `Visibility/VisibilityQueryTests.cs` + `TemporalQueryVectors.cs` | 172 + 196 | Sorgu dili; Temporal sunucusunun paylaşılan sorgu çevirici vakalarından türetilmiş `TheoryData` (MIT). |
@@ -86,6 +88,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | --- | ---: | --- |
 | `FlowEngineTests.cs` | 1 940 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
+| `NexusOutboundHandlerTests.cs` | 176 | Nexus çağrısının yürütülmesi: sahte hedef, sonucun yazılması, erteleme. |
 | `LaneTests.cs` | 579 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler; query ve Nexus görevleri. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
 | `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 388 / 180 / 92 | Backlog yazı yolu, öncelik sırası ve seviye başına gözlem, fairness (ağırlıklar, okuma konumunun altına yazma, yeni sahipte sıra), ulaşılamayan öncelikli işin bekletilmesi ve bekletilenlerin arkasındaki işlerin okunması, lane yönlendirmesi, DescribeTaskQueue ve teşhis gözlemi (bekleyen poll, son poll, reddedilen iş). |
@@ -142,6 +145,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 | `WorkflowRuleApiTests.cs` | 298 | Workflow kuralı RPC'leri ve hataları, namespace denetimi, yinelenen oluşturma, bozuk kural; SDK'yla engellenen başlatma; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
 | `NexusEndpointApiTests.cs` | 147 | `OperatorService` Nexus endpoint RPC'leri: yaşam döngüsü, doğrulama mesajları, sayfalama, hedef namespace'in silinememesi. |
+| `NexusOperationTests.cs` | 73 | Workflow'dan Nexus işlemi: sonuç, yeniden deneme, hata, süre aşımı. |
 | `NexusTaskTests.cs` | 164 | Düğümün iç yoluyla verilen Nexus isteği gerçek SDK worker'ından döner; jeton, doğrulama, eski hata biçimi, `DescribeTaskQueue`. |
 
 ### 2.7 `bench/` ve `eng/`
@@ -737,7 +741,7 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Mimari testleri `Seyir.Ui`, `Seyir.Server` ve `Seyir.Protocol`'ü kapsamıyor; `Node_types` kuralı yalnızca imzalara bakıyor.
 - Arayüz Razor bileşenleri için bileşen testi yok (yalnızca servis katmanı).
 - Testlerde `[Trait]` yok: Docker gerektiren testleri kategoriyle ayırmak mümkün değil, sınıf adına göre süzmek gerekiyor.
-- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (işlem çağrısı yok; [19](19-nexus.md)), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
+- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (eşzamansız işlem ve iptal yok; [19](19-nexus.md)), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
 - Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
 - README'ye göre Temporal UI'ın batch sayfası ve toplu işlemleri çalışır (plan-batch B4: UI sunucusunun batch API'si ve Temporal CLI ile doğrulandı).

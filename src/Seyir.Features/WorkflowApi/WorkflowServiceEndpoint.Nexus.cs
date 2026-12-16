@@ -6,7 +6,9 @@ using Grpc.Core;
 using Seyir.Core;
 using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
+using Seyir.Core.Queues;
 using Seyir.Protocol.Wire;
+using Temporalio.Api.Enums.V1;
 using Temporalio.Api.WorkflowService.V1;
 
 namespace Seyir.Features.WorkflowApi;
@@ -21,7 +23,7 @@ public sealed partial class WorkflowServiceEndpoint
     private const int NexusToken = 4;
 
     /// <summary>Eşzamansız işlemin jetonunun en büyük boyutu (Temporal: component.nexusoperations.limit.operation.token.length).</summary>
-    private const int MaxOperationTokenBytes = 4_096;
+    private const int MaxOperationTokenBytes = Core.Nexus.NexusOutboundHandler.MaxTokenBytes;
 
     private const string NexusTaskNotFound = "Nexus task not found or already expired";
 
@@ -115,6 +117,34 @@ public sealed partial class WorkflowServiceEndpoint
             "request Failure must contain error or failure with NexusHandlerFailureInfo");
         return await AnswerNexusAsync(request.TaskToken, request.Namespace, new NexusOfferResult(null, error, error is null ? request.Failure : null),
             new RespondNexusTaskFailedResponse(), (client, options) => client.RespondNexusTaskFailedAsync(request, options), context);
+    }
+
+    /// <summary>
+    /// Komutların Nexus endpoint'leri, kayıttan. null: turn'de Nexus komutu yok ya da kümede bütün düğümler Nexus
+    /// işlemlerini henüz tanımıyor (komut FeatureDisabled ile reddedilir).
+    /// </summary>
+    private async ValueTask<IReadOnlyDictionary<string, Guid>?> NexusEndpointsAsync(IEnumerable<Temporalio.Api.Command.V1.Command> commands,
+        ServerCallContext context)
+    {
+        Dictionary<string, Guid>? found = null;
+        foreach (var command in commands)
+        {
+            if (command.CommandType != CommandType.ScheduleNexusOperation)
+            {
+                continue;
+            }
+            if (node.NexusEndpoints is not { } endpoints || !format.Supports(RecordFormats.NexusOperation))
+            {
+                return null;
+            }
+            found ??= new Dictionary<string, Guid>(StringComparer.Ordinal);
+            if (command.ScheduleNexusOperationCommandAttributes?.Endpoint is { } name && !found.ContainsKey(name)
+                && await endpoints.FindAsync(name, context.CancellationToken) is { } endpoint)
+            {
+                found[name] = endpoint.Id;
+            }
+        }
+        return found;
     }
 
     /// <summary>Cevabı görevin beklendiği lane'e (bu düğüm ya da sahibi) ulaştırır.</summary>

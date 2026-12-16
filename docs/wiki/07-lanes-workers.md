@@ -208,19 +208,19 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   [SeyirNode.RouteLane](../../src/Seyir.Features/Node/SeyirNode.cs#L509) üç sonuç döner: `Local`, `Remote(adres)`,
   `Unknown`. Halka lane'i bu düğüme veriyor ama üyelik görüntüsü bayatsa ya da düğüm kendini canlı üyeler arasında
   görmüyorsa sonuç `Unknown`'dır: sahipliği bilinmeyen lane iş vermesin.
-- Dispatch tarafı: [RoutedDispatchSink](../../src/Seyir.Features/Node/LaneRouting.cs#L66) işi yerel lane'e ya da
+- Dispatch tarafı: [RoutedDispatchSink](../../src/Seyir.Features/Node/LaneRouting.cs#L68) işi yerel lane'e ya da
   `IPeerNodes.OfferAsync` ile sahibin `OfferTask` iç RPC'sine götürür. Alan düğüm kendini sahip saymıyorsa lane'i açmaz,
   `Unavailable` döner ([NodeServiceEndpoint.cs:45](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L45)):
   açsaydı doğru sahibin epoch'unu fence'lerdi.
-- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1312) lane yerelse
+- Poll tarafı: [PollLaneAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1313) lane yerelse
   bekler, uzaksa poll'u sahibine iletir (bölüm `seyir-partition` başlığıyla taşınır). Sahip bilinmiyorsa ya da iletilmiş
   poll'u bu düğüm sahiplenmiyorsa 1 sn (`NotOwnedPollWait`) bekleyip boş yanıt döner: SDK sıcak döngüye girmeden yeniden
   poll eder.
-- Üyelik değişince [LaneController.Reconcile](../../src/Seyir.Features/Node/LaneRouting.cs#L124) başka düğüme düşen
+- Üyelik değişince [LaneController.Reconcile](../../src/Seyir.Features/Node/LaneRouting.cs#L126) başka düğüme düşen
   lane'leri `Remove` ile kapatır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe gider), kalanlarda
   `Lane.Refresh()` çağırır (epoch yeniden alınır: arada başka düğüm devraldıysa o fence'lenir; backlog store'dan yeniden
   okunur). Görüntü değişmese de her 10 sn'de (`LaneRecheckInterval`,
-  [SeyirNode.cs:576](../../src/Seyir.Features/Node/SeyirNode.cs#L918)) `Lane.Recheck()` store'u epoch'a dokunmadan
+  [SeyirNode.cs:576](../../src/Seyir.Features/Node/SeyirNode.cs#L919)) `Lane.Recheck()` store'u epoch'a dokunmadan
   yeniden okutur: bayat halkalı bir düğümün o arada yazdığı iş boşta beklemesin.
 
 ### 4.2 Teklif: sync match ya da backlog
@@ -296,7 +296,7 @@ erteler (`_defer`, run'ın kaydına alarm) ve task queue'yu bekleme süresine (c
 Kapsadığı: yazarda `_io` beklemesi + epoch alma + `AppendAsync`; silicide `CompleteAsync` ve epoch tutmayınca sıfırlamak
 için `_io` beklemesi. Kapsamadığı: işin `_appends` kuyruğundaki beklemesi. Süre dolarsa partideki çağıranlar
 `OperationCanceledException` alır; dispatch bunu geçici sayar ve yeniden dener
-([QueueProcessors.cs:852](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1370)). Yazı aslında commit olmuşsa iş iki kez
+([QueueProcessors.cs:854](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1372)). Yazı aslında commit olmuşsa iş iki kez
 backlog'a girebilir; ikinci teslim flow'da bayat çıkar ve silinir (aşağıda §4.5).
 
 ### 4.4 Poll: bekleme, backlog'dan okuma ve teslim
@@ -331,7 +331,7 @@ sequenceDiagram
     EP-->>SDK: PollWorkflowTaskQueueResponse (boş ya da dolu)
 ```
 
-Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1326](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1345)):
+Uç nokta tarafı ([WorkflowServiceEndpoint.cs:1327](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1346)):
 long poll süresi `SeyirNodeOptions.LongPollTimeout` (55 sn,
 [SeyirNode.cs:43](../../src/Seyir.Features/Node/SeyirNode.cs#L44)); istemcinin gRPC deadline'ı daha yakınsa `deadline - 1 sn`.
 Her poll için yeni bir `RequestId` (GUID) üretilir: aynı turn başka bir poll'a ikinci kez verilmez. Lane istisnaları
@@ -433,7 +433,7 @@ sequenceDiagram
   devralınıyorsa `TaskStartUnavailableException`: iş backlog'da kalır.
 - Turn ([StartTurnAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L133)): `FlowMachine.RecordTurnStarted` idempotenttir:
   turn zaten başlamışsa ve `RequestId` aynıysa `Ok`, farklıysa `Stale` döner
-  ([FlowMachine.cs:699](../../src/Seyir.Core/Flows/FlowMachine.cs#L716)). Sticky kayıt sticky olmayan bir turn'e ya da
+  ([FlowMachine.cs:719](../../src/Seyir.Core/Flows/FlowMachine.cs#L739)). Sticky kayıt sticky olmayan bir turn'e ya da
   sticky'si sıfırlanmış run'a verilmez (`Stale`); başka worker alırsa sticky kapanır. Ayrıntı [06](06-flow-ozellikler.md).
 - History: sticky kuyruktan alınmış, sticky'si hâlâ açık ve önceden tamamlanmış turn'ü olan run'da yalnızca son
   tamamlanan turn'den sonraki olaylar okunur (kısmi). Diğerlerinde baştan replay: en çok `MaxTurnHistoryPage = 1000`
@@ -445,7 +445,7 @@ sequenceDiagram
   query'ler ve update mesajları ölü turn'e bağlanmaz.
 - Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L255)): `RecordStepStarted(scheduledEventId,
   requestId, identity, now, attempt)`; deneme numarası tutmazsa (önceki denemenin geç dağıtımı), step geri çekilmedeyse
-  ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:937](../../src/Seyir.Core/Flows/FlowMachine.cs#L937)).
+  ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:961](../../src/Seyir.Core/Flows/FlowMachine.cs#L961)).
   Temporal workflow rule'u step'i bu anda duraklatırsa sonuç `Ok` döner (duraklatma yazılsın) ama `StartedTime` boş kalır:
   `StartStepAsync` bunu başlamamış sayar ve iş atılır ([18](18-workflow-kurallari.md)).
 - Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L282)): `Stale`, `Closed`, `NotFound`, `Invalid`
@@ -495,7 +495,7 @@ başlatır".
   kuyruğa verir. Çağıran işi dönen örneğe verir, `Get` ile yeniden almaz (arada kaldırılırsa kapanmış örnekte
   `LaneUnavailableException` alır, poller'sız yeni lane'e düşmez).
 - Uzak sticky sahibi işi alamıyorsa `OfferTask` `FailedPrecondition` döner, gönderen bunu `StickyUnavailableException`'a
-  çevirip normal kuyruğa verir ([LaneRouting.cs:72](../../src/Seyir.Features/Node/LaneRouting.cs#L78)). Sticky sahibine
+  çevirip normal kuyruğa verir ([LaneRouting.cs:74](../../src/Seyir.Features/Node/LaneRouting.cs#L80)). Sticky sahibine
   ulaşılamaması ise dispatch işleyicisinin cooldown mantığına bırakılır.
 - Sticky lane kapanınca (`Remove`: sahiplik değişti, `ShutdownWorker`, 2 dk boşta kalma `EvictIdleInMemory`) bellekteki ve
   henüz teslim edilmemiş işler `StickyHandOff` (düğümde `RoutedDispatchSink.DispatchAsync`) ile normal kuyruğa verilir;

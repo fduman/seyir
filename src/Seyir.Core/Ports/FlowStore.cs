@@ -224,6 +224,9 @@ public sealed record FlowSnapshot(
     /// input'u yeniden yazmaz (Temporal: ActivityInfo input taşımaz, history'den okunur).
     /// </summary>
     public IReadOnlyDictionary<long, Blob> StepInputs { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+
+    /// <summary>Sonucu beklenen Nexus işlemleri, zamanlama olayının kimliğiyle.</summary>
+    public IReadOnlyDictionary<long, Blob> NexusOperations { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
 }
 
 /// <summary>
@@ -252,6 +255,11 @@ public sealed record FlowMutation(
 {
     /// <summary>Zamanlama öznitelikleri yeni ya da değişmiş step'ler (<see cref="FlowSnapshot.StepInputs"/>).</summary>
     public IReadOnlyDictionary<long, Blob> UpsertStepInputs { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+
+    /// <summary>Yeni ya da değişmiş Nexus işlemleri (<see cref="FlowSnapshot.NexusOperations"/>).</summary>
+    public IReadOnlyDictionary<long, Blob> UpsertNexusOperations { get; init; } = System.Collections.ObjectModel.ReadOnlyDictionary<long, Blob>.Empty;
+
+    public IReadOnlyCollection<long> DeleteNexusOperations { get; init; } = [];
 }
 
 /// <summary>Okunan çalıştırma: tam durum + gelen kutusundaki bekleyen kayıtlar (eklenme sırasıyla).</summary>

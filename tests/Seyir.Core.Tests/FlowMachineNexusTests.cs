@@ -1,0 +1,294 @@
+using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
+using Seyir.Core.Flows;
+using Seyir.Core.Nexus;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.Failure.V1;
+
+namespace Seyir.Core.Tests;
+
+/// <summary>Workflow'un Nexus işlemleri: komut, çağrı kaydı, sonuç, yeniden deneme, süreler (Temporal semantiği).</summary>
+public sealed class FlowMachineNexusTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 16, 9, 0, 0, TimeSpan.Zero);
+    private static readonly RealmId Realm = RealmNames.IdOf("orders-ns");
+    private static readonly Guid EndpointId = Guid.Parse("0197a000-0000-7000-8000-000000000001");
+    private static readonly Dictionary<string, Guid> Endpoints = new() { ["payments"] = EndpointId };
+
+    private static FlowMachine Running(FlowMachineLimits? limits = null, TimeSpan? runTimeout = null)
+    {
+        var request = new FlowStartRequest(Realm, "caller", "req-1", "CallerFlow", "orders", null, runTimeout, TimeSpan.FromSeconds(10), "client")
+        {
+            RealmName = "orders-ns",
+        };
+        var m = FlowMachine.Start(request, Guid.NewGuid(), Guid.NewGuid(), T0, limits);
+        StartTurn(m);
+        m.TakeChanges();
+        return m;
+    }
+
+    private static void StartTurn(FlowMachine m) =>
+        Assert.Equal(FlowOpResult.Ok, m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, $"poll-{m.Info.Turn.ScheduledEventId}", "worker", T0));
+
+    private static Command Schedule(Action<ScheduleNexusOperationCommandAttributes>? edit = null)
+    {
+        var attributes = new ScheduleNexusOperationCommandAttributes
+        {
+            Endpoint = "payments",
+            Service = "Payments",
+            Operation = "charge",
+            Input = new Payload { Data = ByteString.CopyFromUtf8("42") },
+            NexusHeader = { ["Trace-Id"] = "abc" },
+        };
+        edit?.Invoke(attributes);
+        return new Command { CommandType = CommandType.ScheduleNexusOperation, ScheduleNexusOperationCommandAttributes = attributes };
+    }
+
+    private static FlowOpResult Complete(FlowMachine m, params Command[] commands) =>
+        m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion(commands, "worker") { NexusEndpoints = Endpoints }, T0);
+
+    private static OutboundRecord Call(FlowChanges changes) =>
+        (OutboundRecord)changes.Tasks.Single(t => t.Kind == CellQueueKind.Outbound).Record;
+
+    private static (NexusOperationInfo Operation, OutboundRecord Call) Scheduled(FlowMachine m, Action<ScheduleNexusOperationCommandAttributes>? edit = null)
+    {
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Schedule(edit)));
+        return (m.NexusOperations.Values.Single(), Call(m.TakeChanges()));
+    }
+
+    private static List<AlarmRecord> Alarms(FlowChanges changes) =>
+        [.. changes.Tasks.Where(t => t.Kind == CellQueueKind.Alarm).Select(t => (AlarmRecord)t.Record)];
+
+    /// <summary>Yeni bir turn doğurur.</summary>
+    private static void SignalNow(FlowMachine m) => Assert.Equal(FlowOpResult.Ok, m.Signal("go", null, null, "client", "s-1", T0));
+
+    private static Failure Busy => NexusFailures.HandlerFailure("UNAVAILABLE", "meşgul");
+
+    [Fact]
+    public void Schedule_writes_the_event_the_pending_operation_the_call_and_the_timeouts()
+    {
+        var m = Running(runTimeout: TimeSpan.FromMinutes(10));
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Schedule(a =>
+        {
+            a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromHours(1)); // run süresine kırpılır
+            a.ScheduleToStartTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1));
+            a.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(30)); // toplam süreye kırpılır
+        })));
+        var changes = m.TakeChanges();
+
+        var e = changes.Events.Single(x => x.EventType == EventType.NexusOperationScheduled);
+        var a = e.NexusOperationScheduledEventAttributes;
+        Assert.Equal(("payments", EndpointId.ToString(), "Payments", "charge"), (a.Endpoint, a.EndpointId, a.Service, a.Operation));
+        Assert.Equal("abc", a.NexusHeader["trace-id"]);
+        Assert.Equal(TimeSpan.FromMinutes(10), a.ScheduleToCloseTimeout.ToTimeSpan());
+        Assert.Equal(TimeSpan.FromMinutes(1), a.ScheduleToStartTimeout.ToTimeSpan());
+        Assert.Equal(TimeSpan.FromMinutes(10), a.StartToCloseTimeout.ToTimeSpan());
+        Assert.Equal(32, a.RequestId.Length);
+
+        var operation = m.NexusOperations[e.EventId];
+        Assert.Equal((NexusOperationState.Scheduled, 1, a.RequestId), (operation.State, operation.Attempt, operation.RequestId));
+        Assert.Equal(changes.Events[0].EventId, operation.ScheduledEventBatchId);
+        Assert.Equal([e.EventId], changes.UpsertNexusOperations);
+        var call = Call(changes);
+        Assert.Equal((EndpointId.ToString(), e.EventId, 1), (call.EndpointId, call.Start.ScheduledEventId, call.Start.Attempt));
+        Assert.Equal([TimeoutType.ScheduleToClose, TimeoutType.ScheduleToStart],
+            Alarms(changes).Where(x => x.NexusTimeout is not null).Select(x => (TimeoutType)x.NexusTimeout.TimeoutType));
+        Assert.True(((WaitReason)m.Info.WaitReasons).HasFlag(WaitReason.ExternalCall));
+        Assert.Equal(0, m.Info.Turn?.ScheduledEventId ?? 0); // zamanlama turn doğurmaz
+    }
+
+    [Fact]
+    public void Completed_operation_is_recorded_once_and_schedules_a_turn()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        var outcome = new NexusCallOutcome.Completed(new Payload { Data = ByteString.CopyFromUtf8("ok") }, [new Link { WorkflowEvent = new() { WorkflowId = "h" } }]);
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, "başka", outcome, T0));
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, outcome, T0));
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.NexusOperationCompleted, EventType.WorkflowTaskScheduled], changes.Events.Select(e => e.EventType));
+        Assert.Equal("ok", changes.Events[0].NexusOperationCompletedEventAttributes.Result.Data.ToStringUtf8());
+        Assert.Equal("h", changes.Events[0].Links.Single().WorkflowEvent.WorkflowId);
+        Assert.Equal([operation.ScheduledEventId], changes.DeleteNexusOperations);
+        Assert.Empty(changes.UpsertNexusOperations);
+        Assert.Empty(m.NexusOperations);
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, operation.RequestId, outcome, T0));
+    }
+
+    [Fact]
+    public void Outcome_arriving_during_a_turn_is_buffered_and_a_second_one_is_stale()
+    {
+        var m = Running();
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Schedule(), new Command
+        {
+            CommandType = CommandType.StartTimer,
+            StartTimerCommandAttributes = new StartTimerCommandAttributes { TimerId = "t", StartToFireTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(1)) },
+        }));
+        var call = Call(m.TakeChanges());
+        var operation = m.NexusOperations.Values.Single();
+        SignalNow(m);
+        StartTurn(m);
+        m.TakeChanges();
+
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Failed(Busy), T0));
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0));
+        Assert.DoesNotContain(m.TakeChanges().Events, e => e.EventType == EventType.NexusOperationFailed);
+        Assert.Equal(FlowOpResult.Ok, Complete(m));
+        Assert.Contains(m.TakeChanges().Events, e => e.EventType == EventType.NexusOperationFailed);
+    }
+
+    [Fact]
+    public void Failure_names_the_operation_and_keeps_the_cause()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Failed(new Failure { Message = "kart reddedildi", ApplicationFailureInfo = new() { Type = "Declined" } }), T0);
+        var failure = m.TakeChanges().Events[0].NexusOperationFailedEventAttributes.Failure;
+        Assert.Equal("nexus operation completed unsuccessfully", failure.Message);
+        Assert.Equal(("payments", "Payments", "charge", operation.ScheduledEventId), (failure.NexusOperationExecutionFailureInfo.Endpoint,
+            failure.NexusOperationExecutionFailureInfo.Service, failure.NexusOperationExecutionFailureInfo.Operation,
+            failure.NexusOperationExecutionFailureInfo.ScheduledEventId));
+        Assert.Equal("Declined", failure.Cause.ApplicationFailureInfo.Type);
+    }
+
+    [Fact]
+    public void Retry_backs_off_then_calls_again_with_the_next_attempt()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Retry(Busy, 1), T0));
+        var changes = m.TakeChanges();
+        Assert.Empty(changes.Events); // denemeler geçmişe yazılmaz
+        Assert.Equal((NexusOperationState.BackingOff, "meşgul"), (operation.State, operation.LastAttemptFailure.Message));
+        Assert.Equal(T0.AddSeconds(1), operation.NextAttemptTime.ToDateTimeOffset());
+        var alarm = Alarms(changes).Single();
+        Assert.Null(m.NexusCallOf(call));
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(1)));
+        var second = Call(m.TakeChanges());
+        Assert.Equal((2, 0), (second.Start.Attempt, second.DeferAttempt));
+        Assert.Equal((NexusOperationState.Scheduled, 2, null), (operation.State, operation.Attempt, operation.NextAttemptTime));
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(alarm, T0.AddSeconds(1)));
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0)); // eski deneme
+        Assert.Same(operation, m.NexusCallOf(second));
+    }
+
+    [Theory]
+    [InlineData(1, 1, 1)]
+    [InlineData(3, 1, 4)]
+    [InlineData(3, 0, 3.2)]
+    [InlineData(13, 1, 3600)]
+    [InlineData(5000, 1, 3600)]
+    public void Retry_delay_doubles_up_to_an_hour(int attempt, double jitter, double seconds) =>
+        Assert.Equal(seconds, FlowMachine.NexusRetryDelay(attempt, jitter).TotalSeconds, 3);
+
+    [Fact]
+    public void Deferral_postpones_the_same_attempt()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        Assert.Equal(FlowOpResult.Ok, m.DeferNexusCall(call, TimeSpan.FromSeconds(5), T0));
+        Assert.Equal(FlowOpResult.Stale, m.DeferNexusCall(call, TimeSpan.FromSeconds(5), T0));
+        var alarm = Alarms(m.TakeChanges()).Single();
+        Assert.Equal(NexusOperationState.Scheduled, operation.State);
+        Assert.Null(m.NexusCallOf(call));
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(5)));
+        var next = Call(m.TakeChanges());
+        Assert.Equal((1, 1), (next.Start.Attempt, next.DeferAttempt));
+        Assert.NotNull(m.NexusCallOf(next));
+    }
+
+    [Fact]
+    public void Async_start_is_recorded_and_start_to_close_timeout_ends_it()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m, a =>
+        {
+            a.ScheduleToStartTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(30));
+            a.StartToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromMinutes(1));
+        });
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Started("tok", []), T0));
+        var changes = m.TakeChanges();
+        Assert.Equal("tok", changes.Events[0].NexusOperationStartedEventAttributes.OperationToken);
+        Assert.Equal(NexusOperationState.Started, operation.State);
+        Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0));
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(Timeout(m, operation, TimeoutType.ScheduleToStart), T0.AddSeconds(30)));
+
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Alarms(changes).Single(x => x.NexusTimeout is not null), T0.AddMinutes(1)));
+        var failure = m.TakeChanges().Events.Single(e => e.EventType == EventType.NexusOperationTimedOut).NexusOperationTimedOutEventAttributes.Failure;
+        Assert.Equal("tok", failure.NexusOperationExecutionFailureInfo.OperationToken);
+        Assert.Equal(("operation timed out", TimeoutType.StartToClose), (failure.Cause.Message, failure.Cause.TimeoutFailureInfo.TimeoutType));
+    }
+
+    [Theory]
+    [InlineData(TimeoutType.ScheduleToStart)]
+    [InlineData(TimeoutType.ScheduleToClose)]
+    public void Timeouts_end_an_operation_that_is_waiting_to_start(TimeoutType type)
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Retry(Busy, 0), T0);
+        var retry = Alarms(m.TakeChanges()).Single();
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(Timeout(m, operation, TimeoutType.StartToClose), T0));
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(Timeout(m, operation, type), T0));
+        Assert.Equal(type, m.TakeChanges().Events[0].NexusOperationTimedOutEventAttributes.Failure.Cause.TimeoutFailureInfo.TimeoutType);
+        Assert.Equal(FlowOpResult.Stale, m.FireAlarm(retry, T0.AddSeconds(1)));
+    }
+
+    private static AlarmRecord Timeout(FlowMachine m, NexusOperationInfo operation, TimeoutType type) => new()
+    {
+        RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
+        NexusTimeout = new NexusTimeout { ScheduledEventId = operation.ScheduledEventId, TimeoutType = (int)type },
+    };
+
+    [Fact]
+    public void Closing_the_run_drops_the_operations()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        Assert.Equal(FlowOpResult.Ok, m.Terminate("bitti", null, "client", T0));
+        var changes = m.TakeChanges();
+        Assert.Equal([operation.ScheduledEventId], changes.DeleteNexusOperations);
+        Assert.Empty(m.NexusOperations);
+        Assert.Equal(FlowOpResult.Closed, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0));
+        Assert.Null(m.NexusCallOf(call));
+    }
+
+    public static TheoryData<string, string, WorkflowTaskFailedCause> Invalid => new()
+    {
+        { "endpoint", "endpoint \"yok\" not found", WorkflowTaskFailedCause.BadScheduleNexusOperationAttributes },
+        { "service", "ScheduleNexusOperationCommandAttributes.Service exceeds length limit of 1000", WorkflowTaskFailedCause.BadScheduleNexusOperationAttributes },
+        { "header", "ScheduleNexusOperationCommandAttributes.NexusHeader contains a disallowed header key: \"request-timeout\"", WorkflowTaskFailedCause.BadScheduleNexusOperationAttributes },
+        { "header-size", "ScheduleNexusOperationCommandAttributes.NexusHeader exceeds size limit", WorkflowTaskFailedCause.BadScheduleNexusOperationAttributes },
+        { "limit", "workflow has reached the pending nexus operation limit of 1 for this namespace", WorkflowTaskFailedCause.PendingNexusOperationsLimitExceeded },
+        { "disabled", "Nexus operations are not enabled on this Seyir cluster yet.", WorkflowTaskFailedCause.FeatureDisabled },
+    };
+
+    [Theory]
+    [MemberData(nameof(Invalid))]
+    public void Invalid_commands_fail_the_turn(string what, string message, WorkflowTaskFailedCause cause)
+    {
+        var m = Running(FlowMachineLimits.Default with { MaxPendingNexusOperations = 1 });
+        var command = Schedule(a =>
+        {
+            switch (what)
+            {
+                case "endpoint": a.Endpoint = "yok"; break;
+                case "service": a.Service = new string('s', 1_001); break;
+                case "header": a.NexusHeader["Request-Timeout"] = "1s"; break;
+                case "header-size": a.NexusHeader["x"] = new string('x', 8_192); break;
+            }
+        });
+        Command[] commands = what == "limit" ? [command, Schedule()] : [command];
+        m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion(commands, "worker") { NexusEndpoints = what == "disabled" ? null : Endpoints }, T0);
+        var failed = m.TakeChanges().Events.Single(e => e.EventType == EventType.WorkflowTaskFailed).WorkflowTaskFailedEventAttributes;
+        Assert.Equal(cause, failed.Cause);
+        Assert.Contains(message, failed.Failure.Message, StringComparison.Ordinal);
+        Assert.Empty(m.NexusOperations);
+    }
+}

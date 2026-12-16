@@ -231,6 +231,12 @@ public sealed record TurnCompletion(IReadOnlyList<Command> Commands, string Iden
     /// kayıttan gelir (addan türetilmemiş olabilir); yoksa addan türetilir (testler, kayıtsız kurulum).
     /// </summary>
     public IReadOnlyDictionary<string, RealmId>? TargetRealms { get; init; }
+
+    /// <summary>
+    /// Komutlardaki Nexus endpoint'lerinin kimlikleri (adla); kayıtlı olmayan ad yoktur. null: Nexus bu kümede henüz açık
+    /// değil, komut reddedilir.
+    /// </summary>
+    public IReadOnlyDictionary<string, Guid>? NexusEndpoints { get; init; }
 }
 
 /// <summary>Bir işlemin sonucu. Beklenen durumlar istisna değil sonuçtur.</summary>
@@ -284,6 +290,15 @@ public sealed record FlowMachineLimits
 
     /// <summary>Bekleyen (başlatılmış, kapanmamış) child workflow sayısı (Temporal: NumPendingChildExecutionsLimit).</summary>
     public int MaxPendingChildren { get; init; } = 2_000;
+
+    /// <summary>Bekleyen Nexus işlemleri (Temporal: component.nexusoperations.limit.operation.concurrency, varsayılan 2 000).</summary>
+    public int MaxPendingNexusOperations { get; init; } = 2_000;
+
+    /// <summary>Nexus servis ve işlem adlarının en büyük boyutu (Temporal: limit.service.name.length, limit.operation.name.length).</summary>
+    public int MaxNexusNameBytes { get; init; } = 1_000;
+
+    /// <summary>Bir Nexus işleminin başlıklarının toplam boyutu (Temporal: limit.header.size).</summary>
+    public int MaxNexusHeaderBytes { get; init; } = 8_192;
 
     /// <summary>Komutlardaki workflow ID ve namespace adlarının en büyük UTF-8 boyutu (Temporal: MaxIDLengthLimit).</summary>
     public int MaxIdBytes { get; init; } = 1_000;
@@ -400,8 +415,13 @@ public sealed record FlowChanges(
     /// </summary>
     public IReadOnlyCollection<long> UpsertStepInputs { get; init; } = [];
 
+    public IReadOnlyCollection<long> UpsertNexusOperations { get; init; } = [];
+
+    public IReadOnlyCollection<long> DeleteNexusOperations { get; init; } = [];
+
     public bool IsEmpty => Events.Count == 0 && InboxAppend.Count == 0 && !ClearInbox && UpsertSteps.Count == 0 && DeleteSteps.Count == 0
-        && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && UpsertLinks.Count == 0 && DeleteLinks.Count == 0 && Tasks.Count == 0;
+        && UpsertAlarms.Count == 0 && DeleteAlarms.Count == 0 && UpsertLinks.Count == 0 && DeleteLinks.Count == 0 && Tasks.Count == 0
+        && UpsertNexusOperations.Count == 0 && DeleteNexusOperations.Count == 0;
 }
 
 /// <summary>
@@ -685,7 +705,7 @@ public sealed partial class FlowMachine
     /// <summary>Kayıttan yükler (codec tarafından çözülmüş parçalarla).</summary>
     public static FlowMachine Load(FlowInfo info, long nextEventId, IEnumerable<StepInfo> steps, IEnumerable<AlarmInfo> alarms,
         IEnumerable<HistoryEvent> inbox, FlowMachineLimits? limits = null, IEnumerable<LinkInfo>? links = null,
-        Func<long, bool>? storedInput = null)
+        Func<long, bool>? storedInput = null, IEnumerable<NexusOperationInfo>? nexusOperations = null)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(steps);
@@ -697,7 +717,10 @@ public sealed partial class FlowMachine
             links?.ToDictionary(l => l.InitiatedEventId) ?? [],
             inbox.ToList(),
             limits ?? FlowMachineLimits.Default,
-            storedInput);
+            storedInput)
+        {
+            _nexus = nexusOperations?.ToDictionary(o => o.ScheduledEventId),
+        };
     }
 
     // ------------------------------------------------------------------ turn (workflow task)
@@ -813,6 +836,7 @@ public sealed partial class FlowMachine
         LastUpdateOutcomes = [];
         _turnSchema = completion.SearchAttributeSchema;
         _turnTargets = completion.TargetRealms;
+        _turnNexusEndpoints = completion.NexusEndpoints;
         var validation = ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
         _turnSchema = null; // makine önbellekte kalır; şema yalnızca bu doğrulama için
         if (validation is { } error)
@@ -1347,6 +1371,8 @@ public sealed partial class FlowMachine
             AlarmRecord.WorkOneofCase.ScheduleWake => FireScheduleWake(record.ScheduleWake, now),
             AlarmRecord.WorkOneofCase.BatchWake => FireBatchWake(record.BatchWake, now),
             AlarmRecord.WorkOneofCase.DispatchRetry => RetryDispatch(record.DispatchRetry, now),
+            AlarmRecord.WorkOneofCase.NexusTimeout => FireNexusTimeout(record.NexusTimeout, now),
+            AlarmRecord.WorkOneofCase.NexusRetry => RetryNexusCall(record.NexusRetry, now),
             _ => FlowOpResult.Invalid,
         };
     }
@@ -1420,6 +1446,8 @@ public sealed partial class FlowMachine
             [.. Pending.UpsertSteps], [.. Pending.DeleteSteps], [.. Pending.UpsertAlarms], [.. Pending.DeleteAlarms], [.. Pending.UpsertLinks], [.. Pending.DeleteLinks], [.. Pending.Tasks])
         {
             UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
+            UpsertNexusOperations = Pending.UpsertNexus.Count == 0 ? [] : [.. Pending.UpsertNexus],
+            DeleteNexusOperations = Pending.DeleteNexus.Count == 0 ? [] : [.. Pending.DeleteNexus],
         };
         _inbox.AddRange(Pending.NewInbox);
         Pending.NewEvents.Clear();
@@ -1431,6 +1459,8 @@ public sealed partial class FlowMachine
         Pending.DeleteAlarms.Clear();
         Pending.UpsertLinks.Clear();
         Pending.DeleteLinks.Clear();
+        Pending.UpsertNexus.Clear();
+        Pending.DeleteNexus.Clear();
         Pending.Tasks.Clear();
         ReleasePendingIfEmpty(); // gözlem yoksa koleksiyonlar şimdi, varsa TakeObservations'ta havuza döner
         return changes;
@@ -2968,6 +2998,11 @@ public sealed partial class FlowMachine
         {
             return new TurnRejection(WorkflowTaskFailedCause.PendingChildWorkflowsLimitExceeded, $"More than {_limits.MaxPendingChildren} pending child workflows.");
         }
+        if (_turnNexusEndpoints is not null && (_nexus?.Count ?? 0) + commands.Count(c => c.CommandType == CommandType.ScheduleNexusOperation) > _limits.MaxPendingNexusOperations)
+        {
+            return new TurnRejection(WorkflowTaskFailedCause.PendingNexusOperationsLimitExceeded,
+                $"workflow has reached the pending nexus operation limit of {_limits.MaxPendingNexusOperations} for this namespace");
+        }
         return null;
     }
 
@@ -3167,6 +3202,9 @@ public sealed partial class FlowMachine
                     ? new(WorkflowTaskFailedCause.BadModifyWorkflowPropertiesAttributes, "Memo exceeds size limit.")
                     : null;
 
+            case CommandType.ScheduleNexusOperation:
+                return ValidateNexusOperation(command.ScheduleNexusOperationCommandAttributes);
+
             default:
                 // Kapsam dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
                 // "UnhandledCommand" gibi sessiz yeniden çalışma yoluna girmez.
@@ -3335,7 +3373,8 @@ public sealed partial class FlowMachine
         or EventType.TimerStarted or EventType.TimerCanceled or EventType.MarkerRecorded or EventType.StartChildWorkflowExecutionInitiated
         or EventType.SignalExternalWorkflowExecutionInitiated or EventType.RequestCancelExternalWorkflowExecutionInitiated
         or EventType.UpsertWorkflowSearchAttributes or EventType.WorkflowPropertiesModified or EventType.WorkflowExecutionCompleted
-        or EventType.WorkflowExecutionFailed or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionContinuedAsNew;
+        or EventType.WorkflowExecutionFailed or EventType.WorkflowExecutionCanceled or EventType.WorkflowExecutionContinuedAsNew
+        or EventType.NexusOperationScheduled;
 
     private void ApplyCommandCore(Command command, long completedEventId, DateTimeOffset now)
     {
@@ -3346,6 +3385,9 @@ public sealed partial class FlowMachine
                 break;
             case CommandType.RequestCancelActivityTask:
                 RequestCancelStep(command.RequestCancelActivityTaskCommandAttributes.ScheduledEventId, completedEventId, now);
+                break;
+            case CommandType.ScheduleNexusOperation:
+                ScheduleNexusOperation(command.ScheduleNexusOperationCommandAttributes, completedEventId, now);
                 break;
             case CommandType.StartTimer:
                 StartTimer(command.StartTimerCommandAttributes, completedEventId, now);
@@ -4009,6 +4051,7 @@ public sealed partial class FlowMachine
         Info.CloseTime = Timestamp.FromDateTimeOffset(now);
         Info.Turn = null;
         DropSpeculative();
+        DropNexusOperations();
         if (_inbox.Count > 0)
         {
             _clearInbox = true;
@@ -4042,6 +4085,10 @@ public sealed partial class FlowMachine
             if (_alarms.Count > 0)
             {
                 reasons |= WaitReason.Timer;
+            }
+            if (_nexus is { Count: > 0 })
+            {
+                reasons |= WaitReason.ExternalCall;
             }
             if (Info.FirstTurnTime is not null)
             {

@@ -848,6 +848,8 @@ public sealed class AlarmProcessor
         AlarmRecord.WorkOneofCase.Retention => "DeleteHistoryEvent",
         AlarmRecord.WorkOneofCase.JournalCleanup => "SeyirDeleteHistoryBranch",
         AlarmRecord.WorkOneofCase.DispatchRetry => "SeyirDispatchRetryTimer",
+        AlarmRecord.WorkOneofCase.NexusTimeout => "NexusOperationTimeout",
+        AlarmRecord.WorkOneofCase.NexusRetry => "NexusOperationBackoff",
         _ => "SeyirUnknownTimer",
     };
 

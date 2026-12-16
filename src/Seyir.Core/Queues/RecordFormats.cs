@@ -42,6 +42,13 @@ public static class RecordFormats
     /// </summary>
     public const int LanePriority = 5;
 
+    /// <summary>
+    /// Nexus işlemleri (<c>0007_contract_format_nexus_operation.sql</c>): giden çağrı kuyruğu
+    /// (<c>CellQueueKind.Outbound</c>), işlem kaydı (<c>FlowPartKind.NexusOperation</c>; eski düğüm onu taşıyan run'ı
+    /// yükleyemez) ve alarmları. Düzey gelene kadar <c>ScheduleNexusOperation</c> komutu reddedilir.
+    /// </summary>
+    public const int NexusOperation = 7;
+
     /// <summary>Flow türleri (<see cref="FlowInfo.Kind"/>): eski düğüm bilmediği türü workflow sanıp işlerdi.</summary>
     public static IReadOnlyDictionary<int, int> FlowKinds { get; } = new Dictionary<int, int>
     {
@@ -67,6 +74,15 @@ public static class RecordFormats
         [AlarmRecord.WorkOneofCase.ScheduleWake] = Ungated,
         [AlarmRecord.WorkOneofCase.DispatchRetry] = Ungated,
         [AlarmRecord.WorkOneofCase.BatchWake] = BatchFlow,
+        [AlarmRecord.WorkOneofCase.NexusTimeout] = NexusOperation,
+        [AlarmRecord.WorkOneofCase.NexusRetry] = NexusOperation,
+    };
+
+    /// <summary>Giden çağrı kuyruğu kayıt türleri (<see cref="OutboundRecord"/> work oneof'u).</summary>
+    public static IReadOnlyDictionary<OutboundRecord.WorkOneofCase, int> Outbounds { get; } = new Dictionary<OutboundRecord.WorkOneofCase, int>
+    {
+        [OutboundRecord.WorkOneofCase.Start] = NexusOperation,
+        [OutboundRecord.WorkOneofCase.Cancel] = NexusOperation,
     };
 
     /// <summary>Dispatch kuyruğu ve lane backlog'u kayıt türleri (<see cref="DispatchRecord"/> work oneof'u).</summary>

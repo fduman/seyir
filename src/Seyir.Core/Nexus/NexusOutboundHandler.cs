@@ -1,0 +1,169 @@
+using Google.Protobuf.WellKnownTypes;
+using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
+using Seyir.Core.Queues;
+using Seyir.Protocol.Node;
+using Seyir.Protocol.Persistence;
+using Temporalio.Api.Enums.V1;
+using Temporalio.Api.History.V1;
+using Temporalio.Api.Nexus.V1;
+
+namespace Seyir.Core.Nexus;
+
+/// <summary>Nexus çağrılarının hedefe ulaştığı yol: endpoint kaydı ve hedef task queue'nun lane'i (bu düğümde ya da sahibinde).</summary>
+public interface INexusTransport
+{
+    /// <summary>İşlem zamanlanırken çözülen endpoint; silinip aynı adla yeniden kurulduysa yenisi. Yoksa null.</summary>
+    ValueTask<NexusEndpoint?> FindEndpointAsync(string id, string name, CancellationToken ct);
+
+    /// <summary>
+    /// Görevi hedefin worker'ına verir, cevabı <paramref name="timeout"/> kadar bekler. Lane'in sahibine ulaşılamıyorsa
+    /// <see cref="LaneUnavailableException"/> (hedefin hatası değildir).
+    /// </summary>
+    ValueTask<NexusOfferResult> OfferAsync(RealmId realm, string taskQueue, NexusTask task, TimeSpan timeout, CancellationToken ct);
+}
+
+/// <summary>
+/// Giden kuyruktaki Nexus çağrılarını yapar (Temporal: nexusoperations invocation task executor): işlemi flow'dan, girdiyi
+/// zamanlama olayından okur, worker'ın cevabını işlemin sonucu olarak flow'a yazar. Çağrı sırasında flow'un kilidi tutulmaz.
+/// </summary>
+public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport transport, OutboundBreakers breakers, int maxResultBytes, TimeProvider time)
+    : IOutboundHandler
+{
+    /// <summary>Tek çağrının süresi (Temporal: matching'in 11 sn'lik görev süresinden 1 sn pay).</summary>
+    public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>İşleme bundan az süre kaldıysa çağrı yapılmaz, süre dolmuş sayılır (Temporal: minRequestTimeout).</summary>
+    public static readonly TimeSpan MinRequestTimeout = TimeSpan.FromSeconds(1.5);
+
+    /// <summary>Eşzamansız işlem jetonunun en büyük boyutu (Temporal: limit.operation.token.length).</summary>
+    public const int MaxTokenBytes = 4_096;
+
+    private sealed record Work(NexusOperationInfo Operation, string RealmName);
+
+    public async ValueTask<OutboundResult> CallAsync(OutboundRecord record, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        if (record.WorkCase == OutboundRecord.WorkOneofCase.None)
+        {
+            // Bu sürümün tanımadığı çağrı türü. Biçim düzeyi bunu önler (RecordFormats); yine de kayıt silinmesin.
+            throw new InvalidOperationException($"Unknown outbound call of {record.FlowId}/{record.RunId}.");
+        }
+        var source = SourceOf(record);
+        var work = await engine.ReadAsync(source, m => m.NexusCallOf(record) is { } o ? new Work(o.Clone(), m.Info.RealmName) : null, ct);
+        if (work is null)
+        {
+            return OutboundResult.NotCalled;
+        }
+        var operation = work.Operation;
+        if (await transport.FindEndpointAsync(operation.EndpointId, operation.Endpoint, ct) is not { } endpoint)
+        {
+            return await RecordAsync(source, record, operation,
+                new NexusCallOutcome.Failed(NexusFailures.HandlerFailure(NexusFailures.NotFound, "endpoint not registered")), OutboundResult.NotCalled, ct);
+        }
+        if (endpoint.TargetRealm is not { } target)
+        {
+            return await RecordAsync(source, record, operation, new NexusCallOutcome.Failed(
+                NexusFailures.HandlerFailure(NexusFailures.NotImplemented, "external endpoints are not supported by this Seyir server yet")), OutboundResult.NotCalled, ct);
+        }
+
+        var elapsed = time.GetUtcNow() - operation.ScheduledTime.ToDateTimeOffset();
+        // Başlama süresi önceliklidir: çağrı ondan uzun süremez (Temporal ile aynı).
+        var (limit, type) = Remaining(operation.ScheduleToStartTimeout, elapsed) is { } toStart
+            ? (toStart, TimeoutType.ScheduleToStart)
+            : (Remaining(operation.ScheduleToCloseTimeout, elapsed) ?? TimeSpan.MaxValue, TimeoutType.ScheduleToClose);
+        if (limit < MinRequestTimeout)
+        {
+            return await RecordAsync(source, record, operation, new NexusCallOutcome.TimedOut(type), OutboundResult.NotCalled, ct);
+        }
+        if (await ScheduledEventAsync(source, operation, ct) is not { } scheduled)
+        {
+            return OutboundResult.NotCalled; // run bu arada silindi
+        }
+        var task = new NexusTask
+        {
+            TaskId = Guid.CreateVersion7().ToString(),
+            Request = RequestOf(source, work, scheduled),
+            OperationTimeout = OperationTimeout(operation, scheduled.NexusOperationScheduledEventAttributes, elapsed),
+        };
+        var answer = await transport.OfferAsync(target, endpoint.Data.Worker.TaskQueue, task, limit < RequestTimeout ? limit : RequestTimeout, ct);
+        var (outcome, targetFailed) = NexusFailures.Classify(answer, maxResultBytes, MaxTokenBytes, Random.Shared.NextDouble());
+        return await RecordAsync(source, record, operation, outcome, targetFailed ? OutboundResult.TargetFailed : OutboundResult.Answered, ct);
+    }
+
+    public async ValueTask<bool> DeferAsync(OutboundRecord record, OutboundDeferral reason, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        var delay = OutboundProcessor.DeferDelay(reason, record.DeferAttempt, breakers.OpenDuration, Random.Shared.NextDouble());
+        var result = await engine.UpdateAsync(SourceOf(record), (m, now) => m.DeferNexusCall(record, delay, now), ct);
+        return Recorded(result, record);
+    }
+
+    private async ValueTask<OutboundResult> RecordAsync(FlowRef source, OutboundRecord record, NexusOperationInfo operation, NexusCallOutcome outcome,
+        OutboundResult result, CancellationToken ct) =>
+        Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordNexusOutcome(record, operation.RequestId, outcome, now), ct), record)
+            ? result
+            : OutboundResult.CellLost;
+
+    /// <summary>false: cell kaybedildi. Yazılamayan sonuç istisnadır: çağrı aynı istek kimliğiyle yinelenir.</summary>
+    private static bool Recorded(FlowCallResult result, OutboundRecord record) => result.Status switch
+    {
+        FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound => true,
+        FlowCallStatus.CellLost => false,
+        FlowCallStatus.Conflict or FlowCallStatus.LimitExceeded =>
+            throw new RelayUnavailableException($"Nexus outcome of {record.FlowId}/{record.RunId} is not recorded yet: {result.Status}."),
+        _ => throw new InvalidOperationException($"Nexus outcome of {record.FlowId}/{record.RunId} was not recorded: {result.Status}."),
+    };
+
+    private async ValueTask<HistoryEvent?> ScheduledEventAsync(FlowRef source, NexusOperationInfo operation, CancellationToken ct)
+    {
+        long id = operation.ScheduledEventId;
+        var events = await engine.ReadHistoryAsync(source, operation.ScheduledEventBatchId, id + 1, ct);
+        return events is null ? null
+            : events.FirstOrDefault(e => e.EventId == id)
+                ?? throw new InvalidOperationException($"Event {id} of {source.FlowId}/{source.RunId} is missing from the journal.");
+    }
+
+    private Request RequestOf(FlowRef source, Work work, HistoryEvent scheduled)
+    {
+        var attributes = scheduled.NexusOperationScheduledEventAttributes;
+        var request = new Request
+        {
+            ScheduledTime = Timestamp.FromDateTimeOffset(time.GetUtcNow()),
+            Endpoint = attributes.Endpoint,
+            Capabilities = new Request.Types.Capabilities { TemporalFailureResponses = true },
+            StartOperation = new StartOperationRequest
+            {
+                Service = attributes.Service,
+                Operation = attributes.Operation,
+                RequestId = work.Operation.RequestId,
+                Payload = attributes.Input,
+                Links = { NexusLinks.ToEvent(work.RealmName, source.FlowId, source.RunId.ToString(), scheduled.EventId, scheduled.EventType) },
+            },
+        };
+        request.Header.Add(attributes.NexusHeader);
+        return request;
+    }
+
+    /// <summary>
+    /// İşlemin handler'da sürebileceği süre (<c>operation-timeout</c> başlığı). Kullanıcı başlığı kendisi verdiyse o
+    /// geçerlidir.
+    /// </summary>
+    private static Duration? OperationTimeout(NexusOperationInfo operation, NexusOperationScheduledEventAttributes attributes, TimeSpan elapsed)
+    {
+        if (attributes.NexusHeader.ContainsKey("operation-timeout"))
+        {
+            return null;
+        }
+        var toClose = Remaining(operation.StartToCloseTimeout, TimeSpan.Zero);
+        var total = Remaining(operation.ScheduleToCloseTimeout, elapsed);
+        var timeout = toClose is { } a && total is { } b ? (a < b ? a : b) : toClose ?? total;
+        return timeout is { } t ? Duration.FromTimeSpan(t) : null;
+    }
+
+    private static TimeSpan? Remaining(Duration? timeout, TimeSpan elapsed) => timeout is null ? null : timeout.ToTimeSpan() - elapsed;
+
+    private static FlowRef SourceOf(OutboundRecord record) => new(new RealmId(Guid.ParseExact(record.RealmId, "N")), record.FlowId,
+        Guid.Parse(record.RunId, System.Globalization.CultureInfo.InvariantCulture));
+}

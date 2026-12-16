@@ -1,5 +1,7 @@
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Flows;
+using Seyir.Core.Nexus;
+using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
@@ -50,7 +52,10 @@ public sealed class FlowMachineRebuildTests
         public void StartTurn(DateTimeOffset at) => Do(m => m.RecordTurnStarted(m.Info.Turn.ScheduledEventId, $"poll-{m.Info.Turn.ScheduledEventId}", "worker", at));
 
         public void CompleteTurn(DateTimeOffset at, params Command[] commands) =>
-            Do(m => m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion(commands, "worker"), at));
+            Do(m => m.CompleteTurn(m.Info.Turn.StartedEventId, new TurnCompletion(commands, "worker")
+            {
+                NexusEndpoints = new Dictionary<string, Guid> { ["payments"] = Guid.Parse("0197a000-0000-7000-8000-000000000001") },
+            }, at));
 
         /// <summary>Turn başlamışken: geçmişten kurulan durum canlıyla aynı mı.</summary>
         public FlowMachine RebuildHere(DateTimeOffset now)
@@ -88,6 +93,15 @@ public sealed class FlowMachineRebuildTests
             var r = rebuilt.Links[id];
             Assert.Equal((link.Kind, link.Namespace, link.NamespaceId, link.Execution, link.Control, link.InitiatedEventBatchId),
                 (r.Kind, r.Namespace, r.NamespaceId, r.Execution, r.Control, r.InitiatedEventBatchId));
+        }
+        // Nexus işlemleri: istek kimliği aynı (handler tanısın); deneme ve süreler yeniden başlar.
+        Assert.Equal(live.NexusOperations.Keys.Order(), rebuilt.NexusOperations.Keys.Order());
+        foreach (var (id, operation) in live.NexusOperations)
+        {
+            var r = rebuilt.NexusOperations[id];
+            Assert.Equal((operation.RequestId, operation.EndpointId, operation.ScheduledEventBatchId, operation.InputBytes, operation.OperationToken,
+                    operation.State == NexusOperationState.Started),
+                (r.RequestId, r.EndpointId, r.ScheduledEventBatchId, r.InputBytes, r.OperationToken, r.State == NexusOperationState.Started));
         }
     }
 
@@ -130,6 +144,32 @@ public sealed class FlowMachineRebuildTests
         CommandType = CommandType.RecordMarker,
         RecordMarkerCommandAttributes = new RecordMarkerCommandAttributes { MarkerName = "side-effect" },
     };
+
+    [Fact]
+    public void Nexus_operations_are_rebuilt_and_called_again()
+    {
+        static Command Nexus(string operation) => new()
+        {
+            CommandType = CommandType.ScheduleNexusOperation,
+            ScheduleNexusOperationCommandAttributes = new() { Endpoint = "payments", Service = "Payments", Operation = operation },
+        };
+        var r = new Recorder();
+        r.StartTurn(T0);
+        r.CompleteTurn(T0.AddSeconds(1), Nexus("done"), Nexus("running"), Nexus("waiting"));
+        long[] ids = [.. r.Machine.NexusOperations.Keys.Order()];
+        void Outcome(long id, NexusCallOutcome outcome)
+        {
+            var operation = r.Machine.NexusOperations[id];
+            var call = new OutboundRecord { Start = new NexusCall { ScheduledEventId = id, Attempt = 1 } };
+            r.Do(m => m.RecordNexusOutcome(call, operation.RequestId, outcome, T0.AddSeconds(2)));
+        }
+        Outcome(ids[0], new NexusCallOutcome.Completed(null, []));
+        Outcome(ids[1], new NexusCallOutcome.Started("tok", []));
+        r.StartTurn(T0.AddSeconds(3));
+        var changes = r.RebuildHere(T0.AddSeconds(4)).TakeChanges();
+        Assert.Equal([ids[1], ids[2]], changes.UpsertNexusOperations.Order());
+        Assert.Equal(ids[2], ((OutboundRecord)changes.Tasks.Single(t => t.Kind == CellQueueKind.Outbound).Record).Start.ScheduledEventId);
+    }
 
     [Fact]
     public void Attached_start_requests_are_rebuilt_from_history()

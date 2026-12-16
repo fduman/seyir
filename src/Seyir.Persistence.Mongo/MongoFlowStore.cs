@@ -151,10 +151,12 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         foreach (var (k, v) in m.UpsertSteps) set["steps." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in m.UpsertAlarms) set["alarms." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in m.UpsertLinks) set["links." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
+        foreach (var (k, v) in m.UpsertNexusOperations) set["nexus." + MongoKeys.Field(k)] = MongoKeys.Blob(v);
         // Aynı yazıda hem silinen hem eklenen anahtarda ekleme kazanır (PostgreSQL'de silmeler önce uygulanır).
         foreach (long k in m.DeleteSteps) if (!m.UpsertSteps.ContainsKey(k)) unset["steps." + MongoKeys.Field(k)] = "";
         foreach (string k in m.DeleteAlarms) if (!m.UpsertAlarms.ContainsKey(k)) unset["alarms." + MongoKeys.Field(k)] = "";
         foreach (long k in m.DeleteLinks) if (!m.UpsertLinks.ContainsKey(k)) unset["links." + MongoKeys.Field(k)] = "";
+        foreach (long k in m.DeleteNexusOperations) if (!m.UpsertNexusOperations.ContainsKey(k)) unset["nexus." + MongoKeys.Field(k)] = "";
 
         var update = new BsonDocument();
         // Gelen kutusu: ekleme $push'tur (Mongo plugin dersi: ekleme yerine geçmemeli); temizle + ekle tek $set'tir
@@ -217,6 +219,12 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         foreach (var e in run["steps"].AsBsonDocument) steps[MongoKeys.UnfieldLong(e.Name)] = MongoKeys.AsBlob(e.Value);
         foreach (var e in run["alarms"].AsBsonDocument) alarms[MongoKeys.Unfield(e.Name)] = MongoKeys.AsBlob(e.Value);
         foreach (var e in run["links"].AsBsonDocument) links[MongoKeys.UnfieldLong(e.Name)] = MongoKeys.AsBlob(e.Value);
+        var nexusOperations = new Dictionary<long, Blob>();
+        // Alan ilk Nexus işlemiyle oluşur; Nexus kullanmayan run belgesinde yoktur.
+        if (run.TryGetValue("nexus", out var nexus))
+        {
+            foreach (var e in nexus.AsBsonDocument) nexusOperations[MongoKeys.UnfieldLong(e.Name)] = MongoKeys.AsBlob(e.Value);
+        }
         foreach (var doc in inputs) stepInputs[doc["_id"]["k"].AsInt64] = MongoKeys.AsBlob(doc["d"]);
         var inbox = run["inbox"].AsBsonArray.Select(MongoKeys.AsBlob).ToList();
 
@@ -224,6 +232,7 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
             run["ver"].AsInt64, run["ne"].AsInt64, run["lwv"].AsInt64, MongoKeys.AsBlob(run["info"]), steps, alarms, links, [])
         {
             StepInputs = stepInputs,
+            NexusOperations = nexusOperations,
             JournalTreeId = MongoKeys.AsGuid(run["tree"]),
         };
         return new FlowRecord(snapshot, inbox);
@@ -427,7 +436,7 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
         foreach (var (k, v) in s.Steps) steps[MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in s.Alarms) alarms[MongoKeys.Field(k)] = MongoKeys.Blob(v);
         foreach (var (k, v) in s.Links) links[MongoKeys.Field(k)] = MongoKeys.Blob(v);
-        models.Add(new BulkWriteInsertOneModel<BsonDocument>(Ns(MongoNames.FlowRun), new BsonDocument
+        var run = new BsonDocument
         {
             { "_id", MongoIds.Run(cell, s.Flow) },
             { "tree", MongoKeys.Uuid(s.JournalTreeId) },
@@ -443,7 +452,14 @@ public sealed class MongoFlowStore(MongoContext db) : IFlowStore
             { "alarms", alarms },
             { "links", links },
             { "inbox", new BsonArray() },
-        }));
+        };
+        if (s.NexusOperations.Count > 0)
+        {
+            var nexus = new BsonDocument();
+            foreach (var (k, v) in s.NexusOperations) nexus[MongoKeys.Field(k)] = MongoKeys.Blob(v);
+            run["nexus"] = nexus;
+        }
+        models.Add(new BulkWriteInsertOneModel<BsonDocument>(Ns(MongoNames.FlowRun), run));
         foreach (var (k, v) in s.StepInputs)
         {
             models.Add(new BulkWriteInsertOneModel<BsonDocument>(Ns(MongoNames.FlowInput),

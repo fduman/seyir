@@ -20,6 +20,10 @@ public sealed class RecordFormatTests
         AssertCovers(RecordFormats.Dispatches.Keys, Kinds<DispatchRecord.WorkOneofCase>(), "DispatchRecord.work");
 
     [Fact]
+    public void Every_outbound_kind_has_a_format_level() =>
+        AssertCovers(RecordFormats.Outbounds.Keys, Kinds<OutboundRecord.WorkOneofCase>(), "OutboundRecord.work");
+
+    [Fact]
     public void Every_delivery_kind_has_a_format_level() =>
         AssertCovers(RecordFormats.Deliveries.Keys, Kinds<Delivery.WorkOneofCase>(), "Delivery.work");
 
@@ -50,7 +54,8 @@ public sealed class RecordFormatTests
 
     private static IEnumerable<int> AllLevels() =>
         RecordFormats.Alarms.Values.Concat(RecordFormats.Dispatches.Values).Concat(RecordFormats.Links.Values)
-            .Concat(RecordFormats.Deliveries.Values).Concat(RecordFormats.FlowKinds.Values);
+            .Concat(RecordFormats.Deliveries.Values).Concat(RecordFormats.FlowKinds.Values)
+            .Concat(RecordFormats.Outbounds.Values);
 
     /// <summary>Oneof enum'unun "dal yok" (None = 0) dışındaki değerleri.</summary>
     private static IEnumerable<T> Kinds<T>() where T : struct, Enum =>

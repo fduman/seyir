@@ -1,6 +1,8 @@
 using Seyir.Cluster.Membership;
+using Seyir.Core;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
+using Seyir.Core.Nexus;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Node;
@@ -188,4 +190,14 @@ internal static class MembershipWatch
 internal sealed class RelayTransport(Func<Delivery, CancellationToken, ValueTask<DeliverResponse>> deliver) : IRelayTransport
 {
     public ValueTask<DeliverResponse> DeliverAsync(Delivery delivery, CancellationToken ct) => deliver(delivery, ct);
+}
+
+/// <summary>Nexus çağrılarının yolu: düğümün endpoint kaydı ve hedef lane'in sahibi (<see cref="SeyirNode.OfferNexusAsync"/>).</summary>
+internal sealed class NexusTransport(SeyirNode node, NexusEndpointRegistry endpoints) : INexusTransport
+{
+    public ValueTask<NexusEndpoint?> FindEndpointAsync(string id, string name, CancellationToken ct) =>
+        endpoints.FindAsync(Guid.Parse(id, System.Globalization.CultureInfo.InvariantCulture), name, ct);
+
+    public ValueTask<NexusOfferResult> OfferAsync(RealmId realm, string taskQueue, NexusTask task, TimeSpan timeout, CancellationToken ct) =>
+        node.OfferNexusAsync(realm, taskQueue, task, timeout, ct);
 }

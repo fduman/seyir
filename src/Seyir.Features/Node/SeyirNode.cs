@@ -695,7 +695,8 @@ public sealed class SeyirNode(
             }
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 EngineOptions(), options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
-                SearchAttributes: SearchAttributes, BatchWakes: options.BatchWakes);
+                SearchAttributes: SearchAttributes, BatchWakes: options.BatchWakes,
+                Nexus: NexusEndpoints is { } endpoints ? new NexusTransport(this, endpoints) : null, Breakers: new OutboundBreakers(options.Time));
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

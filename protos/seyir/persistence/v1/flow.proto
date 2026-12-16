@@ -292,6 +292,51 @@ message LinkInfo {
   int64 spare_children_before_event_id = 16;
 }
 
+// Bekleyen Nexus işleminin durumu.
+enum NexusOperationState {
+  NEXUS_OPERATION_STATE_UNSPECIFIED = 0;
+  // Çağrı giden kuyrukta ya da sürüyor (ya da alarma ertelendi).
+  NEXUS_OPERATION_STATE_SCHEDULED = 1;
+  // Son deneme yeniden denenebilir bir hatayla bitti; sonraki next_attempt_time'da.
+  NEXUS_OPERATION_STATE_BACKING_OFF = 2;
+  // Handler işlemi eşzamansız başlattı; sonucu ayrıca gelecek.
+  NEXUS_OPERATION_STATE_STARTED = 3;
+}
+
+// Workflow'un başlattığı, sonucu beklenen Nexus işlemi (Temporal: nexusoperations Operation). Girdi ve başlıklar burada
+// durmaz: gönderilirken zamanlama olayından okunur (her deneme kaydı onlarla birlikte yeniden yazılmasın).
+message NexusOperationInfo {
+  int64 scheduled_event_id = 1;
+  // Zamanlama olayının yazıldığı yazının ilk olayı: journal bu ID'den okunur.
+  int64 scheduled_event_batch_id = 2;
+  string endpoint = 3;
+  // Zamanlarken çözülen kimlik: endpoint yeniden adlandırılsa da aynı hedefe gidilir.
+  string endpoint_id = 4;
+  string service = 5;
+  string operation = 6;
+  // Handler'da tekrar engelleme kimliği; bütün denemelerde aynı, tahmin edilemez.
+  string request_id = 7;
+  google.protobuf.Timestamp scheduled_time = 8;
+  // Yoksa sınırsız.
+  google.protobuf.Duration schedule_to_close_timeout = 9;
+  google.protobuf.Duration schedule_to_start_timeout = 10;
+  google.protobuf.Duration start_to_close_timeout = 11;
+  NexusOperationState state = 12;
+  // 1'den başlar; her geri çekilmeden sonra artar.
+  int32 attempt = 13;
+  // Bu denemenin kaç kez alarma ertelendiği; deneme sayılmaz.
+  int32 defer_attempt = 14;
+  google.protobuf.Timestamp last_attempt_complete_time = 15;
+  temporal.api.failure.v1.Failure last_attempt_failure = 16;
+  // Geri çekilmenin ya da ertelemenin biteceği an; çağrı kuyruktayken yok.
+  google.protobuf.Timestamp next_attempt_time = 17;
+  // Yalnızca STARTED: handler'ın jetonu ve başlama anı.
+  string operation_token = 18;
+  google.protobuf.Timestamp started_time = 19;
+  // Girdinin boyutu (giden kuyruğun bellek sınırı için).
+  int64 input_bytes = 20;
+}
+
 // Kapanışı bildirilecek flow ve bildirimin anahtarı (schedule'da başlatmanın istek kimliği).
 message CloseWatcher {
   string realm_id = 1;
@@ -487,7 +532,25 @@ message AlarmRecord {
     ScheduleWake schedule_wake = 20;
     DispatchRetry dispatch_retry = 21;
     BatchWake batch_wake = 22;
+    NexusTimeout nexus_timeout = 23;
+    NexusRetry nexus_retry = 24;
   }
+}
+
+// Nexus işleminin bir süresi doldu (Temporal: ScheduleToStart, ScheduleToClose ve StartToClose zaman aşımı task'ları).
+// İşlem bittiyse, ScheduleToStart'ta başladıysa bayattır.
+message NexusTimeout {
+  int64 scheduled_event_id = 1;
+  int32 timeout_type = 2; // temporal.api.enums.v1.TimeoutType
+}
+
+// Nexus çağrısının yeniden kuyruğa girmesi: geri çekilme bitti (Temporal: InvocationBackoffTask; yeni deneme) ya da
+// ertelenen çağrının (hedefin sırası dolu, kesici açık) bekleme süresi doldu (aynı deneme). İki sayı da kayıttakiyle
+// eşleşmeli.
+message NexusRetry {
+  int64 scheduled_event_id = 1;
+  int32 attempt = 2;
+  int32 defer_attempt = 3;
 }
 
 // Ertelenen dağıtım (task queue'nun sahibine ulaşılamadı): turn ya da step hâlâ bekliyorsa dispatch kuyruğuna yeniden girer.
