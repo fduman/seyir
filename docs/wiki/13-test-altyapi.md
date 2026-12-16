@@ -101,7 +101,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `OutboundProcessorTests.cs` | 365 | Giden çağrı kuyruğunun kayan penceresi, sahte hedeflerle: yalıtım, kota, kesici, erteleme, park, açıklık sınırı, sahiplik değişimi. |
 | `WorkflowHoldTests.cs` | 541 | Durdurma ve yeni başlatmayı engelleme uçtan uca: kayıt bilgisi, ertelenen turn, update/query reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme, lane'de park ve yeniden okuma, bilgisiz kayıtlar, zincir başlangıcı, kuyruk süresinin uzaması. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
-| `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 94 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, Describe üretimi. |
+| `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 179 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, turn başladıktan sonra gelen query ve update'in sonraki turn'e kalması, Describe üretimi. |
 | `CellRingTests.cs`, `SqliteDatabaseTests.cs` | 45 / 52 | Halka; SQLite yazı bağlantısının hata sonrası yeniden açılması. |
 
 ### 2.5 `tests/Seyir.Persistence.Conformance`

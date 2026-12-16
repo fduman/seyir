@@ -184,7 +184,18 @@ public sealed record InlineTurn(string WorkflowType, string TaskQueue, long Sche
 {
     /// <summary>Turn uzatıldı (ForceCreateNewWorkflowTask): önceki turn'le gönderilmiş update'ler yeniden gönderilmez.</summary>
     public bool Extending { get; init; }
+
+    /// <summary>Turn başlarken bekleyen query ve update'ler.</summary>
+    public TurnCargo Cargo { get; init; }
 }
+
+/// <summary>
+/// Turn'ün başladığı anda (flow'un kilidi altında) bekleyen query'ler ve o ana kadar kabul edilmiş son update'in sırası.
+/// Turn yalnızca bunları taşır (Temporal: recordworkflowtaskstarted ikisini de kilit altında toplar). Sonradan gelen,
+/// turn'ün history'sinde olmayan bir signal'ın arkasından gelmiş olabilir; bu turn'le giderse signal'ı görmeden
+/// cevaplanırdı. Onu sonraki turn taşır.
+/// </summary>
+public readonly record struct TurnCargo(IReadOnlyDictionary<string, WorkflowQuery>? Queries, long LastUpdateOrder);
 
 /// <summary>
 /// Bir cell'in flow yazma yolu (Temporal: history engine + workflow cache). Her flow için tek yazar: istekler
@@ -1287,6 +1298,7 @@ public sealed partial class FlowEngine
                             m.Info.LastCompletedTurnStartedId, next.ScheduledTime.ToDateTimeOffset(), next.StartedTime.ToDateTimeOffset())
                         {
                             Extending = completion.ForceNewTurn,
+                            Cargo = CargoOf(flow),
                         };
                     }
                 }
@@ -1455,9 +1467,16 @@ public sealed partial class FlowEngine
             : null;
     }
 
-    /// <summary>Başlatılan turn'le gidecek update mesajları (gönderildi olarak işaretlenir); yoksa null.</summary>
-    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? SendUpdates(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true) =>
-        _updates.Send(flow, turnStartedEventId, includeAlreadySent);
+    /// <summary>
+    /// Başlatılan turn'le gidecek update mesajları (gönderildi olarak işaretlenir); yoksa null.
+    /// <paramref name="lastOrder"/>: turn başlarken kabul edilmiş son update (<see cref="TurnCargo.LastUpdateOrder"/>);
+    /// sonrakiler gönderilmez, turn'ün arkasından açılan turn'le gider.
+    /// </summary>
+    public IReadOnlyList<Temporalio.Api.Protocol.V1.Message>? SendUpdates(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true,
+        long lastOrder = long.MaxValue) => _updates.Send(flow, turnStartedEventId, includeAlreadySent, lastOrder);
+
+    /// <summary>Başlatılan turn'ün taşıyacakları. Flow'un kilidi altında (turn'ü başlatan işlemin içinde) çağrılmalıdır.</summary>
+    internal TurnCargo CargoOf(FlowRef flow) => new(_queries.Pending(flow), _updates.LastOrder);
 
     /// <summary>Motor bırakılıyor: bellekteki update'ler <see cref="FlowUpdateAbort.Cleared"/> ile biter.</summary>
     public void ReleaseUpdates() => _updates.ClearAll();
@@ -1542,7 +1561,7 @@ public sealed partial class FlowEngine
         return new QueryHistory(position.Type, position.Previous, events);
     }
 
-    /// <summary>Başlatılan turn'e eklenecek bekletilmiş query'ler (kimlik → query); yoksa null.</summary>
+    /// <summary>Flow'un bekletilmiş query'leri (kimlik → query); yoksa null. Turn'e eklenecekler: <see cref="CargoOf"/>.</summary>
     public IReadOnlyDictionary<string, WorkflowQuery>? BufferedQueries(FlowRef flow) => _queries.Pending(flow);
 
     /// <summary>Sonucu beklenen (ya da beklenmekten vazgeçilen) query'nin kaydını siler.</summary>

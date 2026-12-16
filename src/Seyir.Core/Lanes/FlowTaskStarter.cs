@@ -135,6 +135,7 @@ public sealed class FlowTaskStarter(
         StartedTurn? started = null;
         bool partial = false;
         IReadOnlyList<HistoryEvent> speculative = [];
+        TurnCargo cargo = default;
         // Sticky kayıt yalnızca sticky lane'den alınır: kaydın kuyruğu poll eden worker'ın sticky kuyruğudur.
         string? stickyQueue = record.Sticky ? record.TaskQueue : null;
         FlowCallResult result;
@@ -152,6 +153,7 @@ public sealed class FlowTaskStarter(
                         TaskQueue = m.Info.TaskQueue,
                     };
                     partial = stickyQueue is not null && m.IsSticky && m.Info.LastCompletedTurnStartedId > 0;
+                    cargo = engine.CargoOf(flow); // sonradan gelen query ve update bu turn'e bağlanmaz
                     speculative = m.SpeculativeEvents(); // yazılmamış Scheduled ve Started (Temporal: speculative WFT olayları)
                 }
                 return r;
@@ -217,8 +219,8 @@ public sealed class FlowTaskStarter(
         return current
             ? started with
             {
-                History = history, Continuation = continuation, Queries = engine.BufferedQueries(flow),
-                Messages = engine.SendUpdates(flow, started.StartedEventId),
+                History = history, Continuation = continuation, Queries = cargo.Queries,
+                Messages = engine.SendUpdates(flow, started.StartedEventId, lastOrder: cargo.LastUpdateOrder),
             }
             : started with { History = history, Continuation = continuation };
     }
@@ -247,8 +249,8 @@ public sealed class FlowTaskStarter(
             inline.PreviousStartedEventId, inline.ScheduledTime, inline.StartedTime, history)
         {
             TaskQueue = inline.TaskQueue,
-            Queries = engine.BufferedQueries(flow),
-            Messages = engine.SendUpdates(flow, inline.StartedEventId, includeAlreadySent: !inline.Extending),
+            Queries = inline.Cargo.Queries,
+            Messages = engine.SendUpdates(flow, inline.StartedEventId, includeAlreadySent: !inline.Extending, lastOrder: inline.Cargo.LastUpdateOrder),
         };
     }
 

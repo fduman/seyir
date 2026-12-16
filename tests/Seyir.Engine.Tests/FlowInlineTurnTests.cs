@@ -3,6 +3,7 @@ using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
+using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
@@ -90,5 +91,89 @@ public sealed class FlowInlineTurnTests : IAsyncLifetime
         // Turn bu arada değiştiyse (zaman aşımı) eski turn'ün task'ı kurulmaz.
         var stale = new InlineTurn("OrderFlow", "orders", 99, 100, 1, 3, _time.GetUtcNow(), _time.GetUtcNow());
         await Assert.ThrowsAnyAsync<Exception>(async () => await FlowTaskStarter.InlineTurnAsync(_engine, flow, stale, Ct));
+    }
+
+    /// <summary>Journal okuması sırasında bir kez araya girer: turn başladı ama cevabı henüz kurulmadı.</summary>
+    private sealed class InterruptingJournal(IJournalStore inner) : IJournalStore
+    {
+        public Func<Task>? OnRead { get; set; }
+
+        public ValueTask AppendAsync(JournalAppend append, CancellationToken ct) => inner.AppendAsync(append, ct);
+
+        public async ValueTask<JournalPage> ReadAsync(JournalRead read, CancellationToken ct)
+        {
+            if (OnRead is { } interrupt)
+            {
+                OnRead = null;
+                await interrupt();
+            }
+            return await inner.ReadAsync(read, ct);
+        }
+    }
+
+    private static readonly Temporalio.Api.Query.V1.WorkflowQuery State = new() { QueryType = "state" };
+
+    /// <summary>Signal, ardından onu görmesi gereken query ve update.</summary>
+    private static async Task<(BufferedQuery Query, FlowUpdate Update)> SignalThenAskAsync(FlowEngine engine, FlowRef flow, string signal)
+    {
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", signal, now), Ct)).Status);
+        var plan = await engine.PlanQueryAsync(flow, State, QueryRejectCondition.None, null, direct: false, Ct);
+        Assert.Equal(QueryPlanKind.Buffered, plan.Kind);
+        var admission = await engine.AdmitUpdateAsync(flow, new Temporalio.Api.Update.V1.Request
+        {
+            Meta = new() { UpdateId = "u1", Identity = "client" }, Input = new() { Name = "SetName" },
+        }, null, Ct);
+        Assert.Equal(UpdateAdmissionKind.Pending, admission.Kind);
+        return (plan.Buffered!, admission.Update!);
+    }
+
+    private static void AssertCarries(StartedTurn turn, BufferedQuery query, FlowUpdate update)
+    {
+        Assert.Equal([query.Id], turn.Queries!.Keys);
+        Assert.Equal([update.Id], turn.Messages!.Select(m => m.ProtocolInstanceId));
+    }
+
+    [Fact]
+    public async Task Query_and_update_that_arrive_after_the_turn_started_ride_the_next_turn()
+    {
+        var journal = new InterruptingJournal(new SqliteJournalStore(_db));
+        var engine = new FlowEngine(_cell, new SqliteFlowStore(_db), journal, new FlowEngineOptions { Time = _time });
+        var started = await engine.StartAsync(new FlowStartRequest(Realm, "order-3", "req-3", "OrderFlow", "orders", null, null,
+            TimeSpan.FromSeconds(10), "client"), Ct);
+        var flow = new FlowRef(Realm, "order-3", started.RunId);
+        BufferedQuery query = null!;
+        FlowUpdate update = null!;
+        journal.OnRead = async () => (query, update) = await SignalThenAskAsync(engine, flow, "sig-1");
+
+        var record = Assert.Single(await TurnDispatchesAsync(flow.RunId));
+        var turn = Assert.IsType<StartedTurn>(await FlowTaskStarter.StartAsync(engine, record, new PollRequest("worker", "poll-1"), Ct));
+        Assert.NotNull(query);
+        // Turn'ün geçmişinde signal yok: query ve update onu görmeden cevaplanırdı.
+        Assert.DoesNotContain(turn.History, e => e.EventType == EventType.WorkflowExecutionSignaled);
+        Assert.Null(turn.Queries);
+        Assert.Null(turn.Messages);
+
+        // Cevaptaki turn'de de aynı kural: turn başladıktan sonra gelenler ona eklenmez.
+        var result = await engine.CompleteTurnAsync(flow, turn.StartedEventId, new TurnCompletion([], "worker") { ReturnNewTurn = true }, null, Ct);
+        var next = await FlowTaskStarter.InlineTurnAsync(engine, flow, Assert.IsType<InlineTurn>(result.InlineTurn), Ct);
+        Assert.Contains(next.History, e => e.EventType == EventType.WorkflowExecutionSignaled);
+        AssertCarries(next, query, update);
+    }
+
+    [Fact]
+    public async Task Query_and_update_that_arrive_after_an_inline_turn_started_ride_the_next_turn()
+    {
+        var (flow, started) = await StartedTurnAsync("order-4");
+        Assert.Equal(FlowCallStatus.Ok, (await _engine.UpdateAsync(flow, (m, now) => m.Signal("dürt", null, null, "client", "sig-1", now), Ct)).Status);
+        var first = await _engine.CompleteTurnAsync(flow, started, new TurnCompletion([], "worker") { ReturnNewTurn = true }, null, Ct);
+        var (query, update) = await SignalThenAskAsync(_engine, flow, "sig-2"); // yeni turn başladı, cevabı kurulmadı
+
+        var turn = await FlowTaskStarter.InlineTurnAsync(_engine, flow, Assert.IsType<InlineTurn>(first.InlineTurn), Ct);
+        Assert.Single(turn.History, e => e.EventType == EventType.WorkflowExecutionSignaled);
+        Assert.Null(turn.Queries);
+        Assert.Null(turn.Messages);
+
+        var second = await _engine.CompleteTurnAsync(flow, turn.StartedEventId, new TurnCompletion([], "worker") { ReturnNewTurn = true }, null, Ct);
+        AssertCarries(await FlowTaskStarter.InlineTurnAsync(_engine, flow, Assert.IsType<InlineTurn>(second.InlineTurn), Ct), query, update);
     }
 }

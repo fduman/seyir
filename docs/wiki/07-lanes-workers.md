@@ -443,17 +443,21 @@ sequenceDiagram
   (yarıda kalırsa turn zaman aşımına düşerdi).
 - Okuma bitince turn'ün `StartedEventId`'si yeniden okunur; turn bu arada zaman aşımıyla yeniden başlatıldıysa bekletilmiş
   query'ler ve update mesajları ölü turn'e bağlanmaz.
-- Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L255)): `RecordStepStarted(scheduledEventId,
+- Turn'ün taşıyacağı query ve update'ler okumadan sonra değil, **turn'ü başlatan işlemin içinde** (flow'un kilidi altında)
+  belirlenir: `FlowEngine.CargoOf` → `TurnCargo` (inline turn'de `InlineTurn.Cargo`; Temporal: `recordworkflowtaskstarted`).
+  Okuma sürerken gelen signal turn'ün geçmişinde yoktur; arkasından gelen query bu turn'e eklenseydi signal'ı görmeden,
+  eski durumla cevaplanırdı. Sonradan gelenler bir sonraki turn'le gider.
+- Step ([StartStepAsync](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L257)): `RecordStepStarted(scheduledEventId,
   requestId, identity, now, attempt)`; deneme numarası tutmazsa (önceki denemenin geç dağıtımı), step geri çekilmedeyse
   ya da duraklatılmışsa (activity ya da workflow) `Stale` ([FlowMachine.cs:982](../../src/Seyir.Core/Flows/FlowMachine.cs#L982)).
   Temporal workflow rule'u step'i bu anda duraklatırsa sonuç `Ok` döner (duraklatma yazılsın) ama `StartedTime` boş kalır:
   `StartStepAsync` bunu başlamamış sayar ve iş atılır ([18](18-workflow-kurallari.md)).
-- Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L282)): `Stale`, `Closed`, `NotFound`, `Invalid`
+- Sonuç eşlemesi ([Stale](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L284)): `Stale`, `Closed`, `NotFound`, `Invalid`
   → `null` (iş atılır, backlog'dan silinir). `CellLost`, `Conflict`, `LimitExceeded` ve `CellLostException` →
   `TaskStartUnavailableException` (geçici, iş kalır).
 - [Lane.StartAsync](../../src/Seyir.Core/Lanes/Lane.cs#L915): belirsiz sonuçlu hata aynı `PollRequest` ile
   `StartAttempts` (2) kez denenir; yazı işlemişse ikinci deneme "zaten bu poll'a başlatılmış" olarak `Ok` döner.
-- `InlineTurnAsync` ([FlowTaskStarter.cs:202](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L235)) lane'den geçmez:
+- `InlineTurnAsync` ([FlowTaskStarter.cs:204](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L237)) lane'den geçmez:
   turn tamamlanırken aynı yazıda başlatılan sonraki turn'ün yanıtını hazırlar
   (`RespondWorkflowTaskCompletedResponse.workflow_task`; bkz. [06](06-flow-ozellikler.md)).
 

@@ -154,8 +154,8 @@ geçmişte iz bırakmaz; kabul ve sonuç `WorkflowExecutionUpdateAccepted` / `Wo
 
 **Seyir'de modelleme.** İki katman vardır:
 - **Bellek (motor):** `FlowEngine._updates` (`FlowUpdates`). `AdmitUpdateAsync`
-  ([FlowEngine.cs:1254](../../src/Seyir.Core/Flows/FlowEngine.cs#L1312)) önce `ReadAsync` içinde `Admit`
-  ([FlowEngine.cs:1292](../../src/Seyir.Core/Flows/FlowEngine.cs#L1350)) ile sınırları denetler ve kaydı açar; turn
+  ([FlowEngine.cs:1265](../../src/Seyir.Core/Flows/FlowEngine.cs#L1324)) önce `ReadAsync` içinde `Admit`
+  ([FlowEngine.cs:1304](../../src/Seyir.Core/Flows/FlowEngine.cs#L1362)) ile sınırları denetler ve kaydı açar; turn
   gerekiyorsa ayrı bir `UpdateAsync` ile `FlowMachine.RequestTurnForUpdate`
   ([FlowMachine.Updates.cs:66](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L66)) çağrılır. Bu metot olabiliyorsa
   spekülatif turn açar (bkz. §2), değilse normal turn zamanlar; turn zaten bekliyor/çalışıyorsa ya da ilk turn
@@ -167,7 +167,7 @@ geçmişte iz bırakmaz; kabul ve sonuç `WorkflowExecutionUpdateAccepted` / `Wo
   ([FlowMachine.Updates.cs:261](../../src/Seyir.Core/Flows/FlowMachine.Updates.cs#L261)) her mesajı
   `ProtocolMessage` komutunun **yerinde**, komutla referanslanmamış kalanları komutlardan **sonra** uygular. Sonuçlar
   `LastUpdateOutcomes` listesine düşer; motor bunları yalnızca yazı commit edilince `FlowUpdates.ApplyTurn`
-  ([FlowUpdates.cs:313](../../src/Seyir.Core/Flows/FlowUpdates.cs#L320)) ile bekleyenlere verir.
+  ([FlowUpdates.cs:330](../../src/Seyir.Core/Flows/FlowUpdates.cs#L337)) ile bekleyenlere verir.
 
 **Durum alanları.**
 - Kalıcı: `FlowInfo.updates` (`map<string, UpdateRecord>`), `FlowInfo.Turn.Attempt` (art arda başarısız turn → `NotReady`).
@@ -200,15 +200,16 @@ sequenceDiagram
     U-->>C: Accepted / Outcome görevleri tamamlanır
 ```
 
-`SendUpdates` ([FlowUpdates.cs:278](../../src/Seyir.Core/Flows/FlowUpdates.cs#L285)) her turn denemesinde kabul edilmemiş
-**bütün** update'leri tekrar gönderir (Temporal: `includeAlreadySent`); mesajın `EventId`'si turn'ün started olayından bir
+`SendUpdates` ([FlowUpdates.cs:290](../../src/Seyir.Core/Flows/FlowUpdates.cs#L297)) her turn denemesinde, turn başlarken
+bekleyen kabul edilmemiş **bütün** update'leri tekrar gönderir (Temporal: `includeAlreadySent`); turn başladıktan sonra gelen
+update (`TurnCargo.LastUpdateOrder`'dan büyük sıra) gönderilmemiş kalır ve turn'ün arkasından açılan turn'le gider; mesajın `EventId`'si turn'ün started olayından bir
 öncekidir (sequencing event). Turn uzatmasında (`ForceNewTurn`, ör. local activity sürerken) daha önce gönderilmiş olanlar
-yeniden gönderilmez (`includeAlreadySent: false`, [FlowTaskStarter.cs:218](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L251)).
+yeniden gönderilmez (`includeAlreadySent: false`, [FlowTaskStarter.cs:220](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L253)).
 
 **Kalıcılık.** Ret hiçbir şey yazmaz. Kabul → `WorkflowExecutionUpdateAccepted` olayı (istekle birlikte; istek geçmişte
 `Admitted` olarak varsa yeniden yazılmaz) ve `UpdateRecord.accepted_event_id`. Sonuç → `WorkflowExecutionUpdateCompleted`
 ve `completed_event_id` + `completed_batch_id` (sonucu sonradan okumak için yazının ilk olayı;
-`ReadUpdateOutcomeAsync` oradan okur, [FlowEngine.cs:1375](../../src/Seyir.Core/Flows/FlowEngine.cs#L1437)).
+`ReadUpdateOutcomeAsync` oradan okur, [FlowEngine.cs:1387](../../src/Seyir.Core/Flows/FlowEngine.cs#L1449)).
 Kabul edilmemiş update yalnızca bellektedir.
 
 **Kenar durumları ve tekilleştirme.**
@@ -216,24 +217,24 @@ Kabul edilmemiş update yalnızca bellektedir.
   döner, tamamlanmışsa `Recorded` (kaydın sonucu okunur). Run kapandıktan sonra da kabul edilmiş update'in sonucu
   sorulabilir; kabul edilmeden kapanan run için `Closed`.
 - **Kabul edilmiş ama motorda kaydı olmayan update** (motor yeniden yüklendi): `PendingOf` `Accepted` ya da `InHistory`
-  aşamasında yeni bir bekleme kaydı açar ([FlowEngine.cs:1344](../../src/Seyir.Core/Flows/FlowEngine.cs#L1406)).
+  aşamasında yeni bir bekleme kaydı açar ([FlowEngine.cs:1356](../../src/Seyir.Core/Flows/FlowEngine.cs#L1418)).
 - **Worker update'i görmezden gelirse:** turn'le gönderilip ne kabul ne ret edilen update'ler `UnprocessedUpdate`
   hatasıyla reddedilir (`ApplyTurn`'ün son döngüsü). Run aynı turn'de kapandıysa ya da turn uzatılıyorsa (`extending`)
   reddedilmez.
 - **Sunucunun unuttuğu update'i yeniden canlandırma:** kabul mesajı isteği taşıyorsa (`Acceptance.AcceptedRequest`) ve
   istek geçerliyse kabul edilir; taşımıyorsa `"update ... wasn't found on the server"` ile turn başarısız olur (Temporal ile
   aynı geçici hata).
-- **Run kapanınca** (`FlowUpdates.AfterCommit`, [FlowUpdates.cs:355](../../src/Seyir.Core/Flows/FlowUpdates.cs#L362)):
+- **Run kapanınca** (`FlowUpdates.AfterCommit`, [FlowUpdates.cs:372](../../src/Seyir.Core/Flows/FlowUpdates.cs#L379)):
   kabul edilmişler `AcceptedUpdateCompletedWorkflow` hatasıyla biter; kabul edilmemişler `Continuing` (zincir sürüyorsa;
   API ucu isteği yeni run'a yeniden verir, [WorkflowServiceEndpoint.Update.cs:50](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L50))
   ya da `Closed` ile iptal edilir. `ApplyMessage` run aynı turn'de kapandıysa kabul ve sonucu yazmaz, reddi yine bildirir.
 - **Turn başarısız/zaman aşımı:** gönderilmiş update'ler bitmez, sonraki denemeyle yeniden gider. Sunucu turn'ü
-  **reddederse** (geçersiz komut/mesaj) o turn'le gidenler `TurnFailed` alır (`AbortSent`, [FlowUpdates.cs:382](../../src/Seyir.Core/Flows/FlowUpdates.cs#L389)).
+  **reddederse** (geçersiz komut/mesaj) o turn'le gidenler `TurnFailed` alır (`AbortSent`, [FlowUpdates.cs:399](../../src/Seyir.Core/Flows/FlowUpdates.cs#L406)).
 - **Yazının sonucu belirsiz** (yazı istisna attı) ya da cell gitti: `FlowUpdates.Clear(flow)` / `ClearAll()` → `Cleared`;
   istemci yeniden dener.
 - **Sınırlar** (`FlowMachineLimits`): aynı anda bekleyen 10 (`MaxInFlightUpdates`; geçmişte Admitted olanlar dahil),
   bekleyen isteklerin toplamı 20 MB (`MaxInFlightUpdateBytes`), run başına 2000 (`MaxUpdatesPerRun`). Turn denemesi ≥ 3
-  ise `NotReady` ([FlowEngine.cs:1320](../../src/Seyir.Core/Flows/FlowEngine.cs#L1382)). Run bir workflow kuralıyla
+  ise `NotReady` ([FlowEngine.cs:1332](../../src/Seyir.Core/Flows/FlowEngine.cs#L1394)). Run bir workflow kuralıyla
   durduruluyorsa yeni update `Held` ile reddedilir (bekleyen ve kayıtlı olanlar her zamanki gibi döner); istemci
   `FailedPrecondition` alır ([18](18-workflow-kurallari.md)).
 - **Geçmişe yazılmış update (`InHistory`, reset'in yeniden uygulaması):** `RejectUnprocessedInHistory`
@@ -261,11 +262,11 @@ bunu fark etmez; yalnızca "reddedilen update geçmişte görünmez" davranış�
 - **`OpenSpeculative`** ([:113](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L112)) `WorkflowTaskScheduled`
   olayını oluşturur ama yazmaz; kimliği `NextEventId` olarak **ayrılır**. Kalıcı dispatch kaydı yerine
   `_speculativeDispatch` hazırlanır; motor commit'ten (ya da yazısız işlemden) sonra bunu `DirectDispatch` ile doğrudan
-  lane'e verir ([FlowEngine.cs:1037](../../src/Seyir.Core/Flows/FlowEngine.cs#L1093); `CellHost` bağlar). ScheduleToStart
+  lane'e verir ([FlowEngine.cs:1048](../../src/Seyir.Core/Flows/FlowEngine.cs#L1104); `CellHost` bağlar). ScheduleToStart
   zaman aşımı (normalde 5 sn, sticky'de sticky süresi) bellekteki bir `ITimer`'dır.
 - **Başlama** (`RecordTurnStarted` → `StartSpeculative`): `WorkflowTaskStarted` sentezlenir (kimlik `NextEventId + 1`),
   StartToClose zaman aşımı yine bellekte. Poll yanıtına `SpeculativeEvents()` eklenir
-  ([FlowTaskStarter.cs:122](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L155)).
+  ([FlowTaskStarter.cs:122](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L157)).
 - **Atma** `TryDiscardSpeculative` ([:249](../../src/Seyir.Core/Flows/FlowMachine.Speculative.cs#L250)): komut yok,
   `ForceNewTurn` yok, yalnızca ret mesajları varsa ve önceki tamamlanan turn'den sonra worker'a olay gitmediyse (ya da
   worker `DiscardSpeculativeWithEvents` yeteneğini bildirdiyse ve olay sayısı ≤ 10) turn atılır, hiçbir şey yazılmaz.
@@ -301,8 +302,8 @@ stateDiagram-v2
 tarafında `Entry.SpeculativeAtRisk` ve `_speculativeTimers`.
 
 **Kalıcılık ve güvenlik ağı.** Spekülatif turn'ü olan makine önbellekten atılmaz (`EvictIdleLocked`,
-[FlowEngine.cs:2134](../../src/Seyir.Core/Flows/FlowEngine.cs#L2205)). İşlem spekülatif turn'ü çevirip yazamadan biterse
-(`Entry.Forget`) `SpeculativeLost` ([FlowEngine.cs:1119](../../src/Seyir.Core/Flows/FlowEngine.cs#L1175)) query ve
+[FlowEngine.cs:2153](../../src/Seyir.Core/Flows/FlowEngine.cs#L2224)). İşlem spekülatif turn'ü çevirip yazamadan biterse
+(`Entry.Forget`) `SpeculativeLost` ([FlowEngine.cs:1130](../../src/Seyir.Core/Flows/FlowEngine.cs#L1186)) query ve
 update'leri temizler ve `seyir_speculative_workflow_task_lost` metriğini artırır. Lane'e doğrudan teslim kaybolursa
 ScheduleToStart zaman aşımı turn'ü `WorkflowTaskTimedOut` ile normal turn'e çevirir (deneme sayılmadan).
 
@@ -373,7 +374,7 @@ sequenceDiagram
 
 **Kenar durumları.** Sticky kuyruk sahibine ulaşılamazsa `DispatchProcessor` işi normal kuyruğa düşürür
 (`LaneRegistry.Unstick`, [QueueProcessors.cs](../../src/Seyir.Core/Queues/QueueProcessors.cs#L248)). Kısmi geçmiş yalnızca
-sticky lane'den alınmış ve son tamamlanan turn'ü olan turn'de gönderilir ([FlowTaskStarter.cs](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L154)).
+sticky lane'den alınmış ve son tamamlanan turn'ü olan turn'de gönderilir ([FlowTaskStarter.cs](../../src/Seyir.Core/Lanes/FlowTaskStarter.cs#L155)).
 Turn heartbeat süresi aşılınca (`TimeOutHeartbeat`) sticky kapanır.
 
 **Bilinen eksikler.** Sticky backlog bellekte (Temporal'da kalıcı): düğüm çökerse sticky turn süresi (en çok 30 sn)
@@ -604,7 +605,7 @@ task kendi geri çekilmesiyle yeniden denenir. SDK kullanıcısı bunu yalnızca
 kuyruğu tıkamasın diye **run'ın kaydına bir alarmla ertelenir**
 ([FlowMachine.DispatchRetry.cs](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs)).
 - `DispatchProcessor.DispatchAsync` teslim edemezse `FlowEngine.DeferDispatchAsync`
-  ([FlowEngine.cs:1844](../../src/Seyir.Core/Flows/FlowEngine.cs#L1915)) → `FlowMachine.DeferDispatch`
+  ([FlowEngine.cs:1863](../../src/Seyir.Core/Flows/FlowEngine.cs#L1934)) → `FlowMachine.DeferDispatch`
   ([DispatchRetry.cs:15](../../src/Seyir.Core/Flows/FlowMachine.DispatchRetry.cs#L15)): kaydın kopyası `defer_attempt+1`
   ile `DispatchRetry` alarmına konur; bekleme `RelayBackoff` (1 sn → 2 → 4 … en çok 1 dk) + %0–20 jitter.
 - Alarm ateşlenince `RetryDispatch` işi dispatch kuyruğuna yeniden koyar.

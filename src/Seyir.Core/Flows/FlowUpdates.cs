@@ -270,6 +270,18 @@ internal sealed class FlowUpdates
         }
     }
 
+    /// <summary>Son kabul edilen update'in sırası (motor genelinde artar).</summary>
+    public long LastOrder
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _order;
+            }
+        }
+    }
+
     /// <summary>Henüz hiçbir turn'le gönderilmemiş update var mı.</summary>
     public bool HasUnsent(FlowRef flow)
     {
@@ -283,9 +295,10 @@ internal sealed class FlowUpdates
     /// Başlatılan turn'le gidecek mesajlar (Temporal: registry.Send, includeAlreadySent): kabul edilmemiş bütün
     /// update'ler, kabul sırasıyla. Sıra olayı turn'ün started olayından öncekidir. <paramref name="includeAlreadySent"/>
     /// false (turn uzatma, Temporal: WT heartbeat): önceki turn'le gitmiş olanlar runner'da işleniyor; tekrar gönderilmez,
-    /// yalnızca bu turn'e taşınır.
+    /// yalnızca bu turn'e taşınır. <paramref name="lastOrder"/>'dan sonra kabul edilip hiç gönderilmemiş olanlar (turn
+    /// başladıktan sonra geldiler) bekler: <see cref="HasUnsent"/> turn'ün arkasından yeni turn açtırır.
     /// </summary>
-    public List<Message>? Send(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true)
+    public List<Message>? Send(FlowRef flow, long turnStartedEventId, bool includeAlreadySent = true, long lastOrder = long.MaxValue)
     {
         lock (_lock)
         {
@@ -297,6 +310,10 @@ internal sealed class FlowUpdates
             foreach (var u in map.Values.Where(u => u.Stage != FlowUpdateStage.Accepted && u.Request is not null).OrderBy(u => u.Order))
             {
                 bool alreadySent = u.Stage == FlowUpdateStage.Sent;
+                if (!alreadySent && u.Order > lastOrder)
+                {
+                    continue;
+                }
                 u.MarkSent(turnStartedEventId);
                 if (alreadySent && !includeAlreadySent)
                 {
