@@ -8,7 +8,8 @@ namespace Seyir.MemoryServer;
 
 /// <summary>
 /// Bellek içi depoyla Seyir sunucusu; yalnızca tek düğümlü yük testleri içindir. Veriler süreç bitince kaybolur, migration
-/// çalışmaz. Depo bütün cell'ler için tek kilit kullanır ve yazılarda kayıtları kopyalar: ölçülen kapasite motorun alt sınırıdır.
+/// çalışmaz. Depo her cell için (lane deposu her lane için) ayrı kilit kullanır ve yazılarda kayıtları kopyalar: ölçülen kapasite
+/// motorun alt sınırıdır.
 /// </summary>
 public static class Program
 {

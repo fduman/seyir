@@ -719,8 +719,8 @@ eng/load/omes.sh workflow_with_single_noop_activity --duration 2m --max-iteratio
 
 `memory` profili yalnızca test içindir: `bench/Seyir.MemoryServer`, depoyu `SeyirHost.BuildAsync`'e
 `StoreRegistration` ile veren tek düğümlü bir sunucudur (üretim sunucusu bu depoyu içermez). PostgreSQL'i denklemden
-çıkararak darboğazın depoda mı motorda mı olduğunu ayırmaya yarar. Depo bütün cell'ler için tek kilit kullanır ve yazılarda
-kayıtları kopyalar, bu yüzden ölçülen kapasite motorun **alt sınırıdır**. Veriler koşular arasında birikir; ayrı ölçümler için
+çıkararak darboğazın depoda mı motorda mı olduğunu ayırmaya yarar. Depo her cell için (lane deposu her lane için) ayrı kilit kullanır ve
+yazılarda kayıtları kopyalar, bu yüzden ölçülen kapasite motorun **alt sınırıdır**. Veriler koşular arasında birikir; ayrı ölçümler için
 `FRESH=1` bellek sunucusunu yeniden yaratır (PostgreSQL'e dokunmaz). Metin arama sonuçları SQL depolarınınkiyle birebir
 aynı olmayabilir.
 

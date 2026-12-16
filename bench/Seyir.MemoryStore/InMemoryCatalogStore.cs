@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,12 +8,16 @@ using Seyir.Core.Visibility;
 
 namespace Seyir.MemoryStore;
 
-/// <summary>Yük testleri için eşzamanlı, geçici görünürlük ve namespace deposu.</summary>
+/// <summary>
+/// Yük testleri için eşzamanlı, geçici görünürlük ve namespace deposu. Sıcak yoldaki görünürlük satırları
+/// (<see cref="UpsertAsync"/>, <see cref="DeleteExecutionAsync"/>) kilitsiz bir sözlükte satır başına atomik güncellenir;
+/// alias, scrub ve namespace verisi tek kilitte kalır.
+/// </summary>
 public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogStore
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
     private readonly Lock _gate = new();
-    private readonly Dictionary<(RealmId Realm, Guid RunId), CatalogEntry> _entries = [];
+    private readonly ConcurrentDictionary<(RealmId Realm, Guid RunId), CatalogEntry> _entries = new();
     private readonly Dictionary<(RealmId Realm, string Name), SearchAttributeAlias> _aliases = [];
     private readonly Dictionary<(RealmId Realm, string Column), SearchAttributeScrub> _scrubs = [];
     private readonly Dictionary<RealmId, NamespaceRecord> _namespaces = [];
@@ -22,13 +27,15 @@ public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogSt
     {
         ArgumentNullException.ThrowIfNull(entry);
         ct.ThrowIfCancellationRequested();
-        lock (_gate)
+        var key = (entry.Realm, entry.RunId);
+        var copy = entry with { Info = Copy(entry.Info) };
+        while (true)
         {
-            var key = (entry.Realm, entry.RunId);
-            if (!_entries.TryGetValue(key, out var old) || entry.Version >= old.Version)
+            if (!_entries.TryGetValue(key, out var old))
             {
-                _entries[key] = entry with { Info = Copy(entry.Info) };
+                if (_entries.TryAdd(key, copy)) { break; }
             }
+            else if (entry.Version < old.Version || _entries.TryUpdate(key, copy, old)) { break; }
         }
         return ValueTask.CompletedTask;
     }
@@ -36,7 +43,7 @@ public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogSt
     public ValueTask DeleteExecutionAsync(RealmId realm, Guid runId, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
-        lock (_gate) { _entries.Remove((realm, runId)); }
+        _entries.TryRemove((realm, runId), out _);
         return ValueTask.CompletedTask;
     }
 
@@ -148,14 +155,9 @@ public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogSt
         {
             if (!_scrubs.TryGetValue((realm, column), out var scrub)) { return ValueTask.FromResult(0); }
             int count = 0;
-            foreach (var pair in _entries.Where(p => p.Key.Realm == realm).ToArray())
+            foreach (var key in _entries.Keys.Where(k => k.Realm == realm).ToArray())
             {
-                if (pair.Value.SearchAttributes is null) { continue; }
-                var json = JsonNode.Parse(pair.Value.SearchAttributes)!.AsObject();
-                if (json[column] is null) { continue; }
-                json.Remove(column);
-                _entries[pair.Key] = pair.Value with { SearchAttributes = json.ToJsonString() };
-                if (++count == limit) { break; }
+                if (ScrubEntry(key, column) && ++count == limit) { break; }
             }
             if (count < limit && scrub.RemovedAt <= _time.GetUtcNow() - settle) { _scrubs.Remove((realm, column)); }
             return ValueTask.FromResult(count);
@@ -217,7 +219,7 @@ public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogSt
         lock (_gate)
         {
             var keys = _entries.Keys.Where(k => k.Realm == realm).Take(limit).ToArray();
-            foreach (var key in keys) { _entries.Remove(key); }
+            foreach (var key in keys) { _entries.TryRemove(key, out _); }
             if (keys.Length < limit)
             {
                 foreach (var key in _aliases.Keys.Where(k => k.Realm == realm).ToArray()) { _aliases.Remove(key); }
@@ -225,6 +227,20 @@ public sealed class InMemoryCatalogStore(TimeProvider? time = null) : ICatalogSt
             }
             return ValueTask.FromResult(keys.Length);
         }
+    }
+
+    /// <summary>Satırdan sütunu düşürür. Araya giren bir upsert olursa satır yeniden okunur.</summary>
+    private bool ScrubEntry((RealmId Realm, Guid RunId) key, string column)
+    {
+        while (_entries.TryGetValue(key, out var old))
+        {
+            if (old.SearchAttributes is null) { return false; }
+            var json = JsonNode.Parse(old.SearchAttributes)!.AsObject();
+            if (json[column] is null) { return false; }
+            json.Remove(column);
+            if (_entries.TryUpdate(key, old with { SearchAttributes = json.ToJsonString() }, old)) { return true; }
+        }
+        return false;
     }
 
     private static Blob Copy(Blob blob) => new(blob.Data.ToArray(), blob.Format);
