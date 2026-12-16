@@ -39,17 +39,17 @@ public sealed class UiResetTests
             }
 
             string request = Guid.NewGuid().ToString();
-            string newRun = await api.ResetAsync("default", id, run, point, "deneme", reapplySignals: true, request, Ct);
+            string newRun = await api.ResetAsync("default", id, run, point, "deneme", new ResetReapply(), request, Ct);
             Assert.NotEqual(run, newRun);
             // Süre aşımından sonra yeniden deneme: ikinci bir reset yapılmaz, aynı run döner.
-            Assert.Equal(newRun, await api.ResetAsync("default", id, run, point, "deneme", reapplySignals: true, request, Ct));
+            Assert.Equal(newRun, await api.ResetAsync("default", id, run, point, "deneme", new ResetReapply(), request, Ct));
             var old = await api.DescribeAsync("default", id, run, Ct);
             Assert.Equal(WorkflowExecutionStatus.Terminated, old.WorkflowExecutionInfo.Status);
             var current = await api.DescribeAsync("default", id, "", Ct);
             Assert.Equal(newRun, current.WorkflowExecutionInfo.Execution.RunId);
 
             var bad = await Assert.ThrowsAsync<Grpc.Core.RpcException>(() =>
-                api.ResetAsync("default", id, newRun, 1, "", reapplySignals: false, Guid.NewGuid().ToString(), Ct));
+                api.ResetAsync("default", id, newRun, 1, "", new ResetReapply { Signals = false }, Guid.NewGuid().ToString(), Ct));
             Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, bad.StatusCode);
             await api.TerminateAsync("default", id, newRun, "bitti", Ct);
         }), Ct);

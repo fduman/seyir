@@ -262,7 +262,7 @@ public sealed class UiApiTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => api.TerminateAsync("default", "w", "", "", Ct));
         await Assert.ThrowsAsync<InvalidOperationException>(() => api.CancelAsync("default", "w", "", "", "r", Ct));
         await Assert.ThrowsAsync<InvalidOperationException>(() => api.SignalAsync("default", "w", "", "s", null, "r", Ct));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => api.ResetAsync("default", "w", "", 3, "", true, "r", Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => api.ResetAsync("default", "w", "", 3, "", new ResetReapply(), "r", Ct));
         await Assert.ThrowsAsync<InvalidOperationException>(() => api.DeleteAsync("default", "w", "", Ct));
     }
 

@@ -158,7 +158,10 @@ public static partial class StartForm
     }
 
     /// <summary>Formun Temporal CLI karşılığı (<c>temporal workflow start</c>).</summary>
-    public static CliCommand Cli(UiOptions options, string ns, StartDraft draft)
+    public static CliCommand Cli(UiOptions options, string ns, StartDraft draft) => CliCommands.ForStart(options, ns, CliArguments(draft));
+
+    /// <summary>Başlatma bayrakları (<c>workflow start</c>, <c>signal-with-start</c> ve <c>execute-update-with-start</c> için ortak).</summary>
+    internal static string CliArguments(StartDraft draft)
     {
         ArgumentNullException.ThrowIfNull(draft);
         var args = new StringBuilder();
@@ -191,23 +194,25 @@ public static partial class StartForm
                 _ => "Fail",
             });
         }
-        return CliCommands.ForStart(options, ns, args.ToString());
+        return args.ToString();
     }
 
-    internal static List<string> CliInputs(StartDraft draft)
+    internal static List<string> CliInputs(StartDraft draft) => CliInputs(draft.Input, draft.Spread);
+
+    internal static List<string> CliInputs(string input, bool spread)
     {
-        if (string.IsNullOrWhiteSpace(draft.Input))
+        if (string.IsNullOrWhiteSpace(input))
         {
             return [];
         }
         try
         {
-            var payloads = SeyirApi.JsonArgs(draft.Input, draft.Spread);
+            var payloads = SeyirApi.JsonArgs(input, spread);
             return payloads is null ? [] : [.. payloads.Payloads_.Select(p => p.Data.ToStringUtf8())];
         }
         catch (Exception e) when (e is FormatException or System.Text.Json.JsonException)
         {
-            return [draft.Input.Trim()];
+            return [input.Trim()];
         }
     }
 

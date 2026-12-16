@@ -317,7 +317,7 @@ oradan da toplu sonlandırılır, süre bir saat uzatılır ya da kural kaldır�
 uyarı durur; askıdaki workflow'un sayfasında "Askıda (kural …)" rozeti görünür.
 Sunucu çağrılarının süre sınırı 15 sn'dir.
 
-İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update, duraklatma/devam ettirme; schedule'larda duraklat/devam, şimdi çalıştır,
+İşlemler (başlatma, signal ya da update ile birlikte başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update, duraklatma/devam ettirme; schedule'larda duraklat/devam, şimdi çalıştır,
 backfill, silme, oluşturma ve düzenleme; Nexus endpoint'lerinde ve namespace'lerde
 oluşturma, düzenleme ve silme; search attribute ekleme ve kaldırma;
 workflow'un bekleyen activity'lerinde ve standalone activity'lerde duraklat/devam, sıfırlama, zaman aşımı ve yeniden deneme
@@ -329,7 +329,8 @@ reddedilir. Signal, iptal ve sonlandırma olaylarında kimlik `seyir-ui` görün
 sunucunun `history-resetter` kimliği); signal girdisi JSON olarak tek bir `json/plain` payload'dır. Bir diyalogdan yapılan
 denemeler aynı istek kimliğini taşır: çift tıklama ya da süre aşımından sonra yeniden deneme işlemi iki kez uygulamaz
 (sonlandırma ve silme zaten tekrarlanabilir). Reset noktaları tamamlanan workflow task'larıdır (kesilmiş geçmişte yalnızca
-gösterilen olaylardakiler); signal'ların yeniden uygulanması seçilebilir; workflow'un güncel run'ı çalışıyorsa
+gösterilen olaylardakiler); noktadan sonraki
+signal'lardan, update'lerden ve Nexus sonuçlarından hangilerinin yeni run'a taşınacağı seçilir (toplu reset'te de); workflow'un güncel run'ı çalışıyorsa
 sonlandırılır. Silme yalnızca gösterilen run'ı siler.
 
 Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir.

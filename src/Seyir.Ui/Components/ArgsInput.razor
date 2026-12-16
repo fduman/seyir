@@ -1,6 +1,6 @@
 @* JSON argüman girişi: tek değer tek argüman; "ayrı argümanlar" işaretliyse JSON dizisinin her elemanı ayrı argüman. *@
 
-<label class="sy-field sy-field--wide"><span>Argümanlar (JSON, isteğe bağlı)</span>
+<label class="sy-field sy-field--wide"><span>@Label</span>
     <textarea class="sy-input sy-input--mono sy-args" rows="3" spellcheck="false" placeholder="@(Spread ? "[\"a\", 1]" : "{\"id\": 42}")"
               value="@Text" @oninput="e => TextChanged.InvokeAsync(e.Value as string ?? string.Empty)"></textarea>
 </label>
@@ -10,6 +10,8 @@
 </label>
 
 @code {
+    [Parameter] public string Label { get; set; } = "Argümanlar (JSON, isteğe bağlı)";
+
     [Parameter] public string Text { get; set; } = "";
 
     [Parameter] public EventCallback<string> TextChanged { get; set; }

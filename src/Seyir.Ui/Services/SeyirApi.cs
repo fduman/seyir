@@ -281,12 +281,14 @@ public sealed partial class SeyirApi(
 
     /// <summary>
     /// Temporal: ResetWorkflowExecution; yeni run'ın ID'sini döner. Aynı <paramref name="requestId"/> ile yeniden denemek
-    /// aynı run'ı döner. <paramref name="reapplySignals"/> false ise noktadan sonraki signal'lar yeni run'a taşınmaz.
+    /// aynı run'ı döner. <paramref name="reapply"/> noktadan sonraki signal, update ve Nexus sonuçlarından
+    /// hangilerinin yeni run'a taşınacağını seçer.
     /// Olaylarda sıfırlayanın kimliği Temporal'daki gibi sunucunun (history-resetter) kimliğidir.
     /// </summary>
     public async Task<string> ResetAsync(string ns, string workflowId, string runId, long workflowTaskFinishEventId, string reason,
-        bool reapplySignals, string requestId, CancellationToken ct)
+        ResetReapply reapply, string requestId, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(reapply);
         RequireWritable();
         var request = new ResetWorkflowExecutionRequest
         {
@@ -297,10 +299,7 @@ public sealed partial class SeyirApi(
             RequestId = requestId,
             Identity = Identity,
         };
-        if (!reapplySignals)
-        {
-            request.ResetReapplyExcludeTypes.Add(ResetReapplyExcludeType.Signal);
-        }
+        request.ResetReapplyExcludeTypes.Add(reapply.Excluded());
         return (await workflows.ResetWorkflowExecutionAsync(request, deadline: Deadline, cancellationToken: ct)).RunId;
     }
 

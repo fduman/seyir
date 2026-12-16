@@ -47,7 +47,7 @@
                     {
                         <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">Geçmiş kesildi: yalnızca gösterilen olaylardaki noktalar listelenir; en son nokta listede olmayabilir.</MudAlert>
                     }
-                    <MudCheckBox T="bool" @bind-Value="_reapplySignals" Label="Noktadan sonraki signal'ları yeni run'a yeniden uygula" />
+                    <ReapplyFields Reapply="_reapply" />
                     <MudTextField T="string" @bind-Value="_reason" Label="Neden" Variant="Variant.Outlined" MaxLength="MaxReason" />
                     <MudText Typo="Typo.body2" Class="mt-3">Seçilen noktadan yeni bir run başlar. Workflow'un güncel run'ı çalışıyorsa (gösterilen run eski olsa bile) sonlandırılır.</MudText>
                     break;
@@ -119,7 +119,7 @@
     private string? _signalName;
     private string? _input;
     private long _resetPoint;
-    private bool _reapplySignals = true;
+    private ResetReapply _reapply = new();
     private string? _error;
 
     /// <summary>
@@ -156,7 +156,7 @@
         {
             return;
         }
-        (_action, _reason, _signalName, _input, _error, _reapplySignals, _open) = (action, null, null, null, null, true, true);
+        (_action, _reason, _signalName, _input, _error, _reapply, _open) = (action, null, null, null, null, new ResetReapply(), true);
         _requestId = Guid.NewGuid().ToString();
         _resetPoint = ResetPoints.Count > 0 ? ResetPoints[^1].EventId : 0;
     }
@@ -204,7 +204,7 @@
                     await Api.TerminateAsync(Namespace, WorkflowId, RunId, _reason ?? "", CancellationToken.None);
                     break;
                 case Action.Reset:
-                    string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", _reapplySignals, _requestId,
+                    string newRun = await Api.ResetAsync(Namespace, WorkflowId, RunId, _resetPoint, _reason ?? "", _reapply, _requestId,
                         CancellationToken.None);
                     navigateTo = Links.Workflow(Namespace, WorkflowId, newRun);
                     break;

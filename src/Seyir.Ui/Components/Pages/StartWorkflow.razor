@@ -1,5 +1,6 @@
 @page "/namespaces/{Namespace}/start"
-@* Workflow başlatma formu; ?like=&run= ile mevcut bir run'ın başlangıç olayından doldurulur ("benzerini başlat"). *@
+@* Workflow başlatma formu; ?like=&run= ile mevcut bir run'ın başlangıç olayından doldurulur ("benzerini başlat"). İstenirse bir signal ya da
+   update ile birlikte (signal-with-start, update-with-start). *@
 @using System.Text.Json
 @implements IDisposable
 @inject SeyirApi Api
@@ -37,6 +38,35 @@
     </section>
 
     <section class="sy-card">
+        <div class="sy-card__head"><span>Birlikte gönder</span></div>
+        <div class="sy-card__body sy-start__grid">
+            <label class="sy-field">
+                <span>Başlatmayla birlikte</span>
+                <select class="sy-select" value="@_with.Kind" @onchange="SetKind">
+                    <option value="@StartWithKind.None">Yalnızca başlat</option>
+                    <option value="@StartWithKind.Signal">Signal (signal-with-start)</option>
+                    <option value="@StartWithKind.Update">Update (update-with-start)</option>
+                </select>
+            </label>
+            @if (_with.Kind != StartWithKind.None)
+            {
+                string kind = _with.Kind == StartWithKind.Signal ? "Signal" : "Update";
+                <label class="sy-field">
+                    <span>@kind adı</span>
+                    <input class="sy-input sy-input--mono" @bind="_with.Name" @bind:event="oninput" required autocomplete="off" spellcheck="false" />
+                </label>
+                <div class="sy-start__wide">
+                    <ArgsInput Label="@($"{kind} argümanları (JSON, isteğe bağlı)")" @bind-Text="_with.Input" @bind-Spread="_with.Spread" Id="with" />
+                </div>
+                <p class="sy-hint sy-start__wide">
+                    Bu ID'yle çalışan bir workflow yoksa başlatılır ve @(kind.ToLowerInvariant()) ilk workflow task'ında iletilir; varsa aşağıdaki politika uygulanır.
+                    @if (_with.Kind == StartWithKind.Update) { <span>Update'in sonucu burada gösterilir (en çok 15 sn beklenir).</span> }
+                </p>
+            }
+        </div>
+    </section>
+
+    <section class="sy-card">
         <div class="sy-card__head"><span>ID politikası</span></div>
         <div class="sy-card__body sy-start__grid">
             <label class="sy-field">
@@ -48,7 +78,7 @@
             <label class="sy-field">
                 <span>Bu ID'yle çalışan run varsa</span>
                 <select class="sy-select" @bind="_draft.ConflictPolicy">
-                    @foreach (var (value, label) in StartForm.ConflictPolicies) { <option value="@value">@label</option> }
+                    @foreach (var (value, label) in StartWithText.ConflictPolicies(_with.Kind)) { <option value="@value">@label</option> }
                 </select>
             </label>
         </div>
@@ -58,10 +88,32 @@
     {
         <Banner Kind="error" Title="@error.Title">
             @error.Detail
-            @if (error.Existing) { <a href="@Links.Workflow(Namespace, _draft.WorkflowId.Trim(), "")">Çalışan run'a git</a> }
+            @if (error.Existing) { <a href="@Links.Workflow(Namespace, _draft.WorkflowId.Trim(), "")">Workflow'a git</a> }
         </Banner>
     }
-    @if (_existing is { } existing)
+    @if (_updated is { } updated)
+    {
+        <Banner Kind="@(updated.Update switch { { Succeeded: true } => "info", { Completed: false } => "warn", _ => "error" })"
+                Title="@(updated.Update switch { { Succeeded: true } => "Update tamamlandı", { Completed: false } => "Update henüz bitmedi", _ => "Update başarısız" })">
+            @(updated.Start.Started ? "Yeni bir run başlatıldı." : "Update çalışan run'a gönderildi.")
+            <a href="@Links.Workflow(Namespace, updated.Start.WorkflowId, updated.Start.RunId)">Run'a git</a>
+            @if (updated.Update.Completed)
+            {
+                <CodeBlock Text="@updated.Update.Text" Empty="sonuç yok" Failure="!updated.Update.Succeeded" />
+            }
+            else
+            {
+                <span>Update'i işleyecek bir worker çalışıyor mu bakın; aynı formu yeniden göndermek aynı update'in sonucunu bekler.</span>
+            }
+        </Banner>
+    }
+    @if (_existing is { } signaled && _signaled)
+    {
+        <Banner Kind="info" Title="Signal çalışan run'a gönderildi">
+            Bu ID'yle çalışan bir run vardı; yeni run başlatılmadı. <a href="@Links.Workflow(Namespace, signaled.WorkflowId, signaled.RunId)">Çalışan run'a git</a>
+        </Banner>
+    }
+    else if (_existing is { } existing)
     {
         <Banner Kind="info" Title="Yeni run başlatılmadı">
             Bu ID'yle çalışan bir run vardı ve politika onu kullanmayı seçti. <a href="@Links.Workflow(Namespace, existing.WorkflowId, existing.RunId)">Çalışan run'a git</a>
@@ -84,7 +136,14 @@
                 <div class="sy-cli__warn" role="alert">Görünmeyen ya da yön değiştiren karakter var: kopyalanan komut görünenden farklı olabilir.</div>
             }
             <CodeBlock Text="@Cli.Text" Empty="" />
-            <p class="sy-hint">Tırnaklama bash/zsh içindir. Sonucu beklemek için <span class="sy-mono">workflow start</span> yerine <span class="sy-mono">workflow execute</span>.</p>
+            @if (_with.Kind == StartWithKind.None)
+            {
+                <p class="sy-hint">Tırnaklama bash/zsh içindir. Sonucu beklemek için <span class="sy-mono">workflow start</span> yerine <span class="sy-mono">workflow execute</span>.</p>
+            }
+            else
+            {
+                <p class="sy-hint">Tırnaklama bash/zsh içindir.</p>
+            }
         </div>
     </section>
 </form>
@@ -101,6 +160,9 @@
     private StartSuggestions _suggestions = new([], []);
     private (string Title, string Detail, bool Existing)? _error;
     private StartOutcome? _existing;
+    private StartWithUpdateOutcome? _updated;
+    private readonly StartWithDraft _with = new();
+    private bool _signaled; // _existing bir signal-with-start'ın sonucu
     private string? _likeError;
     private string? _loadedFor;
     private bool _busy;
@@ -109,7 +171,7 @@
     private string _requestId = Guid.NewGuid().ToString();
     private string? _requestFor;
 
-    private CliCommand Cli => StartForm.Cli(Options, Namespace, _draft);
+    private CliCommand Cli => StartWithText.Cli(Options, Namespace, _draft, _with);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -119,7 +181,7 @@
             return;
         }
         _loadedFor = key;
-        (_error, _existing, _likeError) = (null, null, null);
+        (_error, _existing, _updated, _likeError) = (null, null, null, null);
         _draft = new StartDraft { WorkflowId = StartForm.SuggestId(null) };
         var suggestions = LoadSuggestionsAsync();
         if (!string.IsNullOrEmpty(Like))
@@ -137,7 +199,24 @@
                 return;
             }
         }
+        KeepValidPolicy(); // form yenilendi: "birlikte gönder" seçimi kalır, politikası varsayılana döner
         await suggestions;
+    }
+
+    private void SetKind(ChangeEventArgs e)
+    {
+        _with.Kind = Enum.TryParse<StartWithKind>(e.Value as string, out var kind) ? kind : StartWithKind.None;
+        _draft.ConflictPolicy = StartWithText.ConflictPolicies(_with.Kind)[0].Value;
+    }
+
+    /// <summary>Seçili politika yeni türde yoksa türün ilk seçeneği.</summary>
+    private void KeepValidPolicy()
+    {
+        var policies = StartWithText.ConflictPolicies(_with.Kind);
+        if (policies.All(p => p.Value != _draft.ConflictPolicy))
+        {
+            _draft.ConflictPolicy = policies[0].Value;
+        }
     }
 
     private async Task LoadSuggestionsAsync()
@@ -164,13 +243,18 @@
         {
             return;
         }
-        (_error, _existing) = (null, null);
+        (_error, _existing, _updated) = (null, null, null);
         if (string.IsNullOrWhiteSpace(_draft.WorkflowId) || string.IsNullOrWhiteSpace(_draft.Type) || string.IsNullOrWhiteSpace(_draft.TaskQueue))
         {
             _error = ("Eksik alan", "Workflow ID, tip ve task queue gerekli.", false);
             return;
         }
-        string fingerprint = _draft.Fingerprint();
+        if (_with.Kind != StartWithKind.None && string.IsNullOrWhiteSpace(_with.Name))
+        {
+            _error = ("Eksik alan", _with.Kind == StartWithKind.Signal ? "Signal adı gerekli." : "Update adı gerekli.", false);
+            return;
+        }
+        string fingerprint = _draft.Fingerprint() + _with.Fingerprint();
         if (_requestFor != fingerprint)
         {
             (_requestId, _requestFor) = (Guid.NewGuid().ToString(), fingerprint);
@@ -178,7 +262,18 @@
         _busy = true;
         try
         {
-            var outcome = await Api.StartAsync(Namespace, _draft, _requestId, _disposed.Token);
+            if (_with.Kind == StartWithKind.Update)
+            {
+                _updated = await Api.UpdateWithStartAsync(Namespace, _draft, _with, _requestId, _disposed.Token);
+                // Sonuç alındıysa yeniden gönderme yeni bir update'tir; alınmadıysa aynı update'in sonucunu bekler.
+                _requestFor = _updated.Update.Completed ? null : _requestFor;
+                return;
+            }
+            _signaled = _with.Kind == StartWithKind.Signal;
+            var outcome = _signaled
+                ? await Api.SignalWithStartAsync(Namespace, _draft, _with, _requestId, _disposed.Token)
+                : await Api.StartAsync(Namespace, _draft, _requestId, _disposed.Token);
+            _requestFor = _signaled ? null : _requestFor; // signal iletildi: yeniden gönderme yeni bir signal'dır
             if (outcome.Started)
             {
                 Navigation.NavigateTo(Links.Workflow(Namespace, outcome.WorkflowId, outcome.RunId));
@@ -198,7 +293,7 @@
         }
         catch (RpcException e) when (!_disposed.IsCancellationRequested)
         {
-            _error = StartText.Explain(e);
+            _error = _with.Kind == StartWithKind.Update ? StartWithText.Explain(e) : StartText.Explain(e);
         }
         catch (OperationCanceledException) when (_disposed.IsCancellationRequested)
         {

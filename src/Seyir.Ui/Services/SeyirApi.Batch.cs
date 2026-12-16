@@ -19,9 +19,10 @@ public enum BatchKind
 
 /// <summary>
 /// Toplu işlem isteği: sorguya uyan workflow'lara <see cref="Kind"/> uygulanır. <see cref="Rate"/> saniyedeki en çok işlem
-/// (0: sunucunun varsayılanı).
+/// (0: sunucunun varsayılanı). <see cref="Reapply"/> yalnızca reset'te kullanılır (yoksa hepsi taşınır).
 /// </summary>
-public sealed record BatchDraft(BatchKind Kind, string Query, string Reason, string? SignalName = null, string? SignalInput = null, float Rate = 0);
+public sealed record BatchDraft(BatchKind Kind, string Query, string Reason, string? SignalName = null, string? SignalInput = null, float Rate = 0,
+    ResetReapply? Reapply = null);
 
 /// <summary>Batch listesinin bir sayfası.</summary>
 public sealed record BatchPage(IReadOnlyList<BatchOperationInfo> Items, ByteString NextPageToken)
@@ -91,6 +92,7 @@ public sealed partial class SeyirApi
                 {
                     options.FirstWorkflowTask = new Google.Protobuf.WellKnownTypes.Empty();
                 }
+                options.ResetReapplyExcludeTypes.Add(draft.Reapply?.Excluded() ?? []);
                 request.ResetOperation = new BatchOperationReset { Options = options, Identity = Identity };
                 break;
             default:

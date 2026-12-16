@@ -23,9 +23,17 @@ public sealed partial class SeyirApi
     /// </summary>
     public async Task<StartOutcome> StartAsync(string ns, StartDraft draft, string requestId, CancellationToken ct)
     {
-        ArgumentNullException.ThrowIfNull(draft);
         RequireWritable();
-        var request = new StartWorkflowExecutionRequest
+        var request = StartRequest(ns, draft, requestId);
+        var response = await workflows.StartWorkflowExecutionAsync(request, deadline: Deadline, cancellationToken: ct);
+        return new StartOutcome(request.WorkflowId, response.RunId, response.Started);
+    }
+
+    /// <summary>Formun başlatma isteği (tek başına ya da bir signal/update ile birlikte gönderilir).</summary>
+    private static StartWorkflowExecutionRequest StartRequest(string ns, StartDraft draft, string requestId)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        return new StartWorkflowExecutionRequest
         {
             Namespace = ns,
             WorkflowId = draft.WorkflowId.Trim(),
@@ -40,8 +48,6 @@ public sealed partial class SeyirApi
             Identity = Identity,
             RequestId = requestId,
         };
-        var response = await workflows.StartWorkflowExecutionAsync(request, deadline: Deadline, cancellationToken: ct);
-        return new StartOutcome(request.WorkflowId, response.RunId, response.Started);
     }
 
     /// <summary>"Benzerini başlat" için run'ın başlangıç olayından form; olay okunamazsa null.</summary>

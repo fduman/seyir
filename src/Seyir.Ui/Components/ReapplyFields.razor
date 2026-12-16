@@ -1,0 +1,20 @@
+@* Reset seçenekleri: noktadan sonraki olaylardan yeni run'a taşınacaklar (workflow reset'i ve toplu reset). *@
+<div class="sy-checks" role="group" aria-label="Noktadan sonra yeni run'a taşınacaklar">
+    <span class="sy-hint">Noktadan sonra gelenlerden yeni run'a taşınacaklar:</span>
+    <label class="sy-check"><input type="checkbox" @bind="Reapply.Signals" @bind:after="Changed" /> Signal'lar</label>
+    <label class="sy-check"><input type="checkbox" @bind="Reapply.Updates" @bind:after="Changed" /> Update'ler (kabul edilmiş olanlar yeni run'da yeniden çalışır)</label>
+    <label class="sy-check"><input type="checkbox" @bind="Reapply.Nexus" @bind:after="Changed" /> Noktadan önce başlamış Nexus işlemlerinin sonuçları</label>
+    @if (!Reapply.Nexus)
+    {
+        <span class="sy-hint">Noktadan sonra gelmiş bir Nexus sonucu taşınmazsa yeni run o işlemi bekler; işlem sonucunu yeniden göndermeyebilir.</span>
+    }
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ResetReapply Reapply { get; set; } = new();
+
+    /// <summary>Seçim değişti (ör. CLI karşılığı yeniden çizilsin).</summary>
+    [Parameter] public EventCallback OnChanged { get; set; }
+
+    private Task Changed() => OnChanged.InvokeAsync();
+}

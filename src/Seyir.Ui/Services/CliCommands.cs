@@ -112,8 +112,8 @@ public static class CliCommands
             BatchKind.Cancel => Build(options, ns, "workflow cancel", common),
             BatchKind.Signal => Build(options, ns, "workflow signal", $"--name {Quote(string.IsNullOrWhiteSpace(draft.SignalName) ? "<signal-adı>" : draft.SignalName.Trim())}"
                 + (string.IsNullOrWhiteSpace(draft.SignalInput) ? "" : $" --input {Quote(draft.SignalInput.Trim())}") + " " + common),
-            BatchKind.ResetLast => Build(options, ns, "workflow reset", "--type LastWorkflowTask " + common),
-            BatchKind.ResetFirst => Build(options, ns, "workflow reset", "--type FirstWorkflowTask " + common),
+            BatchKind.ResetLast => Build(options, ns, "workflow reset", "--type LastWorkflowTask " + draft.Reapply?.CliFlags() + common),
+            BatchKind.ResetFirst => Build(options, ns, "workflow reset", "--type FirstWorkflowTask " + draft.Reapply?.CliFlags() + common),
             _ => Build(options, ns, "workflow delete", common),
         };
         return new("Toplu işlem", line, "Sunucuda bir batch işi başlatır; ilerlemesi `temporal batch describe` ile izlenir.");

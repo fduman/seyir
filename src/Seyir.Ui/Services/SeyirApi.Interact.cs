@@ -13,8 +13,11 @@ namespace Seyir.Ui.Services;
 /// <summary>Bir query'nin sonucu: cevap metni ya da (run kapanmışsa ve istenmişse) reddedilme durumu.</summary>
 public sealed record QueryOutcome(string Text, WorkflowExecutionStatus? RejectedStatus = null);
 
-/// <summary>Bir Update'in sonucu: başarılıysa cevap metni, değilse hata zinciri.</summary>
-public sealed record UpdateOutcome(bool Succeeded, string Text, string UpdateId);
+/// <summary>
+/// Bir Update'in sonucu: başarılıysa cevap metni, değilse hata zinciri. <see cref="Completed"/> false ise sunucu süre içinde
+/// sonuç vermedi (update sürüyor olabilir).
+/// </summary>
+public sealed record UpdateOutcome(bool Succeeded, string Text, string UpdateId, bool Completed = true);
 
 /// <summary>
 /// Çalışan workflow'la etkileşim (plan G1): query (yığın izi ve workflow'un tanımları dahil) ve Update. Query yalnızca okur;
@@ -96,13 +99,15 @@ public sealed partial class SeyirApi
                 Input = new Input { Name = name, Args = args },
             },
         }, deadline: Deadline, cancellationToken: ct);
-        return response.Outcome switch
-        {
-            { Success: { } success } => new UpdateOutcome(true, PayloadText.Of(success), updateId),
-            { Failure: { } failure } => new UpdateOutcome(false, WorkflowOutcome.FailureText(failure), updateId),
-            _ => new UpdateOutcome(false, "Update tamamlanmadı (sunucu sonucu vermedi).", updateId),
-        };
+        return OutcomeOf(response.Outcome, updateId);
     }
+
+    private static UpdateOutcome OutcomeOf(Outcome? outcome, string updateId) => outcome switch
+    {
+        { Success: { } success } => new UpdateOutcome(true, PayloadText.Of(success), updateId),
+        { Failure: { } failure } => new UpdateOutcome(false, WorkflowOutcome.FailureText(failure), updateId),
+        _ => new UpdateOutcome(false, "Update tamamlanmadı (sunucu sonucu vermedi).", updateId, Completed: false),
+    };
 
     /// <summary>
     /// Kullanıcının yazdığı argümanlar: boşsa argüman yok; <paramref name="spread"/> ise JSON dizisinin her elemanı ayrı argüman,

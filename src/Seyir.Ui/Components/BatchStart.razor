@@ -43,6 +43,10 @@
                 <label class="sy-field"><span>Girdi (JSON, isteğe bağlı)</span>
                     <textarea class="sy-input sy-input--mono" rows="3" @bind="_signalInput" @bind:event="oninput" placeholder='{"onay": true}'></textarea></label>
             }
+            @if (_kind is BatchKind.ResetLast or BatchKind.ResetFirst)
+            {
+                <ReapplyFields Reapply="_reapply" OnChanged="StateHasChanged" />
+            }
             <label class="sy-field"><span>Neden (geçmişe ve işe yazılır)</span>
                 <input class="sy-input" maxlength="1000" @bind="_reason" @bind:event="oninput" placeholder="Arayüzden toplu işlem." /></label>
             <label class="sy-field"><span>Saniyedeki en çok işlem (boş: sınırsız ya da sunucunun tavanı; canlı trafiği korumak için ≈2500)</span>
@@ -51,6 +55,10 @@
             <details class="sy-hint">
                 <summary>CLI karşılığı</summary>
                 <div class="sy-cli__line"><code>@CliCommands.ForBatchStart(Options, Namespace, Draft).Text</code><CopyButton Text="@CliCommands.ForBatchStart(Options, Namespace, Draft).Text" /></div>
+                @if (_kind is BatchKind.ResetLast or BatchKind.ResetFirst && _reapply.CliLacksNexus)
+                {
+                    <span>CLI Nexus sonuçlarını ayrı seçemez: bu komut onları taşır.</span>
+                }
             </details>
             @if (_error is { } error)
             {
@@ -80,6 +88,7 @@
     private string? _reason;
     private string? _signalName;
     private string? _signalInput;
+    private ResetReapply _reapply = new();
     private float? _rate;
     private long? _count;
     private (string Title, string Detail)? _error;
@@ -87,7 +96,7 @@
     /// <summary>Diyalog başına bir iş kimliği: yeniden deneme ikinci bir iş başlatmaz.</summary>
     private string _jobId = "";
 
-    private BatchDraft Draft => new(_kind, Query, _reason ?? "", _signalName, _signalInput, _rate is > 0 ? _rate.Value : 0);
+    private BatchDraft Draft => new(_kind, Query, _reason ?? "", _signalName, _signalInput, _rate is > 0 ? _rate.Value : 0, _reapply);
 
     private string SubmitText()
     {
@@ -111,7 +120,7 @@
 
     private async Task OpenAsync()
     {
-        (_open, _error, _count, _busy) = (true, null, null, false);
+        (_open, _error, _count, _busy, _reapply) = (true, null, null, false, new ResetReapply());
         _jobId = Guid.CreateVersion7().ToString();
         try
         {
