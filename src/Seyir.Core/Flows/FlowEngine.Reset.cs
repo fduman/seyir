@@ -10,9 +10,11 @@ namespace Seyir.Core.Flows;
 /// <see cref="ReapplySignals"/>: base'in bu noktadan sonraki signal'ları yeni run'a yeniden uygulanır.
 /// <see cref="ReapplyUpdates"/>: base'in bu noktadan sonra kabul ettiği ya da geçmişe yazdığı update'ler yeni run'a
 /// UpdateAdmitted olarak yazılır (Temporal: RESET_REAPPLY_EXCLUDE_TYPE_UPDATE hariç tutmazsa).
+/// <see cref="ReapplyNexus"/>: yeni run'ın devraldığı Nexus işlemlerinin base'de bu noktadan sonra gelen sonuçları yeni run'a
+/// yazılır (Temporal: RESET_REAPPLY_EXCLUDE_TYPE_NEXUS); yazılmazsa işlem aynı istek kimliğiyle yeniden çağrılır.
 /// </summary>
 public sealed record FlowResetRequest(RealmId Realm, string FlowId, Guid? BaseRunId, long FinishEventId, string Reason, string RequestId,
-    bool ReapplySignals = true, bool ReapplyUpdates = true);
+    bool ReapplySignals = true, bool ReapplyUpdates = true, bool ReapplyNexus = true);
 
 /// <summary><see cref="RunId"/>: yeni (ya da tekrarlanan istekte önceki) run. <see cref="Error"/>: reddin nedeni.</summary>
 public readonly record struct FlowResetResult(FlowCallStatus Status, Guid RunId = default, string? Error = null);
@@ -92,9 +94,9 @@ public sealed partial class FlowEngine
             bool chain = request.ReapplySignals || request.ReapplyUpdates;
             if (!chain && snapshot.NextEventId > finish)
             {
-                // Devralınan child'ların base'deki olayları her durumda (yeni run'ın kaydıyla eşleşenler uygulanır).
+                // Devralınan child'ların ve Nexus işlemlerinin base'deki olayları her durumda (yeni run'ın kaydıyla eşleşenler uygulanır).
                 after.AddRange((await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
-                    .Where(e => IsChildEvent(e) || FlowMachine.IsOptionsUpdated(e)));
+                    .Where(e => FromBase(request, e) || FlowMachine.IsOptionsUpdated(e)));
             }
             if (chain)
             {
@@ -103,8 +105,8 @@ public sealed partial class FlowEngine
                 for (int hop = 0; ; hop++)
                 {
                     var events = await JournalReader.ReadAsync(_journal, _cell.Cell, JournalLocation.Of(runInfo), from, to, ct);
-                    // Child olayları yalnızca base'den: sonraki run'ların başlatan olay kimlikleri yeni run'ınkilerle çakışabilir.
-                    after.AddRange(events.Where(e => Reapplied(request, e) || (hop == 0 && IsChildEvent(e))));
+                    // Child ve Nexus olayları yalnızca base'den: sonraki run'ların başlatan olay kimlikleri yeni run'ınkilerle çakışabilir.
+                    after.AddRange(events.Where(e => Reapplied(request, e) || (hop == 0 && FromBase(request, e))));
                     if (Guid.Parse(runInfo.RunId) == current.RunId || hop >= MaxReapplyChain
                         || events.LastOrDefault()?.WorkflowExecutionContinuedAsNewEventAttributes?.NewExecutionRunId is not { Length: > 0 } nextRun)
                     {
@@ -155,11 +157,11 @@ public sealed partial class FlowEngine
                 {
                     next = Interlocked.Exchange(ref prebuilt, null) ?? Rebuild(now);
                     // Base çalışıyorsa turn sırasında gelen kutusunda bekleyen signal'lar da (Temporal: sonlandırmanın boşalttığı olaylar).
-                    // Base güncel run'sa gelen kutusundaki child olayları da (turn sürerken gelen kapanış).
+                    // Base güncel run'sa gelen kutusundaki child ve Nexus olayları da (turn sürerken gelen sonuç).
                     IReadOnlyList<HistoryEvent> reapply = currentNext >= 0
                         ? [.. after, .. m.BufferedEvents.Where(e => (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
                             || (chain || baseIsCurrent) && FlowMachine.IsOptionsUpdated(e)
-                            || (baseIsCurrent && IsChildEvent(e)))]
+                            || (baseIsCurrent && FromBase(request, e)))]
                         // (Güncel run'ın bellekteki update'leri yeniden uygulanmaz, kapanışla iptal edilir: Temporal ile aynı.)
                         : after;
                     next.CompleteReset(baseRun, request.Reason, reapply, now);
@@ -190,7 +192,9 @@ public sealed partial class FlowEngine
         return new FlowResetResult(FlowCallStatus.Conflict);
     }
 
-    private static bool IsChildEvent(HistoryEvent e) => FlowMachine.IsChildEvent(e);
+    /// <summary>Yalnızca base'den taşınan olay: devralınan child'ın ya da Nexus işleminin sonucu.</summary>
+    private static bool FromBase(FlowResetRequest request, HistoryEvent e) =>
+        FlowMachine.IsChildEvent(e) || (request.ReapplyNexus && FlowMachine.IsNexusOutcome(e));
 
     /// <summary>İstekte hariç tutulmamış signal ya da update olayı.</summary>
     private static bool Reapplied(FlowResetRequest request, HistoryEvent e) =>

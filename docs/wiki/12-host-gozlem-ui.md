@@ -162,19 +162,19 @@ Kuyruk türü → Temporal kategori adı: Dispatch → `transfer`, Alarm → `ti
 
 ### 3.6 `SeyirMetrics`
 
-`public sealed class SeyirMetrics : IFlowObserver, IDisposable` ([SeyirMetrics.cs:18](../../src/Seyir.Observability/SeyirMetrics.cs#L18)). Meter adı `"Seyir"`. `IMeterFactory`'den oluşturulur; testler `Meter` özelliğiyle kendi sunucularının meter'ını süzer ([L324](../../src/Seyir.Observability/SeyirMetrics.cs#L373)). Üç görevi var:
+`public sealed class SeyirMetrics : IFlowObserver, IDisposable` ([SeyirMetrics.cs:18](../../src/Seyir.Observability/SeyirMetrics.cs#L18)). Meter adı `"Seyir"`. `IMeterFactory`'den oluşturulur; testler `Meter` özelliğiyle kendi sunucularının meter'ını süzer ([L324](../../src/Seyir.Observability/SeyirMetrics.cs#L396)). Üç görevi var:
 
-1. **RPC metrikleri** — `RecordRequestStarted`/`RecordRequestFinished` ([L329](../../src/Seyir.Observability/SeyirMetrics.cs#L378), [L338](../../src/Seyir.Observability/SeyirMetrics.cs#L387)); `service_requests` Temporal gibi **isteğin başında** sayılır (bekleyen long poll'lar da görünür).
-2. **Kalıcılık metrikleri** — `RecordPersistence` ([L367](../../src/Seyir.Observability/SeyirMetrics.cs#L416)); store çağrıları namespace bilmez, etiket her zaman `_unknown_`.
-3. **Motor gözlemleri** — `IFlowObserver.Observed(ns, workflowType, taskQueue, observations)` ([L197](../../src/Seyir.Observability/SeyirMetrics.cs#L246)): motor yalnızca **commit edilmiş** yazıların gözlemlerini verir (bkz. `FlowObserverTests`); kapanış sayaçları, activity sonuçları, `task_schedule_to_start_latency`, spekülatif turn sayaçları. Bağlantı noktası: `nodeOptions.Engine with { Observer = SeyirMetrics }` ([SeyirHost.cs:301–293](../../src/Seyir.Server/SeyirHost.cs#L369)). Gözlem türleri [Flow çekirdeği](05-flow-cekirdek.md) sayfasında (`FlowObservation`).
+1. **RPC metrikleri** — `RecordRequestStarted`/`RecordRequestFinished` ([L329](../../src/Seyir.Observability/SeyirMetrics.cs#L455), [L338](../../src/Seyir.Observability/SeyirMetrics.cs#L464)); `service_requests` Temporal gibi **isteğin başında** sayılır (bekleyen long poll'lar da görünür).
+2. **Kalıcılık metrikleri** — `RecordPersistence` ([L367](../../src/Seyir.Observability/SeyirMetrics.cs#L493)); store çağrıları namespace bilmez, etiket her zaman `_unknown_`.
+3. **Motor gözlemleri** — `IFlowObserver.Observed(ns, workflowType, taskQueue, observations)` ([L197](../../src/Seyir.Observability/SeyirMetrics.cs#L266)): motor yalnızca **commit edilmiş** yazıların gözlemlerini verir (bkz. `FlowObserverTests`); kapanış sayaçları, activity sonuçları, `task_schedule_to_start_latency`, spekülatif turn sayaçları. Bağlantı noktası: `nodeOptions.Engine with { Observer = SeyirMetrics }` ([SeyirHost.cs:301–293](../../src/Seyir.Server/SeyirHost.cs#L369)). Gözlem türleri [Flow çekirdeği](05-flow-cekirdek.md) sayfasında (`FlowObservation`).
 
 **Kardinalite koruması:** istemcinin uydurduğu adlar seri sınırını doldurmasın diye:
 - `NamespaceKnown` (`node.Namespaces.IsKnown`, [SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.cs#L480)): yalnızca kayıtlı namespace'ler etiket olur. Atanmamışsa (testler, benchmark) her ad kabul edilir.
-- `Bound` ([L172](../../src/Seyir.Observability/SeyirMetrics.cs#L207)): namespace için 1000 (`MaxNamespaces`), task queue / workflow tipi / activity tipi için ayrı ayrı 1000 (`MaxTagValues`) ayrı değer; sonrası `_unknown_`. Eşzamanlı eklemede sınır az aşılabilir (kod yorumu).
+- `Bound` ([L172](../../src/Seyir.Observability/SeyirMetrics.cs#L227)): namespace için 1000 (`MaxNamespaces`), task queue / workflow tipi / activity tipi için ayrı ayrı 1000 (`MaxTagValues`) ayrı değer; sonrası `_unknown_`. Eşzamanlı eklemede sınır az aşılabilir (kod yorumu).
 - `BreakdownByTaskQueue=false` → `taskqueue="__omitted__"`.
 - OTel tarafında seri sınırı (cardinality limit): istemcinin verdiği değerlerle (namespace, task queue, workflow/activity tipi)
   etiketlenen metriklerde (`service_*`, `workflow_*`, `activity_*`, `task_schedule_to_start_latency`, spekülatif turn
-  metrikleri; [SeyirMetrics.IsHighCardinality](../../src/Seyir.Observability/SeyirMetrics.cs#L50)) 20 000
+  metrikleri; [SeyirMetrics.IsHighCardinality](../../src/Seyir.Observability/SeyirMetrics.cs#L51)) 20 000
   (`MetricCardinalityLimit`, [SeyirHost.cs:56](../../src/Seyir.Server/SeyirHost.cs#L56)), öbürlerinde 2000
   (`LowMetricCardinalityLimit`); aşılırsa OTel'in taşma serisi. OTel her metriğin noktalarını sınır kadar baştan ayırır
   (20 000'lik sınır metrik başına ≈ 1,8 MB); yüksek sınırı herkese vermek boşta ~35 MB fazladan bellek tutuyordu.
@@ -446,7 +446,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L309](../../src/Seyir.Server/SeyirHost.cs#L312) |
 | `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L312](../../src/Seyir.Server/SeyirHost.cs#L315) |
 | `Seyir:Engine:MaxCachedFlows` | `2000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı; flow başına ≈ 4 KB) | [L337](../../src/Seyir.Server/SeyirHost.cs#L340) |
-| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L317), [SeyirNode.cs:591](../../src/Seyir.Features/Node/SeyirNode.cs#L934) |
+| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L317), [SeyirNode.cs:594](../../src/Seyir.Features/Node/SeyirNode.cs#L937) |
 | `Seyir:StickyExecution` | `true` | bool | [L352](../../src/Seyir.Server/SeyirHost.cs#L362) |
 | `Seyir:EagerActivityExecution` | `true` | bool | [L355](../../src/Seyir.Server/SeyirHost.cs#L367) |
 | `Seyir:PollerScaling:Enabled` | `true` | bool: poll yanıtlarına poller ölçekleme önerisi ([07 §4.4](07-lanes-workers.md)) | [L345](../../src/Seyir.Server/SeyirHost.cs#L348) |
@@ -478,7 +478,7 @@ Yapılandırmayla **değiştirilemeyen**, kodda sabit değerler: Kestrel HTTP/2 
 
 ### 7.2 Metrikler (bütün enstrümanlar)
 
-Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler: 1, 2, 5, 10, 20, 50, 100, 200, 500, 1 000 … 1 000 000 ms ([SeyirMetrics.cs:69](../../src/Seyir.Observability/SeyirMetrics.cs#L69)). `seyir_cluster_live_members`, `seyir_held_workflows` ve `seyir_held_tasks` gauge'ları dışında her serinin `service_name` etiketi var (aşağıda tekrarlanmadı, değeri parantezde).
+Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler: 1, 2, 5, 10, 20, 50, 100, 200, 500, 1 000 … 1 000 000 ms ([SeyirMetrics.cs:71](../../src/Seyir.Observability/SeyirMetrics.cs#L71)). `seyir_cluster_live_members`, `seyir_held_workflows` ve `seyir_held_tasks` gauge'ları dışında her serinin `service_name` etiketi var (aşağıda tekrarlanmadı, değeri parantezde).
 
 | Metrik | Tür | Etiketler | Yazan |
 | --- | --- | --- | --- |
@@ -507,6 +507,10 @@ Süreler milisaniye, tam sayı histogram; kova sınırları Temporal'ınkiler: 1
 | `activity_task_timeout`, `activity_timeout` | Counter | + `timeout_type` (`StartToClose`, `ScheduleToStart`, `ScheduleToClose`, `Heartbeat`) | aynı |
 | `activity_start_to_close_latency`, `activity_end_to_end_latency` | Histogram ms | activity etiketleri | deneme süresi (ikisi aynı değer; ikincisi Temporal'ın eski adı) |
 | `activity_schedule_to_close_latency` | Histogram ms | activity etiketleri | yalnızca kapanışta |
+| `nexus_outbound_requests`, `nexus_outbound_latency` | Counter, Histogram ms | `namespace`, `destination` (endpoint), `method` (`StartOperation`, `CancelOperation`), `outcome` (history) | `NexusCalled`: worker'a verilen her çağrı ([19](19-nexus.md) §6.4) |
+| `nexus_operation_success`, `nexus_operation_fail` (`reason`), `nexus_operation_cancel`, `nexus_operation_timeout` (`timeout_type`) | Counter | `namespace`, `nexus_endpoint`, `workflowType` (history) | `Observed`, `NexusClosed` |
+| `nexus_operation_schedule_to_start_latency` | Histogram ms | aynı | `NexusStarted`; başlamadan biten işlemde bitişte |
+| `nexus_operation_start_to_close_latency`, `nexus_operation_schedule_to_close_latency` | Histogram ms | + `outcome` | `NexusClosed`; ilki yalnızca başlamış işlemde |
 | `speculative_workflow_task_commits` | Counter | `namespace`, `reason` (history) | spekülatif turn kalıcı yazıldı |
 | `speculative_workflow_task_rollbacks` | Counter | `namespace` (history) | hiçbir şey yazılmadan atıldı |
 | `seyir_speculative_workflow_task_lost` | Counter | `namespace` (history) | `SpeculativeTurnLost` |
@@ -619,7 +623,7 @@ Tek sınıf/metot süzme ve Docker'sız koşu için bkz. [Test altyapısı](13-t
 - **Yeni metrik:** `SeyirMetrics` kurucusunda enstrüman yarat (Temporal'da karşılığı varsa aynı ad/etiket; yoksa `seyir_` öneki), etiketleri `TagList` ile ver (allocation bütçesi), istemcinin verdiği değerleri `Bound`/`BoundNamespace`'ten geçir. Kaynağı çekirdekteyse `FlowObservation` türü ya da `INodeEvents` üyesi ekle; `INodeEvents`'e üye eklemek `LoggingNodeEvents`'i ve testlerdeki sahte uygulamaları (ör. `ClusterNodeTests.Diag`) etkiler. `MetricsTests`'e ad/etiket doğrulaması ekle.
 - **Yeni store metodu:** port arayüzüne eklenen her metot ilgili `Metered*Store`'a da eklenmeli (aksi hâlde derleme kırılır — sarmalayıcılar arayüzü uygular); işlem adını Temporal'ın persistence adlarından seç ya da `Seyir` önekle; görünürlük işlemiyse `visibility: true`. Benchmark'lardaki `NoopStores` ve test sahteleri de güncellenmeli.
 - **Yeni gRPC servisi:** `app.MapGrpcService<T>()` ekle; TelemetryInterceptor otomatik uygulanır. Operation öneki Temporal gibi olmalıysa `OperationOf`'u genişlet. Servis yalnızca iç porttan sunulacaksa uç noktada `PeerClients.IsInternal` denetimi yap (bkz. `NodeServiceEndpoint`). Akış (streaming) RPC eklenirse `TelemetryInterceptor` onu ölçmez: yalnızca `UnaryServerHandler` ezilmiş.
-- **Yeni alarm/kuyruk görevi türü:** `QueueProcessors.TaskTypeOf` eşlemesine ekle; yoksa span adı `SeyirUnknownTimer` olur. Şu an `AlarmRecord.ScheduleWake` (schedule alarmı, [flow.proto:553](../../protos/seyir/persistence/v1/flow.proto#L595)) eşlemede **yok** → bu span'lar `queue.Execute/SeyirUnknownTimer` adını alır.
+- **Yeni alarm/kuyruk görevi türü:** `QueueProcessors.TaskTypeOf` eşlemesine ekle; yoksa span adı `SeyirUnknownTimer` olur. Şu an `AlarmRecord.ScheduleWake` (schedule alarmı, [flow.proto:556](../../protos/seyir/persistence/v1/flow.proto#L598)) eşlemede **yok** → bu span'lar `queue.Execute/SeyirUnknownTimer` adını alır.
 - **Span kuralları:** içinde başka span açılmayan çağrılar için `StartLeaf`; ayrı bir işin kökü için `StartDetachedTask` ve yalnızca async metodun başında. `MeteredStores.Begin()` iç çağrıdan önce değerlendirilir; iç store metodu `ValueTask` döndürmeden **senkron istisna** fırlatırsa `Track` hiç çağrılmaz: metrik yazılmaz ve açılmış yaprak span durdurulmaz (kodda bunu yakalayan bir yol görülmedi). Adapter'lar istisnalarını task içinde fırlatmalı.
 - **Log EventId'leri çakışıyor:** `LoggingNodeEvents` (1001–1006, 1101–1102, 1201–1202, 1301–1304, 1401, 1501) ile `MigrationLog` (1001–1007) ve `ClusterLog` (1101–1102) aynı numaraları farklı kategorilerde kullanır (`LoggingNodeEvents` kategorisi vs `app.Logger`). Log süzgeçleri EventId'yi kategoriyle birlikte kullanmalı.
 - **Arayüz:** arayüzde yeni bir değiştiren işlem eklerken `SeyirApi`'de `RequireWritable()` çağır, `WorkflowActions`'ta `Options.ReadOnly`'yi denetle ve idempotentlik için diyalog başına `requestId` kullan. Yeni sayfa `IDisposable` + nesil sayacı desenini izlemeli. Ön çizimi açmak her çağrıyı ikiye katlar. `Seyir.Ui` mimari testlerinin kapsamında **değil** (LayerRulesTests Ui assembly'sini denetlemez); motora referans eklemek bir testle engellenmez, ama arayüzün ayrı ölçeklenme gerekçesini bozar.

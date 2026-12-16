@@ -84,6 +84,34 @@ public static class NexusFailures
         return (failure, failure is not null && IsRetryable(failure.NexusHandlerFailureInfo));
     }
 
+    /// <summary>Çağrının metrikteki sonucu (Temporal: startCallOutcomeTag, cancelCallOutcomeTag).</summary>
+    public static string OutcomeTag(NexusOfferResult answer)
+    {
+        ArgumentNullException.ThrowIfNull(answer);
+        if (answer.TimedOut)
+        {
+            return "request-timeout";
+        }
+        if (CallFailure(answer) is { } failure)
+        {
+            return failure.NexusHandlerFailureInfo is { } info ? "handler-error:" + KnownType(info.Type) : "unknown-error";
+        }
+#pragma warning disable CS0612 // eski SDK'ların alanı
+        return answer.Response switch
+        {
+            { StartOperation.SyncSuccess: not null } or { CancelOperation: not null } => "successful",
+            { StartOperation.AsyncSuccess: not null } => "pending",
+            { StartOperation: { Failure.CanceledFailureInfo: not null } or { OperationError.OperationState: "canceled" } } => "operation-unsuccessful:canceled",
+            { StartOperation: { Failure: not null } or { OperationError: not null } } => "operation-unsuccessful:failed",
+            _ => "unknown-error",
+        };
+#pragma warning restore CS0612
+    }
+
+    /// <summary>Tür worker'dan gelir: etiket yalnızca belirtimdeki adları taşır (sınırsız etiket olmasın).</summary>
+    private static string KnownType(string type) => type is "BAD_REQUEST" or "UNAUTHENTICATED" or "UNAUTHORIZED" or NotFound or "CONFLICT" or "RESOURCE_EXHAUSTED"
+        or Internal or NotImplemented or "UNAVAILABLE" or "REQUEST_TIMEOUT" or UpstreamTimeout ? type : "UNKNOWN";
+
     /// <summary>Handler'ın hatası ya da cevap vermemesi; cevap verdiyse null.</summary>
     private static Failure? CallFailure(NexusOfferResult answer)
     {

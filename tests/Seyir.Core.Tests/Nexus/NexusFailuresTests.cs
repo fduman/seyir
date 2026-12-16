@@ -128,4 +128,18 @@ public sealed class NexusFailuresTests
         Assert.Equal(("q", EventType.WorkflowExecutionStarted), (links[1].WorkflowEvent.RequestIdRef.RequestId, links[1].WorkflowEvent.RequestIdRef.EventType));
         Assert.Equal("a", links[2].Activity.ActivityId);
     }
+
+    [Fact]
+    public void Metric_outcomes_use_temporal_names_and_bound_the_error_type()
+    {
+        static NexusOfferResult Error(string type) => new(null, null, new TemporalFailure { Message = "x", NexusHandlerFailureInfo = new() { Type = type } });
+        Assert.Equal("successful", NexusFailures.OutcomeTag(Start(s => s.SyncSuccess = new())));
+        Assert.Equal("pending", NexusFailures.OutcomeTag(Start(s => s.AsyncSuccess = new() { OperationToken = "t" })));
+        Assert.Equal("operation-unsuccessful:failed", NexusFailures.OutcomeTag(Start(s => s.Failure = new TemporalFailure { ApplicationFailureInfo = new() })));
+        Assert.Equal("operation-unsuccessful:canceled", NexusFailures.OutcomeTag(Start(s => s.Failure = new TemporalFailure { CanceledFailureInfo = new() })));
+        Assert.Equal("successful", NexusFailures.OutcomeTag(new(new Response { CancelOperation = new() }, null, null)));
+        Assert.Equal("request-timeout", NexusFailures.OutcomeTag(new(null, null, null, TimedOut: true)));
+        Assert.Equal("handler-error:UNAVAILABLE", NexusFailures.OutcomeTag(Error("UNAVAILABLE")));
+        Assert.Equal("handler-error:UNKNOWN", NexusFailures.OutcomeTag(Error("uydurma-" + Guid.NewGuid())));
+    }
 }

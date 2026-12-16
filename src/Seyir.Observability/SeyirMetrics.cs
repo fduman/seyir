@@ -46,6 +46,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     /// çarpımla büyür ve yüksek bir seri sınırı (OTel cardinality limit) ister. Öbürlerinin (kalıcılık, cell, üyelik,
     /// kuyruk okuma) etiketleri sunucunun sabit kümesinden gelir. OTel her metriğin noktalarını sınır kadar baştan ayırır
     /// (20 000'lik sınır metrik başına ≈ 1,8 MB), bu yüzden sınırı yalnızca gerekenlere vermek boşta ~35 MB kazandırır.
+    /// <c>nexus_*</c> metrikleri de istemci değeri taşır ama düşük sınırdadır: endpoint'ler elle kaydedilir, az sayıdadır.
     /// </summary>
     public static bool IsHighCardinality(string instrument) =>
         instrument.StartsWith("service_", StringComparison.Ordinal)
@@ -59,6 +60,7 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     private readonly ConcurrentDictionary<string, byte> _taskQueues = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _workflowTypes = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, byte> _activityTypes = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, byte> _nexusEndpoints = new(StringComparer.Ordinal);
 
     /// <summary>
     /// <c>taskqueue</c> etiketi gerçek adı mı taşır (Temporal: metrics.breakdownByTaskQueue, varsayılan açık). Kapalıysa
@@ -125,6 +127,15 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
     private readonly Histogram<long> _activityEndToEnd;
     private readonly Histogram<long> _activityStartToClose;
     private readonly Histogram<long> _activityScheduleToClose;
+    private readonly Counter<long> _nexusRequests;
+    private readonly Histogram<long> _nexusLatency;
+    private readonly Counter<long> _nexusSuccess;
+    private readonly Counter<long> _nexusFail;
+    private readonly Counter<long> _nexusCancel;
+    private readonly Counter<long> _nexusTimeout;
+    private readonly Histogram<long> _nexusScheduleToStart;
+    private readonly Histogram<long> _nexusStartToClose;
+    private readonly Histogram<long> _nexusScheduleToClose;
     private readonly Counter<long> _speculativeCommits;
     private readonly Counter<long> _speculativeRollbacks;
     private readonly Counter<long> _speculativeLost;
@@ -199,6 +210,15 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
         _activityEndToEnd = _meter.CreateHistogram("activity_end_to_end_latency", "ms", "Deneme süresi (Temporal: eski ad, activity_start_to_close_latency ile aynı).", advice: MillisecondBuckets);
         _activityStartToClose = _meter.CreateHistogram("activity_start_to_close_latency", "ms", "Deneme süresi.", advice: MillisecondBuckets);
         _activityScheduleToClose = _meter.CreateHistogram("activity_schedule_to_close_latency", "ms", "İlk zamanlamadan son sonuca (yeniden denemeler ve beklemeler dahil).", advice: MillisecondBuckets);
+        _nexusRequests = _meter.CreateCounter<long>("nexus_outbound_requests", description: "Worker'a verilen Nexus çağrıları (method, outcome).");
+        _nexusLatency = _meter.CreateHistogram("nexus_outbound_latency", "ms", "Nexus çağrısının süresi.", advice: MillisecondBuckets);
+        _nexusSuccess = _meter.CreateCounter<long>("nexus_operation_success", description: "Başarıyla biten Nexus işlemleri.");
+        _nexusFail = _meter.CreateCounter<long>("nexus_operation_fail", description: "Başarısız biten Nexus işlemleri (reason).");
+        _nexusCancel = _meter.CreateCounter<long>("nexus_operation_cancel", description: "İptal edilmiş olarak biten Nexus işlemleri.");
+        _nexusTimeout = _meter.CreateCounter<long>("nexus_operation_timeout", description: "Zaman aşımına uğrayan Nexus işlemleri (timeout_type).");
+        _nexusScheduleToStart = _meter.CreateHistogram("nexus_operation_schedule_to_start_latency", "ms", "Zamanlanmadan başlamaya (başlamadan bittiyse bitişe).", advice: MillisecondBuckets);
+        _nexusStartToClose = _meter.CreateHistogram("nexus_operation_start_to_close_latency", "ms", "Eşzamansız işlemin başlamasından bitişine.", advice: MillisecondBuckets);
+        _nexusScheduleToClose = _meter.CreateHistogram("nexus_operation_schedule_to_close_latency", "ms", "Zamanlanmadan bitişe.", advice: MillisecondBuckets);
         _speculativeCommits = _meter.CreateCounter<long>("speculative_workflow_task_commits", description: "Atılamayıp kalıcı yazılan spekülatif turn'ler (reason).");
         _speculativeRollbacks = _meter.CreateCounter<long>("speculative_workflow_task_rollbacks", description: "Hiçbir şey yazılmadan atılan spekülatif turn'ler.");
         _speculativeLost = _meter.CreateCounter<long>("seyir_speculative_workflow_task_lost", description: "Yazılamadan kaybolan spekülatif turn'ler; bekleyen update ve query'ler yeniden denenir.");
@@ -284,6 +304,9 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
                         { "partition", o.Sticky ? "__sticky__" : "__normal__" },
                     };
                     _scheduleToStart.Record(Milliseconds(latency), started);
+                    break;
+                case FlowObservationKind.NexusStarted or FlowObservationKind.NexusClosed:
+                    RecordNexus(tagNs, tagType, o);
                     break;
                 case FlowObservationKind.SpeculativeCommitted:
                     var commit = new TagList { { "service_name", History }, { "namespace", tagNs }, { "reason", o.Reason } };
@@ -371,6 +394,60 @@ public sealed class SeyirMetrics : IFlowObserver, IDisposable
                 }
                 break;
         }
+    }
+
+    /// <summary>Temporal: emitOperationOutcome ve emitScheduleToStartLatency.</summary>
+    private void RecordNexus(string ns, string workflowType, FlowObservation o)
+    {
+        var tags = new TagList
+        {
+            { "service_name", History }, { "namespace", ns }, { "nexus_endpoint", Bound(_nexusEndpoints, o.Endpoint, MaxTagValues) }, { "workflowType", workflowType },
+        };
+        long total = Milliseconds(o.Total ?? TimeSpan.Zero);
+        if (o.Kind == FlowObservationKind.NexusStarted)
+        {
+            _nexusScheduleToStart.Record(total, tags);
+            return;
+        }
+        var counted = tags;
+        (var counter, string outcome) = o.Result switch
+        {
+            ActivityResult.Succeeded => (_nexusSuccess, "succeeded"),
+            ActivityResult.Canceled => (_nexusCancel, "canceled"),
+            ActivityResult.TimedOut => (_nexusTimeout, "timed_out"),
+            _ => (_nexusFail, "failed"),
+        };
+        if (o.Result == ActivityResult.TimedOut)
+        {
+            counted.Add("timeout_type", TimeoutName(o.TimeoutType));
+        }
+        else if (o.Result == ActivityResult.Failed)
+        {
+            counted.Add("reason", o.Reason);
+        }
+        counter.Add(1, counted);
+        var closed = tags;
+        closed.Add("outcome", outcome);
+        _nexusScheduleToClose.Record(total, closed);
+        if (o.AttemptDuration is { } running)
+        {
+            _nexusStartToClose.Record(Milliseconds(running), closed);
+        }
+        else
+        {
+            _nexusScheduleToStart.Record(total, tags);
+        }
+    }
+
+    public void NexusCalled(string ns, string endpoint, string method, string outcome, TimeSpan elapsed)
+    {
+        var tags = new TagList
+        {
+            { "service_name", History }, { "namespace", BoundNamespace(ns) }, { "destination", Bound(_nexusEndpoints, endpoint, MaxTagValues) },
+            { "method", method }, { "outcome", outcome },
+        };
+        _nexusRequests.Add(1, tags);
+        _nexusLatency.Record(Milliseconds(elapsed), tags);
     }
 
     /// <summary>Temporal'ın enum adı (api-go kısa biçimi: ScheduleToStart).</summary>

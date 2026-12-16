@@ -33,7 +33,7 @@ Bu alan, bir cell'in tek bir düğümde **doğru** yazılmasını ve cell'e bağ
 | `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (oku, aralık sil, park et), `QueuePage` |
 | `src/Seyir.Core/Identity.cs` | 53 | `RealmId`, `FlowRef`, `CellId`, `Epoch`, `RealmNames` |
 
-İlgili ama başka dosyada: `ICellLeaseStore`, `CellLease`, `LeaseResult` ([StoreContracts.cs:22](../../src/Seyir.Core/Ports/StoreContracts.cs#L22)); `QueuedTask` ([FlowStore.cs:236](../../src/Seyir.Core/Ports/FlowStore.cs#L274)); `PendingTask` ([FlowMachine.cs:372](../../src/Seyir.Core/Flows/FlowMachine.cs#L379)); `FlowCodec.AssignKeys`/`EarliestAlarm` ([FlowCodec.cs:185](../../src/Seyir.Core/Flows/FlowCodec.cs#L185)).
+İlgili ama başka dosyada: `ICellLeaseStore`, `CellLease`, `LeaseResult` ([StoreContracts.cs:22](../../src/Seyir.Core/Ports/StoreContracts.cs#L22)); `QueuedTask` ([FlowStore.cs:236](../../src/Seyir.Core/Ports/FlowStore.cs#L274)); `PendingTask` ([FlowMachine.cs:375](../../src/Seyir.Core/Flows/FlowMachine.cs#L382)); `FlowCodec.AssignKeys`/`EarliestAlarm` ([FlowCodec.cs:185](../../src/Seyir.Core/Flows/FlowCodec.cs#L185)).
 
 ## 3. Temel tipler ve sorumlulukları
 
@@ -309,7 +309,7 @@ flowchart LR
 - **Devre kesici** ([`OutboundBreakers.TryAcquire`](../../src/Seyir.Core/Queues/OutboundBreakers.cs#L59)): düğüm başına tektir, bütün cell'ler paylaşır. Art arda 5'ten çok
   hedef hatasında (`TargetFailed`) 60 sn açılır, sonra tek deneme çağrısı geçer; öbürleri sonucu sırada bekler. İstisna ve
   `NotCalled` sayılmaz: lane'in taşınması hedefin hatası değildir. Kesici durum değiştirdikten sonra gelen eski sonuçlar nesil
-  numarasıyla (`permit`) elenir.
+  numarasıyla (`permit`) elenir. `IsTripped` durumu yalnızca okur (describe, [19](19-nexus.md) §6.1).
 - **Park:** eşik `PageProcessor`'daki gibidir. Kanıt, denemenin başladığı anda alınır: task'ın ilk hatasından sonra başka bir task
   işlenmiş olmalıdır. Kuyrukta başka iş yoksa task park edilmez, en çok `MaxErrorDelay` aralıkla denenir.
 - **Silme:** yalnızca baştan kesintisiz bitenler, ertelenip birleştirilerek. En eski çağrı sürerken arkasındakiler silinmez; düğüm

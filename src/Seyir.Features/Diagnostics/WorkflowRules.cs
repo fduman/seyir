@@ -130,6 +130,15 @@ public static class WorkflowRules
             }
         }
 
+        // ---------------------------------------------------------------- Nexus işlemleri
+        foreach (var o in d.PendingNexusOperations)
+        {
+            if (o.State == PendingNexusOperationState.Blocked || (o.Attempt >= RetryingAttempt && o.LastAttemptFailure is not null))
+            {
+                findings.Add(NexusFailing(o));
+            }
+        }
+
         // ---------------------------------------------------------------- iptal isteği
         if (d.WorkflowExtendedInfo?.CancelRequested == true)
         {
@@ -172,6 +181,14 @@ public static class WorkflowRules
                 $"{d.PendingChildren.Count} child workflow sürüyor: {string.Join(", ", d.PendingChildren.Take(3).Select(c => c.WorkflowId))}{(d.PendingChildren.Count > 3 ? "…" : "")}.",
                 "Takılan bir child varsa onun sayfasından teşhis edin.",
                 evidence: [("child", d.PendingChildren.Count.ToString(CultureInfo.InvariantCulture), "")]));
+        }
+        else if (d.PendingWorkflowTask is null && d.PendingActivities.Count == 0 && d.PendingNexusOperations.Count > 0)
+        {
+            findings.Add(Make("workflow.waiting_nexus", FindingSeverity.Info, "Workflow",
+                "Nexus işlemleri bekleniyor",
+                $"{d.PendingNexusOperations.Count} işlem sürüyor: {string.Join(", ", d.PendingNexusOperations.Take(3).Select(o => $"{o.Service}/{o.Operation}"))}{(d.PendingNexusOperations.Count > 3 ? "…" : "")}.",
+                "Başlamış (Started) bir işlemin sonucunu hedef namespace'teki workflow belirler: işlemin başlama olayındaki linkten ona bakın.",
+                evidence: [("işlem", d.PendingNexusOperations.Count.ToString(CultureInfo.InvariantCulture), "")]));
         }
 
         // ---------------------------------------------------------------- geçmiş boyutu ve süre sonu
@@ -289,6 +306,24 @@ public static class WorkflowRules
             activityId: a.ActivityId,
             evidence: [("deneme", a.Attempt.ToString(CultureInfo.InvariantCulture), $">= {RetryingAttempt}"), ("hata tipi", type, ""),
                 ("sonraki deneme", next is { } n ? n.UtcDateTime.ToString("HH:mm:ss'Z'", CultureInfo.InvariantCulture) : "—", "")]);
+    }
+
+    private static Finding NexusFailing(PendingNexusOperationInfo o)
+    {
+        bool blocked = o.State == PendingNexusOperationState.Blocked;
+        string type = o.LastAttemptFailure?.NexusHandlerFailureInfo?.Type ?? "";
+        string failure = o.LastAttemptFailure is { } last ? $"Son deneme hata verdi ([{type}] {last.Message}). " : "";
+        return Make(blocked ? "workflow.nexus_blocked" : "workflow.nexus_retrying", blocked || o.Attempt >= RetryStormAttempt ? FindingSeverity.Critical : FindingSeverity.Warning,
+            "Nexus",
+            blocked ? $"{o.Service}/{o.Operation} çağrılamıyor: \"{o.Endpoint}\" endpoint'i art arda hata verdi" : $"{o.Service}/{o.Operation} {o.Attempt} kez denendi",
+            failure + (blocked
+                ? "Bu endpoint'e giden çağrılar geçici olarak durduruldu; yaklaşık dakikada bir deneme yapılır, başarılı olunca hepsi sürer."
+                : "Geri çekilme 1 sn'den 1 saate kadar uzar."),
+            type == "UPSTREAM_TIMEOUT"
+                ? "Cevap gelmedi: endpoint'in hedef task queue'sunu dinleyen, bu Nexus servisini kaydetmiş bir worker olduğundan emin olun."
+                : "Hedef namespace'teki worker'ın loglarına bakın. Hata kalıcıysa handler'ın yeniden denenmeyen bir hata dönmesi ya da işleme schedule-to-close süresi verilmesi gerekir.",
+            eventId: o.ScheduledEventId,
+            evidence: [("deneme", o.Attempt.ToString(CultureInfo.InvariantCulture), blocked ? "" : $">= {RetryingAttempt}"), ("hata tipi", type.Length > 0 ? type : "—", "")]);
     }
 
     private sealed record OpenTimer(string Id, DateTimeOffset FireAt, long EventId);

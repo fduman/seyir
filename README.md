@@ -125,6 +125,8 @@ kalıcılık çağrıları `namespace="_unknown_"`; boş namespace uç noktalard
 | `workflow_success`, `workflow_failed`, `workflow_cancel`, `workflow_timeout`, `workflow_terminate`, `workflow_continued_as_new`, `workflow_schedule_to_close_latency` | `operation=CompletionStats`, `namespace`, `workflowType`, `taskqueue` |
 | `activity_success`, `activity_fail`, `activity_task_fail`, `activity_cancel`, `activity_timeout`, `activity_task_timeout` (`timeout_type`: ateşlenen zamanlayıcı), `activity_start_to_close_latency`, `activity_end_to_end_latency`, `activity_schedule_to_close_latency` | + `activityType`, `taskqueue` activity'nin kendi kuyruğu; `*_task_*` yeniden denenen denemeleri de sayar, diğerleri yalnızca son sonucu |
 | `task_schedule_to_start_latency` | `operation` (`RecordWorkflowTaskStarted`, `RecordActivityTaskStarted`), `task_type`, `partition` (`__normal__`, `__sticky__`), `namespace`, `taskqueue`; yalnızca poll'la başlayan task'lar (cevapta dönen turn sayılmaz) |
+| `nexus_outbound_requests`, `nexus_outbound_latency` | `namespace`, `destination` (endpoint), `method`, `outcome`: worker'a verilen her Nexus çağrısı |
+| `nexus_operation_success`, `nexus_operation_fail` (`reason`), `nexus_operation_cancel`, `nexus_operation_timeout` (`timeout_type`), `nexus_operation_schedule_to_start_latency`, `nexus_operation_start_to_close_latency`, `nexus_operation_schedule_to_close_latency` | `namespace`, `nexus_endpoint`, `workflowType`; son iki süre ayrıca `outcome` |
 | `speculative_workflow_task_commits` (`reason`: `worker_returned_commands`, `force_create_task`, `interleaved_events`, `too_many_interleaved_events`, `update_accepted`, `close_transaction`), `speculative_workflow_task_rollbacks` | spekülatif turn kalıcı yazıldı ya da hiçbir şey yazılmadan atıldı |
 
 Temporal'da karşılığı olmayanlar `seyir_` önekli: `seyir_cell_lease_errors` (`event`), `seyir_membership_heartbeat_failures`,
@@ -427,7 +429,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `Aborted` döner. Temporal'dan bilinçli fark: aynı istek kimliğinin tekrarı kapanmış run'a denk gelirse Seyir update'i
   o run'a verir ("workflow execution already completed"), Temporal ise yeniden denenebilir `Unavailable` döner.
 - **İptal, sonlandırma, Describe:** `RequestCancelWorkflowExecution` (idempotent), `TerminateWorkflowExecution` ve
-  `DescribeWorkflowExecution` (bekleyen activity'ler ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok
+  `DescribeWorkflowExecution` (bekleyen activity'ler, Nexus işlemleri, tamamlanma geri çağrıları ve workflow task dahil) Temporal gibi çalışır. İsteklerdeki `links` yok
   sayılır; `reason` 32 KB, `identity` 1000 baytla sınırlıdır (`InvalidArgument`).
 - **Continue-as-new:** kapanan run ile ardılı aynı transaction'da yazılır; zincirin ilk run'ı ve bitiş anı korunur.
   İlk turn gecikmesi (başlatma gecikmesi, `BackoffStartInterval`) sırasında gelen signal ve iptal isteği journal'a
@@ -580,7 +582,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus'ta dış HTTP adresleri ve `DescribeWorkflowExecution`'daki bekleyen işlemler; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus'ta dış HTTP adresleri ve standalone işlemler; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği
@@ -614,6 +616,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   run'sa yazılır. R'den sonra başlatılmış child'lar (ve güncel run base değilse onun child'ları) Temporal'dan farklı olarak
   yetim kalmaz, sonlanan run'ın kapanış politikasını alır (Temporal bunları sonlandırıp yeniden başlatmayı amaçlar, o
   kayıt doldurulmuyor).
+  Reset noktasından sonra gelen Nexus sonuçları yeni run'a taşınır; `ResetReapplyExcludeTypes` `Nexus` ise işlem yeniden çağrılır.
   Update'ler de yeniden uygulanır (`ResetReapplyType` `Signal`/`None` ya da `ResetReapplyExcludeTypes` `Update`
   hariç tutmadıkça): base'in (ve continue-as-new zincirinin) R'den sonra kabul ettiği ya da geçmişe yazdığı istekler
   yeni run'a `WorkflowExecutionUpdateAdmitted` (origin `REAPPLY`) olarak yazılır; runner isteği olaydan okur (mesaj

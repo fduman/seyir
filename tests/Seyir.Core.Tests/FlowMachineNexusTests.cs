@@ -403,4 +403,37 @@ public sealed class FlowMachineNexusTests
         Assert.Equal((EventType.NexusOperationCancelRequestFailed, failure), (failed.EventType, failed.NexusOperationCancelRequestFailedEventAttributes.Failure));
         Assert.Equal(NexusCancellationState.Failed, m.NexusOperations.Values.Single().Cancellation.State);
     }
+
+    // ------------------------------------------------------------------ duraklatma ve gözlem
+
+    [Fact]
+    public void Paused_workflow_keeps_calling_and_gets_the_result_when_resumed()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        Assert.Equal(FlowOpResult.Ok, m.PauseWorkflow("operator", "bakım", "pause-1", T0));
+        Assert.NotNull(m.NexusCallOf(call)); // çağrı durmaz (Temporal ile aynı)
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0));
+        Assert.Null(m.Info.Turn);
+        Assert.Equal(FlowOpResult.Ok, m.UnpauseWorkflow("operator", "bitti", "unpause-1", T0));
+        Assert.NotNull(m.Info.Turn);
+    }
+
+    [Fact]
+    public void Finished_operations_are_observed_with_their_outcome_and_latencies()
+    {
+        var m = Running();
+        var (operation, call) = Scheduled(m);
+        m.TakeObservations();
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Started("tok", []), T0.AddSeconds(2)));
+        Assert.Equal(FlowOpResult.Ok, m.CompleteNexusOperation(new Protocol.Node.DeliverNexusCompletion
+        {
+            ScheduledEventId = operation.ScheduledEventId, Failed = new Failure { Message = "olmadı", ApplicationFailureInfo = new() },
+        }, operation.RequestId, T0.AddSeconds(5)));
+        m.TakeChanges();
+        var seen = m.TakeObservations().Where(o => o.Endpoint is not null).ToList();
+        Assert.Equal([FlowObservationKind.NexusStarted, FlowObservationKind.NexusClosed], seen.Select(o => o.Kind));
+        Assert.Equal((ActivityResult.Failed, "operation_error", operation.Endpoint, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(5)),
+            (seen[1].Result, seen[1].Reason, seen[1].Endpoint, seen[1].AttemptDuration, seen[1].Total));
+    }
 }

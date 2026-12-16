@@ -85,6 +85,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 ActivityFailureIncludeHeartbeat = true,
                 UpsertMemo = true, // ModifyWorkflowProperties
                 EagerWorkflowStart = true, // ilk workflow task başlatma yanıtında (request_eager_execution)
+                // Eski düğümler güncellenene kadar kapalı: işlem ve geri çağrı kayıtları henüz yazılamaz (RequireFormat).
+                Nexus = node.NexusEndpoints is not null && format.Supports(RecordFormats.NexusCallback), // endpoint kaydı, worker poll'u, işlemler ve geri çağrılar
                 CountGroupByExecutionStatus = true, // CountWorkflowExecutions ... GROUP BY ExecutionStatus
             },
         });
@@ -116,7 +118,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             request.SearchAttributes, request.Header, request.WorkflowStartDelay)
         {
             UserMetadata = request.UserMetadata, Priority = request.Priority, Links = request.Links, OnConflict = request.OnConflictOptions,
-            Callbacks = request.CompletionCallbacks,
+            Callbacks = request.CompletionCallbacks, NexusContext = request.PropagatedNexusSerializationContext,
         };
         var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
         bool eager = request.RequestEagerExecution && start.FirstTurnDelay is null && start.CronSchedule is null;
@@ -233,6 +235,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         };
     }
 
+    private const int MaxNexusNameLength = 1_000;
+
     /// <summary>StartWorkflowExecution ve SignalWithStart'ın ortak başlatma alanları.</summary>
     private sealed record StartFields(string Namespace, string WorkflowId, WorkflowType? WorkflowType, Temporalio.Api.TaskQueue.V1.TaskQueue? TaskQueue,
         Payloads? Input, Duration? ExecutionTimeout, Duration? RunTimeout, Duration? TaskTimeout, string Identity, string RequestId,
@@ -248,6 +252,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         public Temporalio.Api.Workflow.V1.OnConflictOptions? OnConflict { get; init; }
 
         public Google.Protobuf.Collections.RepeatedField<Callback> Callbacks { get; init; } = [];
+
+        public Temporalio.Api.Nexus.V1.PropagatedSerializationContext? NexusContext { get; init; }
     }
 
     /// <summary>Başlatma yanıtının linki (Temporal): run'ın başlangıç olayı ya da isteğin eklendiği olay.</summary>
@@ -269,6 +275,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         if (callbacks.Count > 0)
         {
             RequireFormat(RecordFormats.NexusCallback, "CompletionCallbacks");
+        }
+        if (f.NexusContext is { } nexus)
+        {
+            // Temporal: sınır maxIDLength.
+            RequireNexusName("endpoint", nexus.Endpoint);
+            RequireNexusName("service", nexus.Service);
+            RequireNexusName("operation", nexus.Operation);
+            static void RequireNexusName(string field, string value) =>
+                Require(value.Length <= MaxNexusNameLength, $"Nexus serialization context {field} field too long (max {MaxNexusNameLength} characters).");
         }
         Require(f.OnConflict is not { AttachCompletionCallbacks: true, AttachRequestId: false },
             "attaching request ID is required for attaching completion callbacks");
@@ -356,6 +371,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             Links = signal is null ? CompletionCallbacks.WithoutDuplicates(f.Links, callbacks) : [], // signal-with-start'ta linkler signal olayına yazılır (Temporal)
             OnConflict = f.OnConflict is { } attach ? new FlowAttachOptions(attach.AttachRequestId, attach.AttachLinks, attach.AttachCompletionCallbacks) : null,
             Callbacks = callbacks,
+            NexusContext = f.NexusContext,
         };
         return (engine, start);
     }
@@ -499,7 +515,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 #pragma warning restore CS0612
         var result = await engine.ResetAsync(new FlowResetRequest(realm, execution.WorkflowId,
             string.IsNullOrEmpty(execution.RunId) ? null : ParseRunId(execution.RunId), request.WorkflowTaskFinishEventId,
-            request.Reason, request.RequestId, reapplySignals, reapplyUpdates), context.CancellationToken);
+            request.Reason, request.RequestId, reapplySignals, reapplyUpdates,
+            ReapplyNexus: !request.ResetReapplyExcludeTypes.Contains(ResetReapplyExcludeType.Nexus)), context.CancellationToken);
         return result.Status switch
         {
             FlowCallStatus.Ok => new ResetWorkflowExecutionResponse { RunId = result.RunId.ToString() },
@@ -519,7 +536,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, request.Execution!.WorkflowId, context);
         var flow = await ResolveRunAsync(engine, realm, request.Execution, context);
-        return await engine.ReadAsync(flow, FlowDescription.Of, context.CancellationToken)
+        return await engine.ReadAsync(flow, m => FlowDescription.Of(m, endpoint => node.NexusBreakers.IsTripped(new(m.Info.RealmId, endpoint))), context.CancellationToken)
             ?? throw new RpcException(new Status(StatusCode.NotFound, "workflow execution not found"));
     }
 
@@ -1010,7 +1027,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         {
             // Yalnızca son düğüm okunur (SDK'ların GetResult'u ve arayüz bu yolu kullanır; bütün history okunmaz). Okuma bir
             // düğüm başından başlamalı: kapanış olayı çok olaylı bir düğümün sonunda olabilir.
-            var (next, lastNode, paused) = await engine.ReadAsync(flow, static m => (m.NextEventId, m.Info.LastJournalNodeId, m.IsRunning && m.IsPaused),
+            var (next, lastNode, paused, nexus) = await engine.ReadAsync(flow,
+                static m => (m.NextEventId, m.Info.LastJournalNodeId, m.IsRunning && m.IsPaused, m.Info.NexusSerializationContext),
                 context.CancellationToken);
             if (next == 0)
             {
@@ -1024,12 +1042,18 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             {
                 closed.Events.Add(last[^1]);
             }
-            return new GetWorkflowExecutionHistoryResponse { History = closed };
+            // SDK sonucu bununla çözer: kapanış olayı başlatan Nexus çağrısının adlarını taşımaz.
+            return new GetWorkflowExecutionHistoryResponse { History = closed, PropagatedNexusSerializationContext = nexus };
         }
         // Temporal: sayfa boyu verilmezse ya da sınırı aşarsa sınır kullanılır (tek yanıtta bütün history yok). Sayfalar bütün
         // journal düğümlerinden oluşur: sonraki sayfa bir düğüm başından okunur.
         var page = await ReadHistoryPageAsync(() => engine.ReadHistoryPageAsync(flow, from, fromTxn, PageSize(request.MaximumPageSize), context.CancellationToken));
-        var response = new GetWorkflowExecutionHistoryResponse { History = new History { Events = { page.Events } } };
+        var response = new GetWorkflowExecutionHistoryResponse
+        {
+            History = new History { Events = { page.Events } },
+            PropagatedNexusSerializationContext = from == 1 && page.Events.Count > 0
+                ? page.Events[0].WorkflowExecutionStartedEventAttributes?.PropagatedNexusSerializationContext : null,
+        };
         if (page.Next is { } nextFrom)
         {
             response.NextPageToken = HistoryPageToken(HistoryPagePrefix, flow.RunId, nextFrom, page.NextTxn!.Value);

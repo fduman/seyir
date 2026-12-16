@@ -402,4 +402,32 @@ public sealed class NexusCallbackTests : IAsyncLifetime
         Assert.Equal("operation terminated", cause.Message); // neden çağırana söylenmez
         Assert.NotNull(cause.TerminatedFailureInfo);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Reset_caller_takes_over_the_results_recorded_after_the_reset_point(bool exclude)
+    {
+        var (caller, callback) = await CallerAsync();
+        await _engine.UpdateAsync(caller, (m, now) => m.Signal("go", null, null, "client", "s-1", now), Ct);
+        await CompleteTurnAsync(caller);
+        long finish = (await HistoryAsync(caller)).Last(e => e.EventType == EventType.WorkflowTaskCompleted).EventId;
+        var handler = await StartAsync(Request("handler", "req-h", callback));
+        await CompleteTurnAsync(handler, Finish());
+        Assert.True(await _handler.HandleAsync((await RelayAsync(handler)).Single(), Ct));
+        var original = (await HistoryAsync(caller)).Single(e => e.EventType == EventType.NexusOperationCompleted);
+
+        var reset = await _engine.ResetAsync(new FlowResetRequest(Realm, "caller", null, finish, "yeniden", "reset-1", ReapplyNexus: !exclude), Ct);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        var run = caller with { RunId = reset.RunId };
+        var copies = (await HistoryAsync(run)).Where(e => e.EventType == EventType.NexusOperationCompleted).ToList();
+        Assert.Equal(exclude ? 0 : 1, copies.Count);
+        Assert.Equal(exclude ? 1 : 0, await _engine.ReadAsync(run, m => m.NexusOperations.Count, Ct)); // hariç tutulunca yeniden çağrılır
+        if (!exclude)
+        {
+            Assert.Equal(original.NexusOperationCompletedEventAttributes, copies[0].NexusOperationCompletedEventAttributes);
+            NewEngine();
+            Assert.Empty(await _engine.ReadAsync(run, m => m.NexusOperations.Keys.ToList(), Ct) ?? []);
+        }
+    }
 }

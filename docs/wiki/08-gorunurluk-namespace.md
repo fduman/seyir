@@ -262,7 +262,7 @@ ve standalone activity'ler (`__temporal_activity`) düz workflow listesinde çı
 `ParseScheduleQuery` (ek takma ad `ScheduleId`, yalnızca çalışan schedule'lar) ve `ParseActivityQuery` (ek `ActivityId`,
 `ActivityType`) kendi bölüm koşullarını ekler; bkz. [09](09-schedule.md) ve [06](06-flow-ozellikler.md). Kullanıcı
 başlatmada bu iki ayrılmış bölüm değerini veremez
-([WorkflowServiceEndpoint.cs:266](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L277)).
+([WorkflowServiceEndpoint.cs:272](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L292)).
 
 Temporal'ın paylaşılan sorgu test vakaları
 [TemporalQueryVectors.cs](../../tests/Seyir.Core.Tests/Visibility/TemporalQueryVectors.cs)'ta Seyir'in testlerinde koşar.
@@ -336,10 +336,10 @@ sequenceDiagram
 ```
 
 - **Ne zaman işaretlenir:** `FlowMachine._catalogChanged` başlatmada
-  ([FlowMachine.cs:681](../../src/Seyir.Core/Flows/FlowMachine.cs#L698)), kapanışta (`Close`, L3769), search attribute
+  ([FlowMachine.cs:686](../../src/Seyir.Core/Flows/FlowMachine.cs#L703)), kapanışta (`Close`, L3769), search attribute
   upsert'inde (`MergeSearchAttributes`, L3072), memo değişikliğinde (`MergeMemo`, L3090), başlatma gecikmesindeki run'a
   gelen signal yürütme zamanını değiştirince (L1136), reset, rebuild, schedule durum değişiklikleri ve standalone
-  activity'nin başlatma gecikmesi değişince doğru yapılır. `TakeChanges` ([FlowMachine.cs:1369](../../src/Seyir.Core/Flows/FlowMachine.cs#L1407))
+  activity'nin başlatma gecikmesi değişince doğru yapılır. `TakeChanges` ([FlowMachine.cs:1374](../../src/Seyir.Core/Flows/FlowMachine.cs#L1412))
   yazı başına **tek** bir catalog görevi ekler (test: `Start_and_close_each_write_one_catalog_task`).
 - **Görev veri taşımaz:** işleyici run'ın o anki durumunu okur. Böylece birden çok görev birikse de son durum yazılır;
   geç işlenen eski görev `Version` sayesinde yeni kaydı ezmez.
@@ -389,10 +389,10 @@ sequenceDiagram
   Datetime RFC 3339; NUL karakterli metin geçersiz çünkü PostgreSQL jsonb kabul etmez); değer başına 2 KB, toplam 40 KB
   (`SizeLimit`: komutta workflow sonlandırılır). Boş değer (`null`, `[]`, `binary/null`) upsert'te alanı siler.
 - **Doğrulamanın çağrıldığı yerler:** başlatma ve signal-with-start
-  ([WorkflowServiceEndpoint.cs:282](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L285)), standalone
+  ([WorkflowServiceEndpoint.cs:297](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L300)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
-  [FlowMachine.cs:3132](../../src/Seyir.Core/Flows/FlowMachine.cs#L3196); başka realm'e giden child'da yalnızca boyut).
+  [FlowMachine.cs:3138](../../src/Seyir.Core/Flows/FlowMachine.cs#L3202); başka realm'e giden child'da yalnızca boyut).
 - `IsReserved`: sistem adları, önceden tanımlılar, sütunsuz önceden tanımlılar (`BatcherNamespace`,
   `TemporalReportedProblems`: saklanır ama sorgulanamaz), `NamespaceId`, `Memo`, `MemoEncoding`, `VisibilityTaskKey`,
   `Temporal` ile başlayan her ad ve ayrılmış sütun adları.
@@ -476,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.c
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
   ([SeyirNode.cs:168](../../src/Seyir.Features/Node/SeyirNode.cs#L203)).
-- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4092) `kapanış + retention`
+- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4099) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1784) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**
@@ -583,7 +583,7 @@ Kim çağırır: Workflow API uç noktaları (`RealmAsync` her RPC'de), `FlowCat
 - Eski `ListOpenWorkflowExecutions` / `ListClosedWorkflowExecutions` RPC'leri yok (README "Görünürlük").
 - `ORDER BY` ve `LIMIT` desteklenmez (SQL visibility gibi); `GROUP BY` yalnızca üç alanda.
 - `StateTransitionCount` sorguda kabul edilir; kodda `TakeChanges` her kalıcı geçişte `Info.StateTransitionCount++` yapıyor
-  ([FlowMachine.cs:1384](../../src/Seyir.Core/Flows/FlowMachine.cs#L1422)) ve `CatalogEntries.Of` kapanışta bunu yazıyor,
+  ([FlowMachine.cs:1389](../../src/Seyir.Core/Flows/FlowMachine.cs#L1427)) ve `CatalogEntries.Of` kapanışta bunu yazıyor,
   ama README "Seyir durum geçişlerini saymaz, değeri her zaman boştur" diyor. README eskimiş olabilir; bu fark
   doğrulanmadı.
 - `RunId` için `STARTS_WITH` ve sıralama karşılaştırmaları yok; geçersiz kimlik hiçbir run'a uymaz.

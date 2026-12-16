@@ -122,13 +122,22 @@ public sealed class OutboundBreakers(TimeProvider time)
         }
     }
 
-    /// <summary>Kesici açık mı: yeni çağrı şu an hedefe gitmez (Temporal: Describe'daki <c>BLOCKED</c>).</summary>
+    /// <summary>Kesici açık mı: yeni çağrı şu an hedefe gitmez.</summary>
     public bool IsOpen(OutboundDestination destination)
     {
         lock (_lock)
         {
             return _states.TryGetValue(destination, out var state) && state.Tripped && !state.Probing
                 && time.GetElapsedTime(state.Changed) < OpenDuration;
+        }
+    }
+
+    /// <summary>Kesici kapalı değil: açık ya da deneme çağrısını bekliyor (Temporal: Describe'daki <c>BLOCKED</c>).</summary>
+    public bool IsTripped(OutboundDestination destination)
+    {
+        lock (_lock)
+        {
+            return _states.TryGetValue(destination, out var state) && state.Tripped;
         }
     }
 

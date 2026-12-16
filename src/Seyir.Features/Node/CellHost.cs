@@ -195,7 +195,8 @@ public sealed class CellHost : IAsyncDisposable
             {
                 var breakers = _services.Breakers ?? new OutboundBreakers(_services.Time);
                 outbound = new OutboundProcessor(cell, _services.Queue,
-                    new NexusOutboundHandler(engine, nexus, breakers, _services.Engine.MachineLimits.MaxPayloadBytes, _services.Time), breakers, queues);
+                    new NexusOutboundHandler(engine, nexus, breakers, _services.Engine.MachineLimits.MaxPayloadBytes, _services.Time,
+                        _services.Engine.Observer), breakers, queues);
             }
             _lags = [(CellQueueKind.Dispatch, dispatch.Lag), (CellQueueKind.Alarm, alarms.Lag), (CellQueueKind.Relay, relay.Lag), (CellQueueKind.Catalog, catalog.Lag),
                 .. outbound is null ? [] : new[] { (CellQueueKind.Outbound, outbound.Lag) }];

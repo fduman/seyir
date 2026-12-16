@@ -18,7 +18,8 @@ Yapım aşamasında. Bugün var olanlar:
 | `ScheduleNexusOperation` komutu | Var (§4): çağrı, yeniden deneme, süreler, eşzamanlı sonuç |
 | `RequestCancelNexusOperation` komutu | Var (§4.6): istek handler'a iletilir, dört SDK iptal türü |
 | Tamamlanma geri çağrıları (`CompletionCallbacks`), eşzamansız işlemin sonucu | Var (§5): yalnızca küme içi adres (`temporal://system`) |
-| `GetSystemInfo` `capabilities.nexus` | Kapalı |
+| `DescribeWorkflowExecution`, reset, metrikler, teşhis | Var (§6) |
+| `GetSystemInfo` `capabilities.nexus` | Açık; küme biçim düzeyi 8 gelene kadar (kademeli yükseltme) kapalı |
 
 ## 2. Endpoint kaydı
 
@@ -129,7 +130,7 @@ sequenceDiagram
 
 | Parça | Sorumluluk |
 | --- | --- |
-| [`SeyirNode.OfferNexusAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L520) | Lane'in yerini bulur: buradaysa doğrudan, değilse sahibine `OfferNexus` iç RPC'siyle verir |
+| [`SeyirNode.OfferNexusAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L523) | Lane'in yerini bulur: buradaysa doğrudan, değilse sahibine `OfferNexus` iç RPC'siyle verir |
 | [`Lane.OfferNexusAsync`](../../src/Seyir.Core/Lanes/Lane.Offers.cs#L31) | Görevi bekleyen poller'a verir ya da sıraya koyar, cevabı bekler |
 | [`WorkflowServiceEndpoint.PollNexusTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L30) | Poll yanıtı, jeton (tür 4: realm, lane adı, görev kimliği) |
 | [`WorkflowServiceEndpoint.AnswerNexusAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L151) | Cevabı jetondaki lane'in sahibine ulaştırır |
@@ -268,7 +269,7 @@ stateDiagram-v2
 - Durum işlemin kaydındadır (`NexusOperationInfo.cancellation`), kendi deneme ve erteleme sayaçlarıyla. Çağrı `OutboundRecord.cancel` olarak aynı
   kuyruktan, aynı hedef kotası ve kesiciyle gider. Geri çekilme başlatmanınkiyle aynıdır (1 sn'den 1 saate).
 - Handler'ın jetonu olmadan istek gönderilemez: başlamamış işlemde bekler, işlem başlamadan biterse hiç gitmez.
-- [`NexusOutboundHandler.CancelAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L105) kullanıcının zamanlamada verdiği başlıkları da taşır. İşlemin süresine 1,5 sn'den az kaldıysa
+- [`NexusOutboundHandler.CancelAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L106) kullanıcının zamanlamada verdiği başlıkları da taşır. İşlemin süresine 1,5 sn'den az kaldıysa
   istek gönderilmez, `TimeoutFailureInfo` ile başarısız yazılır.
 - Kesin sonuç `NexusOperationCancelRequestCompleted` ya da `NexusOperationCancelRequestFailed` olayıdır (`worker_may_ignore`) ve turn zamanlar: SDK'nın
   `WaitCancellationRequested` türü onu bekler. Yinelenen denemeler geçmişe yazılmaz.
@@ -329,7 +330,7 @@ sequenceDiagram
 
 ### 5.4 Çağıran tarafı
 
-[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L334) sonucu uygular:
+[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L336) sonucu uygular:
 
 - **Kanıt** istek kimliğidir (128 bit rastgele). Jeton (`NexusCallbackToken`) realm, flow, run, zamanlama olayı ve istek
   kimliğini taşır, imzalı değildir; kimliği tutmayan sonuç `Invalid` olur.
@@ -352,7 +353,43 @@ Run başına en çok 32 geri çağrı (`FlowMachineLimits.MaxCallbacks`), adres 
 Küme biçim düzeyi 8 (`RecordFormats.NexusCallback`) gelene kadar `completion_callbacks`'li başlatma `FailedPrecondition` alır: eski düğüm bu
 parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken eşzamansız işlem başlatılamaz, çağrı geri çekilerek bekler.
 
-## 6. Testler
+## 6. İşletim: describe, reset, duraklatma, metrikler
+
+### 6.1 `DescribeWorkflowExecution`
+
+[`FlowDescription.Of`](../../src/Seyir.Features/WorkflowApi/FlowDescription.cs) üretir:
+
+- `pending_nexus_operations`: süren işlemler. `attempt` **tamamlanmış** deneme sayısıdır (Temporal ile aynı): ilk çağrı sürerken 0.
+  İptal istenmişse `cancellation_info` kendi durumu ve denemesiyle gelir.
+- Sıradaki çağrı devre kesiciyi bekliyorsa durum `BLOCKED`, `blocked_reason` "The circuit breaker is open." olur. Kesici düğüm
+  belleğindedir (`SeyirNode.NexusBreakers`, [`OutboundBreakers.IsTripped`](../../src/Seyir.Core/Queues/OutboundBreakers.cs)); describe flow'un sahibi düğümde çalıştığı için doğru kesiciye bakar.
+- `callbacks`: handler workflow'undaki tamamlanma geri çağrıları. Kapanmış run'da da görünür, teslim kapanıştan sonra yapılır.
+- `propagated_nexus_serialization_context`: başlatma isteğindeki endpoint, servis ve işlem adları. SDK'nın payload codec'i bu adlara göre şifreliyorsa
+  çözen tarafın da bilmesi gerekir. Başlangıç olayına yazılır, ardıl run'lara taşınır; geçmiş okuması da döner.
+
+### 6.2 Reset
+
+Reset noktasından (R) önce zamanlanmış işlem yeni run'a geçer. Base'in R'den sonra yazdığı sonuçlar (başladı, bitti, iptal isteği iletildi) yeni
+run'a da yazılır ([`ReapplyNexusEvent`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs)), böylece handler ikinci kez çağrılmaz:
+
+- Gelen kutusunda bekleyen sonuçlar da alınır. Yalnızca base run'ın olaylarına bakılır: zincirin sonraki run'larında olay kimlikleri başka işlemleri gösterir.
+- R'den sonra zamanlanmış işlemin sonucu atlanır: kod o komutu yeniden verirse yeni bir işlem olur. İstek kimliği tutmayan sonuç da atlanır.
+- `reset_reapply_exclude_types` içinde `NEXUS` varsa sonuçlar taşınmaz ve işlem **aynı istek kimliğiyle** yeniden çağrılır. Eski
+  `reset_reapply_type` alanı Nexus'u etkilemez (Temporal ile aynı).
+
+### 6.3 Duraklatma
+
+Duraklatılmış workflow'un giden çağrıları sürer (Temporal ile aynı). Sonuç geçmişe yazılır ama turn, duraklatma kalkınca zamanlanır.
+
+### 6.4 Metrikler ve teşhis
+
+Adlar ve etiketler Temporal'ınkilerdir; liste [12](12-host-gozlem-ui.md)'de. `nexus_outbound_requests` **her çağrıyı** (`method`, `outcome`),
+`nexus_operation_*` **işlemin sonucunu** sayar. Worker'a verilemeden ertelenen çağrı sayılmaz. `outcome`'daki hata türü worker'dan gelir, bu yüzden
+yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusFailures.OutcomeTag`](../../src/Seyir.Core/Nexus/NexusFailures.cs)).
+
+`DiagnoseWorkflow` ([11](11-api.md)): `workflow.nexus_blocked`, `workflow.nexus_retrying`, `workflow.waiting_nexus`.
+
+## 7. Testler
 
 - `NexusEndpointStoreContract`: bellek içi depo, SQLite, PostgreSQL ve MongoDB'de aynı sözleşme ([13](13-test-altyapi.md)).
 - `NexusEndpointRegistryTests`: önbellek ne zaman depoya gider, depo hatası, geç biten okuma.
@@ -372,10 +409,14 @@ parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken
   beklemesi, zincir, paylaşılan workflow, iki tarafın reset'i, bozuk jeton, hata türleri.
 - `NexusAsyncOperationTests`: .NET SDK'nın `WorkflowRunOperationHandler`'ı, çağıran ve handler ayrı namespace'lerde.
 - `MultiNodeTests.Nexus_operations_finish_when_the_caller_and_the_handler_live_on_different_nodes`: sonuç düğüm değiştirir.
+- `NexusCallbackTests.Reset_caller_takes_over_the_results_recorded_after_the_reset_point`: sonucun taşınması ve hariç tutulması.
+- `NexusAsyncOperationTests.Describe_metrics_and_a_reset_caller_follow_the_operation`: yetenek, describe, metrikler ve reset gerçek SDK ile.
+  Kesici ve iptal alanları için `FlowDescriptionTests`.
 - `StartMetadataTests.Completion_callbacks_are_validated_normalized_and_written_to_the_start_event`: API doğrulaması.
 
-## 7. Değişiklik yaparken dikkat
+## 8. Değişiklik yaparken dikkat
 
+- Sonucu geçmişe yazan yeni bir olay türü `IsNexusOutcome` ve `ReapplyNexusEvent`'e de eklenmeli; yoksa reset onu kaybeder.
 - `INexusEndpointStore`'a yeni bir yazı eklersen tablo sürümünü aynı transaction'da artırmalı; yoksa diğer düğümler
   değişikliği hiç görmez (yalnızca sürüme bakarlar).
 - `NexusEndpoint.Data` düğüm içinde paylaşılır: yanıta koymadan önce kopyala, yerinde değiştirme.
@@ -386,10 +427,10 @@ parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken
 - Run'ı kapatan ya da ardıl run doğuran yeni bir yol geri çağrıları ya teslim etmeli ya da ardıla taşımalı (`ScheduleCallbacks`,
   `CallbacksToCarry`); ikisi birden olursa çağıran sonucu erken alır, hiçbiri olmazsa süresiz bekler.
 
-## 8. Bilinen eksikler
+## 9. Bilinen eksikler
 
 - Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update ve standalone activity geri çağrıları, dış HTTP adresi yok.
-- `DescribeWorkflowExecution` bekleyen işlemleri ve geri çağrıları göstermez; duraklatılmış workflow'un çağrıları sürer.
+- `DiagnoseTaskQueue` Nexus lane'ini kapsamaz.
 - Poll'daki worker sürümü alanları (`deployment_options`) yok sayılır; öbür poll'lardaki gibi.
 - Dış (`external`) hedefli endpoint kaydedilebilir ama çağrılamaz.
 - Arayüz endpoint oluşturmaz ve değiştirmez; Temporal CLI'ın `temporal operator nexus endpoint` komutları kullanılır.

@@ -38,6 +38,8 @@ public sealed class FlowObserverTests : IAsyncLifetime
         }
 
         public void SpeculativeTurnLost(string ns) => throw new InvalidOperationException("gözlemci bozuk");
+
+        public void NexusCalled(string ns, string endpoint, string method, string outcome, TimeSpan elapsed) => throw new InvalidOperationException("gözlemci bozuk");
     }
 
     public async ValueTask InitializeAsync()

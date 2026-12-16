@@ -18,9 +18,9 @@ namespace Seyir.Sdk.Tests;
 /// </summary>
 public sealed class MetricsTests
 {
-    private sealed record Measurement(string Instrument, string? Unit, long Value, IReadOnlyDictionary<string, object?> Tags);
+    internal sealed record Measurement(string Instrument, string? Unit, long Value, IReadOnlyDictionary<string, object?> Tags);
 
-    private sealed class Recorder : IDisposable
+    internal sealed class Recorder : IDisposable
     {
         private readonly MeterListener _listener = new();
 

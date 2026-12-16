@@ -13,6 +13,7 @@ import "temporal/api/activity/v1/message.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
+import "temporal/api/nexus/v1/message.proto";
 import "temporal/api/schedule/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/workflow/v1/message.proto";
@@ -154,6 +155,8 @@ message FlowInfo {
   // Çalışan run'a sonradan eklenen başlatma istekleri (Temporal: OnConflictOptions.attach_request_id; ExecutionState.request_ids).
   // Aynı isteğin tekrarı yeni olay yazmaz, run kapanmış olsa da bu run'ı döner.
   repeated AttachedRequest attached_requests = 66;
+  // Workflow'u başlatan Nexus çağrısının endpoint, servis ve işlem adı (SDK'nın payload dönüştürücüsü için); ardıl run'lara geçer.
+  temporal.api.nexus.v1.PropagatedSerializationContext nexus_serialization_context = 67;
 }
 
 message JournalAncestor {

@@ -207,6 +207,30 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task Nexus_serialization_context_is_validated_and_returned_by_describe_and_history()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"context-{Guid.NewGuid():N}";
+            var start = Start(id);
+            start.PropagatedNexusSerializationContext = new() { Endpoint = new string('e', 1_001), Service = "Orders", Operation = "process" };
+            var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.StartWorkflowExecutionAsync(start, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, error.StatusCode);
+
+            start.PropagatedNexusSerializationContext.Endpoint = "orders";
+            await workflows.StartWorkflowExecutionAsync(start, cancellationToken: Ct);
+            var execution = new WorkflowExecution { WorkflowId = id };
+            var described = await workflows.DescribeWorkflowExecutionAsync(new() { Namespace = "default", Execution = execution }, cancellationToken: Ct);
+            Assert.Equal(start.PropagatedNexusSerializationContext, described.WorkflowExtendedInfo.PropagatedNexusSerializationContext);
+            var history = await workflows.GetWorkflowExecutionHistoryAsync(new() { Namespace = "default", Execution = execution }, cancellationToken: Ct);
+            Assert.Equal(start.PropagatedNexusSerializationContext, history.PropagatedNexusSerializationContext);
+        });
+    }
+
+    [Fact]
     public async Task Signal_with_start_keeps_summary_details_and_priority_of_the_new_run()
     {
         await using var server = await TestServer.StartAsync();

@@ -178,4 +178,20 @@ public sealed class WorkflowDiagnosticsTests
             Assert.Equal(Grpc.Core.StatusCode.NotFound, missing.StatusCode);
         }), Ct);
     }
+
+    [Fact]
+    public void Failing_and_blocked_nexus_operations_are_reported_and_waiting_ones_explained()
+    {
+        PendingNexusOperationInfo Operation(PendingNexusOperationState state, int attempt) => new()
+        {
+            Endpoint = "payments", Service = "Payments", Operation = "charge", ScheduledEventId = 5, State = state, Attempt = attempt,
+            LastAttemptFailure = attempt == 0 ? null : new Failure { Message = "upstream timeout", NexusHandlerFailureInfo = new() { Type = "UPSTREAM_TIMEOUT" } },
+        };
+        Assert.Equal(["workflow.waiting_nexus"], Codes(Running(x => x.PendingNexusOperations.Add(Operation(PendingNexusOperationState.Started, 0)))));
+        var retrying = WorkflowRules.Evaluate(Running(x => x.PendingNexusOperations.Add(Operation(PendingNexusOperationState.BackingOff, 3))), [], Now).Findings[0];
+        Assert.Equal(("workflow.nexus_retrying", FindingSeverity.Warning, 5L), (retrying.Code, retrying.Severity, retrying.EventId));
+        Assert.Contains("worker", retrying.Recommendation, StringComparison.Ordinal);
+        var blocked = WorkflowRules.Evaluate(Running(x => x.PendingNexusOperations.Add(Operation(PendingNexusOperationState.Blocked, 1))), [], Now).Findings[0];
+        Assert.Equal(("workflow.nexus_blocked", FindingSeverity.Critical), (blocked.Code, blocked.Severity));
+    }
 }

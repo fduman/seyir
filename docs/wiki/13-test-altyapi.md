@@ -74,7 +74,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
-| `FlowMachineNexusTests.cs` | 294 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal. |
+| `FlowMachineNexusTests.cs` | 439 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal, duraklatma, gözlem. |
 | `Nexus/NexusFailuresTests.cs` | 131 | Worker cevabının sınıflandırılması, hata ve link çevirisi. |
 | `Nexus/NexusEndpointRegistryTests.cs` | 138 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |
@@ -89,7 +89,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowEngineTests.cs` | 1 940 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
 | `NexusOutboundHandlerTests.cs` | 176 | Nexus çağrısının yürütülmesi: sahte hedef, sonucun yazılması, erteleme. |
-| `NexusCallbackTests.cs` | 405 | Tamamlanma geri çağrıları: sonucun çağırana ulaşması, zincir, reset, yeniden deneme, silmenin beklemesi. |
+| `NexusCallbackTests.cs` | 433 | Tamamlanma geri çağrıları: sonucun çağırana ulaşması, zincir, reset, yeniden deneme, silmenin beklemesi. |
 | `LaneTests.cs` | 579 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler; query ve Nexus görevleri. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
 | `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 388 / 180 / 92 | Backlog yazı yolu, öncelik sırası ve seviye başına gözlem, fairness (ağırlıklar, okuma konumunun altına yazma, yeni sahipte sıra), ulaşılamayan öncelikli işin bekletilmesi ve bekletilenlerin arkasındaki işlerin okunması, lane yönlendirmesi, DescribeTaskQueue ve teşhis gözlemi (bekleyen poll, son poll, reddedilen iş). |
@@ -147,7 +147,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `WorkflowRuleApiTests.cs` | 298 | Workflow kuralı RPC'leri ve hataları, namespace denetimi, yinelenen oluşturma, bozuk kural; SDK'yla engellenen başlatma; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
 | `NexusEndpointApiTests.cs` | 147 | `OperatorService` Nexus endpoint RPC'leri: yaşam döngüsü, doğrulama mesajları, sayfalama, hedef namespace'in silinememesi. |
 | `NexusOperationTests.cs` | 73 | Workflow'dan Nexus işlemi: sonuç, yeniden deneme, hata, süre aşımı. |
-| `NexusAsyncOperationTests.cs` | 163 | Arkasında workflow olan Nexus işlemi, iki namespace: sonuç, zincir, hata, paylaşılan ve reset edilen workflow, dört iptal türü. |
+| `NexusAsyncOperationTests.cs` | 282 | Arkasında workflow olan Nexus işlemi, iki namespace: sonuç, zincir, hata, paylaşılan ve reset edilen workflow, dört iptal türü, describe ve metrikler. |
 | `NexusTaskTests.cs` | 164 | Düğümün iç yoluyla verilen Nexus isteği gerçek SDK worker'ından döner; jeton, doğrulama, eski hata biçimi, `DescribeTaskQueue`. |
 
 ### 2.7 `bench/` ve `eng/`

@@ -16,6 +16,10 @@ public enum FlowObservationKind : byte
     SpeculativeRolledBack,
     /// <summary>Turn ya da activity denemesi bir runner'a poll'la verildi (<see cref="FlowObservation.TaskType"/>; <see cref="FlowObservation.Total"/>: zamanlanmadan başlamaya).</summary>
     TaskStarted,
+    /// <summary>Eşzamansız Nexus işlemi başladı (<see cref="FlowObservation.Total"/>: zamanlanmadan başlamaya).</summary>
+    NexusStarted,
+    /// <summary>Nexus işlemi bitti (<see cref="FlowObservation.AttemptDuration"/>: başlamadan sonuca; başlamadıysa yok).</summary>
+    NexusClosed,
 }
 
 public enum ActivityResult : byte
@@ -35,6 +39,7 @@ public enum ActivityResult : byte
 /// <param name="Total">Activity'nin ilk zamanlanmasından ya da run'ın başlangıcından kapanışa.</param>
 /// <param name="TaskQueue">Activity'nin ya da turn'ün task queue'su (sticky turn'de normal kuyruğun adı); null ise run'ınki.</param>
 /// <param name="TaskType">Workflow ya da Activity (Temporal: task_type).</param>
+/// <param name="Endpoint">Nexus işleminin endpoint'i.</param>
 /// <param name="Sticky">Turn sticky kuyruktan başladı (Temporal: partition=__sticky__).</param>
 public readonly record struct FlowObservation(
     FlowObservationKind Kind,
@@ -47,4 +52,5 @@ public readonly record struct FlowObservation(
     string? Reason = null,
     string? TaskQueue = null,
     string? TaskType = null,
-    bool Sticky = false);
+    bool Sticky = false,
+    string? Endpoint = null);

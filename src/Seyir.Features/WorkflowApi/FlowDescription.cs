@@ -16,7 +16,8 @@ namespace Seyir.Features.WorkflowApi;
 /// </summary>
 internal static class FlowDescription
 {
-    public static DescribeWorkflowExecutionResponse Of(FlowMachine m)
+    /// <param name="blocked">Nexus hedefinin (endpoint kimliği) devre kesicisi kapalı değil mi; null ise hiçbiri.</param>
+    public static DescribeWorkflowExecutionResponse Of(FlowMachine m, Func<string, bool>? blocked = null)
     {
         ArgumentNullException.ThrowIfNull(m);
         var info = m.Info;
@@ -43,6 +44,7 @@ internal static class FlowDescription
                 RunExpirationTime = RunExpiration(info),
                 ResetRunId = info.ResetRunId,
                 PauseInfo = FlowMachine.PauseInfoOf(info),
+                PropagatedNexusSerializationContext = info.NexusSerializationContext,
             },
         };
         // Linklerdeki istek kimliği başvuruları bununla olaya çevrilir (Temporal: request_id_infos).
@@ -59,6 +61,11 @@ internal static class FlowDescription
                 EventId = attached.EventId,
                 Buffered = attached.EventId == 0,
             };
+        }
+        // Kapanıştan sonra da: sonucun teslim edilip edilmediği ancak o zaman bellidir.
+        foreach (var callback in m.Callbacks.Values.OrderBy(c => c.Index))
+        {
+            response.Callbacks.Add(CallbackOf(callback));
         }
         if (!m.IsRunning)
         {
@@ -80,6 +87,10 @@ internal static class FlowDescription
                 ParentClosePolicy = (ParentClosePolicy)child.ParentClosePolicy,
             });
         }
+        foreach (var operation in m.NexusOperations.Values.OrderBy(o => o.ScheduledEventId))
+        {
+            response.PendingNexusOperations.Add(NexusOperation(operation, blocked?.Invoke(operation.EndpointId) == true));
+        }
         if (info.Turn is { } turn)
         {
             response.PendingWorkflowTask = new PendingWorkflowTaskInfo
@@ -93,6 +104,82 @@ internal static class FlowDescription
         }
         return response;
     }
+
+    private const string BreakerOpen = "The circuit breaker is open.";
+
+    /// <summary>Deneme sayıları biten denemelerdir (Temporal); Seyir'in kaydı sürmekte olanı da sayar.</summary>
+    private static PendingNexusOperationInfo NexusOperation(NexusOperationInfo o, bool breakerOpen)
+    {
+        bool blocked = breakerOpen && o.State == NexusOperationState.Scheduled;
+        return new PendingNexusOperationInfo
+        {
+            Endpoint = o.Endpoint,
+            Service = o.Service,
+            Operation = o.Operation,
+#pragma warning disable CS0612 // eski istemciler jetonu bu alandan okur (Temporal da ikisini doldurur)
+            OperationId = o.OperationToken,
+#pragma warning restore CS0612
+            OperationToken = o.OperationToken,
+            ScheduledEventId = o.ScheduledEventId,
+            ScheduleToCloseTimeout = o.ScheduleToCloseTimeout,
+            ScheduleToStartTimeout = o.ScheduleToStartTimeout,
+            StartToCloseTimeout = o.StartToCloseTimeout,
+            ScheduledTime = o.ScheduledTime,
+            State = o.State switch
+            {
+                NexusOperationState.BackingOff => PendingNexusOperationState.BackingOff,
+                NexusOperationState.Started => PendingNexusOperationState.Started,
+                _ => blocked ? PendingNexusOperationState.Blocked : PendingNexusOperationState.Scheduled,
+            },
+            BlockedReason = blocked ? BreakerOpen : "",
+            Attempt = o.State == NexusOperationState.Scheduled ? o.Attempt - 1 : o.Attempt,
+            LastAttemptCompleteTime = o.LastAttemptCompleteTime,
+            LastAttemptFailure = o.LastAttemptFailure,
+            NextAttemptScheduleTime = o.NextAttemptTime,
+            CancellationInfo = o.Cancellation is { } c ? Cancellation(c, breakerOpen) : null,
+        };
+    }
+
+    private static NexusOperationCancellationInfo Cancellation(NexusCancellation c, bool breakerOpen)
+    {
+        bool blocked = breakerOpen && c.State == NexusCancellationState.Scheduled;
+        return new NexusOperationCancellationInfo
+        {
+            RequestedTime = c.RequestedTime,
+            State = c.State switch
+            {
+                NexusCancellationState.Scheduled => blocked ? NexusOperationCancellationState.Blocked : NexusOperationCancellationState.Scheduled,
+                NexusCancellationState.BackingOff => NexusOperationCancellationState.BackingOff,
+                NexusCancellationState.Succeeded => NexusOperationCancellationState.Succeeded,
+                NexusCancellationState.Failed => NexusOperationCancellationState.Failed,
+                _ => NexusOperationCancellationState.Unspecified, // işlem başlayınca gönderilecek
+            },
+            BlockedReason = blocked ? BreakerOpen : "",
+            Attempt = c.State == NexusCancellationState.Scheduled ? c.Attempt - 1 : c.Attempt,
+            LastAttemptCompleteTime = c.LastAttemptCompleteTime,
+            LastAttemptFailure = c.LastAttemptFailure,
+            NextAttemptScheduleTime = c.NextAttemptTime,
+        };
+    }
+
+    private static CallbackInfo CallbackOf(CompletionCallbackInfo c) => new()
+    {
+        Callback = c.Callback,
+        Trigger = new CallbackInfo.Types.Trigger { WorkflowClosed = new CallbackInfo.Types.WorkflowClosed() },
+        RegistrationTime = c.RegistrationTime,
+        State = c.State switch
+        {
+            CompletionCallbackState.Scheduled => CallbackState.Scheduled,
+            CompletionCallbackState.BackingOff => CallbackState.BackingOff,
+            CompletionCallbackState.Succeeded => CallbackState.Succeeded,
+            CompletionCallbackState.Failed => CallbackState.Failed,
+            _ => CallbackState.Standby,
+        },
+        Attempt = c.State == CompletionCallbackState.Scheduled ? c.Attempt - 1 : c.Attempt,
+        LastAttemptCompleteTime = c.LastAttemptCompleteTime,
+        LastAttemptFailure = c.LastAttemptFailure,
+        NextAttemptScheduleTime = c.NextAttemptTime,
+    };
 
     /// <summary>Run'ın bitişi: fiilî başlangıç + run süresi, zincirin bitişini aşamaz.</summary>
     private static Timestamp? RunExpiration(FlowInfo info)

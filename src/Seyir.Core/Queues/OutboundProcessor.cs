@@ -420,7 +420,7 @@ public sealed class OutboundProcessor
         Exception? error = null;
         var record = entry.Record!;
         using (var span = SeyirTracing.Source.HasListeners()
-            ? SeyirTracing.StartDetachedTask("NexusOperationInvocation", record.FlowId, record.RunId, entry.Key.TaskId) : null)
+            ? SeyirTracing.StartDetachedTask(record.Cancel is null ? "NexusOperationInvocation" : "NexusOperationCancelation", record.FlowId, record.RunId, entry.Key.TaskId) : null)
         {
             try
             {

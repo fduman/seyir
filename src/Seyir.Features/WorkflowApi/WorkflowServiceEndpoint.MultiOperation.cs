@@ -79,7 +79,7 @@ public sealed partial class WorkflowServiceEndpoint
                 start.SearchAttributes, start.Header, start.WorkflowStartDelay)
             {
                 UserMetadata = start.UserMetadata, Priority = start.Priority, Links = start.Links, OnConflict = start.OnConflictOptions,
-                Callbacks = start.CompletionCallbacks,
+                Callbacks = start.CompletionCallbacks, NexusContext = start.PropagatedNexusSerializationContext,
             };
             (engine, startRequest) = await PrepareStartAsync(fields, signal: null, context);
         }

@@ -228,6 +228,9 @@ public sealed class SeyirNode(
     /// <summary>Kümenin Nexus endpoint'leri; deposu verilmemişse (gömülü düğüm, testler) null ve özellik kapalı.</summary>
     public NexusEndpointRegistry? NexusEndpoints { get; } = nexusEndpoints is null ? null : new(nexusEndpoints, options.Time);
 
+    /// <summary>Nexus hedeflerinin devre kesicileri; bu düğümün cell'lerinin yaptığı çağrılardan öğrenir.</summary>
+    public OutboundBreakers NexusBreakers { get; } = new(options.Time);
+
     /// <summary>
     /// Endpoint'ler bu düğümde değiştirildi: diğer düğümlere söylenir, sonraki kullanımda yeniden okurlar (ulaşılamayan düğüm
     /// en geç <see cref="NexusEndpointRegistry.RefreshInterval"/> sonra görür).
@@ -696,7 +699,7 @@ public sealed class SeyirNode(
             var services = new CellHostServices(leases, flows, journal, queue, dispatchSink, new RelayTransport(DeliverAsync), _events,
                 EngineOptions(), options.Queues, ShouldOwn, acquireGate, RetryDelayFor(options.HeartbeatInterval), options.Time, catalog,
                 SearchAttributes: SearchAttributes, BatchWakes: options.BatchWakes,
-                Nexus: NexusEndpoints is { } endpoints ? new NexusTransport(this, endpoints) : null, Breakers: new OutboundBreakers(options.Time));
+                Nexus: NexusEndpoints is { } endpoints ? new NexusTransport(this, endpoints) : null, Breakers: NexusBreakers);
             var cells = new CellController(options.NodeId, cellCount, cell => new CellHost(cell, services));
             controller.Value = cells;
 

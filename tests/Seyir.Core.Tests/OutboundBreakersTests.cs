@@ -94,4 +94,16 @@ public sealed class OutboundBreakersTests
         Assert.Equal(TimeSpan.FromSeconds(72), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, 0, open, 1));
         Assert.Equal(TimeSpan.FromMinutes(10), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, int.MaxValue, open, 0));
     }
+
+    [Fact]
+    public void Describe_sees_the_breaker_as_tripped_until_the_trial_call_succeeds()
+    {
+        var breakers = Tripped();
+        Assert.True(breakers.IsTripped(Slow));
+        Assert.False(breakers.IsTripped(Other));
+        _time.Advance(TimeSpan.FromSeconds(61));
+        Assert.True(breakers.IsTripped(Slow)); // deneme çağrısı henüz yapılmadı
+        Call(breakers, Slow, BreakerReport.Success);
+        Assert.False(breakers.IsTripped(Slow));
+    }
 }

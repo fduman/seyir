@@ -1,5 +1,6 @@
 extern alias protocol;
 extern alias sdk;
+using Microsoft.Extensions.DependencyInjection;
 using NexusRpc;
 using NexusRpc.Handlers;
 using Temporalio.Client;
@@ -197,6 +198,57 @@ public sealed class NexusAsyncOperationTests
                 Assert.Equal("Running", (await order.DescribeAsync()).Status.ToString());
                 await order.TerminateAsync();
             }
+        });
+    }
+
+    [Fact]
+    public async Task Describe_metrics_and_a_reset_caller_follow_the_operation()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var recorder = new MetricsTests.Recorder(server.Services.GetRequiredService<Observability.SeyirMetrics>().Meter);
+        using var channel = server.OpenChannel();
+        var api = new WorkflowServiceClient(channel);
+        Assert.True((await api.GetSystemInfoAsync(new(), cancellationToken: Ct)).Capabilities.Nexus);
+        await WithWorkersAsync(server, async (caller, handler, endpoint, queue) =>
+        {
+            async Task<protocol::Temporalio.Api.WorkflowService.V1.DescribeWorkflowExecutionResponse> DescribeAsync(ITemporalClient client, string id) =>
+                await api.DescribeWorkflowExecutionAsync(new() { Namespace = client.Options.Namespace, Execution = new() { WorkflowId = id } }, cancellationToken: Ct);
+
+            string id = $"order-{Guid.NewGuid():N}";
+            var handle = await StartAsync(caller, endpoint, queue, id + "|wait");
+            await StartedAsync(handle);
+            var pending = Assert.Single((await DescribeAsync(caller, handle.Id)).PendingNexusOperations);
+            Assert.Equal((endpoint, "Started", 1), (pending.Endpoint, pending.State.ToString(), pending.Attempt));
+            Assert.NotEmpty(pending.OperationToken);
+            Assert.Equal("Standby", Assert.Single((await DescribeAsync(handler, id)).Callbacks).State.ToString());
+
+            var order = handler.GetWorkflowHandle<NexusOrderWorkflow>(id);
+            await order.SignalAsync(w => w.FinishAsync());
+            Assert.Equal("bitti:wait", await handle.GetResultAsync());
+            while (Assert.Single((await DescribeAsync(handler, id)).Callbacks).State.ToString() != "Succeeded")
+            {
+                await Task.Delay(50, Ct); // teslimin sonucu çağıranın kapanışından sonra yazılabilir
+            }
+
+            // Sonuç yeni run'a taşınır: handler ikinci kez çağrılmaz.
+            var history = (await handle.FetchHistoryAsync()).Events;
+            var reset = await api.ResetWorkflowExecutionAsync(new ResetRequest
+            {
+                Namespace = caller.Options.Namespace,
+                WorkflowExecution = new() { WorkflowId = handle.Id },
+                WorkflowTaskFinishEventId = history.SkipWhile(e => e.EventType.ToString() != "NexusOperationScheduled")
+                    .First(e => e.EventType.ToString() == "WorkflowTaskCompleted").EventId,
+                Reason = "deneme",
+                RequestId = Guid.NewGuid().ToString(),
+            }, cancellationToken: Ct);
+            var run = caller.GetWorkflowHandle<NexusOrderCallerWorkflow, string>(handle.Id, reset.RunId);
+            Assert.Equal("bitti:wait", await run.GetResultAsync());
+            Assert.Equal("Completed", (await order.DescribeAsync()).Status.ToString());
+
+            Assert.True(recorder.Has("nexus_outbound_requests", ("namespace", caller.Options.Namespace), ("destination", endpoint), ("method", "StartOperation"), ("outcome", "pending")));
+            (string, string)[] tags = [("namespace", caller.Options.Namespace), ("nexus_endpoint", endpoint), ("workflowType", "NexusOrderCallerWorkflow")];
+            Assert.True(recorder.Has("nexus_operation_success", tags));
+            Assert.True(recorder.Has("nexus_operation_start_to_close_latency", [.. tags, ("outcome", "succeeded")]));
         });
     }
 

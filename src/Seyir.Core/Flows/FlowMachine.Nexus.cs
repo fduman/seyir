@@ -321,6 +321,8 @@ public sealed partial class FlowMachine
         {
             AddNexusTimeout(operation, TimeoutType.StartToClose, now + toClose);
         }
+        Pending.Observations.Add(new FlowObservation(FlowObservationKind.NexusStarted, Endpoint: operation.Endpoint,
+            Total: now - operation.ScheduledTime.ToDateTimeOffset()));
         AddExternal(now, NexusStartedEvent(operation, outcome.Links, now));
         SendNexusCancellation(operation, now);
     }
@@ -366,6 +368,7 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Invalid;
         }
+        ObserveNexusClosed(operation, outcome, now);
         RemoveNexusOperation(operation.ScheduledEventId);
         if (started is null)
         {
@@ -431,8 +434,27 @@ public sealed partial class FlowMachine
     /// <summary>İşlem bitti: kayıt silinir, sonuç olayı workflow'a gider.</summary>
     private void FinishNexusOperation(NexusOperationInfo operation, HistoryEvent outcome, DateTimeOffset now)
     {
+        ObserveNexusClosed(operation, outcome, now);
         RemoveNexusOperation(operation.ScheduledEventId);
         AddExternal(now, outcome);
+    }
+
+    private void ObserveNexusClosed(NexusOperationInfo operation, HistoryEvent outcome, DateTimeOffset now)
+    {
+        // Başarısızlığın kaynağı (Temporal: reason etiketi): handler hatası, çağıranın reddettiği cevap ya da işlemin kendi sonucu.
+        var cause = outcome.NexusOperationFailedEventAttributes?.Failure?.Cause;
+        Pending.Observations.Add(new FlowObservation(FlowObservationKind.NexusClosed, Endpoint: operation.Endpoint,
+            Result: outcome.EventType switch
+            {
+                EventType.NexusOperationCompleted => ActivityResult.Succeeded,
+                EventType.NexusOperationCanceled => ActivityResult.Canceled,
+                EventType.NexusOperationTimedOut => ActivityResult.TimedOut,
+                _ => ActivityResult.Failed,
+            },
+            TimeoutType: outcome.NexusOperationTimedOutEventAttributes?.Failure?.Cause?.TimeoutFailureInfo?.TimeoutType ?? TimeoutType.Unspecified,
+            Reason: cause?.NexusHandlerFailureInfo is not null ? "handler_error" : cause?.ServerFailureInfo is not null ? "caller_error" : "operation_error",
+            AttemptDuration: operation.StartedTime is { } started ? now - started.ToDateTimeOffset() : null,
+            Total: now - operation.ScheduledTime.ToDateTimeOffset()));
     }
 
     private void RemoveNexusOperation(long id)
@@ -731,6 +753,81 @@ public sealed partial class FlowMachine
     }
 
     // ------------------------------------------------------------------ reset
+
+    /// <summary>
+    /// Reset'te taban run'ın R'den sonraki Nexus olayı yeni run'a taşınabilir mi. Komut olayları (zamanlama, iptal isteği)
+    /// taşınmaz: workflow kodu onları yeniden verir.
+    /// </summary>
+    internal static bool IsNexusOutcome(HistoryEvent e) => e.EventType is EventType.NexusOperationStarted or EventType.NexusOperationCompleted
+        or EventType.NexusOperationFailed or EventType.NexusOperationCanceled or EventType.NexusOperationTimedOut
+        or EventType.NexusOperationCancelRequestCompleted or EventType.NexusOperationCancelRequestFailed;
+
+    /// <summary>
+    /// Taban run'da R'den sonra gelen sonuç yeni run'a (Temporal: CherryPick). İşlem R'den sonra zamanlanmışsa, istek kimliği
+    /// tutmuyorsa ya da durum uymuyorsa atlanır. Yeniden kurarken kuyruğa giren çağrı bayatlar, yapılmaz.
+    /// </summary>
+    private void ReapplyNexusEvent(HistoryEvent e, DateTimeOffset now)
+    {
+        var copy = e.Clone();
+        copy.EventId = 0;
+        copy.EventTime = Timestamp.FromDateTimeOffset(now);
+        copy.Version = Info.LastWriteVersion;
+        NexusOperationInfo? Find(long id, string requestId) =>
+            _nexus is not null && _nexus.TryGetValue(id, out var found) && (requestId.Length == 0 || found.RequestId == requestId) ? found : null;
+
+        switch (e.AttributesCase)
+        {
+            case HistoryEvent.AttributesOneofCase.NexusOperationStartedEventAttributes:
+                var started = e.NexusOperationStartedEventAttributes;
+                if (Find(started.ScheduledEventId, started.RequestId) is not { State: not NexusOperationState.Started } starting)
+                {
+                    return;
+                }
+                starting.State = NexusOperationState.Started;
+                starting.OperationToken = started.OperationToken;
+                starting.StartedTime = copy.EventTime;
+                starting.NextAttemptTime = null;
+                Pending.UpsertNexus.Add(starting.ScheduledEventId);
+                if (Positive(starting.StartToCloseTimeout) is { } toClose)
+                {
+                    AddNexusTimeout(starting, TimeoutType.StartToClose, now + toClose);
+                }
+                Append(copy);
+                SendNexusCancellation(starting, now);
+                return;
+            case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestCompletedEventAttributes:
+            case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestFailedEventAttributes:
+                long canceled = e.NexusOperationCancelRequestCompletedEventAttributes?.ScheduledEventId
+                    ?? e.NexusOperationCancelRequestFailedEventAttributes.ScheduledEventId;
+                if (Find(canceled, "") is not { Cancellation: { State: not (NexusCancellationState.Succeeded or NexusCancellationState.Failed) } })
+                {
+                    return;
+                }
+                FoldNexus(copy, nodeId: 0, now);
+                Pending.UpsertNexus.Add(canceled);
+                break;
+            default:
+                var (id, requestId) = e.AttributesCase switch
+                {
+                    HistoryEvent.AttributesOneofCase.NexusOperationCompletedEventAttributes =>
+                        (e.NexusOperationCompletedEventAttributes.ScheduledEventId, e.NexusOperationCompletedEventAttributes.RequestId),
+                    HistoryEvent.AttributesOneofCase.NexusOperationFailedEventAttributes =>
+                        (e.NexusOperationFailedEventAttributes.ScheduledEventId, e.NexusOperationFailedEventAttributes.RequestId),
+                    HistoryEvent.AttributesOneofCase.NexusOperationCanceledEventAttributes =>
+                        (e.NexusOperationCanceledEventAttributes.ScheduledEventId, e.NexusOperationCanceledEventAttributes.RequestId),
+                    HistoryEvent.AttributesOneofCase.NexusOperationTimedOutEventAttributes =>
+                        (e.NexusOperationTimedOutEventAttributes.ScheduledEventId, e.NexusOperationTimedOutEventAttributes.RequestId),
+                    _ => (0, ""),
+                };
+                if (Find(id, requestId) is null)
+                {
+                    return;
+                }
+                RemoveNexusOperation(id);
+                break;
+        }
+        Append(copy);
+    }
 
     /// <summary>
     /// Nexus olaylarının reset'teki karşılığı: biten işlem silinir, süren işlem aynı istek kimliğiyle yeniden çağrılır

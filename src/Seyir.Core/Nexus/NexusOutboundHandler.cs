@@ -30,8 +30,8 @@ public interface INexusTransport
 /// Giden kuyruktaki Nexus çağrılarını yapar (Temporal: nexusoperations invocation task executor): işlemi flow'dan, girdiyi
 /// zamanlama olayından okur, worker'ın cevabını işlemin sonucu olarak flow'a yazar. Çağrı sırasında flow'un kilidi tutulmaz.
 /// </summary>
-public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport transport, OutboundBreakers breakers, int maxResultBytes, TimeProvider time)
-    : IOutboundHandler
+public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport transport, OutboundBreakers breakers, int maxResultBytes, TimeProvider time,
+    IFlowObserver? observer = null) : IOutboundHandler
 {
     /// <summary>Tek çağrının süresi (Temporal: matching'in 11 sn'lik görev süresinden 1 sn pay).</summary>
     public static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(10);
@@ -93,7 +93,8 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
             Request = RequestOf(source, work, scheduled),
             OperationTimeout = OperationTimeout(operation, scheduled.NexusOperationScheduledEventAttributes, elapsed),
         };
-        var answer = await transport.OfferAsync(target, endpoint.Data.Worker.TaskQueue, task, limit < RequestTimeout ? limit : RequestTimeout, ct);
+        var answer = await OfferAsync(work.RealmName, operation.Endpoint, "StartOperation", target, endpoint.Data.Worker.TaskQueue, task,
+            limit < RequestTimeout ? limit : RequestTimeout, ct);
         var (outcome, targetFailed) = NexusFailures.Classify(answer, maxResultBytes, MaxTokenBytes, Random.Shared.NextDouble());
         return await RecordAsync(source, record, operation, outcome, targetFailed ? OutboundResult.TargetFailed : OutboundResult.Answered, ct);
     }
@@ -105,10 +106,11 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
     private async ValueTask<OutboundResult> CancelAsync(OutboundRecord record, CancellationToken ct)
     {
         var source = SourceOf(record);
-        if (await engine.ReadAsync(source, m => m.NexusCancellationOf(record)?.Clone(), ct) is not { } operation)
+        if (await engine.ReadAsync(source, m => m.NexusCancellationOf(record) is { } o ? new Work(o.Clone(), m.Info.RealmName) : null, ct) is not { } work)
         {
             return OutboundResult.NotCalled;
         }
+        var operation = work.Operation;
         async ValueTask<OutboundResult> RecordAsync(Failure? failure, bool retryable, OutboundResult result)
         {
             double? jitter = retryable ? Random.Shared.NextDouble() : null;
@@ -162,10 +164,19 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
             },
         };
         request.Header.Add(scheduled.NexusOperationScheduledEventAttributes.NexusHeader);
-        var answer = await transport.OfferAsync(target, endpoint.Data.Worker.TaskQueue,
+        var answer = await OfferAsync(work.RealmName, operation.Endpoint, "CancelOperation", target, endpoint.Data.Worker.TaskQueue,
             new NexusTask { TaskId = Guid.CreateVersion7().ToString(), Request = request }, limit, ct);
         var (failure, retryable) = NexusFailures.ClassifyCancel(answer);
         return await RecordAsync(failure, retryable, retryable ? OutboundResult.TargetFailed : OutboundResult.Answered);
+    }
+
+    private async ValueTask<NexusOfferResult> OfferAsync(string ns, string endpoint, string method, RealmId target, string taskQueue, NexusTask task,
+        TimeSpan timeout, CancellationToken ct)
+    {
+        long start = time.GetTimestamp();
+        var answer = await transport.OfferAsync(target, taskQueue, task, timeout, ct);
+        observer?.NexusCalled(ns, endpoint, method, NexusFailures.OutcomeTag(answer), time.GetElapsedTime(start));
+        return answer;
     }
 
     public async ValueTask<bool> DeferAsync(OutboundRecord record, OutboundDeferral reason, CancellationToken ct)

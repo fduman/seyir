@@ -32,7 +32,7 @@ public sealed partial class FlowMachine
     /// (başlamamışsa önce sunucu adına başlatılır) ResetWorkflow nedeniyle başarısız yazılır, base'in R'den sonraki signal'ları yeniden uygulanır ve yeni turn ilk
     /// denemeyle zamanlanır. <paramref name="reapply"/> sırayla uygulanır: signal'lar ve (yalnızca base'den) devralınan
     /// child'ların R'den sonraki olayları (Temporal: reapplyChildEvents; başlama, başlatılamama, kapanış) ve başlatma eklemeleri
-    /// (<see cref="AttachToRun"/>). Kaydı olmayan ya da
+    /// (<see cref="AttachToRun"/>), base'in sürdürdüğü Nexus işlemlerinin sonuçları (<see cref="ReapplyNexusEvent"/>). Kaydı olmayan ya da
     /// başka bir child'a ait olaylar ve diğer türler atlanır. Update'ler (kabul edilmiş ya da geçmişe yazılmış istekler)
     /// yeni run'a UpdateAdmitted olarak yazılır (Temporal: origin REAPPLY); runner onları yeniden işler.
     /// </summary>
@@ -41,7 +41,7 @@ public sealed partial class FlowMachine
         ArgumentNullException.ThrowIfNull(reapply);
         ResetBaseRunId = baseRunId;
         var turn = Info.Turn ?? throw new InvalidOperationException("A rebuilt run must have a workflow task.");
-        var events = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null || IsChildEvent(e) || IsOptionsUpdated(e) || ReappliedUpdate(e) is not null).ToList();
+        var events = reapply.Where(e => e.WorkflowExecutionSignaledEventAttributes is not null || IsChildEvent(e) || IsNexusOutcome(e) || IsOptionsUpdated(e) || ReappliedUpdate(e) is not null).ToList();
         int signalCount = events.Count(e => e.WorkflowExecutionSignaledEventAttributes is not null);
         int updateCount = events.Select(ReappliedUpdate).Where(r => r is not null).Select(r => r!.Meta.UpdateId).Distinct(StringComparer.Ordinal).Count();
         // Sınırı aşan reset reddedilir: yoksa yeni run doğduğu yazıda sonlandırılırdı (Temporal bunu denetlemez). Child
@@ -93,6 +93,11 @@ public sealed partial class FlowMachine
                 if (IsOptionsUpdated(e))
                 {
                     ReapplyOptionsUpdated(e, now);
+                    continue;
+                }
+                if (IsNexusOutcome(e))
+                {
+                    ReapplyNexusEvent(e, now);
                     continue;
                 }
                 if (e.WorkflowExecutionSignaledEventAttributes is not { } s)

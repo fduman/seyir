@@ -71,7 +71,7 @@ Diğer kurallar yürürlüğe girer, düğüm cell almaya devam eder. Bozuk gird
 [`Encode`](../../src/Seyir.Core/Rules/WorkflowRuleStore.cs#L275) onu sonraki yazılarda ham baytlarıyla geri yazar (yeni
 sürümün kuralı kaybolmasın). Yalnızca silinebilir; uzatma `InvalidArgument` döner, aynı kimlikte (ve okunabildiyse aynı namespace'te) yeni kural `AlreadyExists`.
 100 kural sınırına sayılır. Düğüm her bozuk girdiyi bir kez bildirir
-([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L323)): `Error` log (olay 1306) ve
+([`SeyirNode.Apply`](../../src/Seyir.Features/Node/SeyirNode.cs#L326)): `Error` log (olay 1306) ve
 `seyir_rule_decode_failures` sayacı. Kaydın kendisi okunamazsa (depo hatası, base64 ya da üst düzey alanlar bozuk) eski
 davranış sürer: okuma hata verir, son bilinen kurallar yürürlükte kalır ve düğüm yeniden dener; hiç okuyamamış düğüm cell
 almaz.
@@ -230,7 +230,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
   signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
   ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
-  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1254)).
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1259)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
   ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1378)); `PlanQuery` `NotReady` döner (#L1427).
@@ -270,11 +270,11 @@ activity retry politikasına göre yeniden denenir.
 - `seyir_rule_decode_failures`: düğümün çözemeyip atladığı kural girdileri (her biri bir kez; yukarıda).
 - `seyir_held_workflows`: çalışan ve bir `HOLD` kuralına uyan workflow'lar (`BLOCK_START` kuralında yalnızca kuraldan sonra
   başlamış olanlar: `StartTime > CreatedAt`, kural kitabıyla aynı sınır). İlk cell'in sahibi dakikada bir görünürlük
-  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L398)); diğer düğümler yazmaz.
+  deposunda sayar ([`CountHeldWorkflowsAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L401)); diğer düğümler yazmaz.
   Yaklaşıktır: örtüşen kurallar iki kez sayılır, continue-as-new run'ları kendi başlangıcıyla eşleşir.
 - `DescribeWorkflowRule.running_workflows`: kurala uyan açık workflow sayısı (`ExecutionStatus IN ('Running', 'Paused')`:
   duraklatılmış workflow görünürlükte `Paused`'tır ama açıktır; aynı sayım,
-  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L445)).
+  [`CountRunningAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L448)).
 - Teşhis (`DiagnoseWorkflow`): durdurulan workflow'da `workflow.held` bulgusu; "alınmadı" denetimleri yapılmaz.
 
 ## Yeni başlatmayı engelleme (BLOCK_START)
@@ -317,7 +317,7 @@ sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler
 
 **Değerlendirme** (Temporal'daki üç yer):
 
-1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L977), yalnızca `attempt`
+1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L982), yalnızca `attempt`
    ≤ 1). Uyarsa duraklatma yazılır (sonuç `Ok`, ama `StartedTime` boş kalır) ve lane'in görevi düşer; worker'a iş
    verilmez (`FlowTaskStarter.StartStepAsync` başlamayı `StartedTime`'a bakarak anlar). Eager activity'de de
    değerlendirilir (Temporal'da eager başlatma bu yoldan geçmez). Elle sürdürülen (`UnpauseActivity`) ilk deneme, kural

@@ -69,6 +69,9 @@ public sealed record FlowStartRequest(
     /// <summary>Zincir bitince sonucun bildirileceği yerler (Temporal: completion_callbacks); ardıl run'lara taşınır.</summary>
     public IReadOnlyList<Callback> Callbacks { get; init; } = [];
 
+    /// <summary>Başlatan Nexus çağrısının adları (Temporal: propagated_nexus_serialization_context); ardıl run'lara taşınır.</summary>
+    public Temporalio.Api.Nexus.V1.PropagatedSerializationContext? NexusContext { get; init; }
+
     /// <summary>Realm'in adı (Temporal: namespace); hedef namespace'i boş komutların olaylarına yazılır.</summary>
     public string? RealmName { get; init; }
 
@@ -601,6 +604,7 @@ public sealed partial class FlowMachine
             UserMetadata = request.UserMetadata,
             Priority = request.Priority,
             CloseWatcher = request.Watcher,
+            NexusSerializationContext = request.NexusContext,
         };
 
         var machine = new FlowMachine(info, nextEventId: 1, [], [], [], [], limits ?? FlowMachineLimits.Default);
@@ -633,6 +637,7 @@ public sealed partial class FlowMachine
             CronSchedule = cronSchedule,
             Priority = request.Priority,
             EagerExecutionAccepted = eagerTurn is not null && delay == TimeSpan.Zero,
+            PropagatedNexusSerializationContext = request.NexusContext,
         };
         started.UserMetadata = request.UserMetadata;
         started.Links.AddRange(request.Links);
@@ -1940,6 +1945,7 @@ public sealed partial class FlowMachine
             Parent = ParentOf(Info),
             Watcher = Info.CloseWatcher,
             Callbacks = CallbacksToCarry(),
+            NexusContext = Info.NexusSerializationContext,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), initiator, attempt, failure, lastCompletionResult, ChainStart),
@@ -3609,6 +3615,7 @@ public sealed partial class FlowMachine
             Parent = ParentOf(Info),
             Watcher = Info.CloseWatcher,
             Callbacks = CallbacksToCarry(),
+            NexusContext = Info.NexusSerializationContext,
             Priority = Info.Priority,
             Continuation = new FlowContinuation(Guid.Parse(Info.RunId, CultureInfo.InvariantCulture), Guid.Parse(FirstRunId, CultureInfo.InvariantCulture),
                 Info.ExecutionExpirationTime?.ToDateTimeOffset(), ContinueAsNewInitiator.Workflow, Attempt: 1, a.Failure, a.LastCompletionResult, ChainStart),
