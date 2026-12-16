@@ -60,6 +60,12 @@ public sealed record FlowStartRequest(
     /// <summary>TerminateExisting eski TerminateIfRunning yeniden kullanım politikasından geldi (sonlandırma nedeni için).</summary>
     public bool FromTerminateIfRunning { get; init; }
 
+    /// <summary>İsteğin linkleri (Temporal: links): yeni run'ın başlangıç olayına yazılır.</summary>
+    public IReadOnlyList<Link> Links { get; init; } = [];
+
+    /// <summary>UseExisting çalışan run'ı bulunca isteğin ona eklenecek kısımları (Temporal: OnConflictOptions); null ise run değişmez.</summary>
+    public FlowAttachOptions? OnConflict { get; init; }
+
     /// <summary>Realm'in adı (Temporal: namespace); hedef namespace'i boş komutların olaylarına yazılır.</summary>
     public string? RealmName { get; init; }
 
@@ -96,6 +102,11 @@ public sealed record FlowStartRequest(
     public Failure? ContinuedFailure { get; init; }
 }
 
+/// <summary>Başlatma isteğinin çalışan run'a eklenecek kısımları (Temporal: OnConflictOptions).</summary>
+/// <param name="RequestId">İstek kimliği eklenir: aynı isteğin tekrarı bu run'ı bulur.</param>
+/// <param name="Links">İsteğin linkleri <c>WorkflowExecutionOptionsUpdated</c> olayına yazılır.</param>
+public sealed record FlowAttachOptions(bool RequestId, bool Links);
+
 /// <summary>Eager başlatmada ilk turn'ü alacak worker (poll kimliği ve istek kimliği).</summary>
 public sealed record FlowEagerTurn(string Identity, string RequestId);
 
@@ -109,7 +120,11 @@ public sealed record FlowParent(string RealmId, string RealmName, string FlowId,
 /// Bir signal (Temporal: SignalWorkflowExecution / SignalWithStart'ın signal kısmı). <see cref="External"/>: signal'ı
 /// başka bir workflow gönderdiyse o çalıştırma (Temporal: external_workflow_execution).
 /// </summary>
-public sealed record FlowSignal(string Name, Payloads? Input, Header? Header, string Identity, string RequestId, WorkflowExecution? External = null);
+public sealed record FlowSignal(string Name, Payloads? Input, Header? Header, string Identity, string RequestId, WorkflowExecution? External = null)
+{
+    /// <summary>İsteğin linkleri (Temporal: links): signal olayına yazılır.</summary>
+    public IReadOnlyList<Link> Links { get; init; } = [];
+}
 
 /// <summary>
 /// Önceki run'dan devralınan zincir bilgisi (Temporal: WorkflowExecutionStartedEventAttributes'in continued_* alanları).
@@ -302,6 +317,12 @@ public sealed record FlowMachineLimits
 
     /// <summary>Bir çalıştırmanın kabul ettiği en çok signal (Temporal: MaximumSignalsPerExecution 10000).</summary>
     public int MaxSignalsPerRun { get; init; } = 10_000;
+
+    /// <summary>
+    /// Çalışan bir run'a eklenebilecek en çok başlatma isteği (<see cref="FlowMachine.AttachToRun"/>). Kimlikler run'ın her
+    /// yazısında kodlanan bilgisinde durur; Temporal'da karşılığı olmayan bir sınır.
+    /// </summary>
+    public int MaxAttachedRequests { get; init; } = 2_000;
 
     /// <summary>
     /// Realm'in saklama süresi (Temporal: namespace retention): run kapanırken kapanış zamanı + bu süreye silme alarmı kurulur.
@@ -585,6 +606,7 @@ public sealed partial class FlowMachine
             EagerExecutionAccepted = eagerTurn is not null && delay == TimeSpan.Zero,
         };
         started.UserMetadata = request.UserMetadata;
+        started.Links.AddRange(request.Links);
         if (request.Parent is { } parent)
         {
             var attrs = started.WorkflowExecutionStartedEventAttributes;
@@ -1101,7 +1123,8 @@ public sealed partial class FlowMachine
 
     /// <summary>Signal: turn çalışıyorsa gelen kutusuna, değilse journal'a; gerekiyorsa turn zamanlanır.</summary>
     public FlowOpResult Signal(string signalName, Payloads? input, Header? header, string identity, string requestId, DateTimeOffset now,
-        WorkflowExecution? external = null)
+        WorkflowExecution? external = null,
+        IReadOnlyList<Link>? links = null)
     {
         // Aynı istek zaten kabul edildi (yanıtı kaybolmuş, istemci yeniden denedi: iletim, cell devri): yazmadan Ok.
         // Temporal gibi kapanış denetiminden önce: teslim edilmiş bir dış signal'ın tekrarı, hedef kapandıktan sonra
@@ -1140,7 +1163,7 @@ public sealed partial class FlowMachine
         {
             Info.SignalRequestIds.Add(requestId);
         }
-        AddExternal(now, SignaledEvent(new FlowSignal(signalName, input, header, identity, requestId, external), now));
+        AddExternal(now, SignaledEvent(new FlowSignal(signalName, input, header, identity, requestId, external) { Links = links ?? [] }, now));
         return FlowOpResult.Ok;
     }
 
@@ -1179,6 +1202,7 @@ public sealed partial class FlowMachine
             RequestId = signal.RequestId,
             ExternalWorkflowExecution = signal.External,
         };
+        signaled.Links.AddRange(signal.Links);
         return signaled;
     }
 
@@ -1190,7 +1214,7 @@ public sealed partial class FlowMachine
     public FlowOpResult SignalFromStart(FlowSignal signal, DateTimeOffset now)
     {
         ArgumentNullException.ThrowIfNull(signal);
-        var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now);
+        var result = Signal(signal.Name, signal.Input, signal.Header, signal.Identity, signal.RequestId, now, links: signal.Links);
         bool startDelay = Info.FirstTurnTime is not null && string.IsNullOrEmpty(Info.CronSchedule) && Info.Attempt <= 1 && FirstRunId == Info.RunId;
         if (result == FlowOpResult.Ok && IsRunning && startDelay && HeldBy is null && !IsPaused) // kabul edilmiş signal'ın tekrarı kapanmış run'a da Ok döner
         {
@@ -2607,6 +2631,7 @@ public sealed partial class FlowMachine
         foreach (var e in events)
         {
             e.EventId = NextEventId++;
+            RecordAttachedRequest(e);
             if (_commandDecoration is { } command && IsCommandEvent(e.EventType))
             {
                 e.UserMetadata = command.UserMetadata;

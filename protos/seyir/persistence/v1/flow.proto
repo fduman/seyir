@@ -151,6 +151,9 @@ message FlowInfo {
   // Workflow duraklatıldı (Temporal: PauseWorkflowExecution); boşsa çalışıyor. Dışarıya status PAUSED olarak görünür, iç
   // status Running kalır.
   FlowPause pause = 65;
+  // Çalışan run'a sonradan eklenen başlatma istekleri (Temporal: OnConflictOptions.attach_request_id; ExecutionState.request_ids).
+  // Aynı isteğin tekrarı yeni olay yazmaz, run kapanmış olsa da bu run'ı döner.
+  repeated AttachedRequest attached_requests = 66;
 }
 
 message JournalAncestor {
@@ -625,4 +628,10 @@ message WorkflowRule {
   bool activity_pause = 12;
   // Activity koşulu (Temporal: ActivityStartingTrigger.predicate); boşsa hiçbir activity (Temporal).
   string activity_predicate = 13;
+}
+
+// Çalışan run'a eklenen başlatma isteği ve onu yazan WorkflowExecutionOptionsUpdated olayı (gelen kutusunda bekliyorsa 0).
+message AttachedRequest {
+  string request_id = 1;
+  int64 event_id = 2;
 }

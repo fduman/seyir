@@ -10,6 +10,7 @@ using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
+using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.History.V1;
 
@@ -753,6 +754,63 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var started = newHistory[0].WorkflowExecutionStartedEventAttributes;
         Assert.Equal(replaced.RunId.ToString(), started.FirstExecutionRunId); // yeni zincir
         Assert.Equal("", started.ContinuedExecutionRunId);
+    }
+
+    private static FlowStartRequest AttachRequest(string requestId) => Request(requestId: requestId) with
+    {
+        ConflictPolicy = WorkflowIdConflictPolicy.UseExisting,
+        OnConflict = new FlowAttachOptions(RequestId: true, Links: true),
+        Links = [new Link { BatchJob = new Link.Types.BatchJob { JobId = $"job-{requestId}" } }],
+    };
+
+    [Fact]
+    public async Task Start_attaches_its_request_to_the_running_run_once()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "r1"), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+
+        var attached = await engine.StartAsync(AttachRequest("r2"), Ct);
+        Assert.Equal((FlowCallStatus.Ok, first.RunId, false, true), (attached.Status, attached.RunId, attached.Started, attached.Attached));
+        var again = await NewEngine().StartAsync(AttachRequest("r2"), Ct); // önbelleksiz motor: kimlik kalıcı
+        Assert.Equal((FlowCallStatus.Ok, first.RunId, false, true), (again.Status, again.RunId, again.Started, again.Attached));
+
+        var history = await HistoryAsync(engine, flow);
+        Assert.Equal([EventType.WorkflowExecutionStarted, EventType.WorkflowTaskScheduled, EventType.WorkflowExecutionOptionsUpdated],
+            history.Select(e => e.EventType)); // tek olay, yeni turn yok
+        Assert.Equal(("r2", true), (history[2].WorkflowExecutionOptionsUpdatedEventAttributes.AttachedRequestId, history[2].WorkerMayIgnore));
+        Assert.Equal("job-r2", Assert.Single(history[2].Links).BatchJob.JobId);
+    }
+
+    [Fact]
+    public async Task An_attached_request_still_finds_its_run_after_the_run_closed()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "r1"), Ct);
+        var flow = new FlowRef(Realm, "order-1", first.RunId);
+        await engine.StartAsync(AttachRequest("r2"), Ct);
+        await CompleteRunAsync(engine, flow);
+
+        var cold = NewEngine();
+        var again = await cold.StartAsync(AttachRequest("r2"), Ct);
+        Assert.Equal((FlowCallStatus.Ok, first.RunId, false, WorkflowExecutionStatus.Completed), (again.Status, again.RunId, again.Started, again.RunStatus));
+
+        // Eklenmemiş istek kapanmış run'ın ID'sini olağan politikayla yeniden kullanır.
+        var other = await cold.StartAsync(AttachRequest("r3"), Ct);
+        Assert.Equal((FlowCallStatus.Ok, true, false), (other.Status, other.Started, other.Attached));
+        Assert.NotEqual(first.RunId, other.RunId);
+        var started = (await HistoryAsync(cold, new FlowRef(Realm, "order-1", other.RunId)))[0];
+        Assert.Equal("job-r3", Assert.Single(started.Links).BatchJob.JobId);
+    }
+
+    [Fact]
+    public async Task Attach_is_refused_when_the_run_cannot_hold_more_requests()
+    {
+        var engine = NewEngine(new FlowEngineOptions { Time = _time, MachineLimits = new FlowMachineLimits { MaxAttachedRequests = 1 } });
+        await engine.StartAsync(Request(requestId: "r1"), Ct);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(AttachRequest("r2"), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Invalid, (await engine.StartAsync(AttachRequest("r3"), Ct)).Status);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(AttachRequest("r2"), Ct)).Status); // tekrar yine bulunur
     }
 
     [Fact]

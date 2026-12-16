@@ -148,6 +148,9 @@ public readonly record struct FlowCallResult(FlowCallStatus Status, Guid RunId =
     /// <summary>Başlatmada dönen run'ın zincirindeki ilk run (continue-as-new öncesi; Temporal: first_execution_run_id).</summary>
     public string? FirstRunId { get; init; }
 
+    /// <summary>Başlatma isteği çalışan run'a eklendi ya da önceden eklenmişti (yanıttaki link istek kimliğini gösterir).</summary>
+    public bool Attached { get; init; }
+
     /// <summary><see cref="FlowCallStatus.Blocked"/>: başlatmayı engelleyen workflow kuralının kimliği.</summary>
     public string? BlockedBy { get; init; }
 
@@ -641,6 +644,13 @@ public sealed partial class FlowEngine
                     return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, // aynı isteğin tekrarı (Temporal: Started = true)
                         RunStatus: currentStatus), null);
                 }
+                if (request.OnConflict is { RequestId: true } && await ReadAsync(currentRef, m => m.HasAttachedRequest(request.RequestId), ct))
+                {
+                    // Bu run'a eklenmiş isteğin tekrarı, run kapanmış olsa da (Temporal: RequestIds denetimi yeniden kullanım
+                    // politikasından önce). Yalnızca ekleme isteyen isteklerde bakılır: diğerlerinin ek okuma maliyeti olmasın.
+                    return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus) { Attached = true },
+                        null);
+                }
                 if (current.Status == FlowRunStatus.Running)
                 {
                     var running = currentRef;
@@ -661,6 +671,14 @@ public sealed partial class FlowEngine
                     {
                         case WorkflowIdConflictPolicy.UseExisting when request.InitialSignal is { } signal:
                             result = await UpdateAsync(running, (m, now) => m.SignalFromStart(signal, now), ct);
+                            break;
+                        case WorkflowIdConflictPolicy.UseExisting when request.OnConflict is { } attach:
+                            string attachedId = attach.RequestId ? request.RequestId : "";
+                            result = await UpdateAsync(running, (m, now) => m.AttachToRun(attachedId, attach.Links ? request.Links : [], now), ct);
+                            if (result.Status == FlowCallStatus.Ok)
+                            {
+                                return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false) { Attached = attach.RequestId }, null);
+                            }
                             break;
                         case WorkflowIdConflictPolicy.UseExisting:
                             return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false), null);

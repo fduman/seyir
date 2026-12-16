@@ -112,7 +112,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
             request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
             request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
-            request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority };
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay)
+        {
+            UserMetadata = request.UserMetadata, Priority = request.Priority, Links = request.Links, OnConflict = request.OnConflictOptions,
+        };
         var (engine, start) = await PrepareStartAsync(fields, signal: null, context);
         bool eager = request.RequestEagerExecution && start.FirstTurnDelay is null && start.CronSchedule is null;
         if (eager)
@@ -129,7 +132,10 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
                 Started = result.Started,
                 Status = result.RunStatus,
                 FirstExecutionRunId = result.FirstRunId ?? "",
+                Link = StartLink(request.Namespace, start, result),
             },
+            FlowCallStatus.Invalid => throw new RpcException(new Status(StatusCode.FailedPrecondition,
+                "Cannot attach the request to the running workflow: its attached request or history limit was reached.")),
             FlowCallStatus.AlreadyRunning => throw AlreadyStarted(request.WorkflowId, result),
             FlowCallStatus.ReuseRejected => throw AlreadyStarted(request.WorkflowId, result, reuse: true),
             FlowCallStatus.Blocked => throw Blocked(result),
@@ -204,9 +210,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var fields = new StartFields(request.Namespace, request.WorkflowId, request.WorkflowType, request.TaskQueue, request.Input,
             request.WorkflowExecutionTimeout, request.WorkflowRunTimeout, request.WorkflowTaskTimeout, request.Identity, request.RequestId,
             request.WorkflowIdReusePolicy, request.WorkflowIdConflictPolicy, request.RetryPolicy, request.CronSchedule, request.Memo,
-            request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority };
+            request.SearchAttributes, request.Header, request.WorkflowStartDelay) { UserMetadata = request.UserMetadata, Priority = request.Priority, Links = request.Links };
         // Signal'ın istek kimliği başlatmanınkiyle aynıdır: yeniden deneme signal'ı ikinci kez yazmaz.
-        var signal = new FlowSignal(request.SignalName, request.SignalInput, request.Header, request.Identity, request.RequestId);
+        var signal = new FlowSignal(request.SignalName, request.SignalInput, request.Header, request.Identity, request.RequestId) { Links = request.Links };
         var (engine, start) = await PrepareStartAsync(fields, signal, context);
         var result = await engine.StartAsync(start, context.CancellationToken);
         return result.Status switch
@@ -234,7 +240,16 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         public Temporalio.Api.Sdk.V1.UserMetadata? UserMetadata { get; init; }
 
         public Priority? Priority { get; init; }
+
+        public Google.Protobuf.Collections.RepeatedField<Link> Links { get; init; } = [];
+
+        public Temporalio.Api.Workflow.V1.OnConflictOptions? OnConflict { get; init; }
     }
+
+    /// <summary>Başlatma yanıtının linki (Temporal): run'ın başlangıç olayı ya da isteğin eklendiği olay.</summary>
+    private static Link StartLink(string ns, FlowStartRequest start, FlowCallResult result) => result.Attached
+        ? RequestLinks.Attached(NamespaceOf(ns), start.FlowId, result.RunId.ToString(), start.RequestId)
+        : RequestLinks.Started(NamespaceOf(ns), start.FlowId, result.RunId.ToString());
 
     /// <summary>Doğrulama (Temporal'ın başlatma kuralları) ve motor isteği; flow'un motoru da burada bulunur (yönlendirme).</summary>
     private async ValueTask<(FlowEngine Engine, FlowStartRequest Start)> PrepareStartAsync(StartFields f, FlowSignal? signal, ServerCallContext context)
@@ -245,6 +260,9 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         Require(!string.IsNullOrEmpty(f.TaskQueue?.Name), "TaskQueue is required.");
         Require(LanePartitions.IsValidName(f.TaskQueue!.Name), "TaskQueue name is reserved.");
         RequireValidPriority(f.Priority);
+        RequestLinks.Validate(f.Links);
+        Require(f.OnConflict is not { AttachCompletionCallbacks: true, AttachRequestId: false },
+            "attaching request ID is required for attaching completion callbacks");
         var realm = await RealmAsync(f.Namespace, context, startsWork: true);
         if (f.SearchAttributes?.IndexedFields.TryGetValue(VisibilityQueries.NamespaceDivisionName, out var division) == true
             && division.Data.ToStringUtf8() is var value
@@ -326,6 +344,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             RealmName = NamespaceOf(f.Namespace),
             UserMetadata = f.UserMetadata,
             Priority = f.Priority,
+            Links = signal is null ? f.Links : [], // signal-with-start'ta linkler signal olayına yazılır (Temporal)
+            OnConflict = f.OnConflict is { } attach ? new FlowAttachOptions(attach.AttachRequestId, attach.AttachLinks) : null,
         };
         return (engine, start);
     }
@@ -343,10 +363,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             // Schedule ve standalone activity'nin iç flow'ları workflow değildir (öbür workflow RPC'leri gibi).
             throw new RpcException(new Status(StatusCode.NotFound, "Workflow execution not found or already completed."));
         }
+        RequestLinks.Validate(request.Links);
         var realm = await RealmAsync(request.Namespace, context);
         var engine = await EngineAsync(realm, request.WorkflowExecution!.WorkflowId, context);
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) =>
-            m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now);
+            m.Signal(request.SignalName, request.Input, request.Header, request.Identity, request.RequestId, now, links: request.Links);
 
         var execution = request.WorkflowExecution!;
         var result = string.IsNullOrEmpty(execution.RunId)

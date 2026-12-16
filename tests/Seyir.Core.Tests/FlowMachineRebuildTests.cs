@@ -67,6 +67,7 @@ public sealed class FlowMachineRebuildTests
         Assert.Equal(live.Info.LastCompletedTurnStartedId, rebuilt.Info.LastCompletedTurnStartedId);
         Assert.Equal(live.Info.SignalCount, rebuilt.Info.SignalCount);
         Assert.Equal(live.Info.SignalRequestIds, rebuilt.Info.SignalRequestIds);
+        Assert.Equal(live.Info.AttachedRequests, rebuilt.Info.AttachedRequests);
         Assert.Equal(live.Info.CancelRequested, rebuilt.Info.CancelRequested);
         Assert.Equal(live.Info.HistorySizeBytes, rebuilt.Info.HistorySizeBytes);
         Assert.Equal((live.Info.Turn.ScheduledEventId, live.Info.Turn.StartedEventId, live.Info.Turn.Attempt),
@@ -129,6 +130,21 @@ public sealed class FlowMachineRebuildTests
         CommandType = CommandType.RecordMarker,
         RecordMarkerCommandAttributes = new RecordMarkerCommandAttributes { MarkerName = "side-effect" },
     };
+
+    [Fact]
+    public void Attached_start_requests_are_rebuilt_from_history()
+    {
+        var r = new Recorder();
+        r.Do(m => m.AttachToRun("start-2", [], T0)); // turn zamanlanmış, başlamamış: doğrudan geçmişe
+        r.StartTurn(T0);
+        r.RebuildHere(T0.AddSeconds(1));
+        r.Do(m => m.AttachToRun("start-3", [], T0.AddSeconds(1))); // turn sürüyor: gelen kutusunda
+        Assert.Equal([3L, 0L], r.Machine.Info.AttachedRequests.Select(a => a.EventId));
+        r.CompleteTurn(T0.AddSeconds(2));
+        Assert.Equal([3L, 6L], r.Machine.Info.AttachedRequests.Select(a => a.EventId)); // yazılınca kimliği belli oldu
+        r.StartTurn(T0.AddSeconds(3));
+        r.RebuildHere(T0.AddSeconds(4));
+    }
 
     [Fact]
     public void Rebuilt_state_matches_the_live_state_at_every_started_turn()

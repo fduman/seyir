@@ -56,7 +56,7 @@ public sealed partial class FlowMachine
             Reason = reason,
             RequestId = requestId,
         };
-        AddPauseEvent(paused);
+        AddQuietEvent(paused);
         _catalogChanged = true;
         RefreshPauseInfoAttribute();
         UpdateWaitReasons(now);
@@ -135,7 +135,7 @@ public sealed partial class FlowMachine
             Reason = reason,
             RequestId = requestId,
         };
-        AddPauseEvent(unpaused);
+        AddQuietEvent(unpaused);
         // Duraklatılmışken yalnızca başlamış turn kalabilir (başlamamışı PauseWorkflow kapattı, yenisi zamanlanmaz): o turn
         // bitince gelen kutusundaki olay yeni turn açar. Turn yoksa Temporal gibi 1. denemeyle yeni turn.
         if (Info.Turn is null)
@@ -169,8 +169,11 @@ public sealed partial class FlowMachine
         return FlowOpResult.Ok;
     }
 
-    /// <summary>Duraklatma olayları: turn çalışıyorsa gelen kutusuna (Temporal: bufferable), değilse geçmişe. Turn açmaz.</summary>
-    private void AddPauseEvent(HistoryEvent e)
+    /// <summary>
+    /// Workflow'a iş çıkarmayan olaylar (duraklatma, seçenek güncellemesi): turn çalışıyorsa gelen kutusuna (Temporal:
+    /// bufferable), değilse geçmişe. Turn açmaz.
+    /// </summary>
+    private void AddQuietEvent(HistoryEvent e)
     {
         if (TurnInFlight)
         {

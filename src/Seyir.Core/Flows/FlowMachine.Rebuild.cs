@@ -68,6 +68,7 @@ public sealed partial class FlowMachine
         info.HistorySizeBytes = 0;
         info.SignalCount = 0;
         info.SignalRequestIds.Clear();
+        info.AttachedRequests.Clear();
         info.CancelRequested = false;
         info.Pause = null; // Temporal: reset run'ı duraklatmayı devralmaz
         // Tabanın silme isteği yeni run'a geçmez: geçseydi yeni run kapanınca saklama alarmı kurulmaz, hiç silinmezdi.
@@ -282,6 +283,12 @@ public sealed partial class FlowMachine
                 if (e.WorkflowExecutionSignaledEventAttributes.RequestId is { Length: > 0 } signalRequest && !Info.SignalRequestIds.Contains(signalRequest))
                 {
                     Info.SignalRequestIds.Add(signalRequest);
+                }
+                break;
+            case EventType.WorkflowExecutionOptionsUpdated:
+                if (e.WorkflowExecutionOptionsUpdatedEventAttributes.AttachedRequestId is { Length: > 0 } attached && !HasAttachedRequest(attached))
+                {
+                    Info.AttachedRequests.Add(new AttachedRequest { RequestId = attached, EventId = e.EventId });
                 }
                 break;
             case EventType.WorkflowExecutionCancelRequested:

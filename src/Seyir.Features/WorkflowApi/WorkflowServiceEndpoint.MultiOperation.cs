@@ -76,7 +76,10 @@ public sealed partial class WorkflowServiceEndpoint
             var fields = new StartFields(start.Namespace is { Length: > 0 } ns ? ns : request.Namespace, start.WorkflowId, start.WorkflowType,
                 start.TaskQueue, start.Input, start.WorkflowExecutionTimeout, start.WorkflowRunTimeout, start.WorkflowTaskTimeout, start.Identity,
                 start.RequestId, start.WorkflowIdReusePolicy, start.WorkflowIdConflictPolicy, start.RetryPolicy, start.CronSchedule, start.Memo,
-                start.SearchAttributes, start.Header, start.WorkflowStartDelay) { UserMetadata = start.UserMetadata, Priority = start.Priority };
+                start.SearchAttributes, start.Header, start.WorkflowStartDelay)
+            {
+                UserMetadata = start.UserMetadata, Priority = start.Priority, Links = start.Links, OnConflict = start.OnConflictOptions,
+            };
             (engine, startRequest) = await PrepareStartAsync(fields, signal: null, context);
         }
         catch (RpcException ex)
@@ -107,6 +110,7 @@ public sealed partial class WorkflowServiceEndpoint
                 Started = started.Started,
                 FirstExecutionRunId = started.FirstRunId ?? "",
                 Status = started.RunStatus == WorkflowExecutionStatus.Unspecified ? WorkflowExecutionStatus.Running : started.RunStatus,
+                Link = StartLink(start.Namespace is { Length: > 0 } startNs ? startNs : request.Namespace, startRequest, started),
             };
             UpdateWorkflowExecutionResponse updateResponse;
             try

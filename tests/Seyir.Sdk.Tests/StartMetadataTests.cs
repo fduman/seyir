@@ -102,6 +102,71 @@ public sealed class StartMetadataTests
     }
 
     [Fact]
+    public async Task On_conflict_options_attach_the_request_and_links_to_the_running_workflow()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var workflows = new WorkflowServiceClient(channel);
+        await Within(async () =>
+        {
+            string id = $"on-conflict-{Guid.NewGuid():N}";
+            static Link LinkTo(string workflowId) => new()
+            {
+                WorkflowEvent = new Link.Types.WorkflowEvent { Namespace = "default", WorkflowId = workflowId, RunId = Guid.NewGuid().ToString() },
+            };
+            var request = Start(id);
+            request.Links.Add(LinkTo("caller-1"));
+            var started = await workflows.StartWorkflowExecutionAsync(request, cancellationToken: Ct);
+            Assert.Equal((1L, EventType.WorkflowExecutionStarted),
+                (started.Link.WorkflowEvent.EventRef.EventId, started.Link.WorkflowEvent.EventRef.EventType));
+            Assert.Equal(("default", id, started.RunId),
+                (started.Link.WorkflowEvent.Namespace, started.Link.WorkflowEvent.WorkflowId, started.Link.WorkflowEvent.RunId));
+
+            var second = Start(id);
+            second.Links.Add(LinkTo("caller-2"));
+            second.WorkflowIdConflictPolicy = WorkflowIdConflictPolicy.UseExisting;
+            second.OnConflictOptions = new protocol::Temporalio.Api.Workflow.V1.OnConflictOptions { AttachRequestId = true, AttachLinks = true };
+            for (int i = 0; i < 2; i++) // ikincisi aynı isteğin tekrarı
+            {
+                var attached = await workflows.StartWorkflowExecutionAsync(second, cancellationToken: Ct);
+                Assert.Equal((started.RunId, false), (attached.RunId, attached.Started));
+                Assert.Equal((second.RequestId, EventType.WorkflowExecutionOptionsUpdated),
+                    (attached.Link.WorkflowEvent.RequestIdRef.RequestId, attached.Link.WorkflowEvent.RequestIdRef.EventType));
+            }
+
+            var execution = new WorkflowExecution { WorkflowId = id };
+            var history = await workflows.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest
+            {
+                Namespace = "default", Execution = execution,
+            }, cancellationToken: Ct);
+            Assert.Equal(request.Links, history.History.Events[0].Links);
+            var updated = Assert.Single(history.History.Events, e => e.EventType == EventType.WorkflowExecutionOptionsUpdated);
+            Assert.Equal(second.Links, updated.Links);
+            var described = await workflows.DescribeWorkflowExecutionAsync(new DescribeWorkflowExecutionRequest
+            {
+                Namespace = "default", Execution = execution,
+            }, cancellationToken: Ct);
+            var infos = described.WorkflowExtendedInfo.RequestIdInfos;
+            Assert.Equal((1L, updated.EventId), (infos[request.RequestId].EventId, infos[second.RequestId].EventId));
+
+            var invalid = Start(id);
+            invalid.Links.Add(new Link());
+            var error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.StartWorkflowExecutionAsync(invalid, cancellationToken: Ct));
+            Assert.Equal((Grpc.Core.StatusCode.InvalidArgument, "unsupported link variant"), (error.StatusCode, error.Status.Detail));
+            invalid = Start(id);
+            invalid.OnConflictOptions = new protocol::Temporalio.Api.Workflow.V1.OnConflictOptions { AttachCompletionCallbacks = true };
+            error = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () =>
+                await workflows.StartWorkflowExecutionAsync(invalid, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.InvalidArgument, error.StatusCode);
+            await workflows.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = execution,
+            }, cancellationToken: Ct);
+        });
+    }
+
+    [Fact]
     public async Task Signal_with_start_keeps_summary_details_and_priority_of_the_new_run()
     {
         await using var server = await TestServer.StartAsync();

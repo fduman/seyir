@@ -405,7 +405,9 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
 - **Başlatma seçenekleri:** `WorkflowStartDelay`, `Memo`, `RetryPolicy`, `CronSchedule`, ayrı
   `WorkflowExecutionTimeout` (zincir boyu), `WorkflowIdReusePolicy` (AllowDuplicate, AllowDuplicateFailedOnly,
   RejectDuplicate, eski TerminateIfRunning) ve `WorkflowIdConflictPolicy` (Fail, UseExisting, TerminateExisting;
-  sonlandırma ve yeni run tek transaction'da) ve kayıtlı `SearchAttributes` desteklenir.
+  sonlandırma ve yeni run tek transaction'da) ve kayıtlı `SearchAttributes` desteklenir. `OnConflictOptions` ile istek
+  kimliği ve linkler UseExisting'in bulduğu çalışan run'a eklenir (`WorkflowExecutionOptionsUpdated`); aynı isteğin tekrarı
+  run kapanmış olsa da onu döner. `CompletionCallbacks` henüz desteklenmez.
 - **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
   başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. Yeni run doğarsa `UserMetadata` ve `Priority` başlangıç

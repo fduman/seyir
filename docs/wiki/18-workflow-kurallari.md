@@ -230,10 +230,10 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   Sonraki olaylar o kayda eklenir: yeni kuyruk kaydı yazılmaz. Kural kalkıp alarm (hız sınırıyla) ateşlenmeden gelen
   signal-with-start bunu başlatma gecikmesi sayar ve turn'ü hemen açar, ama `ExecutionTime`'a dokunmaz: yalnızca gecikme
   ileri bir başlangıcı gösteriyorsa (`ExecutionTime > now`) şimdiye çekilir
-  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1190)).
+  ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1214)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
-  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1354)); `PlanQuery` `NotReady` döner (#L1427).
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1372)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
 - Durdurulmuşken biten activity denemesi (worker hatası, SDK'nın "duraklatıldı" üzerine bıraktığı denemenin iptal hatası,
   `StartToClose` ya da `Heartbeat` zaman aşımı) deneme hakkı tüketmez
@@ -280,7 +280,7 @@ activity retry politikasına göre yeniden denenir.
 ## Yeni başlatmayı engelleme (BLOCK_START)
 
 Karar başlatma yazısından önce, motorun başlatma kararında verilir
-([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L738)): yeni bir workflow run'ı doğacaksa (kayıt yok,
+([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L756)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
 uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L192) ile bulunur.
@@ -317,7 +317,7 @@ sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler
 
 **Değerlendirme** (Temporal'daki üç yer):
 
-1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L915), yalnızca `attempt`
+1. İlk denemenin başlaması ([`RecordStepStarted`](../../src/Seyir.Core/Flows/FlowMachine.cs#L937), yalnızca `attempt`
    ≤ 1). Uyarsa duraklatma yazılır (sonuç `Ok`, ama `StartedTime` boş kalır) ve lane'in görevi düşer; worker'a iş
    verilmez (`FlowTaskStarter.StartStepAsync` başlamayı `StartedTime`'a bakarak anlar). Eager activity'de de
    değerlendirilir (Temporal'da eager başlatma bu yoldan geçmez). Elle sürdürülen (`UnpauseActivity`) ilk deneme, kural
@@ -331,7 +331,7 @@ sürüm, bozuk kural ve namespace kuralları geçerlidir. Temporal'da bu RPC'ler
 an (`StepInfo.last_attempt_complete_time`) arasıdır: zamanlayıcıda yeni denemeden önce beklenen süre, yeniden deneme
 kararında önceki bekleme. Durum Temporal'ın `getActivityState`'i gibidir: başlamış deneme `Started`, değilse iptal
 istenmişse `CancelRequested`. Uyan activity
-[`PauseByActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L285) ile duraklatılır: `PauseInfo.Rule`
+[`PauseByActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L288) ile duraklatılır: `PauseInfo.Rule`
 {kural kimliği, kuralı oluşturanın kimliği, açıklama} dolar. Temporal'daki gibi **olay yazılmaz**. Duraklatılan activity
 `UnpauseActivity` (ya da toplu unpause) ile sürer. Kuralı silmek duraklatılmışları sürdürmez.
 
@@ -357,7 +357,7 @@ süre olur, 30 günden uzak bir Temporal bitişi kısalabilir); bitişi olmayan�
 
 **`TriggerWorkflowRule`** tek bir workflow'a uygulanır: kimlikle verilen (activity kuralı olmalı) ya da istekte tanımlanan
 kural, o workflow'un bekleyen activity'leri arasında koşula uyanları hemen duraklatır
-([`TriggerActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L329)). Çalışan deneme bunu sonraki
+([`TriggerActivityRule`](../../src/Seyir.Core/Flows/FlowMachine.Pause.cs#L332)). Çalışan deneme bunu sonraki
 heartbeat'te `activity_paused` olarak öğrenir. `applied` en az bir activity duraklatıldıysa `true`'dur. Kuralın workflow
 sorgusu burada denetlenmez. Workflow istekteki workflow'dur.
 

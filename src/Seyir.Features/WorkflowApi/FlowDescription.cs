@@ -45,6 +45,18 @@ internal static class FlowDescription
                 PauseInfo = FlowMachine.PauseInfoOf(info),
             },
         };
+        // Linklerdeki istek kimliği başvuruları bununla olaya çevrilir (Temporal: request_id_infos).
+        if (info.CreateRequestId.Length > 0)
+        {
+            response.WorkflowExtendedInfo.RequestIdInfos[info.CreateRequestId] = new RequestIdInfo { EventType = EventType.WorkflowExecutionStarted, EventId = 1 };
+        }
+        foreach (var attached in info.AttachedRequests)
+        {
+            response.WorkflowExtendedInfo.RequestIdInfos[attached.RequestId] = new RequestIdInfo
+            {
+                EventType = EventType.WorkflowExecutionOptionsUpdated, EventId = attached.EventId, Buffered = attached.EventId == 0,
+            };
+        }
         if (!m.IsRunning)
         {
             return response;

@@ -94,7 +94,7 @@ public sealed partial class FlowEngine
             {
                 // Devralınan child'ların base'deki olayları her durumda (yeni run'ın kaydıyla eşleşenler uygulanır).
                 after.AddRange((await JournalReader.ReadAsync(_journal, _cell.Cell, location, finish, snapshot.NextEventId, ct))
-                    .Where(IsChildEvent));
+                    .Where(e => IsChildEvent(e) || FlowMachine.IsOptionsUpdated(e)));
             }
             if (chain)
             {
@@ -158,6 +158,7 @@ public sealed partial class FlowEngine
                     // Base güncel run'sa gelen kutusundaki child olayları da (turn sürerken gelen kapanış).
                     IReadOnlyList<HistoryEvent> reapply = currentNext >= 0
                         ? [.. after, .. m.BufferedEvents.Where(e => (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
+                            || (chain || baseIsCurrent) && FlowMachine.IsOptionsUpdated(e)
                             || (baseIsCurrent && IsChildEvent(e)))]
                         // (Güncel run'ın bellekteki update'leri yeniden uygulanmaz, kapanışla iptal edilir: Temporal ile aynı.)
                         : after;
@@ -194,5 +195,6 @@ public sealed partial class FlowEngine
     /// <summary>İstekte hariç tutulmamış signal ya da update olayı.</summary>
     private static bool Reapplied(FlowResetRequest request, HistoryEvent e) =>
         (request.ReapplySignals && e.EventType == EventType.WorkflowExecutionSignaled)
+        || FlowMachine.IsOptionsUpdated(e) // Temporal: hariç tutulamaz
         || (request.ReapplyUpdates && FlowMachine.ReappliedUpdate(e) is not null);
 }

@@ -118,6 +118,32 @@ public sealed class FlowResetTests : IAsyncLifetime
         Assert.Equal(EventType.WorkflowExecutionCompleted, (await HistoryAsync(newRun))[^1].EventType);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Start_requests_attached_after_the_reset_point_move_to_the_new_run(bool reapplySignals)
+    {
+        var flow = await StartAsync("order-attach");
+        async Task AttachAsync(string requestId) => Assert.Equal(FlowCallStatus.Ok,
+            (await _engine.UpdateAsync(flow, (m, now) => m.AttachToRun(requestId, [], now), Ct)).Status);
+        await AttachAsync("before"); // 3
+        await CompleteTurnAsync(flow); // 4 Started, 5 Completed
+        await AttachAsync("after"); // 6
+        await SignalAsync(flow, "sig-1");
+        await StartTurnAsync(flow);
+        await AttachAsync("buffered"); // turn sürerken: gelen kutusunda
+
+        var reset = await ResetAsync(flow, 5, reapply: reapplySignals);
+        Assert.Equal(FlowCallStatus.Ok, reset.Status);
+        var newRun = flow with { RunId = reset.RunId };
+        Assert.Equal(["before", "after", "buffered"],
+            await _engine.ReadAsync(newRun, m => m.Info.AttachedRequests.Select(a => a.RequestId).ToArray(), Ct) ?? []);
+        var history = await HistoryAsync(newRun);
+        Assert.Equal(await _engine.ReadAsync(newRun, m => m.Info.AttachedRequests.Select(a => a.EventId).ToArray(), Ct) ?? [],
+            history.Where(e => e.EventType == EventType.WorkflowExecutionOptionsUpdated).Select(e => e.EventId));
+        Assert.Equal(reapplySignals ? 1 : 0, history.Count(e => e.EventType == EventType.WorkflowExecutionSignaled));
+    }
+
     [Fact]
     public async Task Repeated_request_returns_the_same_run()
     {
