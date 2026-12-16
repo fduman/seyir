@@ -314,7 +314,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
 
 ### 4.6 `ILaneStore` — task queue backlog'u (Temporal: matching TaskStore)
 
-[LaneStore.cs:27](../../src/Seyir.Core/Ports/LaneStore.cs#L71). Senkron eşleşmeyen işler (bekleyen poller yoksa) burada
+[LaneStore.cs:34](../../src/Seyir.Core/Ports/LaneStore.cs#L78). Senkron eşleşmeyen işler (bekleyen poller yoksa) burada
 kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan sonra silinir (iş kaybolmaz).
 
 - `AcquireAsync`: lane'i devralır, `epoch` +1 (yoksa 1) ve yeni epoch'u döner. Upsert + `RETURNING`.
@@ -330,8 +330,8 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   sırasıdır. `Lane` işi önceliğinin seviyesine yazar; pass fairness kapalıyken 0, açıkken stride sırasıdır
   ([07](07-lanes-workers.md)).
   Okuma konumunun gerisine (daha küçük pass ile) yazılan bir iş o konumdan okunmaz; baştan okumak gerekir.
-- `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:19](../../src/Seyir.Core/Ports/LaneStore.cs#L19),
-  [Lane.cs:952](../../src/Seyir.Core/Lanes/Lane.cs#L1091)); yeni sahibin numaraları eskininkilerle çakışmaz.
+- `TaskNo`: `(epoch << 32) + sıra` ([LaneStore.cs:26](../../src/Seyir.Core/Ports/LaneStore.cs#L26),
+  [Lane.cs:871](../../src/Seyir.Core/Lanes/Lane.cs#L1010)); yeni sahibin numaraları eskininkilerle çakışmaz.
 - `MaxPassAsync(lane, subqueue)`: seviyedeki en büyük pass (iş yoksa 0); fairness'ta yeni sahip bilinmeyen anahtarları
   bundan başlatır. SQL'de PK'nin sonundan tek satır (`ORDER BY pass DESC, task_no DESC LIMIT 1`), Mongo'da seviyenin `_id`
   aralığının sonundan tek belge; varsayılan gövde seviyeyi baştan okur.
@@ -342,7 +342,7 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   var, iki adapter da `COUNT(*) ... LIMIT` ile override eder.
 - `DeleteRealmAsync(realm, limit)`: lane kayıtlarını ilk çağrıda siler (sahiplerin sonraki yazıları epoch'u bulamayıp
   reddedilir), işleri partiler hâlinde.
-- `LaneKind.StickyTurn = 3` bellekte tutulur (`StickyLaneStore`), veritabanına yazılmaz; şema yorumu yalnızca 1 ve 2'yi
+- `LaneKind.StickyTurn = 3` ve `LaneKind.Nexus = 4` bellekte tutulur (`StickyLaneStore`), veritabanına yazılmaz; şema yorumu yalnızca 1 ve 2'yi
   anar.
 
 ### 4.7 `IMembershipStore` ve `IClusterSettingsStore` (Temporal: ClusterMetadataStore)

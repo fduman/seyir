@@ -6,12 +6,14 @@ package seyir.node.v1;
 
 option csharp_namespace = "Seyir.Protocol.Node";
 
+import "google/protobuf/duration.proto";
 import "google/protobuf/timestamp.proto";
 import "temporal/api/common/v1/message.proto";
 import "temporal/api/history/v1/message.proto";
 import "temporal/api/failure/v1/message.proto";
 import "temporal/api/sdk/v1/user_metadata.proto";
 import "temporal/api/query/v1/message.proto";
+import "temporal/api/nexus/v1/message.proto";
 import "temporal/api/protocol/v1/message.proto";
 import "seyir/persistence/v1/flow.proto";
 import "seyir/admin/v1/admin.proto";
@@ -37,6 +39,11 @@ service NodeService {
   // Query görevi bir poller'a verilirken run'ın history'sini flow'un sahibinden okur (Temporal: matching'in
   // query için GetMutableState ve history okuması). History yanıtta taşınır (istek küçük kalır).
   rpc ReadQueryHistory(ReadQueryHistoryRequest) returns (ReadQueryHistoryResponse);
+
+  // Nexus isteğini lane'in sahibinde bekleyen bir poller'a verir ve worker'ın cevabını bekler (Temporal: matching
+  // DispatchNexusTask). Kalıcı değildir. Sürenin dolması hata değil, timeout sonucudur; Unavailable ve ResourceExhausted
+  // worker'a hiç ulaşılmadığını söyler (gönderen yeniden dener).
+  rpc OfferNexus(OfferNexusRequest) returns (OfferNexusResponse);
 
   // Düğümün kendi durumu: tuttuğu cell'ler ve epoch'ları (yönetim servisinin DescribeCluster'ı için). Yalnızca okur.
   rpc DescribeNode(DescribeNodeRequest) returns (DescribeNodeResponse);
@@ -141,6 +148,39 @@ message QueryTask {
 
 message OfferQueryResponse {
   temporal.api.query.v1.WorkflowQueryResult result = 1;
+}
+
+message OfferNexusRequest {
+  string realm_id = 1;
+  string task_queue = 2;
+  int32 partition = 3;
+  NexusTask task = 4;
+  // Cevabın bekleneceği süre (an değil süre: düğümlerin saat farkı girmesin).
+  google.protobuf.Duration timeout = 5;
+}
+
+// Worker'a verilecek Nexus görevi (Temporal: matching'teki Nexus görevi).
+message NexusTask {
+  // Bu gönderimin kimliği: her deneme yenisini alır, worker'ın cevabı bununla eşleşir.
+  string task_id = 1;
+  temporal.api.nexus.v1.Request request = 2;
+  // İşlemin bütününe kalan süre (worker'a operation-timeout başlığıyla bildirilir). Yoksa sınırsız.
+  google.protobuf.Duration operation_timeout = 3;
+}
+
+message OfferNexusResponse {
+  message Timeout {
+    // Görev bir worker'a verilmişti, cevap gelmedi. false: task queue'yu dinleyen worker bulunamadı.
+    bool delivered = 1;
+  }
+  oneof outcome {
+    temporal.api.nexus.v1.Response response = 1;
+    // Handler'ın hatası, eski SDK'ların biçimiyle.
+    temporal.api.nexus.v1.HandlerError handler_error = 2;
+    // Handler'ın hatası; NexusHandlerFailureInfo taşır.
+    temporal.api.failure.v1.Failure failure = 3;
+    Timeout timeout = 4;
+  }
 }
 
 // Bir flow'dan diğerine teslim. Hedef run ID'si boşsa güncel run.

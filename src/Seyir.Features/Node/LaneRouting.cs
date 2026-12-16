@@ -35,6 +35,13 @@ public interface IPeerNodes
     ValueTask<DeliverResponse> DeliverAsync(string address, Delivery delivery, CancellationToken ct);
 
     /// <summary>
+    /// Nexus görevini <paramref name="address"/>'teki lane sahibine verir ve worker'ın cevabını bekler. Sahip ulaşılamıyorsa ya da
+    /// lane'i tutmuyorsa <see cref="LaneUnavailableException"/>, lane doluysa <see cref="LaneBusyException"/>.
+    /// </summary>
+    ValueTask<NexusOfferResult> OfferNexusAsync(string address, LaneKey lane, NexusTask task, TimeSpan timeout, CancellationToken ct) =>
+        throw new LaneUnavailableException($"The owner of {lane} is not reachable.");
+
+    /// <summary>
     /// <paramref name="address"/>'teki düğüme üyeliği heartbeat beklemeden yeniden okumasını söyler (kapanan düğüm
     /// ayrıldıktan sonra). En iyi çaba: hatalar yutulur, heartbeat yine yakınsar.
     /// </summary>
@@ -125,7 +132,7 @@ internal sealed class LaneController(LaneRegistry lanes, Func<LaneKey, LaneRoute
         {
             _lastRecheck = time.GetTimestamp();
         }
-        lanes.EvictIdleSticky();
+        lanes.EvictIdleInMemory();
         foreach (var lane in lanes.Snapshot())
         {
             if (!route(lane.Key).IsLocal)

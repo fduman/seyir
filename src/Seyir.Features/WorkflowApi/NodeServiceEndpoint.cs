@@ -182,6 +182,44 @@ public sealed class NodeServiceEndpoint(SeyirNode node, PeerClients peers, Diagn
         }
     }
 
+    public override async Task<OfferNexusResponse> OfferNexus(OfferNexusRequest request, ServerCallContext context)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(context);
+        RequireInternal(context);
+        if (!Guid.TryParseExact(request.RealmId, "N", out var realm) || string.IsNullOrEmpty(request.Task?.TaskId) || request.Task.Request is null
+            || request.Timeout is null || !LanePartitions.IsValidName(request.TaskQueue) || !LanePartitions.IsValidPartition(request.Partition))
+        {
+            throw new RpcException(new Status(StatusCode.InvalidArgument, "Invalid Nexus offer."));
+        }
+        var key = LanePartitions.KeyOf(new Core.RealmId(realm), request.TaskQueue, LaneKind.Nexus, request.Partition);
+        NexusOfferResult result;
+        try
+        {
+            if (!(await node.RouteLaneAsync(key, context.CancellationToken)).IsLocal)
+            {
+                throw new RpcException(new Status(StatusCode.Unavailable, "Task queue is not owned by this node."));
+            }
+            result = await (await node.LanesAsync(context.CancellationToken)).Get(key)
+                .OfferNexusAsync(request.Task, request.Timeout.ToTimeSpan(), context.CancellationToken);
+        }
+        catch (LaneBusyException ex)
+        {
+            throw new RpcException(new Status(StatusCode.ResourceExhausted, ex.Message));
+        }
+        catch (Exception ex) when (IsTransient(ex))
+        {
+            throw new RpcException(new Status(StatusCode.Unavailable, ex.Message));
+        }
+        return result switch
+        {
+            { TimedOut: true } => new OfferNexusResponse { Timeout = new OfferNexusResponse.Types.Timeout { Delivered = result.Delivered } },
+            { HandlerError: { } error } => new OfferNexusResponse { HandlerError = error },
+            { Failure: { } failure } => new OfferNexusResponse { Failure = failure },
+            _ => new OfferNexusResponse { Response = result.Response ?? new() },
+        };
+    }
+
     public override async Task<ReadQueryHistoryResponse> ReadQueryHistory(ReadQueryHistoryRequest request, ServerCallContext context)
     {
         ArgumentNullException.ThrowIfNull(request);

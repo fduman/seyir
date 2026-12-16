@@ -308,7 +308,7 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.True(lane.AnswerQuery("q-1", Answered("hazır")));
         Assert.Equal("hazır", (await query).Answer.Payloads_[0].Data.ToStringUtf8());
         Assert.False(lane.AnswerQuery("q-1", Answered("tekrar"))); // cevaplanmış query'ye ikinci cevap yok
-        Assert.Equal(0, lane.PendingQueries);
+        Assert.Equal(0, lane.PendingOffers);
     }
 
     [Fact]
@@ -336,7 +336,7 @@ public sealed class LaneTests : IAsyncLifetime
             await cancel.CancelAsync();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         }
-        Assert.Equal(0, lane.PendingQueries);
+        Assert.Equal(0, lane.PendingOffers);
         Assert.Null(await lane.PollAsync(Poll(), ShortPoll, Ct)); // süresi dolan query poller'a verilmez
 
         var pending = lane.QueryAsync(new FlowRef(Realm, "order-1", Guid.NewGuid()), QueryTask("q-2"), deadline: null, Ct).AsTask();
@@ -365,7 +365,7 @@ public sealed class LaneTests : IAsyncLifetime
         var flow = new FlowRef(Realm, "order-1", Guid.NewGuid());
         await Assert.ThrowsAsync<NoRecentPollerException>(() =>
             lane.QueryAsync(flow, QueryTask(), DateTime.UtcNow.AddSeconds(1.5), Ct).AsTask()); // hiç poll görülmedi
-        Assert.Equal(0, lane.PendingQueries);
+        Assert.Equal(0, lane.PendingOffers);
 
         // Yakın zamanda poll gören lane'de query süresinin sonuna kadar bekler.
         Assert.Null(await lane.PollAsync(Poll(), TimeSpan.FromMilliseconds(50), Ct));
@@ -402,6 +402,59 @@ public sealed class LaneTests : IAsyncLifetime
         Assert.Equal(first.Task.QueryId, second.Task.QueryId);
         Assert.True(lane.AnswerQuery(second.Task.QueryId, Answered("ikinci")));
         Assert.Equal("ikinci", (await query).Answer.Payloads_[0].Data.ToStringUtf8());
+    }
+
+    // ------------------------------------------------------------------ Nexus
+
+    private static LaneKey NexusLane(string queue = "nexus") => new(Realm, queue, LaneKind.Nexus);
+
+    private static Protocol.Node.NexusTask NexusTask(string id = "n-1") => new() { TaskId = id, Request = new() { Endpoint = "orders" } };
+
+    private static NexusOfferResult NexusAnswer() => new(new Temporalio.Api.Nexus.V1.Response { CancelOperation = new() }, null, null);
+
+    [Fact]
+    public async Task Nexus_task_goes_to_a_poller_and_returns_its_answer()
+    {
+        var lane = _lanes.Get(NexusLane());
+        var offer = lane.OfferNexusAsync(NexusTask(), LongPoll, Ct).AsTask();
+        Assert.False(lane.AnswerNexus("n-1", NexusAnswer())); // henüz bir worker'a verilmedi
+        var given = Assert.IsType<StartedNexus>(await lane.PollAsync(Poll(), LongPoll, Ct));
+        lane.ReturnNexus(given); // poller gitti: sonraki alır
+        Assert.Same(given, await lane.PollAsync(Poll("p2"), LongPoll, Ct));
+
+        Assert.False(lane.AnswerQuery("n-1", Answered("yanlış tür"))); // görevi harcamaz
+        var answer = NexusAnswer();
+        Assert.True(lane.AnswerNexus("n-1", answer));
+        Assert.Same(answer, await offer);
+        Assert.False(lane.AnswerNexus("n-1", answer)); // ikinci cevap yok
+        Assert.Equal(0, lane.PendingOffers);
+    }
+
+    [Fact]
+    public async Task Nexus_offer_times_out_and_says_whether_a_worker_took_it()
+    {
+        var lane = _lanes.Get(NexusLane());
+        Assert.Equal(new NexusOfferResult(null, null, null, TimedOut: true, Delivered: false), await lane.OfferNexusAsync(NexusTask(), ShortPoll, Ct));
+        Assert.Null(await lane.PollAsync(Poll(), ShortPoll, Ct)); // süresi dolan görev verilmez
+
+        var poll = lane.PollAsync(Poll(), LongPoll, Ct).AsTask();
+        var offer = await lane.OfferNexusAsync(NexusTask("n-2"), ShortPoll, Ct);
+        Assert.IsType<StartedNexus>(await poll);
+        Assert.Equal((true, true), (offer.TimedOut, offer.Delivered));
+        Assert.False(lane.AnswerNexus("n-2", NexusAnswer())); // geç kalan cevap
+        Assert.Equal(0, lane.PendingOffers);
+    }
+
+    [Fact]
+    public async Task Nexus_lane_lives_in_memory_is_limited_and_fails_its_callers_when_closed()
+    {
+        var lanes = new LaneRegistry(_laneStore, new FlowTaskStarter(_ => _engine), new LaneOptions { MaxPendingQueries = 1 });
+        using var _ = lanes;
+        var offer = lanes.Get(NexusLane()).OfferNexusAsync(NexusTask(), LongPoll, Ct).AsTask();
+        await Assert.ThrowsAsync<LaneBusyException>(() => lanes.Get(NexusLane()).OfferNexusAsync(NexusTask("n-2"), LongPoll, Ct).AsTask());
+        Assert.Equal(0, (await lanes.DescribeAsync(NexusLane(), Ct)).BacklogCount);
+        lanes.Remove(NexusLane());
+        await Assert.ThrowsAsync<LaneUnavailableException>(() => offer);
     }
 
     // ------------------------------------------------------------------ sticky
@@ -481,11 +534,11 @@ public sealed class LaneTests : IAsyncLifetime
 
         time.Advance(LaneRegistry.StickyPollerWindow + TimeSpan.FromSeconds(1));
         Assert.False(lanes.IsStickyAvailable(Sticky("busy")));
-        lanes.EvictIdleSticky();
+        lanes.EvictIdleInMemory();
         Assert.NotNull(lanes.TryGet(Sticky("idle"))); // henüz uzun süre geçmedi
 
         time.Advance(LaneRegistry.StickyIdleTimeout);
-        lanes.EvictIdleSticky();
+        lanes.EvictIdleInMemory();
         Assert.Null(lanes.TryGet(Sticky("idle")));
         Assert.Null(lanes.TryGet(Sticky("busy")));
         Assert.NotSame(idle, lanes.Get(Sticky("idle")));

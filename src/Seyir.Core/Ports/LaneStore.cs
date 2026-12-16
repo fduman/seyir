@@ -11,10 +11,17 @@ public enum LaneKind : byte
 
     /// <summary>Bir worker'ın sticky kuyruğundaki workflow task'ları (bellekte; Temporal: TASK_QUEUE_KIND_STICKY).</summary>
     StickyTurn = 3,
+
+    /// <summary>Nexus görevleri: cevap beklenen, kalıcı olmayan istekler (bellekte, backlog'suz).</summary>
+    Nexus = 4,
 }
 
 /// <summary>Bir lane (Temporal: task queue partition). Faz 1'de her task queue tek bölümdür.</summary>
-public readonly record struct LaneKey(RealmId Realm, string Name, LaneKind Kind);
+public readonly record struct LaneKey(RealmId Realm, string Name, LaneKind Kind)
+{
+    /// <summary>Lane yalnızca bellekte yaşar: veritabanında satırı yoktur.</summary>
+    public bool IsInMemory => Kind is LaneKind.StickyTurn or LaneKind.Nexus;
+}
 
 /// <summary>
 /// Lane backlog'undaki bir iş. <see cref="TaskNo"/> lane içinde artandır ve tekildir: (epoch &lt;&lt; 32) + sıra.

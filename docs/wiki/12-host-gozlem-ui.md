@@ -420,7 +420,7 @@ sequenceDiagram
 ## 6. Kalıcılık / diğer alanlarla sınırlar
 
 - `SeyirHost` → **Persistence**: `SqliteDatabase` / `NpgsqlDataSource`, adapter store'ları, `MigrationRunner`, `SqliteSchema.Steps` / `PostgresSchema.Steps`, `*SchemaSession`, `ClusterFormat` ([Persistence](10-persistence.md)).
-- `SeyirHost` → **Features**: `SeyirNode`, `SeyirNodeOptions`, `PeerClients`, `ClusterDescriber`, `WorkflowServiceEndpoint`, `OperatorServiceEndpoint`, `AdminServiceEndpoint`, `NodeServiceEndpoint` ([Düğüm ve küme](03-node-kume.md), [API](11-api.md)). `NodeServiceEndpoint` yalnızca iç porttan gelen çağrıyı kabul eder, SDK portunda `PermissionDenied` ([NodeServiceEndpoint.cs:268](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L295)); bunu bir SDK testi denetler.
+- `SeyirHost` → **Features**: `SeyirNode`, `SeyirNodeOptions`, `PeerClients`, `ClusterDescriber`, `WorkflowServiceEndpoint`, `OperatorServiceEndpoint`, `AdminServiceEndpoint`, `NodeServiceEndpoint` ([Düğüm ve küme](03-node-kume.md), [API](11-api.md)). `NodeServiceEndpoint` yalnızca iç porttan gelen çağrıyı kabul eder, SDK portunda `PermissionDenied` ([NodeServiceEndpoint.cs:306](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L333)); bunu bir SDK testi denetler.
 - **Çekirdek** → `SeyirTracing` (kendi içinde), `IFlowObserver` (SeyirMetrics uygular), `INodeEvents` (LoggingNodeEvents uygular).
 - **Observability** yalnızca `Seyir.Core`'a bağlıdır (csproj); mimari testi Grpc, veritabanı ve Features referansını yasaklar.
 - **Arayüz** → yalnızca tel: `temporal.api.workflowservice.v1.WorkflowService`, `temporal.api.operatorservice.v1.OperatorService`, `seyir.admin.v1.AdminService`. Sunucuyla aynı süreçte koşmaz.
@@ -446,7 +446,7 @@ Kaynaklar: ASP.NET Core varsayılanları (appsettings — repoda yok —, ortam 
 | `Seyir:ClusterName` | `active` | `GetClusterInfo`'da döner | [L309](../../src/Seyir.Server/SeyirHost.cs#L312) |
 | `Seyir:Address` | `localhost:{InternalPort}` | diğer düğümlerin bu düğümün iç portuna ulaştığı adres; loopback iken uzak üye görülürse uyarı (`ClusterLog` 1101) | [L312](../../src/Seyir.Server/SeyirHost.cs#L315) |
 | `Seyir:Engine:MaxCachedFlows` | `2000` | Cell başına bellekteki en çok flow (10 – 100 000; dışı açılışı durdurur; toplam = değer × cell sayısı; flow başına ≈ 4 KB) | [L337](../../src/Seyir.Server/SeyirHost.cs#L340) |
-| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L317), [SeyirNode.cs:572](../../src/Seyir.Features/Node/SeyirNode.cs#L914) |
+| `Seyir:CellCount` | `16` | Server pozitif tam sayı ister; düğüm 1–16 384 aralığını zorlar; kümeye bir kez yazılır | [L314](../../src/Seyir.Server/SeyirHost.cs#L317), [SeyirNode.cs:591](../../src/Seyir.Features/Node/SeyirNode.cs#L933) |
 | `Seyir:StickyExecution` | `true` | bool | [L352](../../src/Seyir.Server/SeyirHost.cs#L362) |
 | `Seyir:EagerActivityExecution` | `true` | bool | [L355](../../src/Seyir.Server/SeyirHost.cs#L367) |
 | `Seyir:PollerScaling:Enabled` | `true` | bool: poll yanıtlarına poller ölçekleme önerisi ([07 §4.4](07-lanes-workers.md)) | [L345](../../src/Seyir.Server/SeyirHost.cs#L348) |

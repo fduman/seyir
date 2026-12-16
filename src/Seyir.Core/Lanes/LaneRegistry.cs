@@ -62,7 +62,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             if (_closed)
             {
                 // Düğüm kapanıyor: kapalı bir lane (poll hemen boş döner, teklif LaneUnavailableException ile reddedilir).
-                var closed = new Lane(key, key.Kind == LaneKind.StickyTurn ? _sticky : store, starter, options);
+                var closed = new Lane(key, key.IsInMemory ? _sticky : store, starter, options);
                 closed.Dispose();
                 return closed;
             }
@@ -72,7 +72,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
                 {
                     WatchRules(); // ilk lane'le (birincil kurucuda this'e erişilemez)
                 }
-                lane = new Lane(key, key.Kind == LaneKind.StickyTurn ? _sticky : store, starter, options);
+                lane = new Lane(key, key.IsInMemory ? _sticky : store, starter, options);
                 _lanes[key] = lane;
             }
             return lane;
@@ -100,7 +100,7 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
         var lane = TryGet(key);
         // Teslim edilip arka planda henüz silinmemiş işler sayılmaz (sayımdan önce alınır: arada silinen fazla düşülmez).
         var undeleted = lane?.UndeletedBySubqueue();
-        var stored = await (key.Kind == LaneKind.StickyTurn ? _sticky : store).CountBySubqueueAsync(key, MaxDescribedBacklog, ct);
+        var stored = await (key.IsInMemory ? _sticky : store).CountBySubqueueAsync(key, MaxDescribedBacklog, ct);
         var backlog = stored.ToDictionary(c => c.Key, c => Math.Max(0, c.Value - (undeleted?.GetValueOrDefault(c.Key) ?? 0)));
         return lane?.Describe(backlog) ?? LaneDescription.Empty(backlog);
     }
@@ -130,7 +130,11 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
             _lanes.Remove(key, out removed);
         }
         removed?.Dispose();
-        if (key.Kind == LaneKind.StickyTurn)
+        if (key.Kind == LaneKind.Nexus)
+        {
+            _sticky.Forget(key); // backlog'u yok: bekleyen istekler kapanan lane'den hata aldı, çağıran yeniden dener
+        }
+        else if (key.Kind == LaneKind.StickyTurn)
         {
             // Teslim edilmiş ama henüz silinmemiş işler devredilmez (teslimde bayat çıkacaklardı).
             var delivered = removed?.UndeletedDeliveries();
@@ -200,13 +204,17 @@ public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOpt
     /// </summary>
     public Lane? StickyLane(LaneKey key) => TryGet(key) is { } lane && lane.HasRecentPoller(StickyPollerWindow) ? lane : null;
 
-    /// <summary>Uzun süre poll görmeyen boş sticky lane'leri atar (her worker sürecinin kuyruğu bellekte birikmesin).</summary>
-    public void EvictIdleSticky()
+    /// <summary>
+    /// Uzun süre poll görmeyen boş sticky lane'leri atar (her worker sürecinin kuyruğu bellekte birikmesin). Nexus lane'leri de
+    /// veritabanında iz bırakmadığından atılır; poller geçmişi silinmesin diye onun süresi (<see cref="LaneOptions.PollerHistoryTtl"/>) beklenir.
+    /// </summary>
+    public void EvictIdleInMemory()
     {
         List<LaneKey> idle;
         lock (_lock)
         {
-            idle = [.. _lanes.Where(l => l.Key.Kind == LaneKind.StickyTurn && l.Value.IsIdle(StickyIdleTimeout)).Select(l => l.Key)];
+            var nexusIdle = (options ?? new LaneOptions()).PollerHistoryTtl;
+            idle = [.. _lanes.Where(l => l.Key.IsInMemory && l.Value.IsIdle(l.Key.Kind == LaneKind.Nexus ? nexusIdle : StickyIdleTimeout)).Select(l => l.Key)];
         }
         foreach (var key in idle)
         {

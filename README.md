@@ -96,7 +96,7 @@ veritabanını paylaşır; ayrı bir koordinasyon servisi yoktur.
 | `Seyir:Batch:MaxConcurrentOperations` | Batch başına aynı anda süren en çok işlem (varsayılan 32; 1: sırayla). Gerçek eşzamanlılık bunun altında gecikmeye göre uyarlanır: işlemler yavaşlarsa (canlı trafik ağırlaşırsa) azalır. |
 | `Seyir:Rules:ReleasesPerSecond` | Bir workflow kuralı (Hold) kalkınca ertelenen işlerin (timer, signal'la açılacak turn, yeniden denemeler) düğüm başına saniyede salınma hızı (varsayılan 500). Hepsi aynı anda salınırsa canlı trafik yavaşlar. |
 | `Seyir:Namespaces:AutoRegister` | `true`: kayıtsız namespace ilk kullanımda kaydedilir (geliştirme; varsayılan `false`). |
-| `Seyir:Namespaces:EnforceTokenNamespace` | `true`: görev jetonlu bir çağrıda (`RespondWorkflowTaskCompleted`, `RespondActivityTask*`, `RecordActivityTaskHeartbeat`, `RespondQueryTaskCompleted`) istekteki namespace jetonun namespace'i değilse istek `InvalidArgument` ile reddedilir (Temporal: `frontend.enableTokenNamespaceEnforcement`). Varsayılan `false`: uyuşmazlık yalnızca `seyir_token_namespace_mismatch` ile sayılır ve uyarı loglanır; metrik sıfırsa açın. |
+| `Seyir:Namespaces:EnforceTokenNamespace` | `true`: görev jetonlu bir çağrıda (`RespondWorkflowTaskCompleted`, `RespondActivityTask*`, `RecordActivityTaskHeartbeat`, `RespondQueryTaskCompleted`, `RespondNexusTask*`) istekteki namespace jetonun namespace'i değilse istek `InvalidArgument` ile reddedilir (Temporal: `frontend.enableTokenNamespaceEnforcement`). Varsayılan `false`: uyuşmazlık yalnızca `seyir_token_namespace_mismatch` ile sayılır ve uyarı loglanır; metrik sıfırsa açın. |
 | `Seyir:Namespaces:Protected` | Silinemeyen namespace'ler, virgülle ayrılmış (Temporal: `worker.protectedNamespaces`); verilmezse `default` ve `temporal-system`, boş değer hiçbirini korumaz. |
 | `Seyir:Namespaces:DeleteGrace` | Silmenin her düğüme yayılma süresi (saniye ya da `hh:mm:ss`; varsayılan 90 sn, en az 70 sn, en çok 1 sa: düğümlerin namespace listesi en çok 65 sn eski kalabilir). |
 | `Seyir:Namespaces:PurgeInterval` | Silinen namespace'lerin ve kaldırılan search attribute sütunlarının temizlik turu aralığı (100 ms–10 dk, varsayılan 5 sn). |
@@ -577,7 +577,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus işlemleri (endpoint kaydı var, çağrı henüz yok); worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus işlemleri (endpoint kaydı ve worker tarafı var, workflow'dan çağrı henüz yok); worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği

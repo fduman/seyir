@@ -18,7 +18,7 @@ public sealed partial class WorkflowServiceEndpoint
     private const double DefaultPollerRate = 100_000;
 
     /// <summary>
-    /// Task queue'nun tek türünün (workflow ya da activity; sticky kuyruk da olur) son beş dakikada poll eden worker'ları,
+    /// Task queue'nun tek türünün (workflow, activity ya da Nexus; sticky kuyruk da olur) son beş dakikada poll eden worker'ları,
     /// <c>ReportStats</c> ile backlog ve iş hızları, eski <c>IncludeTaskQueueStatus</c> ile backlog ipucu. Eski "enhanced"
     /// kip (Temporal CLI'ın varsayılanı) sürümsüz worker'lar için desteklenir: istenen türlerin (verilmezse workflow ve
     /// activity) döküm <c>VersionsInfo[""]</c> altındadır; Seyir'de sürümlü worker olmadığından istenen build ID'leri boş
@@ -41,11 +41,6 @@ public sealed partial class WorkflowServiceEndpoint
         }
         bool includeStatus = request.IncludeTaskQueueStatus;
 #pragma warning restore CS0612
-        if (request.TaskQueueType == TaskQueueType.Nexus)
-        {
-            // Nexus yok: poller'ı ve işi olmayan bir kuyruk (Python worker başlarken sorar).
-            return new DescribeTaskQueueResponse { Stats = request.ReportStats ? new TaskQueueStats() : null };
-        }
         var response = await DescribeKindAsync(realm, ns, name, KindOf(request.TaskQueueType, sticky), sticky, context);
         long backlog = response.Stats?.ApproximateBacklogCount ?? 0;
         if (!request.ReportStats)
@@ -72,11 +67,6 @@ public sealed partial class WorkflowServiceEndpoint
         var unversioned = new TaskQueueVersionInfo();
         foreach (var type in types)
         {
-            if (type == TaskQueueType.Nexus)
-            {
-                unversioned.TypesInfo[(int)type] = new TaskQueueTypeInfo { Stats = request.ReportStats ? new TaskQueueStats() : null };
-                continue;
-            }
             var part = await DescribeKindAsync(realm, ns, name, KindOf(type, sticky), sticky, context);
             var info = new TaskQueueTypeInfo { Stats = request.ReportStats ? part.Stats : null };
             if (request.ReportPollers)
@@ -106,7 +96,8 @@ public sealed partial class WorkflowServiceEndpoint
     {
         TaskQueueType.Unspecified or TaskQueueType.Workflow => sticky ? LaneKind.StickyTurn : LaneKind.Turn,
         TaskQueueType.Activity when !sticky => LaneKind.Step,
-        TaskQueueType.Activity => throw new RpcException(new Status(StatusCode.InvalidArgument, "Sticky task queues have only workflow tasks.")),
+        TaskQueueType.Nexus when !sticky => LaneKind.Nexus,
+        TaskQueueType.Activity or TaskQueueType.Nexus => throw new RpcException(new Status(StatusCode.InvalidArgument, "Sticky task queues have only workflow tasks.")),
         _ => throw new RpcException(new Status(StatusCode.InvalidArgument, $"TaskQueueType {type} is not supported.")),
     };
 
@@ -130,7 +121,12 @@ public sealed partial class WorkflowServiceEndpoint
         {
             Namespace = ns,
             TaskQueue = new TaskQueue { Name = name, Kind = sticky ? TaskQueueKind.Sticky : TaskQueueKind.Normal },
-            TaskQueueType = kind == LaneKind.Step ? TaskQueueType.Activity : TaskQueueType.Workflow,
+            TaskQueueType = kind switch
+            {
+                LaneKind.Step => TaskQueueType.Activity,
+                LaneKind.Nexus => TaskQueueType.Nexus,
+                _ => TaskQueueType.Workflow,
+            },
             ReportStats = true,
         };
         List<DescribeTaskQueueResponse> parts = [];

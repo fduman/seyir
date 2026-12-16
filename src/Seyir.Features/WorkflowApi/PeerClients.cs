@@ -337,6 +337,47 @@ public sealed class PeerClients(string nodeId, int internalPort, Func<IReadOnlyS
         return response.Result ?? throw new InvalidOperationException($"Empty query result from {address}.");
     }
 
+    /// <summary>Nexus cevabının yolda geçireceği süre: sahip süre aşımını kendisi söyleyebilsin.</summary>
+    private static readonly TimeSpan NexusReplyMargin = TimeSpan.FromSeconds(2);
+
+    public async ValueTask<NexusOfferResult> OfferNexusAsync(string address, LaneKey lane, NexusTask task, TimeSpan timeout, CancellationToken ct)
+    {
+        var request = new OfferNexusRequest
+        {
+            RealmId = lane.Realm.ToString(),
+            TaskQueue = LanePartitions.TaskQueueOf(lane),
+            Partition = LanePartitions.PartitionOf(lane),
+            Task = task,
+            Timeout = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(timeout),
+        };
+        OfferNexusResponse response;
+        try
+        {
+            response = await PeerOf(address).Node.OfferNexusAsync(request, InternalCall(timeout + NexusReplyMargin, ct));
+        }
+        catch (Exception ex) when (ct.IsCancellationRequested && ex is RpcException or OperationCanceledException)
+        {
+            throw new OperationCanceledException(ct);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.ResourceExhausted)
+        {
+            throw new LaneBusyException(ex.Status.Detail, ex);
+        }
+        catch (Exception ex) when (ex is RpcException { StatusCode: StatusCode.Unimplemented } || IsUnreachable(ex, ct))
+        {
+            // Unimplemented: sahip daha eski sürüm, yükseltilince ya da lane taşınınca çalışır.
+            throw new LaneUnavailableException($"The owner of task queue {request.TaskQueue} is not reachable.", ex);
+        }
+        return response.OutcomeCase switch
+        {
+            OfferNexusResponse.OutcomeOneofCase.Response => new NexusOfferResult(response.Response, null, null),
+            OfferNexusResponse.OutcomeOneofCase.HandlerError => new NexusOfferResult(null, response.HandlerError, null),
+            OfferNexusResponse.OutcomeOneofCase.Failure => new NexusOfferResult(null, null, response.Failure),
+            OfferNexusResponse.OutcomeOneofCase.Timeout => new NexusOfferResult(null, null, null, TimedOut: true, response.Timeout.Delivered),
+            _ => throw new InvalidOperationException($"Unknown Nexus outcome from {address}."),
+        };
+    }
+
     /// <summary>
     /// Query görevi için run'ın history'sini <paramref name="address"/>'teki flow sahibinden okur. Run yoksa null; sahibe
     /// ulaşılamazsa ya da cell'i tutmuyorsa istisna (çağıran query'yi başarısız sayar).

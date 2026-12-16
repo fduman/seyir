@@ -99,6 +99,25 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_nexus_request_offered_on_either_node_returns_from_the_worker_of_the_other()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+        var client = await a.ConnectAsync(); // worker yalnızca node-a'ya bağlı; lane ikisinden birinde
+        string queue = $"nexus-{Guid.NewGuid():N}";
+        using var worker = new TemporalWorker(client, new TemporalWorkerOptions(queue).AddNexusService(new EchoNexusHandler()));
+        await worker.ExecuteAsync(() => Within(async () =>
+        {
+            foreach (var node in new[] { nodeA, nodeB })
+            {
+                var result = await node.OfferNexusAsync(RealmNames.IdOf(RealmNames.Default), queue, NexusTaskTests.StartTask("echo", "selam"), TimeSpan.FromSeconds(30), Ct);
+                Assert.Equal("\"selam!\"", result.Response?.StartOperation?.SyncSuccess?.Payload.Data.ToStringUtf8());
+            }
+        }), Ct);
+    }
+
+    [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
         using var spans = new SpanRecorder();

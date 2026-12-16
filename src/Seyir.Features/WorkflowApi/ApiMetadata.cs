@@ -219,6 +219,7 @@ public static class ApiMetadata
         { Node("StartTask"), Internal },
         { Node("Deliver"), Internal },
         { Node("OfferQuery"), Internal },
+        { Node("OfferNexus"), Internal },
         { Node("ReadQueryHistory"), Internal },
         { Node("DescribeNode"), Internal },
         { Node("DescribeLane"), Internal },
@@ -241,8 +242,7 @@ public static class ApiMetadata
 
     /// <summary>
     /// İsteği görev jetonu (<c>task_token</c>) taşıyan metotlar: namespace jetondan gelir, istekteki ad jetonun realm'iyle
-    /// karşılaştırılır (bkz. <c>WorkflowServiceEndpoint.ReadLiveTokenAsync</c>). Nexus metotları Seyir'de henüz yok
-    /// (Unimplemented); eklenince aynı denetimden geçmeli.
+    /// karşılaştırılır (bkz. <c>WorkflowServiceEndpoint.ReadLiveTokenAsync</c>).
     /// </summary>
     public static readonly FrozenSet<string> TaskTokenMethods = new[]
     {

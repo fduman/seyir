@@ -14,7 +14,7 @@ Yapım aşamasında. Bugün var olanlar:
 | --- | --- |
 | Endpoint kaydı (bu sayfa, §2) | Var: depo, önbellek, yönetim RPC'leri, arayüz listesi |
 | `StartWorkflowExecution.OnConflictOptions` ve linkler | Var: [05](05-flow-cekirdek.md) (handler'ın başlattığı workflow'un çakışmada paylaşılması) |
-| Nexus task queue'su (`PollNexusTaskQueue`, `RespondNexusTask*`) | Yok: `Unimplemented` |
+| Nexus task queue'su (`PollNexusTaskQueue`, `RespondNexusTask*`) | Var (§3): lane, iç teslim, worker RPC'leri. İsteği üreten taraf henüz yok |
 | Workflow komutları (`ScheduleNexusOperation`, `RequestCancelNexusOperation`) | Yok: turn `FeatureDisabled` |
 | Tamamlanma geri çağrıları (`CompletionCallbacks`) | Yok: reddedilir ([11](11-api.md)) |
 | `GetSystemInfo` `capabilities.nexus` | Kapalı |
@@ -105,22 +105,76 @@ Temporal'dan bilinçli farklar:
 - Güncelleme ilk kayıt zamanını korur (Temporal kaybeder).
 - Namespace kaydı bulunamayan bir hedef listede kimliğiyle görünür; Temporal bütün listeyi `NotFound` ile reddeder.
 
-## 3. Testler
+## 3. Worker tarafı: Nexus task queue'su
+
+Bir Nexus isteği, hedef task queue'yu `PollNexusTaskQueue` ile dinleyen worker'a verilir; worker handler'ı çalıştırıp
+`RespondNexusTaskCompleted` ya da `RespondNexusTaskFailed` ile cevaplar. Bu görev **kalıcı değildir**: kaydı çağıranın
+tarafındadır, burada yalnızca cevabı beklenen bir istektir (Temporal'da da matching'in belleğindedir). Yolda kaybolan
+isteği çağıran, aynı `request_id` ile yeniden dener.
+
+### 3.1 Akış
+
+```mermaid
+sequenceDiagram
+    participant O as Çağıran (SeyirNode.OfferNexusAsync)
+    participant L as Nexus lane'i (sahip düğüm)
+    participant W as Worker
+    W->>L: PollNexusTaskQueue
+    O->>L: OfferNexus(NexusTask, timeout)
+    L-->>W: istek, jeton, kalan süre başlıkları
+    W->>L: RespondNexusTaskCompleted / Failed (jeton)
+    L-->>O: cevap, handler hatası ya da süre aşımı
+```
+
+| Parça | Sorumluluk |
+| --- | --- |
+| [`SeyirNode.OfferNexusAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L520) | Lane'in yerini bulur: buradaysa doğrudan, değilse sahibine `OfferNexus` iç RPC'siyle verir |
+| [`Lane.OfferNexusAsync`](../../src/Seyir.Core/Lanes/Lane.Offers.cs#L31) | Görevi bekleyen poller'a verir ya da sıraya koyar, cevabı bekler |
+| [`WorkflowServiceEndpoint.PollNexusTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L28) | Poll yanıtı, jeton (tür 4: realm, lane adı, görev kimliği) |
+| [`WorkflowServiceEndpoint.AnswerNexusAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L121) | Cevabı jetondaki lane'in sahibine ulaştırır |
+
+### 3.2 Kurallar
+
+- Lane türü `LaneKind.Nexus`'tur ve yalnızca bellektedir ([07](07-lanes-workers.md)). Query ile aynı çekirdeği kullanır. Lane
+  başına en çok `MaxPendingQueries` (1 000) görev cevap bekler, fazlası `LaneBusyException`.
+- Sonuç üç türlüdür (`NexusOfferResult`): worker'ın cevabı, handler'ın hatası (`failure` ya da eski SDK'ların `error` biçimi)
+  ya da süre aşımı. Süre aşımı, görevin bir worker'a verilip verilmediğini de söyler (`Delivered`).
+- İstisna, isteğin worker'a **ulaşmadığı** ya da ulaştığının bilinmediği durumdur: sahip bilinmiyor, ulaşılamıyor ya da lane
+  kapandı (`LaneUnavailableException`). Handler bu yüzden aynı isteği iki kez görebilir; `request_id` tekrarı ayırt ettirir.
+- Poll yanıtı hazırlanırken poller gitmişse görev sıranın başına döner (`ReturnNexus`). Kapanan worker'ın poll'u istemcinin
+  iptaliyle biter; `ShutdownWorker` ayrıca bir şey yapmaz.
+- Başlıklar: `request-timeout` ve `Request-Timeout` (Java SDK ikincisini okur) isteğe, `operation-timeout` işlemin bütününe
+  kalan süredir. Milisaniye olarak yazılır, görev verilirken hesaplanır. Düğümler arasında an değil süre taşınır: saat
+  farkı karışmaz.
+- Cevap bir kez kabul edilir. Geçersiz cevap (`InvalidArgument`: jetonsuz ya da 4 096 bayttan uzun jetonlu eşzamansız başlatma,
+  JSON olmayan eski hata ayrıntısı, `NexusHandlerFailureInfo` taşımayan hata) görevi harcamaz. Süresi geçmiş ya da
+  bilinmeyen görev `NotFound`.
+- Poll'la gelen worker heartbeat'leri kayda işlenir (en iyi çaba).
+- Kademeli yükseltmede lane'in sahibi Nexus'u bilmiyorsa poll boş döner (worker kalıcı hata almaz), teslim ise
+  `LaneUnavailableException` olur.
+- `DescribeTaskQueue` Nexus türü için poller'ları ve iş hızlarını verir; backlog hep 0'dır.
+
+## 4. Testler
 
 - `NexusEndpointStoreContract`: bellek içi depo, SQLite, PostgreSQL ve MongoDB'de aynı sözleşme ([13](13-test-altyapi.md)).
 - `NexusEndpointRegistryTests`: önbellek ne zaman depoya gider, depo hatası, geç biten okuma.
 - `NexusEndpointApiTests`: RPC davranışı ve hata mesajları, namespace silme engeli, arayüzün listesi.
 - `MultiNodeTests.A_nexus_endpoint_changed_on_one_node_is_seen_by_the_other_at_once`: iki düğüm, SQLite, PostgreSQL ve MongoDB.
+- `LaneTests` (Nexus bölümü): poller'a verme, geri koyma, süre aşımı, sınır, lane'in kapanması.
+- `NexusTaskTests`: iç yoldan verilen istek gerçek .NET SDK worker'ından döner; jeton ve doğrulama.
+- `MultiNodeTests.A_nexus_request_offered_on_either_node_returns_from_the_worker_of_the_other`: teslim iki düğümden de yapılır.
 
-## 4. Değişiklik yaparken dikkat
+## 5. Değişiklik yaparken dikkat
 
 - `INexusEndpointStore`'a yeni bir yazı eklersen tablo sürümünü aynı transaction'da artırmalı; yoksa diğer düğümler
   değişikliği hiç görmez (yalnızca sürüme bakarlar).
 - `NexusEndpoint.Data` düğüm içinde paylaşılır: yanıta koymadan önce kopyala, yerinde değiştirme.
 - Ad değişebilir: kalıcı kayıtlarda endpoint'in kimliğini de sakla.
 
-## 5. Bilinen eksikler
+## 6. Bilinen eksikler
 
+- Workflow'lar henüz Nexus işlemi başlatamaz: `OfferNexusAsync`'i çağıran yok.
+- Poll'daki worker sürümü alanları (`deployment_options`) yok sayılır; öbür poll'lardaki gibi.
 - Dış (`external`) hedefli endpoint kaydedilebilir ama çağrılamaz.
 - Arayüz endpoint oluşturmaz ve değiştirmez; Temporal CLI'ın `temporal operator nexus endpoint` komutları kullanılır.
 - `DeleteNamespace` denetimiyle silme arasında kaydedilen bir endpoint silinmiş namespace'i gösterebilir (Temporal'da da öyle).

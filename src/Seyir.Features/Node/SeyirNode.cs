@@ -512,6 +512,25 @@ public sealed class SeyirNode(
     /// </summary>
     public async ValueTask<LaneRoute> RouteLaneAsync(LaneKey lane, CancellationToken ct) => RouteLane((await ReadyAsync(ct)).Membership, lane);
 
+    /// <summary>
+    /// Nexus görevini task queue'nun lane'ine (bu düğümde ya da sahibinde) verir ve worker'ın cevabını bekler (Temporal: matching
+    /// DispatchNexusTask). Sahip bilinmiyorsa ya da ulaşılamıyorsa <see cref="LaneUnavailableException"/>: worker'a ulaşılmadı,
+    /// çağıran yeniden denemeli.
+    /// </summary>
+    public async ValueTask<NexusOfferResult> OfferNexusAsync(RealmId realm, string taskQueue, NexusTask task, TimeSpan timeout, CancellationToken ct)
+    {
+        var runtime = await ReadyAsync(ct);
+        var key = LanePartitions.KeyOf(realm, taskQueue, LaneKind.Nexus, LanePartitions.Pick());
+        var route = RouteLane(runtime.Membership, key);
+        if (route.IsLocal)
+        {
+            return await runtime.Lanes.Get(key).OfferNexusAsync(task, timeout, ct);
+        }
+        return peers is not null && route.OwnerAddress is { } owner
+            ? await peers.OfferNexusAsync(owner, key, task, timeout, ct)
+            : throw new LaneUnavailableException($"The owner of {key} is not known yet.");
+    }
+
     private LaneRoute RouteLane(MembershipAgent agent, LaneKey lane)
     {
         var view = agent.View;

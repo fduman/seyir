@@ -278,7 +278,7 @@ internal sealed class RateWindow(TimeProvider time)
 /// Bellekteki durum <see cref="_lock"/> altındadır (yalnızca senkron yardımcılarda alınır); store erişimi
 /// <see cref="_io"/> ile sıralanır (arka plan silicisi hariç: silmeyi store epoch'la korur). Sıra her zaman _io sonra _lock.
 /// </summary>
-public sealed class Lane : IDisposable
+public sealed partial class Lane : IDisposable
 {
     private const int TaskSeqBits = 32;
 
@@ -303,8 +303,8 @@ public sealed class Lane : IDisposable
     // Öncelik seviyesi başına backlog, okuma konumu ve park bilgisi (_lock altında; indeks = subqueue - 1). Poll en küçük
     // seviyeden alır (Temporal: priority subqueue'ları).
     private readonly Subqueue[] _subqueues = [.. Enumerable.Range(0, LaneSubqueues.Levels).Select(_ => new Subqueue())];
-    private readonly LinkedList<PendingQuery> _queries = new(); // poller bekleyen query'ler
-    private readonly Dictionary<string, PendingQuery> _queriesById = []; // cevabı beklenen bütün query'ler
+    private readonly LinkedList<PendingOffer> _offers = new(); // poller bekleyen query'ler ve Nexus görevleri
+    private readonly Dictionary<string, PendingOffer> _offersById = []; // cevabı beklenenlerin hepsi
     // Teslim edilmiş ya da bayat bulunmuş, store'dan henüz silinmemiş işler: yeniden okunursa belleğe alınmaz.
     private readonly Dictionary<long, LaneTaskId> _pendingDeletes = []; // iş numarasından store kimliğine
     private bool _deleting; // arka plan silicisi çalışıyor
@@ -436,7 +436,7 @@ public sealed class Lane : IDisposable
     public void Dispose()
     {
         List<Waiter> released = [];
-        List<PendingQuery> queries;
+        List<PendingOffer> offers;
         lock (_lock)
         {
             _disposed = true;
@@ -447,17 +447,17 @@ public sealed class Lane : IDisposable
                 _waiters.Remove(node);
                 released.Add(node.Value);
             }
-            queries = [.. _queriesById.Values];
-            _queriesById.Clear();
-            _queries.Clear();
+            offers = [.. _offersById.Values];
+            _offersById.Clear();
+            _offers.Clear();
         }
         foreach (var w in released)
         {
             w.Complete(null);
         }
-        foreach (var q in queries)
+        foreach (var offer in offers)
         {
-            q.Answer.TrySetException(new LaneUnavailableException($"Lane {_key} is no longer hosted on this node."));
+            offer.Fail(new LaneUnavailableException($"Lane {_key} is no longer hosted on this node."));
         }
     }
 
@@ -596,32 +596,11 @@ public sealed class Lane : IDisposable
     public async ValueTask<WorkflowQueryResult> QueryAsync(FlowRef flow, QueryTask task, DateTime? deadline, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(task);
-        var pending = new PendingQuery(new StartedQuery(flow, _key, task));
-        Waiter? waiter;
-        lock (_lock)
-        {
-            if (_disposed)
-            {
-                throw new LaneUnavailableException($"Lane {_key} is no longer hosted on this node.");
-            }
-            if (_queriesById.Count >= _options.MaxPendingQueries)
-            {
-                throw new QueryLimitExceededException($"Too many pending queries on task queue {_key.Name}.");
-            }
-            if (!_queriesById.TryAdd(task.QueryId, pending))
-            {
-                throw new InvalidOperationException($"Query {task.QueryId} is already pending.");
-            }
-            waiter = TakeWaiterLocked();
-            if (waiter is null)
-            {
-                _queries.AddLast(pending.Node);
-            }
-        }
-        waiter?.Complete(pending.Task);
+        var pending = new PendingOffer<WorkflowQueryResult>(task.QueryId, new StartedQuery(flow, _key, task), _options.Time.GetTimestamp());
+        bool given = Give(pending, $"Too many pending queries on task queue {_key.Name}.");
         try
         {
-            if (waiter is null && deadline is { } d)
+            if (!given && deadline is { } d)
             {
                 var beforeDeadline = d - DateTime.UtcNow - TimeSpan.FromSeconds(1);
                 if (beforeDeadline > TimeSpan.Zero)
@@ -643,18 +622,11 @@ public sealed class Lane : IDisposable
         }
         finally
         {
-            lock (_lock)
-            {
-                _queriesById.Remove(task.QueryId);
-                if (pending.Node.List is not null)
-                {
-                    _queries.Remove(pending.Node);
-                }
-            }
+            Forget(pending);
         }
     }
 
-    private bool IsQueuedWithoutRecentPoller(PendingQuery pending)
+    private bool IsQueuedWithoutRecentPoller(PendingOffer pending)
     {
         lock (_lock)
         {
@@ -667,12 +639,12 @@ public sealed class Lane : IDisposable
     public bool AnswerQuery(string queryId, WorkflowQueryResult result)
     {
         ArgumentNullException.ThrowIfNull(result);
-        return TakeDelivered(queryId)?.Answer.TrySetResult(result) == true;
+        return TakeDelivered<WorkflowQueryResult>(queryId)?.Answer.TrySetResult(result) == true;
     }
 
     /// <summary>Poller'a verilen query'nin görevi hazırlanamadı: çağıran <see cref="QueryTaskFailedException"/> alır.</summary>
     public void FailQuery(string queryId, string message, Exception? inner = null) =>
-        TakeDelivered(queryId)?.Answer.TrySetException(new QueryTaskFailedException(message, inner));
+        TakeDelivered<WorkflowQueryResult>(queryId)?.Fail(new QueryTaskFailedException(message, inner));
 
     /// <summary>
     /// Poller'a verilen ama ona ulaşmayan (poller gitti) query'yi sıranın başına geri koyar; bekleyen poller varsa ona
@@ -681,35 +653,7 @@ public sealed class Lane : IDisposable
     public void ReturnQuery(StartedQuery query)
     {
         ArgumentNullException.ThrowIfNull(query);
-        Waiter? waiter;
-        PendingQuery? pending;
-        lock (_lock)
-        {
-            if (!_queriesById.TryGetValue(query.Task.QueryId, out pending) || pending.Node.List is not null)
-            {
-                return;
-            }
-            waiter = TakeWaiterLocked();
-            if (waiter is null)
-            {
-                _queries.AddFirst(pending.Node);
-            }
-        }
-        waiter?.Complete(pending.Task);
-    }
-
-    /// <summary>Bir poller'a verilmiş ve cevabı beklenen query'yi kayıttan çıkarır (henüz verilmemişse null).</summary>
-    private PendingQuery? TakeDelivered(string queryId)
-    {
-        lock (_lock)
-        {
-            if (!_queriesById.TryGetValue(queryId, out var pending) || pending.Node.List is not null)
-            {
-                return null;
-            }
-            _queriesById.Remove(queryId);
-            return pending;
-        }
+        Return(query.Task.QueryId);
     }
 
     /// <summary>Bekleyen bir poller var ya da son poll <paramref name="window"/> içinde (Temporal: HasPollerAfter).</summary>
@@ -726,34 +670,9 @@ public sealed class Lane : IDisposable
     {
         lock (_lock)
         {
-            return _waiters.Count == 0 && _queriesById.Count == 0
+            return _waiters.Count == 0 && _offersById.Count == 0
                 && (_lastPoll == long.MinValue ? _options.Time.GetElapsedTime(_created) > window : _options.Time.GetElapsedTime(_lastPoll) > window);
         }
-    }
-
-    /// <summary>Gözlem: cevabı beklenen query sayısı.</summary>
-    public int PendingQueries
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _queriesById.Count;
-            }
-        }
-    }
-
-    private sealed class PendingQuery
-    {
-        public PendingQuery(StartedQuery task)
-        {
-            Task = task;
-            Node = new LinkedListNode<PendingQuery>(this);
-        }
-
-        public StartedQuery Task { get; }
-        public LinkedListNode<PendingQuery> Node { get; }
-        public TaskCompletionSource<WorkflowQueryResult> Answer { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
     // ------------------------------------------------------------------ poll tarafı
@@ -856,15 +775,15 @@ public sealed class Lane : IDisposable
         {
             while (true)
             {
-                if (TakeQuery(poll) is { } query)
+                if (TakeOffer(poll) is { } offer)
                 {
-                    return (query, null, 0); // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
+                    return (offer.Task, offer.Since, 0); // query'ler backlog'dan önce (Temporal: query senkron eşleşir, beklemez)
                 }
                 await EnsureBacklogLoadedAsync(ct);
                 var (task, queued, waiter, reload, wakeAt) = TakeTaskOrWait(poll, ct);
                 if (queued is not null)
                 {
-                    return (queued, null, 0);
+                    return (queued.Task, queued.Since, 0);
                 }
                 if (reload)
                 {
@@ -1722,20 +1641,20 @@ public sealed class Lane : IDisposable
     }
 
     /// <summary>
-    /// Poller bekleyen ilk query (yoksa null). Süresi dolmak üzere olan poll'a query verilmez: yanıtı istemciye
-    /// ulaşmazsa query çağıranın süresi bitene kadar boşta beklerdi.
+    /// Poller bekleyen ilk query ya da Nexus görevi (yoksa null). Süresi dolmak üzere olan poll'a verilmez: yanıtı istemciye
+    /// ulaşmazsa görev çağıranın süresi bitene kadar boşta beklerdi.
     /// </summary>
-    private StartedQuery? TakeQuery(PollRequest poll)
+    private PendingOffer? TakeOffer(PollRequest poll)
     {
         lock (_lock)
         {
             _lastPoll = _options.Time.GetTimestamp();
-            if (_queries.First is not { } first || poll.Remaining is { } left && left <= TimeSpan.Zero)
+            if (_offers.First is not { } first || poll.Remaining is { } left && left <= TimeSpan.Zero)
             {
                 return null;
             }
-            _queries.RemoveFirst();
-            return first.Value.Task;
+            _offers.RemoveFirst();
+            return first.Value;
         }
     }
 
@@ -1768,15 +1687,15 @@ public sealed class Lane : IDisposable
         }
     }
 
-    private (LaneTask? Task, StartedQuery? Query, Waiter? Waiter, bool Reload, long WakeAt) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
+    private (LaneTask? Task, PendingOffer? Offer, Waiter? Waiter, bool Reload, long WakeAt) TakeTaskOrWait(PollRequest poll, CancellationToken ct)
     {
         lock (_lock)
         {
             ReleaseHeldLocked();
-            if (_queries.First is { } query && (poll.Remaining is not { } left || left > TimeSpan.Zero))
+            if (_offers.First is { } offer && (poll.Remaining is not { } left || left > TimeSpan.Zero))
             {
-                _queries.RemoveFirst();
-                return (null, query.Value.Task, null, false, 0);
+                _offers.RemoveFirst();
+                return (null, offer.Value, null, false, 0);
             }
             bool reload = false;
             long wakeAt = 0;

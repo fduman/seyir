@@ -38,6 +38,13 @@ public static class LanePartitions
     /// <summary>Bölüm geçerli mi (iletilmiş bir istekten okunan değer için).</summary>
     public static bool IsValidPartition(int partition) => partition >= 0 && partition < Count;
 
+    /// <summary>Lane'in task queue'su (bölüm adından).</summary>
+    public static string TaskQueueOf(LaneKey lane)
+    {
+        string name = lane.Name;
+        return name.StartsWith(SystemPrefix, StringComparison.Ordinal) ? name[SystemPrefix.Length..name.LastIndexOf('/')] : name;
+    }
+
     /// <summary>Lane anahtarının bölümü (adından).</summary>
     public static int PartitionOf(LaneKey lane)
     {

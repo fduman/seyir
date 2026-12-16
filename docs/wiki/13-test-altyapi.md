@@ -86,7 +86,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | --- | ---: | --- |
 | `FlowEngineTests.cs` | 1 940 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
-| `LaneTests.cs` | 507 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler. |
+| `LaneTests.cs` | 579 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler; query ve Nexus görevleri. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
 | `LaneBacklogWriteTests.cs`, `LaneRoutingTests.cs`, `LaneDescribeTests.cs` | 388 / 180 / 92 | Backlog yazı yolu, öncelik sırası ve seviye başına gözlem, fairness (ağırlıklar, okuma konumunun altına yazma, yeni sahipte sıra), ulaşılamayan öncelikli işin bekletilmesi ve bekletilenlerin arkasındaki işlerin okunması, lane yönlendirmesi, DescribeTaskQueue ve teşhis gözlemi (bekleyen poll, son poll, reddedilen iş). |
 | `LanePollerScalingTests.cs` | 154 | Poller ölçekleme kararları: backlog yaşı, boşta bekleme, karar başına token kovası, ekleme/dağıtım oranı (az örnekte karar yok). |
@@ -122,7 +122,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
 | `WorkflowPauseApiTests.cs` | 497 | `PauseWorkflowExecution`/`UnpauseWorkflowExecution` (cause 39, `TemporalPauseInfo` sorgusu, türe göre toplu unpause daraltması) ve Temporal workflow rule RPC'leri SDK worker'ı ve ham gRPC ile (eager açık ve kapalıyken kuralın activity'yi duraklatması dahil). |
 | `EagerActivityTests.cs` | 82 | Eager activity SDK ile: varsayılan açık (`ActivityTaskStarted.RequestId` = `eager-from-RespondWorkflowTaskCompleted`), `--Seyir:EagerActivityExecution=false` ya da worker'da `DisableEagerActivityExecution` ile normal kuyruk. `TaskQueueTests`'teki istatistik testi eager'ı kapatır: eager activity task queue'ya girmez. |
-| `MultiNodeTests.cs` | 895 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
+| `MultiNodeTests.cs` | 972 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
 | `UiInteractTests.cs` | 135 | Sorgu sekmesi gerçek sunucu ve .NET worker'ına karşı: tanımlar (metadata), query (argümanlı), yığın izi açık/kapalı ve açıklaması, Update (aynı kimlik tekrar uygulanmaz, validator reddi), salt okunurda Update reddi, JSON argümanlar. |
 | `UiRelationsTests.cs` | 122 | İlişki ağacı: kök → child → torun gerçek sunucuya karşı (görünürlük sorgusu, ağaç, durum sayıları, torunun `RootExecution`'ı), sıralama, yinelenen ve ebeveyni olmayan satırlar, sorgu tırnaklama (saf). |
@@ -141,6 +141,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 | `WorkflowRuleApiTests.cs` | 298 | Workflow kuralı RPC'leri ve hataları, namespace denetimi, yinelenen oluşturma, bozuk kural; SDK'yla engellenen başlatma; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
 | `NexusEndpointApiTests.cs` | 147 | `OperatorService` Nexus endpoint RPC'leri: yaşam döngüsü, doğrulama mesajları, sayfalama, hedef namespace'in silinememesi. |
+| `NexusTaskTests.cs` | 164 | Düğümün iç yoluyla verilen Nexus isteği gerçek SDK worker'ından döner; jeton, doğrulama, eski hata biçimi, `DescribeTaskQueue`. |
 
 ### 2.7 `bench/` ve `eng/`
 
@@ -244,7 +245,7 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
 | `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:882](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L920): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
-| `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:474–506](../../tests/Seyir.Engine.Tests/LaneTests.cs#L474): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
+| `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:527–559](../../tests/Seyir.Engine.Tests/LaneTests.cs#L527): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
 
