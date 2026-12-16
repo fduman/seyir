@@ -319,7 +319,10 @@ Sunucu çağrılarının süre sınırı 15 sn'dir.
 
 İşlemler (başlatma, signal, iptal isteği, sonlandırma, reset, silme, Update, duraklatma/devam ettirme; schedule'larda duraklat/devam, şimdi çalıştır,
 backfill, silme, oluşturma ve düzenleme; Nexus endpoint'lerinde ve namespace'lerde
-oluşturma, düzenleme ve silme; search attribute ekleme ve kaldırma) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
+oluşturma, düzenleme ve silme; search attribute ekleme ve kaldırma;
+workflow'un bekleyen activity'lerinde ve standalone activity'lerde duraklat/devam, sıfırlama, zaman aşımı ve yeniden deneme
+ayarlarını değiştirme, elle tamamlama ya da başarısız sayma; standalone activity'lerde ayrıca başlatma, iptal, sonlandırma
+ve silme) liste ve ayrıntı sayfalarındadır ve varsayılan olarak kapalıdır: arayüzde
 kimlik doğrulama yoktur. `--Seyir:Ui:ReadOnly=false` açar; o zaman arayüz yalnızca güvenilen ağa açılmalı ve `AllowedHosts`
 ile host adı sınırlanmalıdır (açılışta uyarı yazılır). Salt-okunur ayarda değiştiren çağrılar arayüzün servis katmanında da
 reddedilir. Signal, iptal ve sonlandırma olaylarında kimlik `seyir-ui` görünür (reset olaylarında Temporal'daki gibi
@@ -329,8 +332,8 @@ denemeler aynı istek kimliğini taşır: çift tıklama ya da süre aşımında
 gösterilen olaylardakiler); signal'ların yeniden uygulanması seçilebilir; workflow'un güncel run'ı çalışıyorsa
 sonlandırılır. Silme yalnızca gösterilen run'ı siler.
 
-Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir;
-yalnızca okur. Task queue sayfası sunucunun teşhisini gösterir (`seyir.admin.v1.AdminService/DiagnoseTaskQueue`): görevler bekliyor
+Namespace sayfaları listeyi ve ayrıntıyı (saklama süresi, sahip, veriler, workflow sayısı, search attribute'lar) gösterir.
+Task queue sayfası sunucunun teşhisini gösterir (`seyir.admin.v1.AdminService/DiagnoseTaskQueue`): görevler bekliyor
 ama dinleyen worker yok, worker'lar görülüyor ama iş istemiyor (slotlar dolu ya da takılmış), worker'lar yetişemiyor, kuyruğun yazma
 sırası doldu gibi bulgular kanıtı ve önerisiyle; kurallar sunucuda çalışır. Küme sayfası darboğazları gösterir
 (`AnalyzeCluster`): her düğüm 5 sn'de bir yükünü örnekler (işlemci, thread pool gecikmesi, GC, RPC ve veritabanı p95, Npgsql havuzu,

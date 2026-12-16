@@ -1,0 +1,209 @@
+@* Activity işlemlerinin diyaloğu: workflow içindeki bekleyen ve standalone activity'ler ortak. ActivityButtons açar. Yalnızca ReadOnly=false iken. *@
+@using System.Text.Json
+@implements IDisposable
+@inject SeyirApi Api
+
+@if (_done is not null)
+{
+    <Banner Kind="info">@_done</Banner>
+}
+
+@if (!Api.ReadOnly)
+{
+    <Modal @bind-Open="_open" Title="@TitleOf(_op)" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            @if (_target is { } target)
+            {
+                <div class="sy-dim">Activity <span class="sy-mono">@target.ActivityId</span></div>
+                @switch (_op)
+                {
+                    case ActivityOp.Pause:
+                        <p>Activity devam ettirilene kadar yeni deneme başlamaz. Şu an çalışan bir deneme varsa kesilmez; worker'a heartbeat'te bildirilir ve tamamlarsa sonucu geçerlidir.</p>
+                        break;
+                    case ActivityOp.Unpause:
+                        <p>Activity kaldığı denemeden devam eder.</p>
+                        break;
+                    case ActivityOp.Reset:
+                        <p>Deneme sayısı 1'e döner; yeniden denemeyi bekleyen activity hemen denenir. Şu an çalışan bir deneme varsa worker'a heartbeat'te bildirilir.</p>
+                        <div class="sy-checks">
+                            <label class="sy-check"><input type="checkbox" @bind="_resetHeartbeat" /> Kayıtlı heartbeat ayrıntısını da sil</label>
+                            <label class="sy-check"><input type="checkbox" @bind="_restore" /> Zaman aşımı ve yeniden deneme ayarlarını ilk hâline döndür</label>
+                            @if (target.Paused)
+                            {
+                                <label class="sy-check"><input type="checkbox" @bind="_keepPaused" /> Duraklatılmış kalsın</label>
+                            }
+                        </div>
+                        break;
+                    case ActivityOp.Options:
+                        <label class="sy-check"><input type="checkbox" @bind="_restore" /> Planlandığı andaki ayarlara döndür</label>
+                        @if (!_restore)
+                        {
+                            <div class="sy-hint">Yalnızca değiştirdiğiniz alanlar gönderilir. Süreler <span class="sy-mono">30s</span>, <span class="sy-mono">10m</span>, <span class="sy-mono">1h30m</span> biçiminde; boş bırakılan sınır kalkar.</div>
+                            <ActivityOptionsFields Draft="_draft" Changed="StateHasChanged" />
+                        }
+                        break;
+                    case ActivityOp.Complete:
+                        <p>Activity bu sonuçla tamamlanmış sayılır@(target.Standalone ? "." : " ve workflow devam eder.") Worker'da çalışan bir deneme varsa onun sonucu yok sayılır.</p>
+                        <label class="sy-field"><span>Sonuç (JSON; boşsa sonuçsuz)</span>
+                            <textarea class="sy-input sy-input--mono" rows="4" spellcheck="false" placeholder="{&quot;id&quot;: 42}" @bind="_result" @bind:event="oninput"></textarea></label>
+                        break;
+                    case ActivityOp.Fail:
+                        <p>Worker'da çalışan deneme bu hatayla başarısız sayılır.</p>
+                        <label class="sy-field"><span>Hata mesajı</span>
+                            <textarea class="sy-input" rows="2" maxlength="1000" @bind="_reason" @bind:event="oninput"></textarea></label>
+                        <label class="sy-field"><span>Hata tipi (isteğe bağlı; workflow kodu hatayı buna göre ayırıyorsa)</span>
+                            <input class="sy-input sy-input--mono" autocomplete="off" spellcheck="false" @bind="_errorType" @bind:event="oninput" /></label>
+                        <label class="sy-check"><input type="checkbox" @bind="_retry" /> Yeniden deneme politikası uygulansın (kapalıysa activity hemen başarısız biter)</label>
+                        break;
+                    case ActivityOp.Cancel:
+                        <p>Çalışan activity'ye iptal isteği heartbeat'te iletilir; nasıl biteceğine activity kodu karar verir. Henüz başlamadıysa hemen iptal edilir.</p>
+                        break;
+                    case ActivityOp.Terminate:
+                        <p>Activity hemen sonlandırılır; worker'daki kod bitse de sonucu yok sayılır.</p>
+                        break;
+                    case ActivityOp.Delete:
+                        <p>Activity'nin kaydı, girdisi ve sonucu kalıcı olarak silinir. Çalışıyorsa önce sonlandırılır. <b>Bu işlem geri alınamaz.</b></p>
+                        break;
+                }
+                @if (_op is ActivityOp.Pause or ActivityOp.Cancel or ActivityOp.Terminate)
+                {
+                    <label class="sy-field"><span>Neden (isteğe bağlı)</span>
+                        <textarea class="sy-input" rows="2" maxlength="1000" @bind="_reason" @bind:event="oninput"></textarea></label>
+                }
+            }
+            @if (_error is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_op is ActivityOp.Terminate or ActivityOp.Delete or ActivityOp.Fail ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || !CanRun)">@(_busy ? "Gönderiliyor…" : _op == ActivityOp.Options ? "Kaydet" : TitleOf(_op))</button>
+        </Footer>
+    </Modal>
+}
+
+@code {
+    /// <summary>İşlem yapıldı (silme dahil): sayfa durumu yeniden okusun ya da listeye dönsün.</summary>
+    [Parameter] public EventCallback<ActivityOp> Changed { get; set; }
+
+    private readonly CancellationTokenSource _disposed = new();
+    private ActivityTarget? _target;
+    private ActivityOp _op;
+    private bool _open;
+    private bool _busy;
+    private string _reason = "";
+    private string _errorType = "";
+    private string _result = "";
+    private bool _retry;
+    private bool _resetHeartbeat;
+    private bool _keepPaused;
+    private bool _restore;
+    private ActivityOptionsDraft _draft = new();
+    private (string Title, string Detail)? _error;
+    private string? _done;
+    private string _requestId = "";
+
+    private bool CanRun => _op switch
+    {
+        ActivityOp.Fail => !string.IsNullOrWhiteSpace(_reason),
+        ActivityOp.Options => _restore || _draft != ActivityOptionsDraft.Of(_target?.Options),
+        _ => true,
+    };
+
+    private static string TitleOf(ActivityOp op) => op switch
+    {
+        ActivityOp.Pause => "Duraklat",
+        ActivityOp.Unpause => "Devam ettir",
+        ActivityOp.Reset => "Sıfırla",
+        ActivityOp.Options => "Activity ayarları",
+        ActivityOp.Complete => "Tamamla",
+        ActivityOp.Fail => "Başarısız say",
+        ActivityOp.Cancel => "İptal iste",
+        ActivityOp.Terminate => "Sonlandır",
+        _ => "Sil",
+    };
+
+    private static string DoneOf(ActivityOp op, string id) => op switch
+    {
+        ActivityOp.Pause => $"Activity {id} duraklatıldı.",
+        ActivityOp.Unpause => $"Activity {id} devam ediyor.",
+        ActivityOp.Reset => $"Activity {id} sıfırlandı.",
+        ActivityOp.Options => $"Activity {id} ayarları kaydedildi.",
+        ActivityOp.Complete => $"Activity {id} tamamlandı.",
+        ActivityOp.Fail => $"Activity {id} denemesi başarısız sayıldı.",
+        ActivityOp.Cancel => $"Activity {id} için iptal istendi.",
+        ActivityOp.Terminate => $"Activity {id} sonlandırıldı.",
+        _ => $"Activity {id} silindi.",
+    };
+
+    public void OpenAs(ActivityOp op, ActivityTarget target)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        if (_busy || Api.ReadOnly)
+        {
+            return;
+        }
+        (_op, _target, _draft) = (op, target, ActivityOptionsDraft.Of(target.Options));
+        (_reason, _errorType, _result) = ("", "", "");
+        (_retry, _resetHeartbeat, _keepPaused, _restore) = (false, false, target.Paused, false);
+        (_error, _done, _open) = (null, null, true);
+        _requestId = Guid.NewGuid().ToString();
+        StateHasChanged();
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy || !CanRun || _target is not { } target)
+        {
+            return;
+        }
+        (_busy, _error) = (true, null);
+        var op = _op;
+        var ct = _disposed.Token;
+        try
+        {
+            await (op switch
+            {
+                ActivityOp.Pause => Api.PauseActivityAsync(target, _reason, _requestId, ct),
+                ActivityOp.Unpause => Api.UnpauseActivityAsync(target, _requestId, ct),
+                ActivityOp.Reset => Api.ResetActivityAsync(target, _resetHeartbeat, _keepPaused, _restore, _requestId, ct),
+                ActivityOp.Options => Api.UpdateActivityOptionsAsync(target, _restore ? null : _draft, _requestId, ct),
+                ActivityOp.Complete => Api.CompleteActivityAsync(target, _result, ct),
+                ActivityOp.Fail => Api.FailActivityAsync(target, _reason, _errorType, _retry, ct),
+                ActivityOp.Cancel => Api.CancelActivityAsync(target, _reason, _requestId, ct),
+                ActivityOp.Terminate => Api.TerminateActivityAsync(target, _reason, _requestId, ct),
+                _ => Api.DeleteActivityAsync(target, ct),
+            });
+            _open = false;
+            _done = DoneOf(op, target.ActivityId);
+            await Changed.InvokeAsync(op);
+        }
+        catch (FormatException e)
+        {
+            _error = ("Form geçersiz", e.Message);
+        }
+        catch (JsonException e)
+        {
+            _error = ("Sonuç geçerli JSON değil", e.Message);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = ActivityOpText.Explain(e, op);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

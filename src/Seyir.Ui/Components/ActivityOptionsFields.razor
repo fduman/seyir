@@ -1,0 +1,41 @@
+@* Activity'nin task queue, zaman aşımı ve yeniden deneme alanları (ayar diyaloğu ve başlatma formu ortak). *@
+
+@if (ShowTaskQueue)
+{
+    <label class="sy-field"><span>Task queue</span>
+        <input class="sy-input sy-input--mono" autocomplete="off" spellcheck="false" @bind="Draft.TaskQueue" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+}
+<div class="sy-modal__row">
+    <label class="sy-field"><span>Başlamadan bitişe (start-to-close)</span>
+        <input class="sy-input sy-input--mono" placeholder="sınırsız" autocomplete="off" @bind="Draft.StartToClose" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+    <label class="sy-field"><span>Planlamadan bitişe (schedule-to-close)</span>
+        <input class="sy-input sy-input--mono" placeholder="sınırsız" autocomplete="off" @bind="Draft.ScheduleToClose" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+</div>
+<div class="sy-modal__row">
+    <label class="sy-field"><span>Planlamadan başlamaya (schedule-to-start)</span>
+        <input class="sy-input sy-input--mono" placeholder="sınırsız" autocomplete="off" @bind="Draft.ScheduleToStart" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+    <label class="sy-field"><span>Heartbeat</span>
+        <input class="sy-input sy-input--mono" placeholder="yok" autocomplete="off" @bind="Draft.Heartbeat" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+</div>
+<div class="sy-modal__row">
+    <label class="sy-field"><span>En çok deneme</span>
+        <input class="sy-input sy-input--mono" placeholder="sınırsız" inputmode="numeric" autocomplete="off" @bind="Draft.MaximumAttempts" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+    <label class="sy-field"><span>Yeniden deneme aralığı (ilk)</span>
+        <input class="sy-input sy-input--mono" placeholder="1s" autocomplete="off" @bind="Draft.InitialInterval" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+</div>
+<div class="sy-modal__row">
+    <label class="sy-field"><span>Aralığın katsayısı</span>
+        <input class="sy-input sy-input--mono" placeholder="2" inputmode="decimal" autocomplete="off" @bind="Draft.Backoff" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+    <label class="sy-field"><span>En uzun aralık</span>
+        <input class="sy-input sy-input--mono" placeholder="ilk aralığın 100 katı" autocomplete="off" @bind="Draft.MaximumInterval" @bind:event="oninput" @bind:after="NotifyAsync" /></label>
+</div>
+
+@code {
+    [Parameter, EditorRequired] public ActivityOptionsDraft Draft { get; set; } = null!;
+
+    [Parameter] public bool ShowTaskQueue { get; set; } = true;
+
+    [Parameter] public EventCallback Changed { get; set; }
+
+    private Task NotifyAsync() => Changed.InvokeAsync();
+}

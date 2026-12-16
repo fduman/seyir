@@ -8,6 +8,10 @@
 <div class="sy-head">
     <h1>Activity'ler</h1>
     <span class="sy-spacer"></span>
+    @if (!Api.ReadOnly)
+    {
+        <a class="sy-btn" href="@Links.ActivityStart(Namespace)">Başlat</a>
+    }
     <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="() => LoadAsync(reset: true)" disabled="@_loading"><Icon Name="refresh" /></button>
 </div>
 <p class="sy-dim" style="margin: -6px 0 14px">Bir workflow'a bağlı olmadan, doğrudan istemciden başlatılan (standalone) activity'ler. Workflow içindeki activity'ler workflow'un sayfasında görünür.</p>

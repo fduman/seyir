@@ -76,6 +76,9 @@ public static class Links
     public static string Activity(string ns, string activityId, string runId) =>
         $"{Ns(ns)}/activity?id={Uri.EscapeDataString(activityId)}&run={Uri.EscapeDataString(runId)}";
 
+    /// <summary>Standalone activity başlatma formu.</summary>
+    public static string ActivityStart(string ns) => $"{Ns(ns)}/activity/start";
+
     /// <summary>
     /// İki run'ın karşılaştırması: <paramref name="runId"/> (A) ile öteki (B: <paramref name="otherWorkflowId"/>, boşsa aynı workflow;
     /// <paramref name="otherRunId"/>, boşsa güncel run). B hiç verilmezse sayfa aynı workflow'un run'larından seçtirir.

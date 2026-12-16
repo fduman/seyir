@@ -101,6 +101,7 @@ public static class ActivityText
     public static string Label(ActivityExecutionStatus status) => status switch
     {
         ActivityExecutionStatus.Running => "Çalışıyor",
+        ActivityExecutionStatus.Paused => "Duraklatıldı",
         ActivityExecutionStatus.Completed => "Tamamlandı",
         ActivityExecutionStatus.Failed => "Hata",
         ActivityExecutionStatus.Canceled => "İptal edildi",
@@ -114,7 +115,7 @@ public static class ActivityText
         ActivityExecutionStatus.Running => "running",
         ActivityExecutionStatus.Completed => "ok",
         ActivityExecutionStatus.Failed or ActivityExecutionStatus.TimedOut => "fail",
-        ActivityExecutionStatus.Canceled or ActivityExecutionStatus.Terminated => "warn",
+        ActivityExecutionStatus.Canceled or ActivityExecutionStatus.Terminated or ActivityExecutionStatus.Paused => "warn",
         _ => "muted",
     };
 

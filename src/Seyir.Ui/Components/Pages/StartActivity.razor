@@ -1,0 +1,132 @@
+@page "/namespaces/{Namespace}/activity/start"
+@* Standalone activity başlatma formu. *@
+@using System.Text.Json
+@implements IDisposable
+@inject SeyirApi Api
+@inject NavigationManager Navigation
+
+<PageTitle>Activity başlat · @Namespace · Seyir</PageTitle>
+
+<div class="sy-head"><h1>Activity başlat</h1></div>
+
+@if (Api.ReadOnly)
+{
+    <Banner Kind="info" Title="Arayüz salt okunur">
+        Activity başlatmak için arayüzü <span class="sy-mono">--Seyir:Ui:ReadOnly=false</span> ile açın (arayüzde kimlik doğrulama yoktur; yalnızca güvenilen ağda).
+    </Banner>
+}
+
+<form class="sy-start" @onsubmit="SubmitAsync">
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Activity</span></div>
+        <div class="sy-card__body sy-start__grid">
+            <label class="sy-field"><span>Activity ID</span>
+                <span class="sy-start__inline">
+                    <input class="sy-input sy-input--mono" @bind="_draft.ActivityId" required autocomplete="off" spellcheck="false" />
+                    <button type="button" class="sy-btn" @onclick="NewId" title="Yeni bir ID öner">Yeni öner</button>
+                </span></label>
+            <label class="sy-field"><span>Tip</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.Type" required autocomplete="off" spellcheck="false" placeholder="SendEmail" /></label>
+            <label class="sy-field"><span>Task queue</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.Options.TaskQueue" required autocomplete="off" spellcheck="false" placeholder="emails" /></label>
+            <div class="sy-start__wide">
+                <ArgsInput @bind-Text="_draft.Input" @bind-Spread="_draft.Spread" Id="activity" />
+            </div>
+        </div>
+    </section>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Zaman aşımları ve yeniden deneme</span></div>
+        <div class="sy-card__body" style="display: grid; gap: 12px">
+            <ActivityOptionsFields Draft="_draft.Options" ShowTaskQueue="false" />
+            <p class="sy-hint">Süreler <span class="sy-mono">30s</span>, <span class="sy-mono">10m</span>, <span class="sy-mono">1h30m</span> biçiminde. Başlamadan bitişe ya da planlamadan bitişe sürelerinden en az biri gerekli.</p>
+        </div>
+    </section>
+
+    <section class="sy-card">
+        <div class="sy-card__head"><span>Başlangıç ve ID politikası</span></div>
+        <div class="sy-card__body sy-start__grid">
+            <label class="sy-field"><span>Başlangıç gecikmesi</span>
+                <input class="sy-input sy-input--mono" @bind="_draft.StartDelay" placeholder="yok" autocomplete="off" /></label>
+            <label class="sy-field"><span>Bu ID daha önce kullanıldıysa</span>
+                <select class="sy-select" @bind="_draft.ReusePolicy">
+                    @foreach (var (value, label) in ActivityStartText.ReusePolicies) { <option value="@value">@label</option> }
+                </select></label>
+            <label class="sy-field"><span>Bu ID'yle çalışan activity varsa</span>
+                <select class="sy-select" @bind="_draft.ConflictPolicy">
+                    @foreach (var (value, label) in ActivityStartText.ConflictPolicies) { <option value="@value">@label</option> }
+                </select></label>
+        </div>
+    </section>
+
+    @if (_error is { } error)
+    {
+        <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+    }
+
+    <div class="sy-start__actions">
+        @if (!Api.ReadOnly)
+        {
+            <button type="submit" class="sy-btn sy-btn--primary" disabled="@_busy">@(_busy ? "Başlatılıyor…" : "Başlat")</button>
+        }
+        <a class="sy-btn sy-btn--ghost" href="@Links.Activities(Namespace)">Vazgeç</a>
+    </div>
+</form>
+
+@code {
+    [Parameter] public string Namespace { get; set; } = "";
+
+    private readonly CancellationTokenSource _disposed = new();
+    private readonly ActivityStartDraft _draft = new() { ActivityId = StartForm.SuggestId("activity") };
+    private (string Title, string Detail)? _error;
+    private bool _busy;
+    private string _requestId = "";
+    private string? _requestFor;
+
+    private void NewId() => _draft.ActivityId = StartForm.SuggestId(_draft.Type.Length > 0 ? _draft.Type : "activity");
+
+    private async Task SubmitAsync()
+    {
+        if (_busy || Api.ReadOnly)
+        {
+            return;
+        }
+        // Aynı değerlerle yeniden gönderme (çift tıklama, süre aşımı) aynı istek kimliğini taşır: ikinci activity başlamaz.
+        string fingerprint = _draft.Fingerprint();
+        if (_requestFor != fingerprint)
+        {
+            (_requestId, _requestFor) = (Guid.NewGuid().ToString(), fingerprint);
+        }
+        (_busy, _error) = (true, null);
+        try
+        {
+            var started = await Api.StartActivityAsync(Namespace, _draft, _requestId, _disposed.Token);
+            Navigation.NavigateTo(Links.Activity(Namespace, _draft.ActivityId.Trim(), started.RunId));
+        }
+        catch (FormatException e)
+        {
+            _error = ("Form geçersiz", e.Message);
+        }
+        catch (JsonException e)
+        {
+            _error = ("Girdi geçerli JSON değil", e.Message);
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _error = ActivityStartText.Explain(e);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

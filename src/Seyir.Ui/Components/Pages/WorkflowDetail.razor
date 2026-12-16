@@ -170,6 +170,7 @@
             }
 
             <div class="sy-section-title">Activity'ler <span class="sy-count">@d.PendingActivities.Count</span></div>
+            <ActivityDialog @ref="_activityDialog" Changed="LoadAsync" />
             @if (d.PendingActivities.Count == 0)
             {
                 <div class="sy-card"><div class="sy-empty" style="padding: 18px">Bekleyen activity yok.</div></div>
@@ -212,6 +213,10 @@
                             {
                                 <dt>Son worker</dt><dd class="sy-mono">@a.LastWorkerIdentity</dd>
                             }
+                            @if (a.PauseInfo?.Manual is { } paused)
+                            {
+                                <dt>Duraklatan</dt><dd>@paused.Identity@(paused.Reason.Length > 0 ? $": {paused.Reason}" : "")</dd>
+                            }
                         </dl>
                         @if (a.LastFailure is { } failure)
                         {
@@ -223,6 +228,8 @@
                             <div class="sy-section-title">Heartbeat ayrıntısı</div>
                             <CodeBlock Text="@PayloadText.Of(details)" MaxHeight="12rem" />
                         }
+                        <ActivityButtons Dialog="() => _activityDialog" Style="margin-top: 12px"
+                                         Target="@(new ActivityTarget(Namespace, d.WorkflowExecutionInfo.Execution.WorkflowId, d.WorkflowExecutionInfo.Execution.RunId, a.ActivityId, a.Paused, a.LastStartedTime is not null, a.ActivityOptions))" />
                     </div>
                 </div>
             }
@@ -476,6 +483,7 @@ else if (_error is null)
         : null;
     private WaitProbe? _wait; // bekleyen workflow için worker'dan alınanlar; null: beklemede değil ya da sorulmadı
     private WorkflowActions? _actions;
+    private ActivityDialog? _activityDialog;
     private IReadOnlyList<WorkflowActions.ResetPoint> _resetPoints = [];
     private Dictionary<long, string> _childNamespaces = [];
     private bool _truncated;

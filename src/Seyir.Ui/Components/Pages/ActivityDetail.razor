@@ -2,6 +2,7 @@
 @implements IDisposable
 @using ActivityExecutionStatus = Temporalio.Api.Enums.V1.ActivityExecutionStatus
 @inject SeyirApi Api
+@inject NavigationManager Navigation
 
 <PageTitle>@ActivityId · Activity · Seyir</PageTitle>
 
@@ -16,7 +17,7 @@
 
 @if (_activity is { Info: { } info } d)
 {
-    bool running = info.Status == ActivityExecutionStatus.Running;
+    bool running = info.Status is ActivityExecutionStatus.Running or ActivityExecutionStatus.Paused;
     <div class="sy-head">
         <h1 class="sy-mono">@info.ActivityId</h1>
         <CopyButton Text="@info.ActivityId" />
@@ -31,6 +32,9 @@
         <span><b>Deneme</b>@Attempt(info)</span>
         <span><b>Run</b><span class="sy-mono" title="@info.RunId">…@(info.RunId.Length > 8 ? info.RunId[^8..] : info.RunId)</span></span>
     </div>
+
+    <ActivityButtons Dialog="() => _dialog" Target="TargetOf(info)" Running="running" Style="margin-bottom: 12px" />
+    <ActivityDialog @ref="_dialog" Changed="ChangedAsync" />
 
     @if (running && info.LastFailure is { } retrying && info.Attempt > 1)
     {
@@ -126,6 +130,7 @@ else if (_error is null)
 
     private readonly CancellationTokenSource _disposed = new();
     private Temporalio.Api.WorkflowService.V1.DescribeActivityExecutionResponse? _activity;
+    private ActivityDialog? _dialog;
     private string? _error;
 
     protected override Task OnParametersSetAsync() => LoadAsync();
@@ -150,6 +155,27 @@ else if (_error is null)
         {
         }
     }
+
+    private async Task ChangedAsync(ActivityOp op)
+    {
+        if (op == ActivityOp.Delete)
+        {
+            Navigation.NavigateTo(Links.Activities(Namespace));
+            return;
+        }
+        await LoadAsync();
+    }
+
+    private ActivityTarget TargetOf(Temporalio.Api.Activity.V1.ActivityExecutionInfo info) => new(Namespace, "", info.RunId, info.ActivityId,
+        Paused: info.Status == ActivityExecutionStatus.Paused, Started: info.LastStartedTime is not null, new Temporalio.Api.Activity.V1.ActivityOptions
+        {
+            TaskQueue = new Temporalio.Api.TaskQueue.V1.TaskQueue { Name = info.TaskQueue },
+            ScheduleToCloseTimeout = info.ScheduleToCloseTimeout,
+            ScheduleToStartTimeout = info.ScheduleToStartTimeout,
+            StartToCloseTimeout = info.StartToCloseTimeout,
+            HeartbeatTimeout = info.HeartbeatTimeout,
+            RetryPolicy = info.RetryPolicy,
+        });
 
     private static string Attempt(Temporalio.Api.Activity.V1.ActivityExecutionInfo info) =>
         info.RetryPolicy is { MaximumAttempts: > 0 } r ? $"{info.Attempt} / {r.MaximumAttempts}" : $"{info.Attempt}";

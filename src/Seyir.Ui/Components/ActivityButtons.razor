@@ -1,0 +1,42 @@
+@* Bir activity'nin işlem düğmeleri; diyalog sayfada bir tanedir (ActivityDialog), activity başına kurulmaz. Yalnızca ReadOnly=false iken. *@
+@inject SeyirApi Api
+
+@if (!Api.ReadOnly)
+{
+    <div class="sy-actions" style="@Style" role="group" aria-label="@($"{Target.ActivityId} activity işlemleri")">
+        @if (Running)
+        {
+            <button type="button" class="@Css" @onclick="() => Open(Target.Paused ? ActivityOp.Unpause : ActivityOp.Pause)">@(Target.Paused ? "Devam ettir" : "Duraklat")</button>
+            <button type="button" class="@Css" @onclick="() => Open(ActivityOp.Reset)">Sıfırla</button>
+            <button type="button" class="@Css" @onclick="() => Open(ActivityOp.Options)">Ayarlar</button>
+            <button type="button" class="@Css" @onclick="() => Open(ActivityOp.Complete)">Tamamla</button>
+            <button type="button" class="@Css" @onclick="() => Open(ActivityOp.Fail)" disabled="@(!Target.Started)"
+                    title="@(Target.Started ? null : "Yalnızca bir worker'da çalışan deneme başarısız sayılabilir")">Başarısız say</button>
+            @if (Target.Standalone)
+            {
+                <button type="button" class="@Css" @onclick="() => Open(ActivityOp.Cancel)">İptal iste</button>
+                <button type="button" class="@Css sy-btn--danger" @onclick="() => Open(ActivityOp.Terminate)">Sonlandır</button>
+            }
+        }
+        @if (Target.Standalone)
+        {
+            <button type="button" class="@Css sy-btn--danger" @onclick="() => Open(ActivityOp.Delete)">Sil</button>
+        }
+    </div>
+}
+
+@code {
+    [Parameter, EditorRequired] public ActivityTarget Target { get; set; } = null!;
+
+    [Parameter, EditorRequired] public Func<ActivityDialog?> Dialog { get; set; } = null!;
+
+    /// <summary>Kapanmış standalone activity yalnızca silinebilir.</summary>
+    [Parameter] public bool Running { get; set; } = true;
+
+    /// <summary>Yerleşim (ör. kartın altında üst boşluk).</summary>
+    [Parameter] public string? Style { get; set; }
+
+    private const string Css = "sy-btn sy-btn--xs";
+
+    private void Open(ActivityOp op) => Dialog()?.OpenAs(op, Target);
+}
