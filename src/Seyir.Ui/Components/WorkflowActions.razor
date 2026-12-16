@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject SeyirApi Api
 @inject UiOptions Options
+@inject UiClock Clock
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 
@@ -40,7 +41,7 @@
                     <MudSelect T="long" @bind-Value="_resetPoint" Label="Reset noktası (tamamlanan workflow task)" Variant="Variant.Outlined" Class="mb-3">
                         @foreach (var point in ResetPoints)
                         {
-                            <MudSelectItem T="long" Value="point.EventId">@point.Label</MudSelectItem>
+                            <MudSelectItem T="long" Value="point.EventId">@LabelOf(point)</MudSelectItem>
                         }
                     </MudSelect>
                     @if (ResetPointsTruncated)
@@ -77,7 +78,11 @@
 
 @code {
     /// <summary>Reset'in seçilebilir noktası (Temporal: WorkflowTaskCompleted olayları).</summary>
-    public sealed record ResetPoint(long EventId, string Label);
+    public sealed record ResetPoint(long EventId, DateTimeOffset? Time, string After);
+
+    /// <summary>Çizimde kurulur: saat dilimi tarayıcıdan sayfa yüklendikten sonra gelebilir, kullanıcı da değiştirebilir.</summary>
+    private string LabelOf(ResetPoint p) =>
+        $"#{p.EventId} · {Clock.Format(p.Time)} {Clock.ZoneLabel}{(p.After.Length > 0 ? $" · {p.After} sonrası" : "")}";
 
     private enum Action
     {

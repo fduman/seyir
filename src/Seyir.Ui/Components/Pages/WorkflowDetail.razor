@@ -618,8 +618,7 @@ else if (_error is null)
         _previousRun = started?.ContinuedExecutionRunId is { Length: > 0 } previous ? previous : null;
         _parentNamespace = started?.ParentWorkflowNamespace is { Length: > 0 } pns ? pns : null;
         _outcome = WorkflowOutcome.Of(close);
-        _resetPoints = [.. HistoryGroups.ResetPoints(events).Select(p => new WorkflowActions.ResetPoint(p.EventId,
-            $"#{p.EventId} · {Clock.Format(p.Time)} {Clock.ZoneLabel}{(p.After.Length > 0 ? $" · {p.After} sonrası" : "")}"))];
+        _resetPoints = [.. HistoryGroups.ResetPoints(events).Select(p => new WorkflowActions.ResetPoint(p.EventId, p.Time, p.After))];
         _childNamespaces = events.Where(e => e.EventType == EventType.StartChildWorkflowExecutionInitiated)
             .ToDictionary(e => e.EventId, e => e.StartChildWorkflowExecutionInitiatedEventAttributes.Namespace is { Length: > 0 } ns ? ns : Namespace);
         _children = [.. HistoryGroups.Build(events).Where(i => i.Kind == HistoryKind.Child && i.Child is not null)];

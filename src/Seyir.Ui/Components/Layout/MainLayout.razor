@@ -223,7 +223,7 @@
         }
         _section = parts switch
         {
-            ["namespaces", _, "workflows", ..] or ["namespaces", _, "workflow", ..] or [] => Section.Workflows,
+            ["namespaces", _, "workflows", ..] or ["namespaces", _, "workflow", ..] or ["namespaces", _, "start" or "compare", ..] or [] => Section.Workflows,
             ["namespaces", _, "activities", ..] or ["namespaces", _, "activity", ..] => Section.Activities,
             ["namespaces", _, "schedules", ..] or ["namespaces", _, "schedule", ..] => Section.Schedules,
             ["namespaces", _, "batches", ..] or ["namespaces", _, "batch", ..] => Section.Batches,
