@@ -389,6 +389,9 @@ run'a da yazılır ([`ReapplyNexusEvent`](../../src/Seyir.Core/Flows/FlowMachine
 - R'den sonra zamanlanmış işlemin sonucu atlanır: kod o komutu yeniden verirse yeni bir işlem olur. İstek kimliği tutmayan sonuç da atlanır.
 - `reset_reapply_exclude_types` içinde `NEXUS` varsa sonuçlar taşınmaz ve işlem **aynı istek kimliğiyle** yeniden çağrılır. Eski
   `reset_reapply_type` alanı Nexus'u etkilemez (Temporal ile aynı).
+- Hariç tutmanın riski: arkasında workflow çalışan işlem sonucunu bir kez bildirir. R'den önce başlamış işlem yeniden çağrılmaz. Başlamamış
+  olan çağrılır ama bitmiş handler workflow'u aynı istek kimliğini tanır ve sonucu yeniden göndermez. İki durumda da yeni run işlemin zaman
+  aşımına kadar, yoksa süresiz bekler. Asıl run'ı sonuçları taşıyarak yeniden reset'lemek kurtarır. Arayüz diyaloğu bunu yazar.
 
 ### 6.3 Duraklatma
 
@@ -425,6 +428,7 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
 - `ClusterFormatTests.Nexus_waits_until_every_node_knows_it`: kademeli yükseltmede kapılar.
 - `MultiNodeTests.Nexus_operations_finish_when_the_caller_and_the_handler_live_on_different_nodes`: sonuç düğüm değiştirir.
 - `NexusCallbackTests.Reset_caller_takes_over_the_results_recorded_after_the_reset_point`: sonucun taşınması ve hariç tutulması.
+- `UiResetNexusTests`: arayüzün reset seçimi gerçek SDK ile (eşzamanlı işlem yeniden çağrılır, bitmiş workflow'lu işlemde yeni run bekler, yeniden reset kurtarır).
 - `NexusAsyncOperationTests.Describe_metrics_and_a_reset_caller_follow_the_operation`: yetenek, describe, metrikler ve reset gerçek SDK ile.
   Kesici ve iptal alanları için `FlowDescriptionTests`.
 - `StartMetadataTests.Completion_callbacks_are_validated_normalized_and_written_to_the_start_event`: API doğrulaması.

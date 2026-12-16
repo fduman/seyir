@@ -3,10 +3,10 @@
     <span class="sy-hint">Noktadan sonra gelenlerden yeni run'a taşınacaklar:</span>
     <label class="sy-check"><input type="checkbox" @bind="Reapply.Signals" @bind:after="Changed" /> Signal'lar</label>
     <label class="sy-check"><input type="checkbox" @bind="Reapply.Updates" @bind:after="Changed" /> Update'ler (kabul edilmiş olanlar yeni run'da yeniden çalışır)</label>
-    <label class="sy-check"><input type="checkbox" @bind="Reapply.Nexus" @bind:after="Changed" /> Noktadan önce başlamış Nexus işlemlerinin sonuçları</label>
+    <label class="sy-check"><input type="checkbox" @bind="Reapply.Nexus" @bind:after="Changed" /> Noktadan önce çağrılmış Nexus işlemlerinin sonuçları</label>
     @if (!Reapply.Nexus)
     {
-        <span class="sy-hint">Noktadan sonra gelmiş bir Nexus sonucu taşınmazsa yeni run o işlemi bekler; işlem sonucunu yeniden göndermeyebilir.</span>
+        <span class="sy-hint">Noktada henüz başlamamış işlem yeniden çağrılır. Arkasında workflow çalışan bir işlem sonucunu bir kez bildirir: sonucu geldiyse yeni run onu işlemin zaman aşımına kadar, zaman aşımı yoksa süresiz bekler.</span>
     }
 </div>
 
