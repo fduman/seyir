@@ -121,7 +121,8 @@ public sealed partial class WorkflowServiceEndpoint
 
     /// <summary>
     /// Komutların Nexus endpoint'leri, kayıttan. null: turn'de Nexus komutu yok ya da kümede bütün düğümler Nexus
-    /// işlemlerini henüz tanımıyor (komut FeatureDisabled ile reddedilir).
+    /// işlemlerini ve geri çağrılarını henüz tanımıyor (komut FeatureDisabled ile reddedilir). İşlem eşzamansız başlayabilir: geri çağrı
+    /// düzeyi de gelmeden zamanlanmaz.
     /// </summary>
     private async ValueTask<IReadOnlyDictionary<string, Guid>?> NexusEndpointsAsync(IEnumerable<Temporalio.Api.Command.V1.Command> commands,
         ServerCallContext context)
@@ -133,7 +134,7 @@ public sealed partial class WorkflowServiceEndpoint
             {
                 continue;
             }
-            if (node.NexusEndpoints is not { } endpoints || !format.Supports(RecordFormats.NexusOperation))
+            if (node.NexusEndpoints is not { } endpoints || !format.Supports(RecordFormats.NexusCallback))
             {
                 return null;
             }

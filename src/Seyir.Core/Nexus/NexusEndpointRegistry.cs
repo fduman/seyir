@@ -27,6 +27,9 @@ public sealed record NexusEndpoint(Guid Id, string Name, long Version, NexusEndp
 /// </summary>
 public sealed class NexusEndpointRegistry(INexusEndpointStore store, TimeProvider? time = null)
 {
+    /// <summary>Endpoint tablosunu açan şema adımı (üç depoda aynı).</summary>
+    public const int SchemaVersion = 6;
+
     public static readonly TimeSpan RefreshInterval = TimeSpan.FromSeconds(5);
 
     public static readonly TimeSpan MissRefreshInterval = TimeSpan.FromSeconds(1);
@@ -70,6 +73,27 @@ public sealed class NexusEndpointRegistry(INexusEndpointStore store, TimeProvide
     /// </summary>
     public async ValueTask<NexusEndpoint?> FindAsync(Guid id, string name, CancellationToken ct) =>
         (await SnapshotAsync(ct)).ById.GetValueOrDefault(id) ?? await FindAsync(name, ct);
+
+    /// <summary>
+    /// <see cref="FindAsync(Guid, string, CancellationToken)"/> gibi, ama "yok" cevabı depodan doğrulanır: işlemi kalıcı olarak
+    /// başarısız yapacak karar bayat listeyle verilmez. Depo okunamazsa <see cref="RelayUnavailableException"/> (çağrı yinelenir).
+    /// </summary>
+    public async ValueTask<NexusEndpoint?> FindVerifiedAsync(Guid id, string name, CancellationToken ct)
+    {
+        if (await FindAsync(id, name, ct) is { } known)
+        {
+            return known;
+        }
+        try
+        {
+            var current = await CurrentAsync(ct);
+            return current.ById.GetValueOrDefault(id) ?? current.ByName.GetValueOrDefault(name);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException && !ct.IsCancellationRequested)
+        {
+            throw new RelayUnavailableException($"Nexus endpoint {name} could not be verified: {ex.Message}", ex);
+        }
+    }
 
     /// <summary>Bütün endpoint'ler, kimlik sırasıyla; depodaki güncel hâli (yönetim çağrıları için).</summary>
     public async ValueTask<IReadOnlyList<NexusEndpoint>> ListAsync(CancellationToken ct) => (await CurrentAsync(ct)).All;

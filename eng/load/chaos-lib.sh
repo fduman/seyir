@@ -78,7 +78,7 @@ chaos_break_commits() {
 
 lg() { dotnet bench/Seyir.LoadGen/bin/Release/net11.0/Seyir.LoadGen.dll "$@"; }
 now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
-scenarios=(activity signal child history timer) # namespaces.sh nexus ve nexusasync'i ekler
+scenarios=(activity signal child history timer nexus nexusasync)
 # Senaryonun iterasyon başına run sayısı (child: 1 + 5, history: 4, nexusasync: çağıran + handler'ın workflow'u).
 runs_per="{'child': 6, 'history': 4, 'nexusasync': 2}"
 

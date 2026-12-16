@@ -72,6 +72,11 @@ public sealed partial class WorkflowServiceEndpoint
         var limits = node.Options.Engine.MachineLimits;
         var meta = request.Request!.Meta!;
         Require(System.Text.Encoding.UTF8.GetByteCount(meta.UpdateId) <= limits.MaxIdBytes, "UpdateId length exceeds limit.");
+        if (request.Request.CompletionCallbacks.Count > 0)
+        {
+            // Sessizce atılsaydı işlemi bekleyen Nexus çağıranı sonucu hiç alamazdı.
+            throw new RpcException(new Status(StatusCode.Unimplemented, "CompletionCallbacks of an update are not supported by this Seyir server yet."));
+        }
         Require(request.Request.Input is not null, "Update input is not set on request.");
         Require(!string.IsNullOrEmpty(request.Request.Input!.Name), "Update name is not set on request.");
         Require(request.Request.CalculateSize() <= limits.MaxPayloadBytes, "Update request exceeds size limit.");

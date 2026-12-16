@@ -65,9 +65,11 @@ public sealed class NexusOutboundHandlerTests : IAsyncLifetime, INexusTransport
     }
 
     /// <summary>Boş önbellekle yeni motor: kayıtlar depodan okunur.</summary>
-    private void Reload()
+    private void Reload(IFlowStore? flows = null, int? maxBatchBytes = null)
     {
-        _engine = new FlowEngine(_cell, new SqliteFlowStore(_db), new SqliteJournalStore(_db), new FlowEngineOptions { Time = _time });
+        var options = new FlowEngineOptions { Time = _time };
+        _engine = new FlowEngine(_cell, flows ?? new SqliteFlowStore(_db), new SqliteJournalStore(_db),
+            maxBatchBytes is { } max ? options with { MaxEventBatchBytes = max } : options);
         _handler = new NexusOutboundHandler(_engine, this, new OutboundBreakers(_time), 1_000, _time);
     }
 
@@ -229,5 +231,49 @@ public sealed class NexusOutboundHandlerTests : IAsyncLifetime, INexusTransport
         Assert.Empty(_offers);
         var failed = (await _engine.ReadHistoryAsync(flow, 1, Ct))!.Single(e => e.EventType == EventType.NexusOperationCancelRequestFailed);
         Assert.Equal(TimeoutType.StartToClose, failed.NexusOperationCancelRequestFailedEventAttributes.Failure.TimeoutFailureInfo.TimeoutType);
+    }
+
+    /// <summary>Verilen sayıda flow yazısını hatayla düşüren depo.</summary>
+    public class FlakyFlows : System.Reflection.DispatchProxy
+    {
+        public IFlowStore Inner { get; set; } = null!;
+        public int Failures { get; set; }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) =>
+            targetMethod!.Name.StartsWith("Update", StringComparison.Ordinal) && Failures-- > 0
+                ? throw new TimeoutException("depo")
+                : targetMethod.Invoke(Inner, args);
+    }
+
+    [Fact]
+    public async Task Answer_that_could_not_be_written_is_written_again_without_a_second_call()
+    {
+        var (flow, call) = await ScheduleAsync();
+        var flows = System.Reflection.DispatchProxy.Create<IFlowStore, FlakyFlows>();
+        var flaky = (FlakyFlows)(object)flows;
+        (flaky.Inner, flaky.Failures) = (new SqliteFlowStore(_db), 3);
+        Reload(flows);
+        _answer = Success;
+        var running = _handler.CallAsync(call, Ct).AsTask();
+        while (!running.IsCompleted)
+        {
+            _time.Advance(TimeSpan.FromMilliseconds(50));
+            await Task.Delay(5, Ct);
+        }
+        Assert.Equal(OutboundResult.Answered, await running);
+        Assert.True(flaky.Failures <= 0);
+        Assert.Single(_offers);
+        Assert.NotNull((await OutcomeAsync(flow))!.NexusOperationCompletedEventAttributes);
+    }
+
+    [Fact]
+    public async Task Result_that_does_not_fit_into_the_workflow_fails_the_operation()
+    {
+        var (flow, call) = await ScheduleAsync();
+        Reload(maxBatchBytes: 600);
+        _answer = () => new(new Response { StartOperation = new() { SyncSuccess = new() { Payload = new() { Data = ByteString.CopyFrom(new byte[900]) } } } }, null, null);
+        Assert.Equal(OutboundResult.Answered, await _handler.CallAsync(call, Ct));
+        Assert.Single(_offers);
+        Assert.Contains("does not fit", (await OutcomeAsync(flow))!.NexusOperationFailedEventAttributes.Failure.Cause.Message, StringComparison.Ordinal);
     }
 }

@@ -11,7 +11,7 @@
 #   82  (yalnızca MongoDB) birincil 5 sn görevi bırakır (replSetStepDown): yazılar seçim bitene kadar reddedilir.
 #   110 Veritabanı SIGKILL (çökme kurtarması), hemen yeniden başlar.
 #   140 seyir2 yeniden 20 sn dondurulur.
-# Yük: activity, signal, child, history (continue-as-new) ve timer senaryoları paralel, 2 dk. İstemci geçici hatalarda
+# Yük: activity, signal, child, history (continue-as-new), timer, nexus ve nexusasync senaryoları paralel, 2 dk. İstemci geçici hatalarda
 # 3 dk'ya kadar yeniden dener (--RetryFor): her iterasyon tamamlanmalı, her ID'nin workflow'u bulunmalı.
 #
 # Kullanım: [CHAOS_STORE=mongodb] eng/load/chaos2.sh [etiket]   (çıktı: BenchmarkDotNet.Artifacts/<etiket>.out ve <etiket>/ dizini)

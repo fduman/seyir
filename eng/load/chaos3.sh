@@ -3,8 +3,8 @@
 # sonra chaos2.sh'in kapıları denetlenir (eng/load/chaos-lib.sh).
 #
 # Ortam: compose.yaml + compose.chaos3.yaml. Düğümlerin veritabanı (pg-nX) ve gelen düğümler arası (in-nX) trafiği
-# Toxiproxy'den geçer. Senaryolar düğümlere dağıtılır: activity ve history seyir'e (7233), signal ve timer seyir2'ye
-# (7235), child seyir3'e (7236); her senaryonun worker'ı da aynı düğümde poll eder.
+# Toxiproxy'den geçer. Senaryolar düğümlere dağıtılır: activity ve history seyir'e (7233), signal, timer ve nexus seyir2'ye
+# (7235), child ve nexusasync seyir3'e (7236); her senaryonun worker'ı da aynı düğümde poll eder.
 #
 # Hata takvimi (yük başladıktan sonra, saniye):
 #   20  seyir2 veritabanından kopar (pg-n2 kapalı), 20 sn: üyeliği ve kirası yenilenemez, cell'leri diğerlerine geçer;
@@ -61,6 +61,8 @@ addr_history=localhost:7233
 addr_signal=localhost:7235
 addr_timer=localhost:7235
 addr_child=localhost:7236
+addr_nexus=localhost:7235
+addr_nexusasync=localhost:7236
 {
   chaos_up || exit 1
   chaos_load 00:05:00

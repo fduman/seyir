@@ -262,7 +262,7 @@ ve standalone activity'ler (`__temporal_activity`) düz workflow listesinde çı
 `ParseScheduleQuery` (ek takma ad `ScheduleId`, yalnızca çalışan schedule'lar) ve `ParseActivityQuery` (ek `ActivityId`,
 `ActivityType`) kendi bölüm koşullarını ekler; bkz. [09](09-schedule.md) ve [06](06-flow-ozellikler.md). Kullanıcı
 başlatmada bu iki ayrılmış bölüm değerini veremez
-([WorkflowServiceEndpoint.cs:272](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L292)).
+([WorkflowServiceEndpoint.cs:272](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L293)).
 
 Temporal'ın paylaşılan sorgu test vakaları
 [TemporalQueryVectors.cs](../../tests/Seyir.Core.Tests/Visibility/TemporalQueryVectors.cs)'ta Seyir'in testlerinde koşar.
@@ -389,10 +389,10 @@ sequenceDiagram
   Datetime RFC 3339; NUL karakterli metin geçersiz çünkü PostgreSQL jsonb kabul etmez); değer başına 2 KB, toplam 40 KB
   (`SizeLimit`: komutta workflow sonlandırılır). Boş değer (`null`, `[]`, `binary/null`) upsert'te alanı siler.
 - **Doğrulamanın çağrıldığı yerler:** başlatma ve signal-with-start
-  ([WorkflowServiceEndpoint.cs:297](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L300)), standalone
+  ([WorkflowServiceEndpoint.cs:298](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L301)), standalone
   activity başlatma, schedule oluşturma/güncelleme (`WithTypes` ile tip metadata'sı da eklenir), turn tamamlama
   (komutlardaki adlar için şema motora verilir; `FlowMachine.InvalidSearchAttributes`,
-  [FlowMachine.cs:3138](../../src/Seyir.Core/Flows/FlowMachine.cs#L3202); başka realm'e giden child'da yalnızca boyut).
+  [FlowMachine.cs:3140](../../src/Seyir.Core/Flows/FlowMachine.cs#L3204); başka realm'e giden child'da yalnızca boyut).
 - `IsReserved`: sistem adları, önceden tanımlılar, sütunsuz önceden tanımlılar (`BatcherNamespace`,
   `TemporalReportedProblems`: saklanır ama sorgulanamaz), `NamespaceId`, `Memo`, `MemoEncoding`, `VisibilityTaskKey`,
   `Temporal` ile başlayan her ad ve ayrılmış sütun adları.
@@ -476,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.c
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
   ([SeyirNode.cs:168](../../src/Seyir.Features/Node/SeyirNode.cs#L203)).
-- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4099) `kapanış + retention`
+- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4107) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1803) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**

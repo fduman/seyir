@@ -100,6 +100,7 @@ public sealed class CellHost : IAsyncDisposable
     private async Task RunAsync(CancellationToken stop)
     {
         var backoff = _services.RetryDelay;
+        long? acquired = null;
         while (!stop.IsCancellationRequested)
         {
             try
@@ -119,9 +120,10 @@ public sealed class CellHost : IAsyncDisposable
                     backoff = backoff * 2 < MaxBackoff ? backoff * 2 : MaxBackoff;
                     continue;
                 }
-                backoff = _services.RetryDelay;
+                acquired = _services.Time.GetTimestamp();
                 _services.Events.CellAcquired(cell.Cell, cell.Epoch);
                 await RunOwnedAsync(cell, stop);
+                backoff = _services.RetryDelay;
                 if (!stop.IsCancellationRequested)
                 {
                     await Task.Delay(_services.RetryDelay, _services.Time, stop); // kira kaybı: önce üyeliğin yakınsamasını bekle
@@ -135,6 +137,11 @@ public sealed class CellHost : IAsyncDisposable
             {
                 // Beklenmeyen hata host'u öldürmesin (ölü host cell'i sahiplenip hiçbir şey çalıştırmazdı).
                 _services.Events.CellAcquireFailed(Cell, ex);
+                if (acquired is { } since && _services.Time.GetElapsedTime(since) > MaxBackoff)
+                {
+                    backoff = _services.RetryDelay; // uzun süre çalışmıştı: art arda düşme değil
+                }
+                acquired = null;
                 try
                 {
                     await Task.Delay(backoff, _services.Time, stop);
@@ -234,9 +241,19 @@ public sealed class CellHost : IAsyncDisposable
             {
                 // İşleyiciler cell bırakılınca (IsOwned = false) ya da durdurulunca döner; boşta uzun bekleyebilirler,
                 // bu yüzden kira kaybında beklemeden iptal edilirler (kaybedilmiş motor isteklere verilmesin).
-                var processors = Task.WhenAll(dispatch.RunAsync(owned.Token), alarms.RunAsync(owned.Token), relay.RunAsync(owned.Token),
-                    catalog.RunAsync(owned.Token), outbound?.RunAsync(owned.Token) ?? Task.CompletedTask);
-                await Task.WhenAny(processors, cell.Released);
+                List<(CellQueueKind Kind, Task Run)> running =
+                [
+                    (CellQueueKind.Dispatch, dispatch.RunAsync(owned.Token)), (CellQueueKind.Alarm, alarms.RunAsync(owned.Token)),
+                    (CellQueueKind.Relay, relay.RunAsync(owned.Token)), (CellQueueKind.Catalog, catalog.RunAsync(owned.Token)),
+                ];
+                if (outbound is not null)
+                {
+                    running.Add((CellQueueKind.Outbound, outbound.RunAsync(owned.Token)));
+                }
+                var processors = Task.WhenAll(running.Select(r => r.Run));
+                var first = await Task.WhenAny([.. running.Select(r => r.Run), cell.Released]);
+                // Sahiplik sürerken biten işleyici hatadır: kuyruğu bir daha kimse okumazdı. Cell bırakılıp yeniden alınır.
+                CellQueueKind? ended = cell.IsOwned && !stop.IsCancellationRequested ? running.Find(r => r.Run == first).Kind : null;
                 Unpublish(); // işleyiciler durana kadar bile kaybedilmiş motor kimseye verilmesin
                 engine.ReleaseQueries(); // turn'ü bekleyen query'ler işleyicileri beklemeden yeniden denensin
                 engine.ReleaseUpdates();
@@ -247,6 +264,10 @@ public sealed class CellHost : IAsyncDisposable
                 }
                 catch (OperationCanceledException) when (owned.IsCancellationRequested)
                 {
+                }
+                if (ended is { } kind)
+                {
+                    throw new InvalidOperationException($"The {kind} queue processor of cell {cell.Cell.Value} ended while the cell was still owned.");
                 }
             }
             finally

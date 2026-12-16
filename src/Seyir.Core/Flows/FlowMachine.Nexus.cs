@@ -344,7 +344,8 @@ public sealed partial class FlowMachine
         {
             return FlowOpResult.Stale;
         }
-        if (requestId.Length == 0 || operation.RequestId != requestId)
+        if (requestId.Length == 0 || operation.RequestId != requestId || completion.OutcomeCase == DeliverNexusCompletion.OutcomeOneofCase.None
+            || System.Text.Encoding.UTF8.GetByteCount(completion.OperationToken) > NexusOutboundHandler.MaxTokenBytes)
         {
             return FlowOpResult.Invalid;
         }
@@ -361,13 +362,8 @@ public sealed partial class FlowMachine
                 NexusFailedEvent(operation, ServerFailure("The result of the Nexus operation exceeds size limit."), now),
             DeliverNexusCompletion.OutcomeOneofCase.Completed => NexusCompletedEvent(operation, completion.Completed.Result, [], now),
             DeliverNexusCompletion.OutcomeOneofCase.Canceled => NexusCanceledEvent(operation, completion.Canceled, now),
-            DeliverNexusCompletion.OutcomeOneofCase.Failed => NexusFailedEvent(operation, completion.Failed, now),
-            _ => null,
+            _ => NexusFailedEvent(operation, completion.Failed, now),
         };
-        if (outcome is null)
-        {
-            return FlowOpResult.Invalid;
-        }
         ObserveNexusClosed(operation, outcome, now);
         RemoveNexusOperation(operation.ScheduledEventId);
         if (started is null)
@@ -844,7 +840,7 @@ public sealed partial class FlowMachine
                 when _nexus is not null && _nexus.TryGetValue(e.NexusOperationStartedEventAttributes.ScheduledEventId, out var started):
                 started.State = NexusOperationState.Started;
                 started.OperationToken = e.NexusOperationStartedEventAttributes.OperationToken;
-                started.StartedTime = e.EventTime;
+                started.StartedTime = Timestamp.FromDateTimeOffset(now); // süreler yeni run'da baştan sayılır (alarmı da)
                 break;
             case HistoryEvent.AttributesOneofCase.NexusOperationCancelRequestedEventAttributes
                 when _nexus is not null && _nexus.TryGetValue(e.NexusOperationCancelRequestedEventAttributes.ScheduledEventId, out var canceling):

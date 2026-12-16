@@ -196,7 +196,7 @@ internal sealed class RelayTransport(Func<Delivery, CancellationToken, ValueTask
 internal sealed class NexusTransport(SeyirNode node, NexusEndpointRegistry endpoints) : INexusTransport
 {
     public ValueTask<NexusEndpoint?> FindEndpointAsync(string id, string name, CancellationToken ct) =>
-        endpoints.FindAsync(Guid.Parse(id, System.Globalization.CultureInfo.InvariantCulture), name, ct);
+        endpoints.FindVerifiedAsync(Guid.Parse(id, System.Globalization.CultureInfo.InvariantCulture), name, ct);
 
     public ValueTask<NexusOfferResult> OfferAsync(RealmId realm, string taskQueue, NexusTask task, TimeSpan timeout, CancellationToken ct) =>
         node.OfferNexusAsync(realm, taskQueue, task, timeout, ct);

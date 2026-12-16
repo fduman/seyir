@@ -783,6 +783,18 @@ public sealed class FlowEngineTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Update_with_start_of_an_attached_request_admits_the_update_to_that_run()
+    {
+        var engine = NewEngine();
+        var first = await engine.StartAsync(Request(requestId: "r1"), Ct);
+        await engine.StartAsync(AttachRequest("r2"), Ct);
+        var update = new Temporalio.Api.Update.V1.Request { Meta = new() { UpdateId = "u1" }, Input = new() { Name = "set" } };
+        var (start, admission) = await engine.StartWithUpdateAsync(AttachRequest("r2"), update, Ct);
+        Assert.Equal((FlowCallStatus.Ok, first.RunId, false), (start.Status, start.RunId, start.Started));
+        Assert.NotNull(admission!.Update);
+    }
+
+    [Fact]
     public async Task An_attached_request_still_finds_its_run_after_the_run_closed()
     {
         var engine = NewEngine();

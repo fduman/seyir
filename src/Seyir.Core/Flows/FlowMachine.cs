@@ -1823,7 +1823,8 @@ public sealed partial class FlowMachine
 
     /// <summary>
     /// Run zaman aşımı: retry politikası ya da cron ardılı doğurabilir. Zincirin bitişi (execution timeout) geldiyse
-    /// ardıl yoktur.
+    /// ardıl yoktur. Başlamış turn ve gelen kutusu sonlandırmadaki gibi önce yazılır (Temporal: TimeoutWorkflow): reset beklenen
+    /// sonuçları geçmişte bulur.
     /// </summary>
     private FlowOpResult TimeOutRun(DateTimeOffset now)
     {
@@ -1831,6 +1832,7 @@ public sealed partial class FlowMachine
         var (retryState, next) = chainEnded
             ? (RetryState.Timeout, null)
             : SuccessorAfterFailure(TimeoutFailure(TimeoutType.StartToClose), now);
+        EndTurnForClose(StartedTurnToForceClose(ServerIdentity, failure: null), now);
         var timedOut = NewEvent(EventType.WorkflowExecutionTimedOut, now);
         timedOut.WorkflowExecutionTimedOutEventAttributes = new WorkflowExecutionTimedOutEventAttributes
         {
@@ -4017,6 +4019,25 @@ public sealed partial class FlowMachine
     private void TerminateRun(string reason, Payloads? details, string identity, DateTimeOffset now,
         (TurnInfo Turn, WorkflowTaskFailedCause Cause, string Identity, Failure? Failure)? failTurn)
     {
+        EndTurnForClose(failTurn, now);
+        var terminated = NewEvent(EventType.WorkflowExecutionTerminated, now);
+        terminated.WorkflowExecutionTerminatedEventAttributes = new WorkflowExecutionTerminatedEventAttributes
+        {
+            Reason = reason,
+            Details = details,
+            Identity = identity,
+        };
+        Append(terminated);
+        if (IsStandaloneActivity)
+        {
+            TerminateStandaloneStep(reason, now);
+        }
+        Close(WorkflowExecutionStatus.Terminated, now);
+    }
+
+    /// <summary>Sunucunun kapattığı run'ın son turn'ü başarısız yazılır (yeniden zamanlanmaz), gelen kutusu journal'a boşaltılır.</summary>
+    private void EndTurnForClose((TurnInfo Turn, WorkflowTaskFailedCause Cause, string Identity, Failure? Failure)? failTurn, DateTimeOffset now)
+    {
         if (failTurn is { } f)
         {
             Materialize(withTasks: false); // turn bu yazıda biter
@@ -4034,19 +4055,6 @@ public sealed partial class FlowMachine
         Info.Turn = null;
         DropSpeculative();
         FlushInbox();
-        var terminated = NewEvent(EventType.WorkflowExecutionTerminated, now);
-        terminated.WorkflowExecutionTerminatedEventAttributes = new WorkflowExecutionTerminatedEventAttributes
-        {
-            Reason = reason,
-            Details = details,
-            Identity = identity,
-        };
-        Append(terminated);
-        if (IsStandaloneActivity)
-        {
-            TerminateStandaloneStep(reason, now);
-        }
-        Close(WorkflowExecutionStatus.Terminated, now);
     }
 
     /// <summary>Başlamış turn varsa, kapanıştan önce ForceCloseCommand ile başarısız yazılacak turn.</summary>

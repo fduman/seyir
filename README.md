@@ -412,7 +412,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   kimliği ve linkler UseExisting'in bulduğu çalışan run'a eklenir (`WorkflowExecutionOptionsUpdated`); aynı isteğin tekrarı
   run kapanmış olsa da onu döner. `CompletionCallbacks` (workflow bitince sonucun bildirileceği yerler; run başına en çok 32)
   yalnızca küme içi `temporal://system` adresiyle kabul edilir: eşzamansız Nexus işlemleri bunu kullanır. Geri çağrılar ardıl
-  run'lara ve reset'e taşınır; bekleyen geri çağrısı olan run silinmez.
+  run'lara ve reset'e taşınır; bekleyen geri çağrısı olan run silinmez. Update'in `CompletionCallbacks`'i `Unimplemented` alır.
 - **Signal-with-start:** run çalışıyorsa signal ona verilir (varsayılan UseExisting; başlatma gecikmesindeyse ilk turn
   hemen açılır), yoksa yeni run `Started, Signaled, WorkflowTaskScheduled` sırasıyla doğar. Signal'ın istek kimliği
   başlatmanınkidir: yeniden deneme signal'ı ikinci kez yazmaz. Yeni run doğarsa `UserMetadata` ve `Priority` başlangıç
@@ -733,7 +733,7 @@ sonra `SEYIR_ADDR=localhost:7253 eng/load/run.sh postgres ...`. Aynı anda yaln�
 compose ağında; `OMES_SERVER` ile başka sunucuya, ör. aynı makinedeki Temporal'a). Senaryo karşılıkları betiğin başında.
 
 Çökme testi: `eng/load/chaos2.sh [etiket]` iki düğümlü kümede (`eng/load/compose.chaos.yaml`) karışık yük (activity,
-signal, child, continue-as-new, timer) altında zombi sahip (düğüm `docker pause` ile üyelik süresinden uzun dondurulur),
+signal, child, continue-as-new, timer, Nexus) altında zombi sahip (düğüm `docker pause` ile üyelik süresinden uzun dondurulur),
 belirsiz commit (PostgreSQL bağlantıları sonlandırılır), düğüm ve PostgreSQL SIGKILL'i enjekte eder. İstemci geçici
 hatalarda yeniden dener (`--RetryFor`); sonra her workflow'un geçmişi doğrulanır (`--Mode=verify`): olay kimlikleri
 kesintisiz, her activity, timer, workflow task ve child için tek sonuç, signal sayısı tam, SDK replayer'dan geçer, her

@@ -255,7 +255,7 @@ public sealed class NexusAsyncOperationTests
     internal static Task<WorkflowHandle<NexusOrderCallerWorkflow, string>> StartAsync(ITemporalClient client, string endpoint, string queue, string order) =>
         client.StartWorkflowAsync((NexusOrderCallerWorkflow w) => w.RunAsync(endpoint, order), new(id: $"caller-{Guid.NewGuid():N}", taskQueue: queue));
 
-    private static async Task StartedAsync(WorkflowHandle handle)
+    internal static async Task StartedAsync(WorkflowHandle handle)
     {
         while (!(await handle.FetchHistoryAsync()).Events.Any(e => e.EventType.ToString() == "NexusOperationStarted"))
         {

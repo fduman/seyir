@@ -41,7 +41,7 @@ tests/nexus/test_temporal_operation.py::test_temporal_operation_mixed_start_rais
 tests/nexus/test_temporal_operation.py::test_temporal_operation_signal_deduped_across_handler_retry
 tests/nexus/test_temporal_operation.py::test_temporal_operation_start_activity
 tests/nexus/test_temporal_operation.py::test_temporal_operation_start_activity_raises_error
-# Update'e bağlı tamamlanma geri çağrısı yok: işlem update'in sonucunu alamaz, test süresi dolana kadar bekler
+# Update'e bağlı tamamlanma geri çağrısı yok: update Unimplemented ile reddedilir, işlem başarısız biter
 tests/nexus/test_temporal_operation.py::test_temporal_operation_update_workflow
 tests/nexus/test_temporal_operation.py::test_temporal_operation_update_workflow_delayed
 # Sistem Nexus endpoint'i (__temporal_system: workflow içinden signal-with-start) yok

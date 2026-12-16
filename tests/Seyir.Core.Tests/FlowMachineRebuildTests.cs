@@ -170,7 +170,10 @@ public sealed class FlowMachineRebuildTests
         Outcome(ids[0], new NexusCallOutcome.Completed(null, []));
         Outcome(ids[1], new NexusCallOutcome.Started("tok", []));
         r.StartTurn(T0.AddSeconds(3));
-        var changes = r.RebuildHere(T0.AddSeconds(4)).TakeChanges();
+        var rebuilt = r.RebuildHere(T0.AddSeconds(4));
+        // Süreler yeniden başlar: iptal çağrısının kalan süresi alarmla aynı andan sayılmalı.
+        Assert.Equal(T0.AddSeconds(4), rebuilt.NexusOperations[ids[1]].StartedTime.ToDateTimeOffset());
+        var changes = rebuilt.TakeChanges();
         Assert.Equal([ids[1], ids[2]], changes.UpsertNexusOperations.Order());
         Assert.Equal(ids[2], ((OutboundRecord)changes.Tasks.Single(t => t.Kind == CellQueueKind.Outbound).Record).Start.ScheduledEventId);
     }

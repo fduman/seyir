@@ -51,9 +51,9 @@ public sealed class ScheduleTests
                 await Task.Delay(200, Ct);
                 described = await service.DescribeScheduleAsync(new DescribeScheduleRequest { Namespace = "default", ScheduleId = id }, cancellationToken: Ct);
             }
-            while (!described.Info.RecentActions.Any(a => a.StartWorkflowStatus == WorkflowExecutionStatus.Terminated));
+            // Yerine geçen çalışma, sonlanan kaydedildikten sonra başlar ve sayılır.
+            while (described.Info.ActionCount < 2 || !described.Info.RecentActions.Any(a => a.StartWorkflowStatus == WorkflowExecutionStatus.Terminated));
 
-            Assert.True(described.Info.ActionCount >= 2);
             Assert.True(described.Info.RunningWorkflows.Count <= 1);
             var terminated = described.Info.RecentActions.First(a => a.StartWorkflowStatus == WorkflowExecutionStatus.Terminated);
             var history = await service.GetWorkflowExecutionHistoryAsync(new GetWorkflowExecutionHistoryRequest

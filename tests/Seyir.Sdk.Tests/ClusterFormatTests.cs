@@ -1,3 +1,4 @@
+extern alias protocol;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Seyir.Core.Ports;
@@ -5,6 +6,8 @@ using Seyir.Features.Node;
 using Seyir.Persistence;
 using Seyir.Persistence.Sqlite;
 using Temporalio.Client;
+using OperatorServiceClient = protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient;
+using WorkflowServiceClient = protocol::Temporalio.Api.WorkflowService.V1.WorkflowService.WorkflowServiceClient;
 
 namespace Seyir.Sdk.Tests;
 
@@ -48,7 +51,8 @@ public sealed class ClusterFormatTests
     ];
 
     /// <summary>Eski sürüm düğümün bıraktığı veritabanı: <see cref="OldSchema"/>'da ve canlı (uzun ömürlü) üyelik kaydı.</summary>
-    private static async Task<string> DatabaseWithOldNodeAsync()
+    /// <param name="schema">Eski sürümün bildiği son adım; verilmezse <see cref="OldSchema"/>.</param>
+    private static async Task<string> DatabaseWithOldNodeAsync(int? schema = null)
     {
         string db = TestServer.NewDatabasePath();
         await using (var sqlite = new SqliteDatabase($"Data Source={db}"))
@@ -56,10 +60,10 @@ public sealed class ClusterFormatTests
             await using (var conn = await sqlite.OpenAsync(Ct))
             await using (var session = new SqliteSchemaSession(conn))
             {
-                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, OldSchema, contractGateOpen: true, Ct); // eski sürüm kendi contract adımlarını (ör. batch biçimi) uygulamıştı
+                await new MigrationRunner(SqliteSchema.Steps, TimeProvider.System).MigrateAsync(session, schema ?? OldSchema, contractGateOpen: true, Ct); // eski sürüm kendi contract adımlarını (ör. batch biçimi) uygulamıştı
             }
             Assert.True(await new SqliteMembershipStore(sqlite).HeartbeatAsync(
-                new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, OldSchema, TimeSpan.FromMinutes(10)), Ct));
+                new MemberHeartbeat("old-node", "localhost:1", OldSession, DateTime.UtcNow.Ticks, schema ?? OldSchema, TimeSpan.FromMinutes(10)), Ct));
         }
         Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         return db;
@@ -103,6 +107,45 @@ public sealed class ClusterFormatTests
                 await Task.Delay(200, Ct); // cell'ler yeniden dağıtılıyor
             }
         }
+    }
+
+    /// <summary>
+    /// Geri çağrıları tanımayan (düzey 7) ya da endpoint tablosunu bekleten (contract adımı 5 uygulanmamış) eski düğüm canlıyken
+    /// Nexus kapalıdır; geri çağrılı başlatma geçici hatadır (SDK'ların handler'ı kalıcı saymasın) ve namespace silinebilir.
+    /// </summary>
+    [Theory]
+    [InlineData(7)]
+    [InlineData(4)]
+    public async Task Nexus_waits_until_every_node_knows_it(int oldSchema)
+    {
+        string db = await DatabaseWithOldNodeAsync(oldSchema);
+        await using var server = await TestServer.StartAsync(db, TestServer.FreePort(), deleteOnDispose: true);
+        Assert.Equal(oldSchema, server.Services.GetRequiredService<ClusterFormat>().AppliedVersion);
+        using var channel = server.OpenChannel();
+        var api = new WorkflowServiceClient(channel);
+        var operators = new OperatorServiceClient(channel);
+        Assert.False((await api.GetSystemInfoAsync(new(), cancellationToken: Ct)).Capabilities.Nexus);
+
+        var start = new protocol::Temporalio.Api.WorkflowService.V1.StartWorkflowExecutionRequest
+        {
+            Namespace = "default", WorkflowId = "callback", WorkflowType = new() { Name = "X" }, TaskQueue = new() { Name = "q" }, RequestId = "r",
+        };
+        start.CompletionCallbacks.Add(new protocol::Temporalio.Api.Common.V1.Callback { Nexus = new() { Url = "temporal://system" } });
+        var refused = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await api.StartWorkflowExecutionAsync(start, cancellationToken: Ct));
+        Assert.Equal(Grpc.Core.StatusCode.Unavailable, refused.StatusCode);
+
+        var spec = NexusEndpointApiTests.Spec("orders", "default", "q");
+        if (oldSchema < 6)
+        {
+            refused = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await operators.CreateNexusEndpointAsync(new() { Spec = spec }, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.FailedPrecondition, refused.StatusCode);
+        }
+        else
+        {
+            await operators.CreateNexusEndpointAsync(new() { Spec = spec }, cancellationToken: Ct);
+        }
+        await Operator.RegisterNamespaceAsync(await server.ConnectAsync(), "silinecek");
+        await operators.DeleteNamespaceAsync(new() { Namespace = "silinecek" }, cancellationToken: Ct);
     }
 
     [Fact]

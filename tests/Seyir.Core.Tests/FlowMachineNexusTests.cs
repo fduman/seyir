@@ -436,4 +436,38 @@ public sealed class FlowMachineNexusTests
         Assert.Equal((ActivityResult.Failed, "operation_error", operation.Endpoint, TimeSpan.FromSeconds(3), TimeSpan.FromSeconds(5)),
             (seen[1].Result, seen[1].Reason, seen[1].Endpoint, seen[1].AttemptDuration, seen[1].Total));
     }
+
+    [Fact]
+    public void Run_timeout_keeps_a_buffered_result_in_the_history()
+    {
+        var m = Running(runTimeout: TimeSpan.FromMinutes(1));
+        var (operation, call) = Scheduled(m);
+        SignalNow(m);
+        StartTurn(m);
+        m.TakeChanges();
+        Assert.Equal(FlowOpResult.Ok, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0));
+        Assert.Equal(FlowOpResult.Ok, m.FireAlarm(new AlarmRecord { RunId = m.Info.RunId, RunTimeout = new RunTimeout() }, T0.AddMinutes(1)));
+        Assert.Equal([EventType.WorkflowTaskFailed, EventType.NexusOperationCompleted, EventType.WorkflowExecutionTimedOut],
+            m.TakeChanges().Events.Select(e => e.EventType));
+    }
+
+    [Fact]
+    public void Completion_with_an_unknown_outcome_or_an_oversized_token_changes_nothing()
+    {
+        var m = Running();
+        var (operation, _) = Scheduled(m);
+        foreach (var completion in new[]
+        {
+            new Seyir.Protocol.Node.DeliverNexusCompletion { ScheduledEventId = operation.ScheduledEventId, OperationToken = "tok" },
+            new Seyir.Protocol.Node.DeliverNexusCompletion
+            {
+                ScheduledEventId = operation.ScheduledEventId, OperationToken = new string('t', NexusOutboundHandler.MaxTokenBytes + 1), Completed = new(),
+            },
+        })
+        {
+            Assert.Equal(FlowOpResult.Invalid, m.CompleteNexusOperation(completion, operation.RequestId, T0));
+            Assert.Equal("", operation.OperationToken);
+            Assert.True(m.TakeChanges().IsEmpty);
+        }
+    }
 }

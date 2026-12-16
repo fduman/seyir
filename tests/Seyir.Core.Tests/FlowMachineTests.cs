@@ -772,7 +772,7 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
-    public void Run_timeout_during_a_turn_drops_the_buffered_events()
+    public void Run_timeout_during_a_turn_fails_it_and_writes_the_buffered_events()
     {
         var m = Started(TimeSpan.FromMinutes(1));
         StartTurn(m);
@@ -782,7 +782,9 @@ public sealed class FlowMachineTests
         m.FireAlarm(new AlarmRecord { RunTimeout = new RunTimeout() }, T0.AddMinutes(1));
         var c = m.TakeChanges();
         Assert.True(c.ClearInbox);
-        Assert.Equal(new[] { EventType.WorkflowExecutionTimedOut }, Types(c));
+        // Temporal: TimeoutWorkflow. Reset bekleyen olayları geçmişte bulur.
+        Assert.Equal(new[] { EventType.WorkflowTaskFailed, EventType.WorkflowExecutionSignaled, EventType.WorkflowExecutionTimedOut }, Types(c));
+        Assert.Equal(WorkflowTaskFailedCause.ForceCloseCommand, c.Events[0].WorkflowTaskFailedEventAttributes.Cause);
         Assert.Empty(m.Inbox);
     }
 

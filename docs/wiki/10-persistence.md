@@ -803,7 +803,7 @@ noktalı virgülle bölünür). Kaynak adında `.Schema.` geçmeli ve `.sql` ile
 **Expand/contract ve küme biçimi:** `ClusterFormat` ([ClusterFormat.cs](../../src/Seyir.Features/Node/ClusterFormat.cs))
 uygulanmış en yüksek contract adımını "biçim düzeyi" olarak tutar; yalnızca yükselir. Kalıcı verisini eski düğümlerin
 yanlış okuyacağı özellikler bu düzey gelene kadar `FailedPrecondition` ile reddedilir
-(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:583](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L586)).
+(`WorkflowServiceEndpoint.RequireFormat`, [WorkflowServiceEndpoint.cs:584](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L587)).
 İki contract adımı var: `0002_contract_format_batch` (batch işleri `RequireFormat(RecordFormats.BatchFlow, …)` ile
 reddedilir, [16](16-batch.md)) ve `0005_contract_format_lane_priority` (reddedilen istek yok: lane işleri düzey gelene
 kadar öncelik bilgisi olmadan yazılır, `LaneOptions.PriorityEnabled`).

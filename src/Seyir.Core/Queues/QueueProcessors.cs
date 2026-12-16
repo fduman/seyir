@@ -1837,7 +1837,7 @@ public sealed class FlowRelayHandler(FlowEngine engine, IRelayTransport transpor
             var failure = refused is null ? null : CallbackFailure(refused, retryable: false);
             return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordCallbackOutcome(index, failure, now), ct), record);
         }
-        catch (CellLostException)
+        catch (CellLostException ex) when (ex.Cell == engine.Cell) // hedefin kaybı değil: o geçici bir teslim hatasıdır
         {
             return false;
         }

@@ -62,6 +62,8 @@ Arka plan döngüsü yoktur; Nexus kullanmayan küme bu tabloları hiç okumaz.
 - Bulunamayan ad listeyi beklemeden yeniden denetletir, düğüm başına en çok `MissRefreshInterval`'da (1 sn) bir.
 - Depo okunamazsa son liste kullanılır (1 sn'de bir yeniden denenir). Hiç okunmadıysa hata çağırana geçer.
 - `ListAsync` ve `GetAsync` (yönetim RPC'leri) her zaman depodan doğrulanır; depo yoksa hata verir.
+- `FindVerifiedAsync(kimlik, ad)` (çağrının yolu): listede olmayan endpoint depodan doğrulanır, çünkü "yok" cevabı işlemi kalıcı olarak
+  bitirir. Depo okunamazsa `RelayUnavailableException`: çağrı sonra yeniden denenir.
 - Geçersiz kılma bir kuşak sayacıdır (`Invalidate`): değişiklikten önce başlamış bir okuma, sonra bitse de yeni listenin
   yerine geçmez.
 
@@ -103,6 +105,9 @@ task queue 1 000 bayt. Sorunların hepsi tek `InvalidArgument`'ta virgülle birl
 
 Hedefi bir endpoint olan namespace silinemez: `DeleteNamespace` `FailedPrecondition` döner (Temporal'ın varsayılanı).
 
+Kademeli yükseltmede endpoint tablosunu (şema adımı 6) bekleyen bir contract adımı geciktirebilir. Tablo kurulana kadar
+(`ClusterFormat.AppliedVersion`) beş RPC `FailedPrecondition` döner, `DeleteNamespace` endpoint denetimini atlar.
+
 Temporal'dan bilinçli farklar:
 
 - Güncelleme ilk kayıt zamanını korur (Temporal kaybeder).
@@ -134,7 +139,7 @@ sequenceDiagram
 | [`SeyirNode.OfferNexusAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L523) | Lane'in yerini bulur: buradaysa doğrudan, değilse sahibine `OfferNexus` iç RPC'siyle verir |
 | [`Lane.OfferNexusAsync`](../../src/Seyir.Core/Lanes/Lane.Offers.cs#L31) | Görevi bekleyen poller'a verir ya da sıraya koyar, cevabı bekler |
 | [`WorkflowServiceEndpoint.PollNexusTaskQueue`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L30) | Poll yanıtı, jeton (tür 4: realm, lane adı, görev kimliği) |
-| [`WorkflowServiceEndpoint.AnswerNexusAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L151) | Cevabı jetondaki lane'in sahibine ulaştırır |
+| [`WorkflowServiceEndpoint.AnswerNexusAsync`](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L152) | Cevabı jetondaki lane'in sahibine ulaştırır |
 
 ### 3.2 Kurallar
 
@@ -193,7 +198,7 @@ sequenceDiagram
 2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L111) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
    olaydadır; kayıt onu taşımaz. İstek kimliği 128 bit rastgeledir: handler tekrarı onunla tanır, geri çağrının
    kanıtı da odur (§5.4).
-3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L47) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
+3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L55) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
    bulur, isteği geri çağrının adresiyle (`Callback`, `CallbackHeader`) kurar ve hedefin lane'ine verir.
 4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L240) ile yazılır.
 
@@ -235,7 +240,8 @@ stateDiagram-v2
 | Handler hatası, yeniden denenebilir | `Retry` | Hata |
 | Handler hatası: `BAD_REQUEST`, `UNAUTHENTICATED`, `UNAUTHORIZED`, `NOT_FOUND`, `CONFLICT`, `NOT_IMPLEMENTED` | `Failed` | Başarı (hedef cevap verdi) |
 | İşlemin kendi hatası ya da iptali | `Failed` / `Canceled` | Başarı |
-| Lane'in sahibine ulaşılamadı | Yazılmaz; kuyruk bellekte yeniden dener | Sayılmaz |
+| Lane dolu ya da sahibine ulaşılamadı | Yazılmaz; kuyruk bellekte üç kez dener, sonra alarma erteler (en çok 30 sn) | Sayılmaz |
+| Cevap işlenirken beklenmeyen hata (bozuk ayrıntı) | Ayrıntı düşer, ileti kalır | Cevabın türüne göre |
 | Endpoint silinmiş, dış hedef | `Failed` (`NOT_FOUND`, `NOT_IMPLEMENTED`) | Sayılmaz |
 
 Hatanın `RetryBehavior` alanı türün varsayılanını ezer; bilinmeyen tür denenir. Kalıcı tür listesi Nexus belirtiminindir
@@ -243,12 +249,17 @@ Hatanın `RetryBehavior` alanı türün varsayılanını ezer; bilinmeyen tür d
 `NexusOperationExecutionFailureInfo` taşır, asıl neden `Cause`'dadır. Eski SDK'ların Nexus biçimli hataları (`nexus.HandlerError`,
 `nexus.OperationError`, Temporal hatası) Temporal hatasına çevrilir; çözülemeyen ayrıntı düşer, ileti kalır.
 
+**Cevabın yazılması:** geçici yazı hatasında çağrı değil yalnızca yazı yinelenir (en çok 5 kez, 100 ms'den ikiye katlanarak): handler'ın
+hemen sonuç dönen işlemi boşuna ikinci kez çalışmasın. Yine yazılamazsa çağrı yeniden yapılır; işlem **en az bir kez** çalışır, handler istek
+kimliğiyle tekilleştirir. Çağıranın kaydına sığmayan sonuç yinelenmez, işlem küçük bir kalıcı hatayla biter.
+
 ### 4.5 Sınırlar
 
 `FlowMachineLimits`: bekleyen işlem 2 000 (`MaxPendingNexusOperations`, nedeni `PendingNexusOperationsLimitExceeded`), servis ve işlem adı 1 000 bayt,
 başlıklar toplam 8 KB. Sunucunun kendi başlıkları (`request-timeout`, `xdc-redirection*`, `caller-name`, `caller-type`,
 `call-initiation`, `temporal-principal-*`) reddedilir. Girdi ve eşzamanlı sonuç `MaxPayloadBytes`'ı aşamaz (girdi aşarsa run
 sonlanır), eşzamansız işlem jetonu 4 096 bayttır.
+Handler'ın linkleri API'dekilerle aynı kurallardan geçer ([`LinkRules.Sanitize`](../../src/Seyir.Core/Nexus/LinkRules.cs)): en çok 10, link başına 4 000 bayt; uymayan link atılır, işlem bozulmaz.
 
 ### 4.6 İptal
 
@@ -270,7 +281,7 @@ stateDiagram-v2
 - Durum işlemin kaydındadır (`NexusOperationInfo.cancellation`), kendi deneme ve erteleme sayaçlarıyla. Çağrı `OutboundRecord.cancel` olarak aynı
   kuyruktan, aynı hedef kotası ve kesiciyle gider. Geri çekilme başlatmanınkiyle aynıdır (1 sn'den 1 saate).
 - Handler'ın jetonu olmadan istek gönderilemez: başlamamış işlemde bekler, işlem başlamadan biterse hiç gitmez.
-- [`NexusOutboundHandler.CancelAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L106) kullanıcının zamanlamada verdiği başlıkları da taşır. İşlemin süresine 1,5 sn'den az kaldıysa
+- [`NexusOutboundHandler.CancelAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L114) kullanıcının zamanlamada verdiği başlıkları da taşır. İşlemin süresine 1,5 sn'den az kaldıysa
   istek gönderilmez, `TimeoutFailureInfo` ile başarısız yazılır.
 - Kesin sonuç `NexusOperationCancelRequestCompleted` ya da `NexusOperationCancelRequestFailed` olayıdır (`worker_may_ignore`) ve turn zamanlar: SDK'nın
   `WaitCancellationRequested` türü onu bekler. Yinelenen denemeler geçmişe yazılmaz.
@@ -341,7 +352,7 @@ sequenceDiagram
   istek kimliğiyle taşımıştır. İstek kimliği tutmadıysa bakılmaz.
 - **Bekleyen yoksa** (çağıran kapandı, işlem süresi doldu, ikinci teslim) teslim `NotFound` döner, geri çağrı `Failed` olur ve
   yinelenmez.
-- 2 MB'ı aşan sonuç işlemi başarısız bitirir.
+- 2 MB'ı aşan sonuç işlemi başarısız bitirir. Sınırı aşan jeton `Invalid`'dir; tanınmayan sonuç türü (daha yeni sürümün düğümü) geçici hatadır.
 
 Teslim **en az bir kezdir**: sonuç çağırana yazılıp kaydın `Succeeded` yapılması arasında düğüm düşerse yineleme `NotFound` alır ve kayıt
 `Failed` görünür. Çağıranın sonucu yine doğrudur.
@@ -351,8 +362,9 @@ Teslim **en az bir kezdir**: sonuç çağırana yazılıp kaydın `Succeeded` ya
 Run başına en çok 32 geri çağrı (`FlowMachineLimits.MaxCallbacks`), adres 1 000 bayt, başlıklar 8 192 bayt. `temporal://system` dışındaki adres
 `InvalidArgument`'tır. Başlık adları küçük harfe çevrilir; geri çağrının taşıdığı link istekte de varsa olaya bir kez yazılır.
 
-Küme biçim düzeyi 8 (`RecordFormats.NexusCallback`) gelene kadar `completion_callbacks`'li başlatma `FailedPrecondition` alır: eski düğüm bu
-parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken eşzamansız işlem başlatılamaz, çağrı geri çekilerek bekler.
+Küme biçim düzeyi 8 (`RecordFormats.NexusCallback`) gelene kadar `completion_callbacks`'li başlatma `Unavailable` alır: eski düğüm bu
+parçayı taşıyan run'ı yükleyemez. Bu yüzden kademeli yükseltme sürerken eşzamansız işlem başlatılamaz, çağrı geri çekilerek bekler
+(`FailedPrecondition` olsaydı SDK handler'ı işlemi kalıcı olarak başarısız bitirirdi). Workflow'ların endpoint çözmesi de aynı düzeye bağlıdır.
 
 ## 6. İşletim: describe, reset, duraklatma, metrikler
 
@@ -409,6 +421,8 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
 - `NexusCallbackTests`: geri çağrılar gerçek SQLite ile: erken ve olağan sonuç, yanlış istek kimliği, ulaşılamayan çağıran, silmenin
   beklemesi, zincir, paylaşılan workflow, iki tarafın reset'i, bozuk jeton, hata türleri.
 - `NexusAsyncOperationTests`: .NET SDK'nın `WorkflowRunOperationHandler`'ı, çağıran ve handler ayrı namespace'lerde.
+- `MultiNodeTests.Nexus_operations_survive_a_node_leaving_while_they_run`: çağıranın, handler'ın ya da ikisinin düğümü işlem sürerken ayrılır.
+- `ClusterFormatTests.Nexus_waits_until_every_node_knows_it`: kademeli yükseltmede kapılar.
 - `MultiNodeTests.Nexus_operations_finish_when_the_caller_and_the_handler_live_on_different_nodes`: sonuç düğüm değiştirir.
 - `NexusCallbackTests.Reset_caller_takes_over_the_results_recorded_after_the_reset_point`: sonucun taşınması ve hariç tutulması.
 - `NexusAsyncOperationTests.Describe_metrics_and_a_reset_caller_follow_the_operation`: yetenek, describe, metrikler ve reset gerçek SDK ile.
@@ -437,7 +451,9 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
 
 ## 9. Bilinen eksikler
 
-- Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update ve standalone activity geri çağrıları, dış HTTP adresi yok.
+- Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update (`Unimplemented`) ve standalone activity (`InvalidArgument`) geri
+  çağrıları, dış HTTP adresi yok.
+- `propagated_nexus_serialization_context` yalnızca workflow başlatmada saklanır; update ve activity isteklerindeki yok sayılır.
 - Standalone işlemler (`StartNexusOperationExecution` ve öbür `*NexusOperationExecution` RPC'leri) yok: `Unimplemented`.
 - Yerleşik `__temporal_system` endpoint'i (workflow'dan Temporal API'si çağırma) yok.
 - Signal, iptal ve terminate cevaplarında link yok; handler'ın gönderdiği signal çağıranın geçmişinde bağlantı olarak görünmez.

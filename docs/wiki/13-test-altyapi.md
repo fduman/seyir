@@ -74,9 +74,9 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
-| `FlowMachineNexusTests.cs` | 439 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal, duraklatma, gözlem. |
-| `Nexus/NexusFailuresTests.cs` | 131 | Worker cevabının sınıflandırılması, hata ve link çevirisi. |
-| `Nexus/NexusEndpointRegistryTests.cs` | 138 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
+| `FlowMachineNexusTests.cs` | 473 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal, duraklatma, gözlem. |
+| `Nexus/NexusFailuresTests.cs` | 172 | Worker cevabının sınıflandırılması, hata ve link çevirisi. |
+| `Nexus/NexusEndpointRegistryTests.cs` | 150 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |
 | `Visibility/VisibilityQueryTests.cs` + `TemporalQueryVectors.cs` | 172 + 196 | Sorgu dili; Temporal sunucusunun paylaşılan sorgu çevirici vakalarından türetilmiş `TheoryData` (MIT). |
 | `Visibility/SearchAttributeRegistryTests.cs`, `SearchAttributeSchemaTests.cs` | 169 / 257 | Şema önbelleği, doğrulama mesajları. |
@@ -88,7 +88,8 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | --- | ---: | --- |
 | `FlowEngineTests.cs` | 1 940 | Yazma yolu uçtan uca: durum makinesi + journal + flow store + cell context; sahipsiz journal düğümleri, saklama süresi, journal temizliği, fence; silinmemiş ya da silmesi kaybolmuş (eşzamansız commit) task'ların sonraki sahipçe yeniden işlenmesi. |
 | `FlowRelayTests.cs` | 743 | Dış signal/iptal relay kuyruğu ve teslim. |
-| `NexusOutboundHandlerTests.cs` | 176 | Nexus çağrısının yürütülmesi: sahte hedef, sonucun yazılması, erteleme. |
+| `NexusOutboundHandlerTests.cs` | 279 | Nexus çağrısının yürütülmesi: sahte hedef, sonucun yazılması, erteleme. |
+| `CellHostTests.cs` | 100 | Cell'in düğümdeki yaşamı: sahiplik sürerken biten işleyici cell'i yeniden aldırır. |
 | `NexusCallbackTests.cs` | 433 | Tamamlanma geri çağrıları: sonucun çağırana ulaşması, zincir, reset, yeniden deneme, silmenin beklemesi. |
 | `LaneTests.cs` | 579 | Eşleşme: motor → dispatch → lane (senkron eşleşme ya da backlog) → poll → başlatma; sticky lane'ler; query ve Nexus görevleri. |
 | `FlowResetTests.cs`, `FlowUpdateTests.cs`, `FlowQueryTests.cs` | 356 / 346 / 244 | Reset, update yaşamı, query kararı. |
@@ -98,7 +99,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MembershipAgentTests.cs` | 238 | Üyelik ajanı: halka, TTL (store saatiyle), ayrılma, oturum. |
 | `NamespacePurgerTests.cs` | 198 | İki düğüm, iki cell, silinen namespace temizliği. |
 | `WorkflowRuleTests.cs` | 451 | Workflow kurallarının koşul dili, düğümdeki görüntü ve bitiş, saklama ve yarış, düğümlere yayılma; çözülemeyen kural girdisi, `request_id`, namespace denetimi ([18](18-workflow-kurallari.md)). |
-| `OutboundProcessorTests.cs` | 365 | Giden çağrı kuyruğunun kayan penceresi, sahte hedeflerle: yalıtım, kota, kesici, erteleme, park, açıklık sınırı, sahiplik değişimi. |
+| `OutboundProcessorTests.cs` | 404 | Giden çağrı kuyruğunun kayan penceresi, sahte hedeflerle: yalıtım, kota, kesici, erteleme, park, açıklık sınırı, sahiplik değişimi. |
 | `WorkflowHoldTests.cs` | 541 | Durdurma ve yeni başlatmayı engelleme uçtan uca: kayıt bilgisi, ertelenen turn, update/query reddi, heartbeat'te `Paused`, iptalin delmesi, alarm erteleme, lane'de park ve yeniden okuma, bilgisiz kayıtlar, zincir başlangıcı, kuyruk süresinin uzaması. |
 | `ClusterNodeTests.cs` | 129 | İki `SeyirNode` aynı veritabanında: cell bölüşme ve devralma (gerçek zaman). |
 | `FlowObserverTests.cs`, `FlowInlineTurnTests.cs`, `FlowDescriptionTests.cs` | 106 / 179 / 95 | Gözlemlerin yalnızca commit'te bildirilmesi, inline turn, turn başladıktan sonra gelen query ve update'in sonraki turn'e kalması, Describe üretimi. |
@@ -127,7 +128,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `DotnetSdkTests.cs` | 1 195 | Start/activity/signal/timer/retry/hata/continue-as-new/patch… ve **`TestServer`** sınıfı ([L698](../../tests/Seyir.Sdk.Tests/DotnetSdkTests.cs#L698)). |
 | `WorkflowPauseApiTests.cs` | 497 | `PauseWorkflowExecution`/`UnpauseWorkflowExecution` (cause 39, `TemporalPauseInfo` sorgusu, türe göre toplu unpause daraltması) ve Temporal workflow rule RPC'leri SDK worker'ı ve ham gRPC ile (eager açık ve kapalıyken kuralın activity'yi duraklatması dahil). |
 | `EagerActivityTests.cs` | 82 | Eager activity SDK ile: varsayılan açık (`ActivityTaskStarted.RequestId` = `eager-from-RespondWorkflowTaskCompleted`), `--Seyir:EagerActivityExecution=false` ya da worker'da `DisableEagerActivityExecution` ile normal kuyruk. `TaskQueueTests`'teki istatistik testi eager'ı kapatır: eager activity task queue'ya girmez. |
-| `MultiNodeTests.cs` | 972 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
+| `MultiNodeTests.cs` | 1 042 | Soyut iki düğüm senaryoları; `SqliteMultiNodeTests`, `PostgresMultiNodeTests` (+ `SdkPostgresFixture`) ve `MongoMultiNodeTests` (+ `SdkMongoFixture`). |
 | `UiApiTests.cs`, `UiResetTests.cs`, `UiViewTests.cs`, `UiHistoryTests.cs`, `UiScreensTests.cs` | 371 / 73 / 101 / 169 / 80 | Arayüzün servis katmanı ([Host/UI](12-host-gozlem-ui.md)): gRPC çağrıları gerçek sunucuya karşı, filtreden sorgu, zaman metinleri, geçmişin gruplanması ve canlı izleme (long poll), schedule/task queue ekranları. |
 | `UiInteractTests.cs` | 135 | Sorgu sekmesi gerçek sunucu ve .NET worker'ına karşı: tanımlar (metadata), query (argümanlı), yığın izi açık/kapalı ve açıklaması, Update (aynı kimlik tekrar uygulanmaz, validator reddi), salt okunurda Update reddi, JSON argümanlar. |
 | `UiRelationsTests.cs` | 122 | İlişki ağacı: kök → child → torun gerçek sunucuya karşı (görünürlük sorgusu, ağaç, durum sayıları, torunun `RootExecution`'ı), sıralama, yinelenen ve ebeveyni olmayan satırlar, sorgu tırnaklama (saf). |
@@ -143,12 +144,12 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `MetricsTests.cs`, `TracingTests.cs` (+ `SpanRecorder`) | 217 / 120 | Metrik ve span adları/etiketleri. |
 | `NamespaceIsolationTests.cs` | 234 | İki namespace aynı task queue ve workflow id ile: poll/describe/list yalıtımı, başka namespace'in görev jetonu (`EnforceTokenNamespace` açık ve kapalı, `seyir_token_namespace_mismatch`), update-with-start'ta işlem namespace'i. |
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `BatchOperationsTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `PriorityTests.cs` (backlog'un priority_key sırasıyla verilmesi, `stats_by_priority_key`, fairness açıkken küçük anahtarın araya girmesi, activity'nin run'la birleşmiş önceliği), `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
-| `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
+| `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 174 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 | `WorkflowRuleApiTests.cs` | 298 | Workflow kuralı RPC'leri ve hataları, namespace denetimi, yinelenen oluşturma, bozuk kural; SDK'yla engellenen başlatma; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
 | `NexusEndpointApiTests.cs` | 147 | `OperatorService` Nexus endpoint RPC'leri: yaşam döngüsü, doğrulama mesajları, sayfalama, hedef namespace'in silinememesi. |
 | `NexusOperationTests.cs` | 73 | Workflow'dan Nexus işlemi: sonuç, yeniden deneme, hata, süre aşımı. |
 | `NexusAsyncOperationTests.cs` | 282 | Arkasında workflow olan Nexus işlemi, iki namespace: sonuç, zincir, hata, paylaşılan ve reset edilen workflow, dört iptal türü, describe ve metrikler. |
-| `NexusTaskTests.cs` | 164 | Düğümün iç yoluyla verilen Nexus isteği gerçek SDK worker'ından döner; jeton, doğrulama, eski hata biçimi, `DescribeTaskQueue`. |
+| `NexusTaskTests.cs` | 167 | Düğümün iç yoluyla verilen Nexus isteği gerçek SDK worker'ından döner; jeton, doğrulama, eski hata biçimi, `DescribeTaskQueue`. |
 
 ### 2.7 `bench/` ve `eng/`
 
@@ -251,7 +252,7 @@ Kapsam dışında kalanlar: `Seyir.Ui`, `Seyir.Server`, `Seyir.Protocol` için k
 | Enjeksiyon noktası | Ne sahtelenir | Örnek |
 | --- | --- | --- |
 | `FlowEngineOptions.Time` | Motorun "şimdi"si: olay zamanları, alarm `FireAtTicks`, bellekteki zamanlayıcılar (spekülatif turn başlama süresi) | `FlowEngineTests`, `FlowUpdateTests.cs:333` (`_time.Advance(FlowMachine.SpeculativeScheduleToStart)`) |
-| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:882](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L920): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
+| `QueueProcessorOptions.Time` | Gerçek kuyruk işleyicisinin bekleme ve erteleme süreleri | [FlowEngineTests.cs:894](../../tests/Seyir.Engine.Tests/FlowEngineTests.cs#L932): `AlarmProcessor` gerçek döngüde koşar, test 20 ms'de bir `_time.Advance(500 ms)` yapar |
 | `LaneOptions.Time` | Lane'lerin long poll süresi, sticky poller penceresi ve boşta kalma süresi | [LaneTests.cs:527–559](../../tests/Seyir.Engine.Tests/LaneTests.cs#L527): `time.Advance(TimeSpan.FromSeconds(55))` 55 sn'lik poll'u boş döndürür |
 | `MembershipOptions.Time` (düğüm saati) ve `new SqliteMembershipStore(db, dbTime)` (**veritabanı saati**) | Canlılığın store saatiyle hesaplanması | [MembershipAgentTests.cs:18–45](../../tests/Seyir.Engine.Tests/MembershipAgentTests.cs#L18): iki düğümün saati bir saat farklıyken halka bölünmez; `_dbTime.Advance(11 sn)` TTL'i doldurur |
 | `NamespaceRegistry`, `SearchAttributeRegistry`, `WorkerRegistry` kurucuları | Önbellek tazeleme, silme bekleme süresi, heartbeat süresi | `NamespacePurgerTests` (`_time.Advance(registry.DeleteGrace)`), Core testleri |
@@ -462,10 +463,10 @@ Küme analizinin kuralları hata oluşturularak doğrulanır: `eng/load/diagnose
 `Seyir:NodeId`/`Seyir:Address` ile küme olur, düğüm başına bağlantı havuzu 80 (`max_connections=200` aşılmasın). İstemci ve
 worker'lar `seyir`'e (7233) bağlanır; `seyir2` cell'lerin yaklaşık yarısının sahibidir.
 
-Ortamı kaldırma (`chaos_up`), beş senaryolu yük (`chaos_load <süre>`; senaryonun adresi `addr_<senaryo>`, yoksa `localhost:7233`) ve kapılar (`chaos_gates`) `eng/load/chaos-lib.sh`'tedir; `chaos2.sh` ve `chaos3.sh` onu source eder.
+Ortamı kaldırma (`chaos_up`), yedi senaryolu yük (`chaos_load <süre>`; senaryonun adresi `addr_<senaryo>`, yoksa `localhost:7233`) ve kapılar (`chaos_gates`) `eng/load/chaos-lib.sh`'tedir; `chaos2.sh` ve `chaos3.sh` onu source eder.
 
-`chaos2.sh [etiket]` LoadGen'i derleyip beş senaryoyu paralel 2 dk koşturur (activity 40/sn, signal 15/sn, child 5/sn × 5,
-history 5/sn × 20 activity / 5'te continue-as-new, timer 20/sn; hepsi `--RetryFor=00:03:00`) ve şu hataları enjekte eder:
+`chaos2.sh [etiket]` LoadGen'i derleyip yedi senaryoyu paralel 2 dk koşturur (activity 40/sn, signal 15/sn, child 5/sn × 5,
+history 5/sn × 20 activity / 5'te continue-as-new, timer 20/sn, nexus 10/sn, nexusasync 5/sn; hepsi `--RetryFor=00:03:00`) ve şu hataları enjekte eder:
 
 | An (sn) | Hata | Ne sınar |
 | --- | --- | --- |
@@ -487,7 +488,7 @@ için zincir son run'dan `ContinuedExecutionRunId` ile geriye okunur (child sena
 olay kimlikleri 1'den kesintisiz; son run `WorkflowExecutionCompleted`, öncekiler `ContinuedAsNew` ile kapanmış; her
 activity ve child için en çok bir başlama ve tam bir sonuç, her timer için tam bir `TimerFired`/`TimerCanceled`, her
 workflow task için en çok bir başlama ve bir sonuç (sonuç zorunlu değil); signal senaryosunda zincir boyunca signal sayısı
-tam `--Signals`; Nexus senaryolarında her işlem için en çok bir başlama, tam bir sonuç ve toplam bir `NexusOperationCompleted`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
+tam `--Signals`; Nexus senaryolarında her işlem için en çok bir başlama, tam bir sonuç ve toplam bir `NexusOperationCompleted`; `nexusasync`'te ayrıca tam bir `NexusOperationStarted` ve handler'ın workflow'unun (`<kimlik>-h`) temiz geçmişi; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
 bulunamayan ID ve zincirin ortasında bulunamayan run sorundur. `--Namespaces` verilirse her namespace kendi payıyla (`VerifyCount` toplamdır; j'inci namespace'e `i mod n = j` olanlar
 düşer) ayrı doğrulanır (`verify-ns` satırı); ayrıca her run'ın başlama girdisindeki ve her activity girdisindeki işaret okunan
 namespace olmalı ve bir run kimliği yalnızca bir namespace'te görünmelidir. Hata enjeksiyonunda doğrulayıcı aynı `RetryPercent`/`FailPercent` ile çağrılmalıdır: enjeksiyonlu
@@ -511,7 +512,7 @@ düğüm başına havuz 55) ve Toxiproxy (`ghcr.io/shopify/toxiproxy:2.12.0`, AP
 `eng/load/toxiproxy/proxies.json`'da: `pg-nX` düğüm X'in PostgreSQL bağlantısı, `in-nX` diğer düğümlerden X'in iç portuna
 (7234) gelen trafik. Her düğüm `Seyir:Address` olarak kendi `in-nX` proxy'sini yayımlar; bu yüzden bir düğüme gelen iç
 trafik tek proxy'den kesilir, düğüm çifti başına (n1→n2 kesik, n3→n2 açık) bölünme kurulamaz. İstemci ve worker'lar
-düğümlere doğrudan bağlanır: activity ve history n1'e, signal ve timer n2'ye, child n3'e.
+düğümlere doğrudan bağlanır: activity ve history n1'e, signal, timer ve nexus n2'ye, child ve nexusasync n3'e.
 
 Düğümler `Seyir:Chaos:Enabled=true` ile açılır: duvar saati `POST /seyir/chaos/clock?offsetMs=N` ile kaydırılabilir
 ([Host](12-host-gozlem-ui.md) §7.1). Yük 5 dk (senaryo hızları §4.5 ile aynı, `--RetryFor=00:03:00`); hata takvimi:

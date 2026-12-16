@@ -188,6 +188,15 @@ public sealed class StartMetadataTests
             await RefusedAsync("does not match any configured callback address", To("https://example.com/cb"));
             await RefusedAsync("header size longer", To("temporal://system", 9_000));
 
+            // Update'in geri çağrısı desteklenmez: sessizce atılmaz, reddedilir.
+            var update = new UpdateWorkflowExecutionRequest
+            {
+                Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = "x" },
+                Request = new() { Meta = new() { UpdateId = "u" }, Input = new() { Name = "set" }, CompletionCallbacks = { To("temporal://system") } },
+            };
+            var unsupported = await Assert.ThrowsAsync<Grpc.Core.RpcException>(async () => await workflows.UpdateWorkflowExecutionAsync(update, cancellationToken: Ct));
+            Assert.Equal(Grpc.Core.StatusCode.Unimplemented, unsupported.StatusCode);
+
             string id = $"callback-{Guid.NewGuid():N}";
             var link = new Link { WorkflowEvent = new Link.Types.WorkflowEvent { Namespace = "default", WorkflowId = "caller", RunId = Guid.NewGuid().ToString() } };
             var start = Start(id);

@@ -687,7 +687,15 @@ public sealed class SeyirNode(
                 if (controller.Value?.HostOf(cell) is { } host)
                 {
                     var engine = host.EngineIfRunning ?? throw new RelayUnavailableException($"Cell {cell.Value} is being acquired.");
-                    return await RelayTarget.ApplyAsync(engine, delivery, ct);
+                    try
+                    {
+                        return await RelayTarget.ApplyAsync(engine, delivery, ct);
+                    }
+                    catch (CellLostException ex)
+                    {
+                        // Kaybedilen hedefin cell'idir. Kaynağın işleyicisi bunu kendi cell'inin kaybı sanıp durmasın.
+                        throw new RelayUnavailableException(ex.Message, ex);
+                    }
                 }
                 var owner = agent.View.Ring.OwnerOf(cell);
                 if (peers is null || owner is not { } o || o.NodeId == options.NodeId)

@@ -92,6 +92,8 @@ public sealed class OutboundBreakersTests
         Assert.Equal(TimeSpan.FromSeconds(8), OutboundProcessor.DeferDelay(OutboundDeferral.QueueFull, 3, open, 0));
         Assert.Equal(open, OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, 0, open, 0));
         Assert.Equal(TimeSpan.FromSeconds(72), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, 0, open, 1));
+        Assert.Equal(TimeSpan.FromSeconds(1), OutboundProcessor.DeferDelay(OutboundDeferral.Unreachable, 0, open, 0));
+        Assert.Equal(TimeSpan.FromSeconds(30), OutboundProcessor.DeferDelay(OutboundDeferral.Unreachable, 9, open, 0));
         Assert.Equal(TimeSpan.FromMinutes(10), OutboundProcessor.DeferDelay(OutboundDeferral.BreakerOpen, int.MaxValue, open, 0));
     }
 

@@ -168,8 +168,9 @@ public static class NexusFailures
         {
             return Convert(failure);
         }
-        catch (Exception ex) when (ex is JsonException or InvalidProtocolBufferException or FormatException or InvalidOperationException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            // Ayrıntıyı worker yazar: hangi çözücünün ne atacağına güvenilmez. Kaçan istisna cevabı yazdırmaz, handler yeniden çağrılırdı.
             return new Failure { Message = failure.Message, ApplicationFailureInfo = new ApplicationFailureInfo { Type = "NexusFailure" } };
         }
     }

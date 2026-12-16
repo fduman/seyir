@@ -170,6 +170,11 @@ public static class RelayTarget
     /// </summary>
     private static async ValueTask<DeliverResponse> CompleteNexusAsync(FlowEngine engine, RealmId realm, Delivery delivery, CancellationToken ct)
     {
+        if (delivery.NexusCompletion.OutcomeCase == DeliverNexusCompletion.OutcomeOneofCase.None)
+        {
+            // Daha yeni bir düğümün sonuç türü: "bulunamadı" denseydi sonuç kalıcı olarak kaybolurdu.
+            throw new RelayUnavailableException($"Nexus completion for {delivery.FlowId} has an outcome unknown to this node.");
+        }
         FlowOpResult Op(FlowMachine m, DateTimeOffset now) => m.CompleteNexusOperation(delivery.NexusCompletion, delivery.RequestId, now);
 
         var result = await engine.UpdateAsync(new FlowRef(realm, delivery.FlowId, Guid.Parse(delivery.RunId, CultureInfo.InvariantCulture)), Op, ct);

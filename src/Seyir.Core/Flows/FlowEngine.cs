@@ -664,7 +664,7 @@ public sealed partial class FlowEngine
                     return (new FlowCallResult(FlowCallStatus.Ok, current.RunId, Started: false, RunStatus: currentStatus)
                     {
                         Attached = !attachedRequest.Start,
-                    }, null);
+                    }, update is null ? null : await AdmitUpdateAsync(currentRef, update, null, ct));
                 }
                 if (current.Status == FlowRunStatus.Running)
                 {

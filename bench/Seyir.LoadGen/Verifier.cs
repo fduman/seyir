@@ -56,6 +56,20 @@ public static class Verifier
                 int fail = FailureInjection.FailAttemptsFor(id, o);
                 Check(id, chain, o.Scenario, o.Signals, problems, histories, fail);
                 CheckIsolation(client, ns, marker, id, chain, problems, runOwners);
+                if (o.Scenario == "nexusasync")
+                {
+                    // Eşzamansız işlemin arkasındaki workflow (NexusWorkflow: kimlik + "-h").
+                    string handlerId = id + "-h";
+                    if (await ChainAsync(client, handlerId, problems) is { } handler)
+                    {
+                        Check(handlerId, handler, "activity", 0, problems, histories);
+                        CheckIsolation(client, ns, marker, handlerId, handler, problems, runOwners);
+                    }
+                    else
+                    {
+                        problems.Add($"{ns}/{handlerId}: handler workflow'unun geçmişi yok");
+                    }
+                }
                 if (o.Scenario == "child")
                 {
                     foreach (var started in chain.SelectMany(h => h.Events).Where(e => e.ChildWorkflowExecutionStartedEventAttributes is not null))
@@ -265,6 +279,10 @@ public static class Verifier
         if (Scenarios.IsNexus(scenario) && chain.Sum(h => h.Events.Count(e => e.EventType == EventType.NexusOperationCompleted)) != 1)
         {
             problems.Add($"{id}: tamamlanan Nexus işlemi 1 değil");
+        }
+        if (scenario == "nexusasync" && chain.Sum(h => h.Events.Count(e => e.EventType == EventType.NexusOperationStarted)) != 1)
+        {
+            problems.Add($"{id}: başlayan Nexus işlemi 1 değil");
         }
         if (scenario == "signal" && signals != expectedSignals)
         {

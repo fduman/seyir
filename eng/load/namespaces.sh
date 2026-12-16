@@ -30,7 +30,6 @@ CHAOS_STORE=postgres
 project=seyir-ns
 c=(docker compose -p $project -f eng/load/compose.yaml -f eng/load/compose.rolling.yaml -f eng/load/compose.namespaces.yaml)
 lg_args=(--Namespaces=$namespaces --RetryPercent=${SEYIR_NS_RETRY_PERCENT:-10} --FailPercent=${SEYIR_NS_FAIL_PERCENT:-2})
-scenarios+=(nexus nexusasync)
 verify_addr=localhost:27300
 for s in "${scenarios[@]}"; do eval "addr_$s=localhost:27300"; done
 # Hız çarpanı: senaryo hızları (chaos-lib.sh) SEYIR_NS_RATE_X ile çarpılır (varsayılan 4: toplam ~340 başlatma/sn).

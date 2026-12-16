@@ -146,4 +146,27 @@ public sealed class NexusFailuresTests
         Assert.Equal("handler-error:UNAVAILABLE", NexusFailures.OutcomeTag(Error("UNAVAILABLE")));
         Assert.Equal("handler-error:UNKNOWN", NexusFailures.OutcomeTag(Error("uydurma-" + Guid.NewGuid())));
     }
+
+    [Theory]
+    [InlineData("bozuk")]
+    [InlineData("""{"source":"\\ud800"}""")] // System.Text.Json kabul eder, protobuf çözücüsü InvalidJsonException atar
+    public void Malformed_details_never_escape_whatever_their_depth(string details)
+    {
+        var inner = Wire("iç", "temporal.api.failure.v1.Failure", details);
+        foreach (var failure in new[] { inner, Wire("dış", "temporal.api.failure.v1.Failure", "{}", inner) })
+        {
+            Assert.Equal(failure.Message, NexusFailures.ToTemporal(failure).Message);
+            var answer = new NexusOfferResult(null, new HandlerError { ErrorType = "BAD_REQUEST", Failure = failure }, null);
+            Assert.IsType<NexusCallOutcome.Failed>(Classify(answer).Outcome);
+            Assert.Equal("handler-error:BAD_REQUEST", NexusFailures.OutcomeTag(answer));
+        }
+    }
+
+    [Fact]
+    public void Links_of_a_handler_are_limited_without_losing_the_answer()
+    {
+        static Link Valid(string id) => new() { Type = "temporal.api.common.v1.Link.Workflow", Url = $"temporal:///namespaces/ns/workflows/{id}/run" };
+        var links = NexusLinks.ToTemporal([Valid(new string('x', 5_000)), .. Enumerable.Range(0, 30).Select(i => Valid($"w{i}"))]);
+        Assert.Equal(Enumerable.Range(0, LinkRules.MaxPerRequest).Select(i => $"w{i}"), links.Select(l => l.Workflow.WorkflowId));
+    }
 }

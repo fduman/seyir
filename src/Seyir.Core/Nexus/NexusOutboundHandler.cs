@@ -16,7 +16,10 @@ namespace Seyir.Core.Nexus;
 /// <summary>Nexus çağrılarının hedefe ulaştığı yol: endpoint kaydı ve hedef task queue'nun lane'i (bu düğümde ya da sahibinde).</summary>
 public interface INexusTransport
 {
-    /// <summary>İşlem zamanlanırken çözülen endpoint; silinip aynı adla yeniden kurulduysa yenisi. Yoksa null.</summary>
+    /// <summary>
+    /// İşlem zamanlanırken çözülen endpoint; silinip aynı adla yeniden kurulduysa yenisi. null kesin cevaptır (işlem kalıcı
+    /// olarak başarısız olur): emin olunamıyorsa <see cref="RelayUnavailableException"/>.
+    /// </summary>
     ValueTask<NexusEndpoint?> FindEndpointAsync(string id, string name, CancellationToken ct);
 
     /// <summary>
@@ -41,6 +44,11 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
 
     /// <summary>Eşzamansız işlem jetonunun en büyük boyutu (Temporal: limit.operation.token.length).</summary>
     public const int MaxTokenBytes = 4_096;
+
+    /// <summary>Yazılamayan cevap bu kadar kez daha yazılır; bekleme 100 ms'den iki katına çıkar (toplam ≈3 sn).</summary>
+    private const int MaxWriteRetries = 5;
+
+    private static readonly TimeSpan WriteRetryDelay = TimeSpan.FromMilliseconds(100);
 
     private sealed record Work(NexusOperationInfo Operation, string RealmName);
 
@@ -114,7 +122,7 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
         async ValueTask<OutboundResult> RecordAsync(Failure? failure, bool retryable, OutboundResult result)
         {
             double? jitter = retryable ? Random.Shared.NextDouble() : null;
-            return Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordNexusCancellation(record, operation.RequestId, failure, jitter, now), ct), record)
+            return Recorded(await WriteAsync(source, (m, now) => m.RecordNexusCancellation(record, operation.RequestId, failure, jitter, now), ct), record)
                 ? result
                 : OutboundResult.CellLost;
         }
@@ -188,17 +196,51 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
     }
 
     private async ValueTask<OutboundResult> RecordAsync(FlowRef source, OutboundRecord record, NexusOperationInfo operation, NexusCallOutcome outcome,
-        OutboundResult result, CancellationToken ct) =>
-        Recorded(await engine.UpdateAsync(source, (m, now) => m.RecordNexusOutcome(record, operation.RequestId, outcome, now), ct), record)
-            ? result
-            : OutboundResult.CellLost;
+        OutboundResult result, CancellationToken ct)
+    {
+        var written = await WriteAsync(source, (m, now) => m.RecordNexusOutcome(record, operation.RequestId, outcome, now), ct);
+        if (written.Status == FlowCallStatus.LimitExceeded)
+        {
+            // Sonuç flow'un kaydına sığmıyor: yinelenen çağrı da aynı yere varırdı. İşlem küçük bir hatayla biter.
+            var tooLarge = new NexusCallOutcome.Failed(new Failure
+            {
+                Message = "nexus operation result does not fit into the workflow state",
+                ServerFailureInfo = new ServerFailureInfo { NonRetryable = true },
+            });
+            written = await WriteAsync(source, (m, now) => m.RecordNexusOutcome(record, operation.RequestId, tooLarge, now), ct);
+        }
+        return Recorded(written, record) ? result : OutboundResult.CellLost;
+    }
+
+    /// <summary>
+    /// Cevabı yazar; geçici yazı hatasında çağrı değil, yalnızca yazı yinelenir (handler'ın eşzamanlı işlemi ikinci kez
+    /// çalışmasın). Sonucu bilinmeyen yazı işlenmişse yinelemesi bayattır.
+    /// </summary>
+    private async ValueTask<FlowCallResult> WriteAsync(FlowRef source, Func<FlowMachine, DateTimeOffset, FlowOpResult> operation, CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                var result = await engine.UpdateAsync(source, operation, ct);
+                if (result.Status != FlowCallStatus.Conflict || attempt >= MaxWriteRetries)
+                {
+                    return result;
+                }
+            }
+            catch (Exception ex) when (attempt < MaxWriteRetries && ex is not (OutOfMemoryException or CellLostException or OperationCanceledException))
+            {
+            }
+            await Task.Delay(WriteRetryDelay * (1 << attempt), time, ct);
+        }
+    }
 
     /// <summary>false: cell kaybedildi. Yazılamayan sonuç istisnadır: çağrı aynı istek kimliğiyle yinelenir.</summary>
     private static bool Recorded(FlowCallResult result, OutboundRecord record) => result.Status switch
     {
         FlowCallStatus.Ok or FlowCallStatus.Stale or FlowCallStatus.Closed or FlowCallStatus.NotFound => true,
         FlowCallStatus.CellLost => false,
-        FlowCallStatus.Conflict or FlowCallStatus.LimitExceeded =>
+        FlowCallStatus.Conflict =>
             throw new RelayUnavailableException($"Nexus outcome of {record.FlowId}/{record.RunId} is not recorded yet: {result.Status}."),
         _ => throw new InvalidOperationException($"Nexus outcome of {record.FlowId}/{record.RunId} was not recorded: {result.Status}."),
     };

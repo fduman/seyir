@@ -98,6 +98,18 @@ public sealed class NexusEndpointRegistryTests
     }
 
     [Fact]
+    public async Task A_verified_miss_reads_the_store_every_time_and_fails_while_it_is_down()
+    {
+        var registry = Registry();
+        Assert.Null(await registry.FindVerifiedAsync(Guid.NewGuid(), "orders", Ct));
+        _store.Put("orders"); // bildirim gelmedi, yeniden okuma aralığı dolmadı
+        Assert.NotNull(await registry.FindVerifiedAsync(Guid.NewGuid(), "orders", Ct));
+        _store.Down = true;
+        Assert.NotNull(await registry.FindVerifiedAsync(Guid.NewGuid(), "orders", Ct)); // bilinen, depo gerektirmez
+        await Assert.ThrowsAsync<RelayUnavailableException>(async () => await registry.FindVerifiedAsync(Guid.NewGuid(), "stock", Ct));
+    }
+
+    [Fact]
     public async Task The_last_list_is_used_while_the_store_is_down_but_admin_reads_fail()
     {
         _store.Down = true;

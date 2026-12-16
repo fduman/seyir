@@ -33,8 +33,13 @@ public sealed partial class OperatorServiceEndpoint
     [GeneratedRegex(@"\A[a-zA-Z][a-zA-Z0-9\-]*[a-zA-Z0-9]\z")]
     private static partial Regex EndpointName();
 
-    private NexusEndpointRegistry Endpoints =>
-        node.NexusEndpoints ?? throw new RpcException(new Status(StatusCode.Unimplemented, "Nexus endpoints are not available on this server."));
+    private NexusEndpointRegistry Endpoints => node.NexusEndpoints is not { } endpoints
+        ? throw new RpcException(new Status(StatusCode.Unimplemented, "Nexus endpoints are not available on this server."))
+        : HasEndpointTable ? endpoints
+        : throw new RpcException(new Status(StatusCode.FailedPrecondition, "Nexus endpoints are unavailable until every node in the cluster is upgraded."));
+
+    /// <summary>Eski düğümler yüzünden bekleyen bir contract adımı, endpoint tablosunu açan expand adımını da bekletir.</summary>
+    private bool HasEndpointTable => format.AppliedVersion >= NexusEndpointRegistry.SchemaVersion;
 
     public override async Task<CreateNexusEndpointResponse> CreateNexusEndpoint(CreateNexusEndpointRequest request, ServerCallContext context)
     {
@@ -286,7 +291,7 @@ public sealed partial class OperatorServiceEndpoint
     /// </summary>
     private async ValueTask RequireNoEndpointTargetsAsync(string? name, RealmId? id, CancellationToken ct)
     {
-        if (node.NexusEndpoints is not { } endpoints)
+        if (node.NexusEndpoints is not { } endpoints || !HasEndpointTable) // tablo yoksa endpoint de yok
         {
             return;
         }

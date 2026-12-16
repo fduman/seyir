@@ -26,19 +26,11 @@ public static partial class NexusLinks
             $"?eventID={eventId}&eventType={type}&referenceType=EventReference"),
     };
 
-    /// <summary>Handler'ın linkleri; tanınmayan ya da bozuk olan atlanır (linkler yalnızca bilgidir).</summary>
+    /// <summary>Handler'ın linkleri; tanınmayan, bozuk ve sınırı aşan atlanır (linkler yalnızca bilgidir).</summary>
     public static IReadOnlyList<Link> ToTemporal(IEnumerable<NexusLink> links)
     {
         ArgumentNullException.ThrowIfNull(links);
-        List<Link>? result = null;
-        foreach (var link in links)
-        {
-            if (Convert(link) is { } converted)
-            {
-                (result ??= []).Add(converted);
-            }
-        }
-        return result ?? [];
+        return LinkRules.Sanitize(links.Select(Convert).OfType<Link>());
     }
 
     private static Link? Convert(NexusLink link)

@@ -274,7 +274,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         var callbacks = CompletionCallbacks.Validate(f.Callbacks, node.Options.Engine.MachineLimits.MaxCallbacks);
         if (callbacks.Count > 0)
         {
-            RequireFormat(RecordFormats.NexusCallback, "CompletionCallbacks");
+            // Geçici hata: SDK'ların Nexus handler'ı FailedPrecondition'ı kalıcı sayar ve yükseltme sürerken işlem başarısız olurdu.
+            RequireFormat(RecordFormats.NexusCallback, "CompletionCallbacks", StatusCode.Unavailable);
         }
         if (f.NexusContext is { } nexus)
         {
@@ -582,11 +583,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// bununla açılır. Bekleyen bir contract adımı sonraki expand adımlarını da bekletir: bir özellik o adımlardan birinin
     /// tablosuna dayanıyorsa <see cref="ClusterFormat.AppliedVersion"/>'a da bakmalı.
     /// </summary>
-    private void RequireFormat(int level, string feature)
+    private void RequireFormat(int level, string feature, StatusCode code = StatusCode.FailedPrecondition)
     {
         if (!format.Supports(level))
         {
-            throw new RpcException(new Status(StatusCode.FailedPrecondition,
+            throw new RpcException(new Status(code,
                 $"{feature} is unavailable until every node in the cluster is upgraded (cluster format {format.Level}, needs {level})."));
         }
     }

@@ -246,6 +246,45 @@ public sealed class OutboundProcessorTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task An_unreachable_destination_at_the_head_moves_to_an_alarm_and_frees_the_window()
+    {
+        await EnqueueAsync("moved", 1);
+        await EnqueueAsync("fast", 60);
+        var target = new Target
+        {
+            Answer = r => r.EndpointId == "moved" ? throw new Seyir.Core.Lanes.LaneBusyException("lane dolu") : OutboundResult.Answered,
+        };
+        await using var run = Run(target, new OutboundOptions { MaxSpan = 10 });
+        await WaitUntilAsync(async () => await QueueLengthAsync() == 0);
+        Assert.Equal(OutboundProcessor.UnreachableAttempts, target.Calls.Count(c => c == "moved-0"));
+        Assert.Equal([("moved-0", OutboundDeferral.Unreachable)], target.Deferred);
+        Assert.Equal(60, target.Answered.Count);
+    }
+
+    [Fact]
+    public async Task Losing_the_cell_in_the_only_open_call_ends_the_processor()
+    {
+        for (int i = 0; i < 50; i++)
+        {
+            await EnqueueAsync($"e{i}", 1);
+            var cell = _cell;
+            var target = new Target
+            {
+                Answer = _ =>
+                {
+                    cell.DisposeAsync().AsTask().GetAwaiter().GetResult(); // bırakılan cell: son çağrı kaybı bildirir, başka bildirim gelmez
+                    return OutboundResult.CellLost;
+                },
+            };
+            // Dışarıdan iptal yok: işleyici kendisi bitmeli.
+            var processor = new OutboundProcessor(cell, _queue, target, new OutboundBreakers(TimeProvider.System));
+            await processor.RunAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(10), Ct);
+            Assert.Equal(0, processor.Open);
+            _cell = await AcquireAsync();
+        }
+    }
+
+    [Fact]
     public async Task Reading_stops_at_the_span_limit_until_the_oldest_call_ends()
     {
         await EnqueueAsync("slow", 1);

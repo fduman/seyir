@@ -134,6 +134,60 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Nexus_operations_survive_a_node_leaving_while_they_run()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (nodeA, nodeB) = await SplitAsync(a, b);
+        await NexusAsyncOperationTests.WithWorkersAsync(a, async (caller, handler, endpoint, queue) =>
+        {
+            // Dört konumun hepsi: çağıran ve handler'ın workflow'u, ikisi de ayrılan ya da kalan düğümde.
+            var router = new CellRouter(Cells);
+            string IdOn(SeyirNode node, string ns) => Enumerable.Range(0, 1_000).Select(_ => $"n-{Guid.NewGuid():N}")
+                .First(x => node.HostedCells.Contains(router.Route(RealmNames.IdOf(ns), x)));
+            var realm = await nodeA.Namespaces.FindAsync(handler.Options.Namespace, Ct);
+            string HandlerOn(SeyirNode node) => Enumerable.Range(0, 1_000).Select(_ => $"order-{Guid.NewGuid():N}")
+                .First(x => node.HostedCells.Contains(router.Route(realm!.Id, x)));
+            var waiting = new List<(WorkflowHandle<NexusOrderCallerWorkflow, string> Caller, string Order)>();
+            foreach (var callerNode in new[] { nodeA, nodeB })
+            {
+                foreach (var handlerNode in new[] { nodeA, nodeB })
+                {
+                    string order = HandlerOn(handlerNode);
+                    waiting.Add((await caller.StartWorkflowAsync((NexusOrderCallerWorkflow w) => w.RunAsync(endpoint, order + "|wait"),
+                        new(IdOn(callerNode, RealmNames.Default), queue)), order));
+                }
+            }
+            foreach (var (handle, _) in waiting)
+            {
+                await NexusAsyncOperationTests.StartedAsync(handle);
+            }
+
+            // Çağrısı henüz yolda olan işlemler de düğümün ayrılmasına denk gelsin.
+            var moving = await Task.WhenAll(Enumerable.Range(0, 12).Select(i =>
+                NexusAsyncOperationTests.StartAsync(caller, endpoint, queue, $"order-{Guid.NewGuid():N}|{i}")));
+            await b.DisposeAsync();
+            await WaitUntilAsync(() => nodeA.HostedCells.Count == Cells);
+
+            foreach (var (_, order) in waiting)
+            {
+                await handler.GetWorkflowHandle<NexusOrderWorkflow>(order).SignalAsync(w => w.FinishAsync());
+            }
+            foreach (var (handle, _) in waiting)
+            {
+                Assert.Equal("bitti:wait", await handle.GetResultAsync());
+            }
+            Assert.Equal(Enumerable.Range(0, 12).Select(i => $"bitti:{i}"), await Task.WhenAll(moving.Select(h => h.GetResultAsync())));
+            foreach (var handle in waiting.Select(w => w.Caller).Concat(moving))
+            {
+                var events = (await handle.FetchHistoryAsync()).Events;
+                Assert.Single(events, e => e.NexusOperationStartedEventAttributes is not null);
+                Assert.Single(events, e => e.NexusOperationCompletedEventAttributes is not null);
+            }
+        });
+    }
+
+    [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
         using var spans = new SpanRecorder();

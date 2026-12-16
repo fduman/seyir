@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
+using Seyir.Core.Lanes;
 using Seyir.Core.Ports;
 using Seyir.Protocol.Persistence;
 
@@ -26,6 +27,8 @@ public enum OutboundDeferral : byte
     QueueFull,
     /// <summary>Hedefin devre kesicisi açık.</summary>
     BreakerOpen,
+    /// <summary>Hedefin lane'ine ulaşılamıyor ya da lane dolu; pencerede birkaç kez denendi.</summary>
+    Unreachable,
 }
 
 /// <summary>Giden çağrıları yapan yer (motor ve iletim). En az bir kez çağrılır; aynı çağrı düğüm değişince yinelenebilir.</summary>
@@ -75,8 +78,8 @@ public sealed record OutboundOptions
 /// okunur ve bir task'ın hatası öbürlerini durdurmaz.
 /// <para>
 /// Yalıtım: task'lar hedeflerine (<see cref="OutboundDestination"/>) göre sıraya girer; hedef başına açık çağrı sınırlıdır ve
-/// hedefler sırayla seçilir. Sırası dolan ya da kesicisi açık (<see cref="OutboundBreakers"/>) hedefin task'ları alarma ertelenir:
-/// yavaş bir hedef pencereyi dolduramaz. Task'lar arasında sıra garantisi yoktur.
+/// hedefler sırayla seçilir. Sırası dolan, kesicisi açık (<see cref="OutboundBreakers"/>) ya da lane'ine birkaç denemede
+/// ulaşılamayan hedefin task'ları alarma ertelenir: yavaş bir hedef pencereyi dolduramaz, baştaki task'ı da tutamaz. Task'lar arasında sıra garantisi yoktur.
 /// </para>
 /// <para>
 /// Silme yalnızca baştan kesintisiz biten önek için yapılır (<see cref="PageProcessor"/>'daki gibi ertelenip birleştirilir). Düğüm
@@ -90,6 +93,18 @@ public sealed class OutboundProcessor
     private static readonly TimeSpan ProbeRecheck = TimeSpan.FromSeconds(1);
 
     private static readonly TimeSpan MaxDeferDelay = TimeSpan.FromMinutes(10);
+
+    /// <summary>Ulaşılamayan lane genellikle saniyeler içinde yeni sahibine kavuşur: ertelemesi uzamaz.</summary>
+    private static readonly TimeSpan MaxUnreachableDelay = TimeSpan.FromSeconds(30);
+
+    /// <summary>
+    /// Lane'ine ulaşılamayan çağrı bu kadar denemeden sonra alarma ertelenir. Daha azı, lane'in olağan el değiştirmesinde her
+    /// çağrıya iki yazı ekletirdi.
+    /// </summary>
+    public const int UnreachableAttempts = 3;
+
+    /// <summary>Kapanışta biten çağrılar için en uzun tek bekleme: bildirim kaçsa bile kapanış takılmaz.</summary>
+    private static readonly TimeSpan DrainRecheck = TimeSpan.FromSeconds(1);
 
     private readonly CellContext _cell;
     private readonly ICellQueueStore _queue;
@@ -157,14 +172,15 @@ public sealed class OutboundProcessor
     public void Notify() => _wake.Set();
 
     /// <summary>
-    /// Ertelenen task'ın alarmının gecikmesi: sıra doluysa 1 sn'den, kesici açıksa açık kalma süresinden başlar; her ertelemede iki
-    /// katına çıkar, en çok 10 dk. Sapma yalnızca yukarıdır (%20'ye kadar): kesici açılmadan dönülmez.
+    /// Ertelenen task'ın alarmının gecikmesi: kesici açıksa açık kalma süresinden, yoksa 1 sn'den başlar; her ertelemede iki
+    /// katına çıkar, en çok 10 dk (lane'e ulaşılamıyorsa 30 sn). Sapma yalnızca yukarıdır (%20'ye kadar): kesici açılmadan dönülmez.
     /// </summary>
     public static TimeSpan DeferDelay(OutboundDeferral reason, int previousDeferrals, TimeSpan openDuration, double jitter)
     {
         var first = reason == OutboundDeferral.BreakerOpen ? openDuration : TimeSpan.FromSeconds(1);
         var delay = first * (1L << Math.Clamp(previousDeferrals, 0, 20));
-        return (delay < MaxDeferDelay ? delay : MaxDeferDelay) * (1 + 0.2 * Math.Clamp(jitter, 0, 1));
+        var max = reason == OutboundDeferral.Unreachable ? MaxUnreachableDelay : MaxDeferDelay;
+        return (delay < max ? delay : max) * (1 + 0.2 * Math.Clamp(jitter, 0, 1));
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -184,9 +200,10 @@ public sealed class OutboundProcessor
         {
             _stopping = true;
             await calls.CancelAsync(); // açık çağrılar bırakılır; yeni sahip aynı istekleri yineler
+            TakeFinished(); // döngü son bildirimi tüketip çıkmış olabilir: beklemeden önce bakılır
             while (_open + _deferring > 0)
             {
-                await _wake.WaitAsync(Timeout.InfiniteTimeSpan, _options.Time, CancellationToken.None);
+                await _wake.WaitAsync(DrainRecheck, _options.Time, CancellationToken.None);
                 TakeFinished();
             }
             await DeleteOnExitAsync();
@@ -567,6 +584,12 @@ public sealed class OutboundProcessor
         _options.Events.QueueProcessorFailed(_cell.Cell, CellQueueKind.Outbound, entry.Failures, error);
         if (entry.Destination is { } destination)
         {
+            if (error is LaneUnavailableException && entry.Failures >= UnreachableAttempts)
+            {
+                Defer(entry, OutboundDeferral.Unreachable); // pencerede kalsa önek ilerlemez, öbür hedefler de dururdu
+                Forget(destination);
+                return;
+            }
             destination.Delayed++;
         }
         _delayed.Enqueue(entry, Now + QueueProcessorDelay.Backoff(_options, entry.Failures));

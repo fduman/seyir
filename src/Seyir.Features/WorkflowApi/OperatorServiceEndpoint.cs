@@ -14,7 +14,7 @@ namespace Seyir.Features.WorkflowApi;
 /// <see cref="SearchAttributeRegistry.RefreshInterval"/> sonra görür. Nexus endpoint RPC'leri ayrı dosyadadır. Diğer
 /// RPC'ler Unimplemented.
 /// </summary>
-public sealed partial class OperatorServiceEndpoint(SeyirNode node) : OperatorService.OperatorServiceBase
+public sealed partial class OperatorServiceEndpoint(SeyirNode node, ClusterFormat format) : OperatorService.OperatorServiceBase
 {
     public override async Task<AddSearchAttributesResponse> AddSearchAttributes(AddSearchAttributesRequest request, ServerCallContext context)
     {
