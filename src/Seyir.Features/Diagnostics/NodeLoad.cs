@@ -189,6 +189,12 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
         Prime();
     }
 
+    /// <summary>
+    /// Her örnekten sonra, örneği alan thread'de (<see cref="Run"/>) çağrılır (teşhis logu). Dinleyicinin istisnası
+    /// örneklemeyi durdurmaz; dinleyici beklememelidir.
+    /// </summary>
+    public event Action<NodeLoadSample>? Sampled;
+
     /// <summary>En yeni en çok <paramref name="max"/> örnek, eskiden yeniye (0 ya da negatif: hepsi).</summary>
     public IReadOnlyList<NodeLoadSample> Recent(int max = 0)
     {
@@ -214,6 +220,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
             _ringNext = (_ringNext + 1) % Capacity;
             _ringCount = Math.Min(_ringCount + 1, Capacity);
         }
+        Sampled?.Invoke(sample);
         return sample;
     }
 

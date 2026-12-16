@@ -467,7 +467,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L486)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L513)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 

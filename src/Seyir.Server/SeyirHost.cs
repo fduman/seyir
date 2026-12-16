@@ -224,6 +224,23 @@ public static class SeyirHost
                 ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
             },
         });
+        // Ayrıntılı teşhis logu: satırlara zaman damgası; gRPC'nin hata başına bir satırlık (metot adı taşımayan) bilgi logu
+        // yerine DiagnosticsLog'un türlere göre toplamı. Bunlar da varsayılandır: açıkça verilen log ayarı geçerlidir.
+        bool diagnosticsLog = BoolOf(config, "Seyir:Diagnostics:Log", false);
+        if (diagnosticsLog)
+        {
+            config.Sources.Insert(0, new Microsoft.Extensions.Configuration.Memory.MemoryConfigurationSource
+            {
+                InitialData = new Dictionary<string, string?>
+                {
+                    ["Logging:LogLevel:Grpc"] = "Warning",
+                    ["Logging:Console:FormatterName"] = "simple",
+                    ["Logging:Console:FormatterOptions:TimestampFormat"] = "yyyy-MM-dd'T'HH:mm:ss.fff'Z' ",
+                    ["Logging:Console:FormatterOptions:UseUtcTimestamp"] = "true",
+                    ["Logging:Console:FormatterOptions:SingleLine"] = "true",
+                },
+            });
+        }
         if (stores is not null)
         {
             // Çelişen girdi sessizce yok sayılmaz: dışarıdan verilen depo varken yapılandırmadaki seçim ya da şema adımları hatadır.
@@ -447,6 +464,16 @@ public static class SeyirHost
         builder.Services.AddSingleton<Features.Diagnostics.WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
         builder.Services.AddSingleton<Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
         builder.Services.AddHostedService(sp => sp.GetRequiredService<Features.Diagnostics.NodeLoadMonitor>());
+        if (diagnosticsLog)
+        {
+            builder.Services.AddSingleton(new DiagnosticsLogOptions
+            {
+                SlowStoreCall = config["Seyir:Diagnostics:SlowStoreCall"] is { } slowCall
+                    ? IntervalOf("Seyir:Diagnostics:SlowStoreCall", slowCall, TimeSpan.FromMilliseconds(1), TimeSpan.FromMinutes(1))
+                    : new DiagnosticsLogOptions().SlowStoreCall,
+            });
+            builder.Services.AddHostedService<DiagnosticsLog>();
+        }
         builder.Services.AddSingleton<Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
         builder.Services.AddSingleton<Features.Diagnostics.SchedulePreview>(); // yönetim servisinin schedule önizlemesi
         builder.Services.AddSingleton<Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
