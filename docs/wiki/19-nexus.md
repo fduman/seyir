@@ -33,7 +33,7 @@ Worker hedefli endpoint'ler, eşzamanlı ve eşzamansız işlemler ve iptal tama
 | [nexus.proto](../../protos/seyir/persistence/v1/nexus.proto) | `NexusEndpointData`: açıklama, hedef, zamanlar |
 | [OperatorServiceEndpoint.Nexus.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.Nexus.cs) | Yönetim RPC'leri ve doğrulama |
 | `PostgresNexusEndpointStore`, `SqliteNexusEndpointStore`, `MongoNexusEndpointStore` | Adapter'lar ([10](10-persistence.md), [17](17-mongodb.md)) |
-| [NexusEndpoints.razor](../../src/Seyir.Ui/Components/Pages/NexusEndpoints.razor) | `/nexus`: yalnızca okuyan liste |
+| [NexusEndpoints.razor](../../src/Seyir.Ui/Components/Pages/NexusEndpoints.razor) | `/nexus`: liste; `Seyir:Ui:ReadOnly=false` iken oluşturma, düzenleme ve silme |
 
 ### 2.2 Depo
 
@@ -406,7 +406,7 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
 
 - `NexusEndpointStoreContract`: bellek içi depo, SQLite, PostgreSQL ve MongoDB'de aynı sözleşme ([13](13-test-altyapi.md)).
 - `NexusEndpointRegistryTests`: önbellek ne zaman depoya gider, depo hatası, geç biten okuma.
-- `NexusEndpointApiTests`: RPC davranışı ve hata mesajları, namespace silme engeli, arayüzün listesi.
+- `NexusEndpointApiTests`: RPC davranışı ve hata mesajları, namespace silme engeli, arayüzün listesi, oluşturması, düzenlemesi ve silmesi.
 - `MultiNodeTests.A_nexus_endpoint_changed_on_one_node_is_seen_by_the_other_at_once`: iki düğüm, SQLite, PostgreSQL ve MongoDB.
 - `LaneTests` (Nexus bölümü): poller'a verme, geri koyma, süre aşımı, sınır, lane'in kapanması.
 - `NexusTaskTests`: iç yoldan verilen istek gerçek .NET SDK worker'ından döner; jeton ve doğrulama.

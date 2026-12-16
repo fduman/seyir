@@ -67,6 +67,47 @@ public sealed class NexusEndpointApiTests
     }
 
     [Fact]
+    public async Task Endpoints_are_created_edited_and_deleted_from_the_ui()
+    {
+        await using var server = await TestServer.StartAsync();
+        using var channel = server.OpenChannel();
+        var operators = new OperatorServiceClient(channel);
+        var api = new SeyirApi(new WorkflowServiceClient(channel), operators, options: new UiOptions(ReadOnly: false));
+
+        var created = await api.CreateNexusEndpointAsync(new(" orders ", "default", " q1 ", "sipariş \"ana\""), Ct);
+        Assert.Equal(("orders", "default", "q1"), (created.Spec.Name, created.Spec.Target.Worker.Namespace, created.Spec.Target.Worker.TaskQueue));
+        Assert.Equal("\"sipariş \\\"ana\\\"\"", created.Spec.Description.Data.ToStringUtf8()); // CLI'ın yazdığı biçim
+        var draft = NexusEndpointDraft.Of(created);
+        Assert.Equal(new NexusEndpointDraft("orders", "default", "q1", "sipariş \"ana\""), draft);
+        Assert.Equal("Bu ad kullanılıyor", NexusEndpointText.Explain(
+            await Assert.ThrowsAsync<RpcException>(() => api.CreateNexusEndpointAsync(draft, Ct))).Title);
+
+        var edited = await api.UpdateNexusEndpointAsync(created, draft with { TaskQueue = "q2" }, Ct);
+        Assert.Equal((2, "q2", created.Spec.Description), (edited.Version, edited.Spec.Target.Worker.TaskQueue, edited.Spec.Description));
+        Assert.Equal("Endpoint değişmiş", NexusEndpointText.Explain(
+            await Assert.ThrowsAsync<RpcException>(() => api.UpdateNexusEndpointAsync(created, draft, Ct))).Title);
+        Assert.Null((await api.UpdateNexusEndpointAsync(edited, draft with { Description = " " }, Ct)).Spec.Description);
+
+        // Dış adresli hedef formdan yazılamaz: düzenlemede korunur.
+        var external = (await operators.CreateNexusEndpointAsync(new()
+        {
+            Spec = new EndpointSpec { Name = "outside", Target = new EndpointTarget { External = new EndpointTarget.Types.External { Url = "https://example.test/nexus" } } },
+        }, cancellationToken: Ct)).Endpoint;
+        var renamed = await api.UpdateNexusEndpointAsync(external, NexusEndpointDraft.Of(external) with { Name = "outside-2" }, Ct);
+        Assert.Equal(("outside-2", external.Spec.Target), (renamed.Spec.Name, renamed.Spec.Target));
+
+        await api.DeleteNexusEndpointAsync(edited, Ct);
+        Assert.Equal("Endpoint bulunamadı", NexusEndpointText.Explain(
+            await Assert.ThrowsAsync<RpcException>(() => api.DeleteNexusEndpointAsync(edited, Ct))).Title);
+        Assert.Equal("outside-2", Assert.Single(await api.ListNexusEndpointsAsync(Ct)).Spec.Name);
+
+        var readOnly = new SeyirApi(new WorkflowServiceClient(channel), operators);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => readOnly.CreateNexusEndpointAsync(draft, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => readOnly.UpdateNexusEndpointAsync(renamed, draft, Ct));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => readOnly.DeleteNexusEndpointAsync(renamed, Ct));
+    }
+
+    [Fact]
     public async Task Invalid_requests_are_rejected_with_every_issue()
     {
         await using var server = await TestServer.StartAsync();

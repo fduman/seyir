@@ -8,16 +8,28 @@
 <div class="sy-head">
     <h1>Nexus endpoint'leri</h1>
     <span class="sy-spacer"></span>
+    @if (!Api.ReadOnly)
+    {
+        <button type="button" class="sy-btn" @onclick="OpenCreateAsync">Oluştur</button>
+    }
     <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
 </div>
 <p class="sy-dim" style="margin: -6px 0 14px">
-    Bir workflow'un başka bir namespace'teki işlemi adıyla çağırmasını sağlayan kayıtlar. Küme genelidir; Temporal CLI'ın
-    <code>temporal operator nexus endpoint</code> komutlarıyla oluşturulur ve değiştirilir.
+    Bir workflow'un başka bir namespace'teki işlemi adıyla çağırmasını sağlayan kayıtlar. Küme genelidir.
+    @if (Api.ReadOnly)
+    {
+        <text>Arayüz salt-okunur: kayıtlar <code>temporal operator nexus endpoint</code> komutlarıyla oluşturulur ve değiştirilir.</text>
+    }
 </p>
 
 @if (_error is not null)
 {
     <Banner Kind="error" Title="Endpoint'ler okunamadı">@_error</Banner>
+}
+
+@if (_done is not null)
+{
+    <Banner Kind="info">@_done</Banner>
 }
 
 @if (_endpoints is null && _loading)
@@ -36,7 +48,7 @@ else if (_endpoints is { } endpoints)
     <div class="sy-table-wrap">
         <table>
             <thead>
-                <tr><th>Ad</th><th>Hedef</th><th>Açıklama</th><th>Sürüm</th><th>Oluşturuldu</th><th>Değişti</th><th>ID</th></tr>
+                <tr><th>Ad</th><th>Hedef</th><th>Açıklama</th>@if (!Api.ReadOnly) { <th aria-label="İşlemler"></th> }<th>Sürüm</th><th>Oluşturuldu</th><th>Değişti</th><th>ID</th></tr>
             </thead>
             <tbody>
                 @foreach (var e in endpoints)
@@ -53,7 +65,14 @@ else if (_endpoints is { } endpoints)
                                 <span class="sy-mono">@e.Spec.Target?.External?.Url</span>
                             }
                         </td>
-                        <td>@(e.Spec.Description is { } d ? PayloadText.Of(d) : "")</td>
+                        <td>@NexusEndpointDraft.DescriptionOf(e.Spec)</td>
+                        @if (!Api.ReadOnly)
+                        {
+                            <td>
+                                <button type="button" class="sy-btn sy-btn--xs" aria-label="@($"{e.Spec.Name} endpoint'ini düzenle")" @onclick="() => OpenEditAsync(e)">Düzenle</button>
+                                <button type="button" class="sy-btn sy-btn--xs sy-btn--danger" aria-label="@($"{e.Spec.Name} endpoint'ini sil")" @onclick="() => OpenDelete(e)">Sil</button>
+                            </td>
+                        }
                         <td class="sy-num">@e.Version</td>
                         <td><Time Value="e.CreatedTime?.ToDateTimeOffset()" /></td>
                         <td>@if (e.LastModifiedTime is { } modified) { <Time Value="modified.ToDateTimeOffset()" /> }</td>
@@ -65,11 +84,93 @@ else if (_endpoints is { } endpoints)
     </div>
 }
 
+@if (!Api.ReadOnly)
+{
+    <Modal @bind-Open="_open" Title="@TitleOf(_op)" Dismissable="!_busy" OnSubmit="RunAsync">
+        <ChildContent>
+            @if (_op == Op.Delete)
+            {
+                <p>Endpoint <b class="sy-mono">@_current?.Spec.Name</b> silinir. Handler'a henüz ulaşmamış işlemler başarısız olur. Bundan sonra onu çağıran workflow'lar, aynı adla yeni bir endpoint oluşturulana kadar takılır.</p>
+            }
+            else
+            {
+                <label class="sy-field"><span>Ad (workflow'lar endpoint'i bu adla çağırır)</span>
+                    <input class="sy-input sy-input--mono" maxlength="200" autocomplete="off" @bind="_name" @bind:event="oninput" /></label>
+                @if (_name.Length > 0 && !NameIsValid)
+                {
+                    <div class="sy-hint">Ad harfle başlamalı, harf ya da rakamla bitmeli; yalnızca a-z, A-Z, 0-9 ve tire içerebilir, en az iki karakter olmalı.</div>
+                }
+                else if (_op == Op.Edit && _name.Trim() != _current?.Spec.Name)
+                {
+                    <div class="sy-hint">Eski adı çağıran workflow'lar endpoint'i bulamaz ve takılır.</div>
+                }
+                @if (External is { } url)
+                {
+                    <p>Hedef dış adres: <span class="sy-mono">@url</span>. Buradan değiştirilemez.</p>
+                }
+                else
+                {
+                    <div class="sy-modal__row">
+                        <label class="sy-field"><span>Hedef namespace</span>
+                            <select class="sy-select" @bind="_namespace">
+                                @foreach (string ns in _namespaces)
+                                {
+                                    <option value="@ns">@ns</option>
+                                }
+                            </select></label>
+                        <label class="sy-field"><span>Hedef task queue</span>
+                            <input class="sy-input sy-input--mono" autocomplete="off" @bind="_taskQueue" @bind:event="oninput" /></label>
+                    </div>
+                }
+                <label class="sy-field"><span>Açıklama (isteğe bağlı)</span>
+                    <textarea class="sy-input" rows="3" @bind="_description" @bind:event="oninput"></textarea></label>
+            }
+            @if (_opError is { } error)
+            {
+                <Banner Kind="error" Title="@error.Title">@error.Detail</Banner>
+            }
+        </ChildContent>
+        <Footer>
+            <button type="button" class="sy-btn sy-btn--ghost" @onclick="@(() => _open = false)" disabled="@_busy">Vazgeç</button>
+            <button type="submit" class="sy-btn @(_op == Op.Delete ? "sy-btn--danger-solid" : "sy-btn--primary")"
+                    disabled="@(_busy || !CanRun)">@(_busy ? "Gönderiliyor…" : _op switch { Op.Create => "Oluştur", Op.Edit => "Kaydet", _ => "Sil" })</button>
+        </Footer>
+    </Modal>
+}
+
 @code {
+    private enum Op { Create, Edit, Delete }
+
     private readonly CancellationTokenSource _disposed = new();
     private IReadOnlyList<Endpoint>? _endpoints;
     private bool _loading = true;
     private string? _error;
+
+    private Op _op;
+    private bool _open;
+    private bool _busy;
+    private Endpoint? _current;
+    private string _name = "";
+    private string _namespace = "";
+    private string _taskQueue = "";
+    private string _description = "";
+    private IReadOnlyList<string> _namespaces = [];
+    private (string Title, string Detail)? _opError;
+    private string? _done;
+
+    private string? External => _op == Op.Edit ? _current?.Spec.Target?.External?.Url : null;
+
+    private bool NameIsValid => System.Text.RegularExpressions.Regex.IsMatch(_name.Trim(), "^[a-zA-Z][a-zA-Z0-9-]*[a-zA-Z0-9]$");
+
+    private bool CanRun => _op == Op.Delete
+        || (NameIsValid && (External is not null || (_namespace.Length > 0 && !string.IsNullOrWhiteSpace(_taskQueue))));
+
+    private static string TitleOf(Op op) => op switch
+    {
+        Op.Create => "Nexus endpoint'i oluştur",
+        Op.Edit => "Nexus endpoint'ini düzenle",
+        _ => "Nexus endpoint'ini sil",
+    };
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -90,6 +191,80 @@ else if (_endpoints is { } endpoints)
         finally
         {
             _loading = false;
+        }
+    }
+
+    private Task OpenCreateAsync() => OpenFormAsync(Op.Create, null, new NexusEndpointDraft("", "", "", ""));
+
+    private Task OpenEditAsync(Endpoint endpoint) => OpenFormAsync(Op.Edit, endpoint, NexusEndpointDraft.Of(endpoint));
+
+    private void OpenDelete(Endpoint endpoint) => (_op, _current, _opError, _done, _open) = (Op.Delete, endpoint, null, null, true);
+
+    private async Task OpenFormAsync(Op op, Endpoint? current, NexusEndpointDraft draft)
+    {
+        (_op, _current, _opError, _done) = (op, current, null, null);
+        (_name, _namespace, _taskQueue, _description) = (draft.Name, draft.Namespace, draft.TaskQueue, draft.Description);
+        _namespaces = draft.Namespace.Length > 0 ? [draft.Namespace] : [];
+        _open = true;
+        try
+        {
+            var names = (await Api.ListNamespacesAsync(_disposed.Token)).Select(n => n.Name).ToList();
+            if (_current != current || _op != op)
+            {
+                return; // bu arada başka bir diyalog açıldı
+            }
+            // Hedefi artık listelenmeyen endpoint'in seçimi sessizce başka namespace'e kaymasın.
+            _namespaces = draft.Namespace.Length > 0 && !names.Contains(draft.Namespace) ? [draft.Namespace, .. names] : names;
+            if (_namespace.Length == 0)
+            {
+                _namespace = names.Contains("default") ? "default" : names.FirstOrDefault() ?? "";
+            }
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _opError = ("Namespace'ler okunamadı", UiErrors.Of(e));
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+    }
+
+    private async Task RunAsync()
+    {
+        if (_busy || !CanRun)
+        {
+            return;
+        }
+        (_busy, _opError) = (true, null);
+        try
+        {
+            var draft = new NexusEndpointDraft(_name, _namespace, _taskQueue, _description);
+            switch (_op)
+            {
+                case Op.Create:
+                    _done = $"{(await Api.CreateNexusEndpointAsync(draft, _disposed.Token)).Spec.Name} oluşturuldu.";
+                    break;
+                case Op.Edit:
+                    _done = $"{(await Api.UpdateNexusEndpointAsync(_current!, draft, _disposed.Token)).Spec.Name} kaydedildi.";
+                    break;
+                default:
+                    await Api.DeleteNexusEndpointAsync(_current!, _disposed.Token);
+                    _done = $"{_current!.Spec.Name} silindi.";
+                    break;
+            }
+            _open = false;
+            await LoadAsync();
+        }
+        catch (RpcException e) when (!_disposed.IsCancellationRequested)
+        {
+            _opError = NexusEndpointText.Explain(e);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        finally
+        {
+            _busy = false;
         }
     }
 
