@@ -687,6 +687,7 @@ Küme darboğaz analizi (plan F4). İstek: `max_samples` (düğüm başına dön
 
   **Doğrulama** ([eng/load/diagnose/run.sh](../../eng/load/diagnose/run.sh), ayrı docker projesi): bağlantı havuzu 3 → `node.db_pool_exhausted` (işlenen 142 → 46 workflow/sn); PostgreSQL 25 sn duraklatma → `node.store_slow` (kritik), `node.db_pool_exhausted` (kritik, zaman aşımları), `node.queue_behind` (≈30 sn), `node.store_errors`, `node.task_errors`, `cluster.membership_stale`, `cluster.view_unavailable` (analiz duraklama boyunca cevap verdi); SQLite'a 300/sn → `node.sqlite_writer_busy` (32 ms) ve `node.queue_behind`; `MaxCachedFlows=10` → `node.flow_cache_churn`. Thread pool tıkanması yük altında oluşturulmadı (Seyir zaman uyumsuz çalışır); kural birim testiyle sınanır. Npgsql'in `pending_requests` enstrümanı denemelerde hep 0 geldi (doğrulanmadı: neden); havuz kuralı kullanım oranına da bakar. SDK varsayılan poller'larıyla 200/sn activity (`pollers` senaryosu, 2026-12-03) → `node.schedule_to_start_high` "Workflow task'ları worker'a geç veriliyor", p95 9,9 sn, işlemci %60–80, store p95 2–5 ms; diğer senaryolar worker darboğaz olmasın diye 20 poller'la koşar.
 
+  Npgsql bağlantı sayısını gözlenebilir enstrümanla, bağlantı bekleyen istekleri (`pending_requests`) ise düz `UpDownCounter`'la yayımlar: örnekleyici ikincisinin değişimlerini toplar.
   Npgsql'in meter'ı süreç geneldir: aynı süreçte birden çok sunucu (testler) havuzlarını birlikte görür. Örnekleyici yalnızca son 10 dakikayı bilir; daha uzun geçmiş için OTLP metrikleri.
 
 ## NodeService (iç servis)

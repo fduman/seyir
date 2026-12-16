@@ -75,6 +75,20 @@ public sealed class ClusterDiagnosticsTests
     }
 
     [Fact]
+    public void The_monitor_counts_requests_waiting_for_a_database_connection()
+    {
+        using var services = Metrics();
+        using var monitor = new NodeLoadMonitor(services.GetRequiredService<IMeterFactory>());
+        using var npgsql = new Meter("Npgsql"); // süreç geneli: başka testlerin gerçek havuzu da ekleyebilir, alt sınıra bakılır
+        var pending = npgsql.CreateUpDownCounter<int>("db.client.connection.npgsql.pending_requests"); // Npgsql 11'deki türü
+        pending.Add(5_000);
+        Assert.True(monitor.Collect().DbPendingRequests >= 5_000);
+        Assert.True(monitor.Collect().DbPendingRequests >= 5_000); // değişim yokken de bekleyenler sürer
+        pending.Add(-5_000);
+        Assert.True(monitor.Collect().DbPendingRequests < 5_000);
+    }
+
+    [Fact]
     public void The_monitor_keeps_the_last_ten_minutes()
     {
         using var services = Metrics();

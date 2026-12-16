@@ -153,7 +153,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
     private string _slowestType = "";
     private long _rpcErrors, _rpcExhausted, _storeErrors, _taskErrors, _parked;
     private long _dbTimeouts; // sayaç olarak yayımlanırsa aralık toplamı
-    private long _httpConnections, _httpQueuedRequests, _httpQueuedConnections; // UpDownCounter: koşan toplam
+    private long _dbPending, _httpConnections, _httpQueuedRequests, _httpQueuedConnections; // UpDownCounter: koşan toplam
     private volatile bool _sawNpgsql, _sawKestrel, _dbTimeoutsSeen;
 
     // Gözlenebilir enstrümanlar yalnızca örnekleme thread'inde (RecordObservableInstruments içinde) yazılır.
@@ -329,6 +329,10 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 {
                     _obsDbPending += v;
                 }
+                else
+                {
+                    Interlocked.Add(ref _dbPending, (long)v); // Npgsql 11: UpDownCounter, değişimi bildirir
+                }
                 break;
             case Target.DbTimeouts:
                 if (instrument.IsObservable)
@@ -456,7 +460,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 ParkedTasks = Interlocked.Exchange(ref _parked, 0),
                 DbConnectionsUsed = _sawNpgsql ? _obsDbUsed : null,
                 DbConnectionsMax = _sawNpgsql && _obsDbMax > 0 ? _obsDbMax : null,
-                DbPendingRequests = _sawNpgsql ? _obsDbPending : null,
+                DbPendingRequests = _sawNpgsql ? _obsDbPending + Math.Max(0, Interlocked.Read(ref _dbPending)) : null,
                 DbTimeouts = dbTimeouts,
                 HttpConnections = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpConnections)) : null,
                 HttpQueuedRequests = _sawKestrel ? Math.Max(0, Interlocked.Read(ref _httpQueuedRequests)) : null,
