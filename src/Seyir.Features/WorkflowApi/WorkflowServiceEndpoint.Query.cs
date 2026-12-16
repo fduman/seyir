@@ -8,6 +8,7 @@ using Seyir.Core.Ports;
 using Seyir.Features.Node;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Wire;
+using Temporalio.Api.Common.V1;
 using Temporalio.Api.Enums.V1;
 using Temporalio.Api.ErrorDetails.V1;
 using Temporalio.Api.History.V1;
@@ -65,7 +66,17 @@ public sealed partial class WorkflowServiceEndpoint
         var laneDeadline = deadline?.UtcDateTime ?? DateTime.UtcNow + MaxQueryWait;
         try
         {
-            return await QueryLoopAsync(engine, flow, request, deadline, laneDeadline, context, wait.Token);
+            var response = await QueryLoopAsync(engine, flow, request, deadline, laneDeadline, context, wait.Token);
+            // Nexus handler'ı query'yi işlemin parçası olarak yaparsa SDK bu linki çağıranın olayına taşır.
+            response.Link = new Link
+            {
+                Workflow = new Link.Types.Workflow
+                {
+                    Namespace = ns, WorkflowId = flow.FlowId, RunId = flow.RunId.ToString(),
+                    Reason = response.QueryRejected is null ? "Query processed" : "Query rejected",
+                },
+            };
+            return response;
         }
         catch (OperationCanceledException) when (wait.IsCancellationRequested)
         {

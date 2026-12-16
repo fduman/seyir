@@ -13,6 +13,7 @@ public enum HistoryKind
     Activity,
     Timer,
     Child,
+    Nexus,
     Signal,
     ExternalSignal,
     ExternalCancel,
@@ -178,6 +179,43 @@ public static class HistoryGroups
                     Close(item, "Sonlandırıldı", "warn", time);
                     break;
 
+                // ---------------------------------------------------------------- Nexus işlemi
+                case EventType.NexusOperationScheduled:
+                {
+                    var a = e.NexusOperationScheduledEventAttributes;
+                    var item = Add(items, HistoryKind.Nexus, $"{a.Service}/{a.Operation}", e, time);
+                    (item.Detail, item.State, item.Tone, item.Open) = (a.Endpoint, "Planlandı", "muted", true);
+                    open[e.EventId] = item;
+                    break;
+                }
+                case EventType.NexusOperationStarted when Find(open, e.NexusOperationStartedEventAttributes.ScheduledEventId, e) is { } item:
+                    (item.State, item.Tone) = ("Çalışıyor", "running");
+                    break;
+                case EventType.NexusOperationCompleted when Find(open, e.NexusOperationCompletedEventAttributes.ScheduledEventId, e) is { } item:
+                    Close(item, "Tamamlandı", "ok", time);
+                    break;
+                case EventType.NexusOperationFailed when Find(open, e.NexusOperationFailedEventAttributes.ScheduledEventId, e) is { } item:
+                    Close(item, "Hata", "fail", time);
+                    item.Failure = WorkflowOutcome.FailureText(e.NexusOperationFailedEventAttributes.Failure);
+                    break;
+                case EventType.NexusOperationTimedOut when Find(open, e.NexusOperationTimedOutEventAttributes.ScheduledEventId, e) is { } item:
+                    Close(item, "Zaman aşımı", "fail", time);
+                    item.Failure = WorkflowOutcome.FailureText(e.NexusOperationTimedOutEventAttributes.Failure);
+                    break;
+                case EventType.NexusOperationCanceled when Find(open, e.NexusOperationCanceledEventAttributes.ScheduledEventId, e) is { } item:
+                    Close(item, "İptal edildi", "warn", time);
+                    break;
+                case EventType.NexusOperationCancelRequested when Find(open, e.NexusOperationCancelRequestedEventAttributes.ScheduledEventId, e) is { } item:
+                    MarkCancel(item, "İptal istendi");
+                    break;
+                // İptalin iletilmesi işlemin bittiği anlamına gelmez; işlemin sonucu önce gelmiş de olabilir.
+                case EventType.NexusOperationCancelRequestCompleted when Find(open, e.NexusOperationCancelRequestCompletedEventAttributes.ScheduledEventId, e) is { } item:
+                    MarkCancel(item, "İptal iletildi");
+                    break;
+                case EventType.NexusOperationCancelRequestFailed when Find(open, e.NexusOperationCancelRequestFailedEventAttributes.ScheduledEventId, e) is { } item:
+                    MarkCancel(item, "İptal iletilemedi");
+                    break;
+
                 // ---------------------------------------------------------------- dışarıya signal / iptal isteği
                 case EventType.SignalExternalWorkflowExecutionInitiated:
                 {
@@ -309,6 +347,7 @@ public static class HistoryGroups
         HistoryKind.Activity => "Activity",
         HistoryKind.Timer => "Timer",
         HistoryKind.Child => "Child workflow",
+        HistoryKind.Nexus => "Nexus işlemi",
         HistoryKind.Signal => "Signal",
         HistoryKind.ExternalSignal => "Signal gönderimi",
         HistoryKind.ExternalCancel => "İptal isteği",
@@ -331,6 +370,7 @@ public static class HistoryGroups
             EventType.TimerFired => e.TimerFiredEventAttributes.TimerId,
             EventType.WorkflowExecutionSignaled => e.WorkflowExecutionSignaledEventAttributes.SignalName,
             EventType.StartChildWorkflowExecutionInitiated => e.StartChildWorkflowExecutionInitiatedEventAttributes.WorkflowType?.Name ?? "",
+            EventType.NexusOperationScheduled => $"{e.NexusOperationScheduledEventAttributes.Service}/{e.NexusOperationScheduledEventAttributes.Operation}",
             EventType.MarkerRecorded => e.MarkerRecordedEventAttributes.MarkerName,
             _ => "",
         };
@@ -377,6 +417,11 @@ public static class HistoryGroups
             EventType.ChildWorkflowExecutionCompleted => e.ChildWorkflowExecutionCompletedEventAttributes.InitiatedEventId,
             EventType.ChildWorkflowExecutionFailed => e.ChildWorkflowExecutionFailedEventAttributes.InitiatedEventId,
             EventType.ChildWorkflowExecutionStarted => e.ChildWorkflowExecutionStartedEventAttributes.InitiatedEventId,
+            EventType.NexusOperationStarted => e.NexusOperationStartedEventAttributes.ScheduledEventId,
+            EventType.NexusOperationCompleted => e.NexusOperationCompletedEventAttributes.ScheduledEventId,
+            EventType.NexusOperationFailed => e.NexusOperationFailedEventAttributes.ScheduledEventId,
+            EventType.NexusOperationTimedOut => e.NexusOperationTimedOutEventAttributes.ScheduledEventId,
+            EventType.NexusOperationCanceled => e.NexusOperationCanceledEventAttributes.ScheduledEventId,
             _ => 0,
         };
         string subject = Subject(origin > 0 && byId.TryGetValue(origin, out var start) ? start : e);
@@ -404,6 +449,14 @@ public static class HistoryGroups
 
     private static void Close(HistoryItem item, string state, string tone, DateTimeOffset? time) =>
         (item.State, item.Tone, item.Open, item.End) = (state, tone, false, time);
+
+    private static void MarkCancel(HistoryItem item, string state)
+    {
+        if (item.Open)
+        {
+            (item.State, item.Tone) = (state, "warn");
+        }
+    }
 
     /// <summary>Gizli workflow task satırını (hata/zaman aşımı) listeye ekler.</summary>
     private static void Surface(List<HistoryItem> items, HistoryItem item)
@@ -483,6 +536,15 @@ public static class HistoryGroups
         [EventType.ChildWorkflowExecutionCanceled] = "Child iptal edildi",
         [EventType.ChildWorkflowExecutionTimedOut] = "Child zaman aşımı",
         [EventType.ChildWorkflowExecutionTerminated] = "Child sonlandırıldı",
+        [EventType.NexusOperationScheduled] = "Nexus işlemi planlandı",
+        [EventType.NexusOperationStarted] = "Nexus işlemi başladı",
+        [EventType.NexusOperationCompleted] = "Nexus işlemi tamamlandı",
+        [EventType.NexusOperationFailed] = "Nexus işlemi hatası",
+        [EventType.NexusOperationTimedOut] = "Nexus işlemi zaman aşımı",
+        [EventType.NexusOperationCanceled] = "Nexus işlemi iptal edildi",
+        [EventType.NexusOperationCancelRequested] = "Nexus işleminin iptali istendi",
+        [EventType.NexusOperationCancelRequestCompleted] = "Nexus iptal isteği iletildi",
+        [EventType.NexusOperationCancelRequestFailed] = "Nexus iptal isteği iletilemedi",
         [EventType.SignalExternalWorkflowExecutionInitiated] = "Signal gönderiliyor",
         [EventType.SignalExternalWorkflowExecutionFailed] = "Signal gönderilemedi",
         [EventType.ExternalWorkflowExecutionSignaled] = "Signal teslim edildi",

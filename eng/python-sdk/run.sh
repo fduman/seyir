@@ -3,7 +3,7 @@
 #
 # Kullanım: eng/python-sdk/run.sh [pytest argümanları...]
 #   Argüman verilmezse eng/python-sdk/tests.txt koşulur, eng/python-sdk/deselect.txt dışarıda kalır;
-#   eng/python-sdk/serial.txt'tekiler paralel geçişten sonra tek işçide koşulur.
+#   eng/python-sdk/serial.txt'tekiler paralel geçişten sonra tek işçide, tests/nexus ayrı bir geçişte koşulur.
 # Ortam:
 #   PYSDK_VERSION  SDK sürümü; PyPI tekerleği ve aynı git etiketinin tests/ klasörü (varsayılan: 1.37.0)
 #   PYSDK_DIR      çalışma klasörü (varsayılan: ~/repos/temporal-sdk-python-run)
@@ -12,7 +12,9 @@
 # Önkoşul: uv, git ve 7233'te çalışan Seyir, ör.
 #   dotnet run --project src/Seyir.Server -- --Seyir:Sqlite:ConnectionString='Data Source=/tmp/seyir-pysdk.db'
 # SDK kaynaktan derlenmez (Rust köprüsü): PyPI tekerleği kurulur, testler kaynak paket onu gölgelemesin diye ayrı klasörde
-# koşulur. Gömülü dev sunucu isteyen testler (requires_local_server) dışarıda kalır.
+# koşulur. Gömülü dev sunucu isteyen testler (requires_local_server) dışarıda kalır. tests/nexus'ta bu süzgeç kapatılır:
+# işaret yalnızca dev sunucunun dynamic config'i içindir ve uçtan uca testlerin hepsinde vardır; süzgeç açıkken geçen
+# testler sunucuya hiç gitmez.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 version=${PYSDK_VERSION:-1.37.0}
@@ -49,7 +51,9 @@ fi
 serial=()
 while read -r t; do serial+=("$t"); done < <(grep -v '^#' "$here/serial.txt" | sed 's/ *#.*//' | grep -v '^$')
 while read -r t; do args+=("$t"); done < <(grep -v '^#' "$here/tests.txt" | grep -v '^$')
-while read -r t; do args+=("--deselect" "$t"); done < <(grep -v '^#' "$here/deselect.txt" | sed 's/ *#.*//' | grep -v '^$')
+deselect=()
+while read -r t; do deselect+=("--deselect" "$t"); done < <(grep -v '^#' "$here/deselect.txt" | sed 's/ *#.*//' | grep -v '^$')
+args+=("${deselect[@]}")
 if [ ${#serial[@]} -gt 0 ]; then  # bash 3.2 (macOS): boş dizi set -u altında açılamaz
   for t in "${serial[@]}"; do args+=("--deselect" "$t"); done
 fi
@@ -58,4 +62,5 @@ status=0
 if [ ${#serial[@]} -gt 0 ]; then
   "${pytest[@]}" "${serial[@]}" || status=$?
 fi
+"${pytest[@]}" -o addopts= tests/nexus "${deselect[@]}" -n "${PYTEST_WORKERS:-4}" || status=$?
 exit $status

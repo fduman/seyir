@@ -1,5 +1,5 @@
 # Seyir'e karşı koşulan Python feature'ları (temporalio/features c11cd88). Dışarıda kalanlar:
-#   nexus/*, system_nexus/*, needsNexusEndpoint: OperatorService.CreateNexusEndpoint yok.
+#   system_nexus/*: yerleşik __temporal_system endpoint'i yok. needsNexusEndpoint isteyenler denenmedi. nexus/* yalnızca Go'da (go.txt).
 #   worker_shutdown/poll_complete_on_shutdown: varsayılan varyantı geçer, ama dynamic config isteyen varyantları
 #   yalnızca gömülü dev sunucuyla koşulur ve dış sunucuda koşuyu hatayla bitirir.
 activity/basic_no_workflow_timeout activity/cancel_try_cancel activity/retry_on_error activity/shutdown

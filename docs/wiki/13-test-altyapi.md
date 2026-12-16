@@ -31,7 +31,7 @@ Seyir'in doğrulaması dört katmanlıdır: (1) **saf çekirdek testleri** (`Sey
 | `tests/Seyir.Sdk.Tests` | 4 920 | 103 test. |
 | `tests/Seyir.Architecture.Tests` | 104 + 50 + 34 | 7 katman kuralı + 5 kayıt türü testi + kaynak kuralı (`src`'de `Guid.NewGuid` yok, kimlikler UUIDv7). |
 | `bench/Seyir.Benchmarks` | 881 | BenchmarkDotNet, `Core` ve `Store` kategorileri. |
-| `bench/Seyir.LoadGen` | 865 | Açık döngü yük üreticisi (Temporal .NET SDK). |
+| `bench/Seyir.LoadGen` | 1751 | Açık döngü yük üreticisi (Temporal .NET SDK). |
 | `eng/` | 616 | Bütçe/karşılaştırma betikleri, features ve python-sdk koşucuları, yük ortamı, proto senkronizasyonu. |
 | [.github/workflows/ci.yml](../../.github/workflows/ci.yml) | 70 | `build-test` (her push/PR) ve `benchmarks` (gece/elle). |
 
@@ -158,13 +158,13 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `bench/Seyir.Benchmarks/BenchData.cs`, `NoopStores.cs` | 140 / 58 | Ortak veri (sabit saat `T0`, realm, komutlar, 7 yazılık `EngineLifecycleAsync`, `WriteEncoder`); hiçbir şey saklamayan store'lar. |
 | `bench/Seyir.Benchmarks/CellRouterBenchmarks.cs`, `CellContextBenchmarks.cs`, `Core/*.cs` | 21–113 | `Core` kategorisi (aşağıda 3.7). |
 | `bench/Seyir.Benchmarks/Store/BenchStore.cs`, `FlowEngineStoreBenchmarks.cs` | 99 / 140 | `Store` kategorisi: SQLite geçici dosya (WAL) ya da PostgreSQL (Testcontainers). |
-| `bench/Seyir.LoadGen/*.cs` | 62–235 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `LatencyRecorder`, `Verifier` (geçmiş doğrulaması). |
+| `bench/Seyir.LoadGen/*.cs` | 92–334 | `Program`, `LoadOptions`, `LoadRunner`, `Scenarios`, `Workflows`, `NexusLoad`, `LatencyRecorder`, `Verifier` (geçmiş doğrulaması). |
 | `bench/Seyir.MemoryStore/*.cs` | 17–488 | Yalnızca test: bellek içi `InMemoryStoreSet` (kira, flow, journal, cell kuyruğu tek kilitte), `InMemoryLaneStore`, `InMemoryCatalogStore`, `InMemoryMembershipStore`, `InMemoryClusterSettingsStore`. Veriler süreç bitince kaybolur. |
 | `bench/Seyir.MemoryServer/Program.cs` | 26 | Bellek içi depolu tek düğümlü sunucu: depoyu `SeyirHost.BuildAsync`'e `StoreRegistration` ile verir, şema sürümü PostgreSQL şemasının son sürümü. |
 | `eng/allocation-budget.json`, `eng/check-allocation-budget.sh` | 22 / 41 | Core benchmark'larının bayt/işlem bütçeleri ve denetimi. |
 | `eng/compare-benchmarks.sh` | 65 | İki sonuç klasörünü karşılaştırma. |
-| `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/3 | `temporalio/features` koşucusu. |
-| `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 61/25/30/8 | Python SDK test paketi koşucusu. |
+| `eng/features/{run.sh,Dockerfile,py.txt,cs.txt,go.txt}` | 22/12/20/8/10 | `temporalio/features` koşucusu. |
+| `eng/python-sdk/{run.sh,tests.txt,deselect.txt,serial.txt}` | 66/25/62/8 | Python SDK test paketi koşucusu. |
 | `eng/load/{compose.yaml,Dockerfile,run.sh,omes.sh,pgstat.sh,pgwait.sh,temporal-dynamicconfig*.yaml}` | 267/20/52/36/16/30/3+3 | Yük testi ortamı. `pgwait.sh`: koşu sırasında PostgreSQL'in etkin oturumlarının bekleme olayı dağılımı. |
 | `eng/load/{chaos2.sh,compose.chaos.yaml}` | — | İki düğümlü çökme testi (§4.5). |
 | `eng/load/{chaos3.sh,compose.chaos3.yaml,toxiproxy/proxies.json}` | — | Üç düğümlü ağ kaos testi (§4.6). |
@@ -380,7 +380,7 @@ Ayarlar `--Anahtar=değer` ya da `LOADGEN_Anahtar` ortam değişkeni ([LoadOptio
 
 | Ayar | Varsayılan | Not |
 | --- | --- | --- |
-| `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update`, `standalone` (workflow'suz activity: ham `StartActivityExecution` + `PollActivityExecution`; `verify` modu desteklemez) |
+| `Scenario` | `activity` | `activity`, `timer`, `signal`, `child`, `history`, `heartbeat`, `update`, `standalone` (workflow'suz activity: ham `StartActivityExecution` + `PollActivityExecution`; `verify` modu desteklemez), `nexus` (workflow'dan hemen dönen tek Nexus işlemi), `nexusasync` (işlemin arkasında workflow çalışır). Nexus senaryolarında LoadGen kendi task queue'suna giden endpoint'i namespace başına kaydeder ([NexusLoad.cs](../../bench/Seyir.LoadGen/NexusLoad.cs)) |
 | `Mode` | `both` | `both` / `worker` / `load` (doyma ölçümünde ayrı süreç önerilir) / `verify` (geçmiş doğrulaması, §4.5) |
 | `Address` / `Namespace` / `TaskQueue` | `localhost:7233` / `default` / `loadgen-<senaryo>` | |
 | `Namespaces` | — | Karışık namespace (ör. `default,tenant-a,tenant-b`): verilirse `Namespace` yerine geçer. Namespace'ler kayıtlı değilse kaydedilir (saklama `Retention`, varsayılan 1 gün, en az 1 sa); aynı bağlantı üzerinde namespace başına bir istemci ve aynı task queue'da bir worker koşar. i'inci başlatma `i mod n`'inci namespace'e, `i / n` sıralı ID'yle gider: aynı workflow ID'leri her namespace'te bulunur. Payload `ns:<ad>\n` ile, workflow girdisi `LoadInput.Namespace` ile işaretlenir ([NamespaceMarker](../../bench/Seyir.LoadGen/Workflows.cs)); worker işi aldığı namespace'le işaret farklıysa yeniden denenmeyen `NamespaceLeak` hatası atar (raporda `Errors.NamespaceLeak`). Rapor `Namespaces` alanında namespace başına `Attempted`/`Completed`/`Failed` verir. |
@@ -443,8 +443,8 @@ sequenceDiagram
     S-->>C: workflow'lar koşar, geçmişler referansla karşılaştırılır
 ```
 
-- `eng/features/run.sh <py|cs|go> [feature...]`: feature verilmezse `<dil>.txt` listesi (yorum satırları dışarıda). Ortam: `FEATURES_DIR` (varsayılan `~/repos/temporal-features`), `SEYIR_ADDR` (varsayılan `host.docker.internal:7233`). Listeler `temporalio/features` `c11cd88`'e göre; dışarıda kalanlar ve nedenleri dosyalarda (Nexus, dynamic config isteyen varyantlar). Go listesi yalnızca schedule senaryoları. README "geçmiş karşılaştırması açık" der; betikte ayrı bir bayrak **görülmedi** (features koşucusunun varsayılanı olduğu varsayılıyor, doğrulanmadı).
-- `eng/python-sdk/run.sh [pytest argümanları]`: `PYSDK_VERSION` (1.37.0) etiketini `PYSDK_DIR`'e (varsayılan `~/repos/temporal-sdk-python-run`) klonlar, `tests/`'i kopyalar, `uv` ile PyPI tekerleğini ve test bağımlılıklarını kurar (SDK kaynaktan derlenmez: Rust köprüsü), kaynak `pyproject.toml`'un pytest bloğunu `-m 'not requires_local_server'` ile yazar ve `pytest -E $SEYIR_ADDR` koşar. Argümansız: `tests.txt` dosyaları, `deselect.txt` hariç, `PYTEST_WORKERS` (4) paralel; ardından `serial.txt` tek işçide. README: 678 test geçiyor.
+- `eng/features/run.sh <py|cs|go> [feature...]`: feature verilmezse `<dil>.txt` listesi (yorum satırları dışarıda). Ortam: `FEATURES_DIR` (varsayılan `~/repos/temporal-features`), `SEYIR_ADDR` (varsayılan `host.docker.internal:7233`). Listeler `temporalio/features` `c11cd88`'e göre; dışarıda kalanlar ve nedenleri dosyalarda (`system_nexus`, dynamic config isteyen varyantlar). Go listesi schedule ve Nexus senaryoları (Nexus'un Python ve .NET karşılığı yok). README "geçmiş karşılaştırması açık" der; betikte ayrı bir bayrak **görülmedi** (features koşucusunun varsayılanı olduğu varsayılıyor, doğrulanmadı).
+- `eng/python-sdk/run.sh [pytest argümanları]`: `PYSDK_VERSION` (1.37.0) etiketini `PYSDK_DIR`'e (varsayılan `~/repos/temporal-sdk-python-run`) klonlar, `tests/`'i kopyalar, `uv` ile PyPI tekerleğini ve test bağımlılıklarını kurar (SDK kaynaktan derlenmez: Rust köprüsü), kaynak `pyproject.toml`'un pytest bloğunu `-m 'not requires_local_server'` ile yazar ve `pytest -E $SEYIR_ADDR` koşar. Argümansız: `tests.txt` dosyaları, `deselect.txt` hariç, `PYTEST_WORKERS` (4) paralel; ardından `serial.txt` tek işçide, en son `tests/nexus` (`requires_local_server` süzgeci kapalı: uçtan uca Nexus testlerinin hepsi bu işareti taşır, yoksa hiç koşmazlardı). README: 678 + 292 (Nexus) test geçiyor.
 
 ### 4.4 Yük testi ortamı
 
@@ -479,7 +479,7 @@ Yük bitince 30 sn beklenir, sonra **kapılar** denetlenir; betik yalnızca heps
 bütün iterasyonlar tamamlandı (`Failed + Incomplete = 0`), açık run yok, zamanı 10 sn'den uzun süre önce gelmiş kuyruk
 görevi yok (yeni zamanı gelen görev, ör. biten activity'nin bayat zaman aşımı alarmı, bir sonraki okumayı bekleyebilir; varsa
 cell, tür ve en eski gecikme basılır ve görevler en çok 2 dk izlenir: yavaşlık mı takılma mı ayırt edilir), `lane_task` boş, `flow_run` sayısı beklenene eşit (activity + signal + child × 6 +
-history × 4 + timer: yinelenen run yok) ve geçmiş doğrulaması temiz. Ayrıca iki düğümün kuyruk işleyici hataları
+history × 4 + timer, varsa nexus + nexusasync × 2: yinelenen run yok; `runs_per`) ve geçmiş doğrulaması temiz. Ayrıca iki düğümün kuyruk işleyici hataları
 istisna türü ve SQLSTATE'e göre sayılır (bilgi amaçlı).
 
 **Geçmiş doğrulaması** (`--Mode=verify`, [Verifier.cs](../../bench/Seyir.LoadGen/Verifier.cs)): her `{RunId}-0-{Scenario}-{i}`
@@ -487,7 +487,7 @@ için zincir son run'dan `ContinuedExecutionRunId` ile geriye okunur (child sena
 olay kimlikleri 1'den kesintisiz; son run `WorkflowExecutionCompleted`, öncekiler `ContinuedAsNew` ile kapanmış; her
 activity ve child için en çok bir başlama ve tam bir sonuç, her timer için tam bir `TimerFired`/`TimerCanceled`, her
 workflow task için en çok bir başlama ve bir sonuç (sonuç zorunlu değil); signal senaryosunda zincir boyunca signal sayısı
-tam `--Signals`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
+tam `--Signals`; Nexus senaryolarında her işlem için en çok bir başlama, tam bir sonuç ve toplam bir `NexusOperationCompleted`; bütün geçmişler SDK `WorkflowReplayer`'dan determinizm hatasız geçer. `RetryFor` ile koşulduysa
 bulunamayan ID ve zincirin ortasında bulunamayan run sorundur. `--Namespaces` verilirse her namespace kendi payıyla (`VerifyCount` toplamdır; j'inci namespace'e `i mod n = j` olanlar
 düşer) ayrı doğrulanır (`verify-ns` satırı); ayrıca her run'ın başlama girdisindeki ve her activity girdisindeki işaret okunan
 namespace olmalı ve bir run kimliği yalnızca bir namespace'te görünmelidir. Hata enjeksiyonunda doğrulayıcı aynı `RetryPercent`/`FailPercent` ile çağrılmalıdır: enjeksiyonlu
@@ -598,8 +598,7 @@ eşiği 5'e çıkarır (Kubernetes endpoint güncellemesi gibi ~5 sn gecikmeli y
 arkasında `seyir-ns` projesinde kaldırır. Portlar ayrıdır (Envoy 27300, düğümler 27233/27235/27236, PostgreSQL 25432,
 Aspire 28888): host'ta 7233'ü tutan başka bir sunucu varken de koşar. Düğümlerde
 `Seyir:Namespaces:EnforceTokenNamespace=true`. PostgreSQL yalnızca bu testte dayanıksız ayarlarla koşar (fsync,
-`synchronous_commit`, `full_page_writes` kapalı, `max_wal_size=16GB`); ürün varsayılanı değildir. Beş senaryo (§4.5'teki
-senaryolar ve `--RetryFor=00:03:00`) `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
+`synchronous_commit`, `full_page_writes` kapalı, `max_wal_size=16GB`); ürün varsayılanı değildir. §4.5'teki beş senaryo ile `nexus` (10/sn) ve `nexusasync` (5/sn), `--RetryFor=00:03:00` ve `--Namespaces=$SEYIR_NAMESPACES` (varsayılan `default,tenant-a,tenant-b`) ile
 `SEYIR_NS_DURATION` (varsayılan 1 sa) koşar; senaryo hızları `SEYIR_NS_RATE_X` (varsayılan 4) ile çarpılır, toplamdır ve namespace'lere eşit bölünür. Hata enjeksiyonu açıktır:
 `SEYIR_NS_RETRY_PERCENT` (varsayılan 10, yeniden denemede tamamlanan) ve `SEYIR_NS_FAIL_PERCENT` (varsayılan 2, 3 denemeden
 sonra başarısız olan workflow).
@@ -743,7 +742,7 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Mimari testleri `Seyir.Ui`, `Seyir.Server` ve `Seyir.Protocol`'ü kapsamıyor; `Node_types` kuralı yalnızca imzalara bakıyor.
 - Arayüz Razor bileşenleri için bileşen testi yok (yalnızca servis katmanı).
 - Testlerde `[Trait]` yok: Docker gerektiren testleri kategoriyle ayırmak mümkün değil, sınıf adına göre süzmek gerekiyor.
-- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (uyumu henüz ölçülmedi; [19](19-nexus.md)), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
-- Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
+- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): `system_nexus` ve standalone Nexus işlemleri ([19](19-nexus.md) §9), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar ve Nexus.
+- Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus'un yapılmayan bölümleri (standalone işlemler, update geri çağrıları, `__temporal_system` endpoint'i; [19](19-nexus.md) §9), zamanlamaya ve ortama bağlı birkaç test; `nexus/` dışında `requires_local_server` testleri; `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
 - README'ye göre Temporal UI'ın batch sayfası ve toplu işlemleri çalışır (plan-batch B4: UI sunucusunun batch API'si ve Temporal CLI ile doğrulandı).

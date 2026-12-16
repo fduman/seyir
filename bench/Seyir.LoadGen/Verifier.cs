@@ -84,7 +84,7 @@ public static class Verifier
             var replayer = new WorkflowReplayer(new WorkflowReplayerOptions { Namespace = ns }
                 .AddWorkflow<ActivityWorkflow>().AddWorkflow<TimerWorkflow>().AddWorkflow<SignalWorkflow>()
                 .AddWorkflow<ChildFanOutWorkflow>().AddWorkflow<HistoryWorkflow>().AddWorkflow<HeartbeatWorkflow>()
-                .AddWorkflow<UpdateWorkflow>());
+                .AddWorkflow<UpdateWorkflow>().AddWorkflow<NexusWorkflow>().AddWorkflow<NexusBackingWorkflow>());
             await foreach (var result in replayer.ReplayWorkflowsAsync(ToAsync(histories)))
             {
                 replayed++;
@@ -256,6 +256,15 @@ public static class Verifier
                 e => e.ChildWorkflowExecutionCompletedEventAttributes?.InitiatedEventId ?? e.ChildWorkflowExecutionFailedEventAttributes?.InitiatedEventId
                     ?? e.ChildWorkflowExecutionTimedOutEventAttributes?.InitiatedEventId ?? e.ChildWorkflowExecutionCanceledEventAttributes?.InitiatedEventId
                     ?? e.ChildWorkflowExecutionTerminatedEventAttributes?.InitiatedEventId ?? e.StartChildWorkflowExecutionFailedEventAttributes?.InitiatedEventId);
+            CountPairs(run, "nexus", events, problems,
+                e => e.NexusOperationScheduledEventAttributes is not null,
+                e => e.NexusOperationStartedEventAttributes?.ScheduledEventId,
+                e => e.NexusOperationCompletedEventAttributes?.ScheduledEventId ?? e.NexusOperationFailedEventAttributes?.ScheduledEventId
+                    ?? e.NexusOperationTimedOutEventAttributes?.ScheduledEventId ?? e.NexusOperationCanceledEventAttributes?.ScheduledEventId);
+        }
+        if (Scenarios.IsNexus(scenario) && chain.Sum(h => h.Events.Count(e => e.EventType == EventType.NexusOperationCompleted)) != 1)
+        {
+            problems.Add($"{id}: tamamlanan Nexus işlemi 1 değil");
         }
         if (scenario == "signal" && signals != expectedSignals)
         {

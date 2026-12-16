@@ -109,6 +109,7 @@ public sealed class WorkflowPauseApiTests
                     Namespace = "default", Execution = new WorkflowExecution { WorkflowId = id }, Query = new() { QueryType = "Signals" },
                 }, cancellationToken: Ct);
                 Assert.Equal(Enums.WorkflowExecutionStatus.Paused, query.QueryRejected.Status);
+                Assert.Equal((id, "Query rejected"), (query.Link.Workflow.WorkflowId, query.Link.Workflow.Reason));
                 var update = await Assert.ThrowsAsync<RpcException>(async () => await service.UpdateWorkflowExecutionAsync(new Api.UpdateWorkflowExecutionRequest
                 {
                     Namespace = "default", WorkflowExecution = new WorkflowExecution { WorkflowId = id },

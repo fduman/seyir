@@ -13,8 +13,10 @@ public static class Scenarios
 {
     public static readonly IReadOnlySet<string> Names = new HashSet<string>(StringComparer.Ordinal)
     {
-        "activity", "timer", "signal", "child", "history", "heartbeat", "update", "standalone",
+        "activity", "timer", "signal", "child", "history", "heartbeat", "update", "standalone", "nexus", "nexusasync",
     };
+
+    public static bool IsNexus(string scenario) => scenario is "nexus" or "nexusasync";
 
     public static TemporalWorkerOptions WorkerOptions(LoadOptions o)
     {
@@ -27,6 +29,11 @@ public static class Scenarios
             .AddWorkflow<HeartbeatWorkflow>()
             .AddWorkflow<UpdateWorkflow>()
             .AddAllActivities(typeof(LoadActivities), null);
+        if (IsNexus(o.Scenario))
+        {
+            // Yalnızca gerekince: servis kaydı worker'a Nexus poller'ları açtırır ve öbür senaryoların yükünü değiştirir.
+            w.AddWorkflow<NexusWorkflow>().AddWorkflow<NexusBackingWorkflow>().AddNexusService(new LoadNexusHandler());
+        }
         if (o.WorkflowPollers is { } wp && !o.PollerAutoscaling)
         {
             w.MaxConcurrentWorkflowTaskPolls = wp;
@@ -181,6 +188,12 @@ public static class Scenarios
                 }
                 await h.SignalAsync(wf => wf.FinishAsync());
                 await h.GetResultAsync();
+            },
+            "nexus" or "nexusasync" => async (id, m) =>
+            {
+                var input = In(o.Scenario == "nexusasync" ? 1 : 0);
+                var h = await StartAsync(id, m, async () => (WorkflowHandle<NexusWorkflow>)await client.StartWorkflowAsync((NexusWorkflow wf) => wf.RunAsync(input), options(id)));
+                await retry.RunAsync(() => h.GetResultAsync());
             },
             "standalone" => async (id, m) =>
             {

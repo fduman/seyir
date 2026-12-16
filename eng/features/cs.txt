@@ -1,5 +1,5 @@
 # Seyir'e karşı koşulan .NET feature'ları (temporalio/features c11cd88). Dışarıda kalanlar:
-#   nexus/*, needsNexusEndpoint: OperatorService.CreateNexusEndpoint yok.
+#   system_nexus/*: yerleşik __temporal_system endpoint'i yok. needsNexusEndpoint isteyenler denenmedi. nexus/* yalnızca Go'da (go.txt).
 #   worker_shutdown/poll_complete_on_shutdown: varyantları dynamic config ister, yalnızca gömülü dev sunucuyla koşulur.
 activity/basic_no_workflow_timeout activity/cancel_try_cancel activity/shutdown
 client/http_proxy client/http_proxy_auth

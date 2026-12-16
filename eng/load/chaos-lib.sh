@@ -78,7 +78,9 @@ chaos_break_commits() {
 
 lg() { dotnet bench/Seyir.LoadGen/bin/Release/net11.0/Seyir.LoadGen.dll "$@"; }
 now_ticks="(EXTRACT(EPOCH FROM now()) * 10000000)::bigint + 621355968000000000"
-scenarios=(activity signal child history timer)
+scenarios=(activity signal child history timer) # namespaces.sh nexus ve nexusasync'i ekler
+# Senaryonun iterasyon başına run sayısı (child: 1 + 5, history: 4, nexusasync: çağıran + handler'ın workflow'u).
+runs_per="{'child': 6, 'history': 4, 'nexusasync': 2}"
 
 # Ortamı temiz kaldırır ve LoadGen'i derler.
 chaos_up() {
@@ -101,6 +103,8 @@ scenario_args() {
     child) echo "--Rate=5 --Children=5" ;;
     history) echo "--Rate=5 --Activities=20 --ContinueAsNewEvery=5" ;;
     timer) echo "--Rate=20" ;;
+    nexus) echo "--Rate=10" ;;
+    nexusasync) echo "--Rate=5" ;;
   esac
 }
 
@@ -138,17 +142,17 @@ chaos_gates() {
   fi
   echo "--- lane görevi (0 olmalı)"
   local lane; lane=$(db_gate lane 2>&1); echo "$lane"
-  echo "--- run sayısı (beklenen: activity + signal + child x (1 + 5) + history x 4 + timer)"
+  echo "--- run sayısı (beklenen: senaryonun denemeleri x iterasyon başına run)"
   local runs; runs=$(db_gate runs 2>&1)
   local expected; expected=$(python3 -c "
 import json
-n = {s: json.load(open('$dir/' + s + '.json'))[0]['Attempted'] for s in ['activity', 'signal', 'child', 'history', 'timer']}
-print(n['activity'] + n['signal'] + n['child'] * 6 + n['history'] * 4 + n['timer'])")
+per = $runs_per
+print(sum(json.load(open('$dir/' + s + '.json'))[0]['Attempted'] * per.get(s, 1) for s in '${scenarios[*]}'.split()))")
   echo "runs=$runs expected=$expected"
   # Enjekte edilen kalıcı hata (--FailPercent, Errors.InjectedFailure) beklenen sonuçtur.
   local failed; failed=$(python3 -c "
 import json
-print(sum(r['Failed'] - r['Errors'].get('InjectedFailure', 0) + r['Incomplete'] for s in ['activity', 'signal', 'child', 'history', 'timer'] for r in json.load(open('$dir/' + s + '.json'))))")
+print(sum(r['Failed'] - r['Errors'].get('InjectedFailure', 0) + r['Incomplete'] for s in '${scenarios[*]}'.split() for r in json.load(open('$dir/' + s + '.json'))))")
   echo "--- kuyruk işleyici hataları (istisna türüne göre)"
   for n in "${nodes[@]}"; do
     docker logs $project-$n-1 2>&1 | grep -A1 "queue processing failed" | sed -E 's/^ +//' \

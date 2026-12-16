@@ -241,7 +241,7 @@ kimlik `EngineAsync`'ten sonra üretilir, [Update.cs:36](../../src/Seyir.Feature
 | Diğer her istisna | Grpc.AspNetCore'un varsayılanı: `Unknown` | — |
 
 Zengin ayrıntı üreten yardımcılar: `AlreadyStarted` ([:1308](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1327)),
-`Detailed(code, msg, detail)` ([Query.cs:350](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L350)), `NamespaceErrors.Rich`,
+`Detailed(code, msg, detail)` ([Query.cs:361](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L361)), `NamespaceErrors.Rich`,
 `MultiOperationFailed`. Hepsi `Seyir.Protocol.Rpc.Status`'ı (`google.rpc.Status`) `grpc-status-details-bin` trailer'ına yazar.
 
 ### Yanlış düğüme gelen isteğin iletilmesi
@@ -425,7 +425,7 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 | `RespondWorkflowTaskFailed` | [:783](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L789) | `FlowMachine.FailTurnByRunner` | C | |
 | `PollNexusTaskQueue` | [Nexus.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L30) | `Lane.PollAsync` (`LaneKind.Nexus`) | P | Kalan süreler `request-timeout` ve `operation-timeout` başlıklarında. Sahip eski sürümse boş yanıt. |
 | `RespondNexusTaskCompleted`, `RespondNexusTaskFailed` | [Nexus.cs](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Nexus.cs#L151) | `Lane.AnswerNexus` | L (jetondaki lane) | Bilinmeyen görev `NotFound`. |
-| `RespondQueryTaskCompleted` | [Query.cs:238](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L238) | `Lane.AnswerQuery` | L (jetondaki lane) | Sınırı aşan cevap query'yi başarısız kılar. |
+| `RespondQueryTaskCompleted` | [Query.cs:249](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L249) | `Lane.AnswerQuery` | L (jetondaki lane) | Sınırı aşan cevap query'yi başarısız kılar. |
 | `ShutdownWorker` | [:1199](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1218) | `LaneRegistry.Remove(sticky key)`, `node.Workers.Record` (son heartbeat) | L, W | En iyi çaba, hata dönmez. |
 
 ### Activity worker
@@ -446,7 +446,7 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `QueryWorkflow` | [Query.cs:40](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L40) | `FlowEngine.PlanQueryAsync` → `Buffered` (turn'le cevap, `RemoveQuery`) / `Direct` (`Lane.QueryAsync` ya da `PeerClients.QueryAsync` → `NodeService.OfferQuery`) | C (+ lane sahibine iç RPC) | En çok 4 plan denemesi; sticky önce, olmazsa `ResetSticky` + normal kuyruk. |
+| `QueryWorkflow` | [Query.cs:41](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L41) | `FlowEngine.PlanQueryAsync` → `Buffered` (turn'le cevap, `RemoveQuery`) / `Direct` (`Lane.QueryAsync` ya da `PeerClients.QueryAsync` → `NodeService.OfferQuery`) | C (+ lane sahibine iç RPC) | En çok 4 plan denemesi; sticky önce, olmazsa `ResetSticky` + normal kuyruk. Cevap workflow'a bir link taşır (`Link.Workflow`, neden `Query processed` / `Query rejected`; Nexus handler'ı bununla işlemi workflow'a bağlar, [19](19-nexus.md)). |
 | `UpdateWorkflowExecution` | [Update.cs:23](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L23) | `FlowEngine.AdmitUpdateAsync`, `ReadUpdateOutcomeAsync`; `FlowUpdate.Accepted/Outcome` görevleri | C | `Admitted` aşamasında bekleme `PermissionDenied` (Temporal). Continue-as-new'de yeni run'a 3 denemeye kadar. |
 | `PollWorkflowExecutionUpdate` | [Update.cs:129](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Update.cs#L132) | `FlowEngine.FindUpdateAsync`, `ReadUpdateOutcomeAsync` | C | |
 

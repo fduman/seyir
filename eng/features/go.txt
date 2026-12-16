@@ -1,3 +1,10 @@
-# Seyir'e karşı koşulan Go feature'ları (temporalio/features c11cd88): şimdilik yalnızca schedule'lar (Python ve .NET
-# karşılıkları olmayan senaryolar Go'da var).
+# Seyir'e karşı koşulan Go feature'ları (temporalio/features c11cd88): yalnızca schedule'lar ve Nexus (Python ve .NET
+# karşılıkları olmayan senaryolar Go'da var). Dışarıda: nexus/standalone/* (standalone Nexus işlemleri yok).
 schedule/backfill schedule/basic schedule/cron schedule/duplicate_error schedule/pause schedule/trigger
+nexus/async_cancellation nexus/async_cancellation_abandon nexus/async_cancellation_try_cancel
+nexus/async_cancellation_wait_requested nexus/async_operation_error nexus/async_schedule_to_close_timeout
+nexus/async_start_to_close_timeout nexus/async_success nexus/operation_not_found nexus/parallel_sync_operations
+nexus/schedule_to_close_timeout nexus/schedule_to_start_timeout nexus/service_not_found
+nexus/sync_handler_error_non_retryable nexus/sync_operation_canceled nexus/sync_operation_error
+nexus/sync_operation_error_codec nexus/sync_success nexus/sync_success_codec nexus/sync_success_codec_retry
+nexus/sync_unexpected_handler_error

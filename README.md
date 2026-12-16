@@ -13,7 +13,7 @@ Ayrıntılı plan: "Seyir — Faz Planı" dokümanı.
   kapandı: etiket `faz-3`.
 - Faz 4 (işletim: features koşusu, metrikler ve trace'ler, görünürlük ve sorgu dili, namespace yönetimi, saklama süresi
   ve silme, Blazor arayüz, yönetim servisi) kapandı: etiket `faz-4`. `temporalio/features` Python ve .NET paketleri
-  Seyir'e karşı geçiyor (Nexus dışında; ayrıntı `eng/features/`).
+  Seyir'e karşı geçiyor (ayrıntı `eng/features/`); Go'nun Nexus senaryoları da geçiyor.
 - Faz 5a (schedule'lar: Temporal'ın takvim motorunun portu, schedule API'si, örtüşme politikaları, backfill) kapandı:
   etiket `faz-5a`. `temporalio/features` `schedule/*` senaryoları (Go, Python, .NET) geçiyor.
 
@@ -662,7 +662,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   düğümlü testler (SQLite ve PostgreSQL): iletim, task queue ve flow'lar farklı düğümlerdeyken çalışma, düğüm ayrılınca
   devralma, Faz 4 RPC'lerinin (namespace ve search attribute kaydı, sayfalı history, silme) sahibi olmayan düğümden
   çalışması, yönetim servisi.
-- `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK; Go'da yalnızca schedule'lar) çalışan bir Seyir'e karşı,
+- `eng/features/`: Temporal'ın `temporalio/features` davranış testleri (Python ve .NET SDK; Go'da yalnızca schedule'lar ve Nexus) çalışan bir Seyir'e karşı,
   Docker'da. Geçmiş karşılaştırması açık: üretilen olay geçmişi Temporal'ın referans geçmişleriyle eşleşmeli.
 - Temporal UI (`temporalio/ui` 2.58) Seyir'e bağlanır, ör.
   `docker run -p 8233:8080 -e TEMPORAL_ADDRESS=host.docker.internal:7233 temporalio/ui` (sunucu `--Seyir:Bind=any`
@@ -672,10 +672,10 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   `workflow terminate|signal|cancel|reset|delete --query` ve `batch list|describe|terminate` komutları da çalışır. Seyir
   arayüzünde "Toplu işlemler" sayfası ve workflow listesinde "Toplu işlem" düğmesi var (işlemler `Seyir:Ui:ReadOnly=false` iken).
 - `eng/python-sdk/`: Python SDK'nın kendi test paketi (temporalio 1.37.0; istemci, worker, workflow, activity,
-  update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test geçiyor. Dışarıda kalanlar
-  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, Nexus endpoint'leri), zamanlamaya ya da ortama bağlı birkaç
+  update-with-start, replayer, sandbox, schedule ...) çalışan bir Seyir'e karşı: 678 test ve Nexus testlerinden 292'si geçiyor. Dışarıda kalanlar
+  `eng/python-sdk/deselect.txt`'te nedenleriyle: Seyir'de olmayan özellikler (worker deployment/versioning, standalone Nexus işlemleri, update geri çağrıları, `__temporal_system` endpoint'i), zamanlamaya ya da ortama bağlı birkaç
   test; paralelde birbirini etkileyenler `eng/python-sdk/serial.txt`'te ve paralel geçişten sonra tek işçide koşulur;
-  gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
+  Nexus dışında gömülü dev sunucu isteyen testler (`requires_local_server`) de koşulmaz (bunlardan Seyir'e karşı da çalışabilenler,
   ör. `test_workflow_buffered_metrics_worker_heartbeat`, `-m requires_local_server` ile elle koşulabilir).
 - `bench/Seyir.Benchmarks`: BenchmarkDotNet + MemoryDiagnoser, iki kategori. `Core`: saf CPU ve allocation (cell
   yönlendirme ve yazı bileti, journal kodlama/çözme/bölme, tek activity'li workflow'un bütün yazılarının durum makinesi
@@ -695,7 +695,8 @@ Uçuştaki iş `MaxInFlight`'a ulaşırsa başlatma atlanır ve sayılır. Isın
 Senaryolar (`--Scenario`): `activity` (tek activity), `timer` (`--Timer`), `signal` (`--Signals`), `child`
 (`--Children` paralel child), `history` (`--Activities` sıralı activity, `--ContinueAsNewEvery`), `heartbeat`
 (`--Heartbeats`, `--HeartbeatInterval`), `update` (`--Updates` kez query + update), `standalone` (workflow'suz, istemciden
-doğrudan başlatılan tek activity; sonucu `PollActivityExecution` ile beklenir, `workflow` satırı activity'nin uçtan uca süresidir). Rapor: başlatılan, biten, hata,
+doğrudan başlatılan tek activity; sonucu `PollActivityExecution` ile beklenir, `workflow` satırı activity'nin uçtan uca süresidir),
+`nexus` (workflow'dan hemen dönen tek Nexus işlemi) ve `nexusasync` (işlemin arkasında workflow çalışır). Rapor: başlatılan, biten, hata,
 atlanan, bitmeyen; pencere içindeki tamamlanma hızı; işlem başına (`start`, `signal`, `query`, `update`, uçtan uca
 `workflow`) p50/p90/p95/p99/p99.9/max; `schedule_lag` yük üreticisinin kendi gecikmesi (büyürse üretici yetişmiyordur),
 `activity_schedule_to_start` sunucu saatiyle activity'nin planlanmasından worker'a verilmesine. Bitmeyen, atlanan ya da
@@ -740,7 +741,7 @@ başlatılan ID'nin workflow'u var ve tamamlanmış. Ayrıca açık run, zamanı
 `CHAOS_STORE=mongodb` aynı testi (ve `chaos3.sh`'i) MongoDB ile koşar.
 
 Karışık namespace yük testi: `eng/load/namespaces.sh [etiket]` üç düğümlü kümede (Envoy, `localhost:27300`) beş
-senaryoyu `--Namespaces` ile birden çok namespace'te aynı task queue ve workflow ID'leriyle koşar ve yalıtımı denetler
+senaryoyu ve iki Nexus senaryosunu `--Namespaces` ile birden çok namespace'te aynı task queue ve workflow ID'leriyle koşar ve yalıtımı denetler
 (namespace başına run sayısı, işaretli girdiler, run kimliği tekrarı, görev jetonu uyuşmazlığı). LoadGen'de
 `--Namespaces=default,tenant-a,tenant-b` tek başına da kullanılabilir. Hata enjeksiyonu: `--RetryPercent=10` iterasyonların
 %10'unda activity'yi 1–2 kez hata verdirip yeniden denemede tamamlatır, `--FailPercent=2` %2'sinde 3 denemenin hepsini

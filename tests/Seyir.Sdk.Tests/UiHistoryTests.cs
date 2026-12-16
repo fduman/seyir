@@ -166,4 +166,22 @@ public sealed class UiHistoryTests
         }
         Assert.Equal(EventType.WorkflowExecutionTerminated, events[^1].EventType);
     }
+
+    [Fact]
+    public void Nexus_operation_is_one_row_and_a_late_cancel_receipt_does_not_reopen_it()
+    {
+        var events = new List<HistoryEvent>
+        {
+            E(5, EventType.NexusOperationScheduled, 0, e => e.NexusOperationScheduledEventAttributes = new() { Endpoint = "odeme", Service = "Payments", Operation = "charge" }),
+            E(6, EventType.NexusOperationStarted, 1, e => e.NexusOperationStartedEventAttributes = new() { ScheduledEventId = 5 }),
+            E(7, EventType.NexusOperationCancelRequested, 2, e => e.NexusOperationCancelRequestedEventAttributes = new() { ScheduledEventId = 5 }),
+        };
+        var item = Assert.Single(HistoryGroups.Build(events));
+        Assert.Equal((HistoryKind.Nexus, "Payments/charge", "odeme", "İptal istendi", true), (item.Kind, item.Title, item.Detail, item.State, item.Open));
+        events.Add(E(8, EventType.NexusOperationCompleted, 3, e => e.NexusOperationCompletedEventAttributes = new() { ScheduledEventId = 5 }));
+        events.Add(E(9, EventType.NexusOperationCancelRequestCompleted, 4, e => e.NexusOperationCancelRequestCompletedEventAttributes = new() { ScheduledEventId = 5 }));
+        item = Assert.Single(HistoryGroups.Build(events));
+        Assert.Equal(("Tamamlandı", "ok", false, 5), (item.State, item.Tone, item.Open, item.Events.Count));
+        Assert.Equal("Nexus işlemi tamamlandı: Payments/charge", HistoryGroups.Describe(events[3], events.ToDictionary(e => e.EventId)));
+    }
 }

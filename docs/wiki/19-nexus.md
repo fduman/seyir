@@ -8,7 +8,7 @@ bir workflow başlatıp sonucu o bitince bildirebilir (eşzamansız işlem, §5)
 
 ## 1. Durum
 
-Yapım aşamasında. Bugün var olanlar:
+Worker hedefli endpoint'ler, eşzamanlı ve eşzamansız işlemler ve iptal tamam. Yapılmayanlar §9'da.
 
 | Parça | Durum |
 | --- | --- |
@@ -19,6 +19,7 @@ Yapım aşamasında. Bugün var olanlar:
 | `RequestCancelNexusOperation` komutu | Var (§4.6): istek handler'a iletilir, dört SDK iptal türü |
 | Tamamlanma geri çağrıları (`CompletionCallbacks`), eşzamansız işlemin sonucu | Var (§5): yalnızca küme içi adres (`temporal://system`) |
 | `DescribeWorkflowExecution`, reset, metrikler, teşhis | Var (§6) |
+| Arayüz | Endpoint listesi; workflow sayfasında işlemler, bekleyen işlemler ve geri çağrılar ([12](12-host-gozlem-ui.md)) |
 | `GetSystemInfo` `capabilities.nexus` | Açık; küme biçim düzeyi 8 gelene kadar (kademeli yükseltme) kapalı |
 
 ## 2. Endpoint kaydı
@@ -414,6 +415,13 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
   Kesici ve iptal alanları için `FlowDescriptionTests`.
 - `StartMetadataTests.Completion_callbacks_are_validated_normalized_and_written_to_the_start_event`: API doğrulaması.
 
+- `WorkflowPauseApiTests`, `NexusFailuresTests`: query cevabındaki workflow linki (handler'ın query'si işlemi workflow'a bağlar).
+- `UiHistoryTests.Nexus_operation_is_one_row_and_a_late_cancel_receipt_does_not_reopen_it`: arayüzde işlemin tek satırı.
+- Python SDK'nın `tests/nexus` paketi (`eng/python-sdk/run.sh`, son geçiş): 292 test geçer; dışarıda kalanlar nedenleriyle
+  `deselect.txt`'te ve hepsi §9'daki eksiklerdir. İki test, sunucu signal cevabında link vermediği için kendini atlar.
+- `temporalio/features`'ın Go'daki 21 Nexus senaryosu (`eng/features/go.txt`) geçer.
+- Yük: LoadGen'in `nexus` ve `nexusasync` senaryoları ([13](13-test-altyapi.md) §3.8), `namespaces.sh` karışımında da koşar.
+
 ## 8. Değişiklik yaparken dikkat
 
 - Sonucu geçmişe yazan yeni bir olay türü `IsNexusOutcome` ve `ReapplyNexusEvent`'e de eklenmeli; yoksa reset onu kaybeder.
@@ -430,6 +438,9 @@ yalnızca Nexus belirtimindeki adlar geçer, öbürleri `UNKNOWN` olur ([`NexusF
 ## 9. Bilinen eksikler
 
 - Geri çağrı yalnızca workflow'un kapanışında ve küme içindedir: update ve standalone activity geri çağrıları, dış HTTP adresi yok.
+- Standalone işlemler (`StartNexusOperationExecution` ve öbür `*NexusOperationExecution` RPC'leri) yok: `Unimplemented`.
+- Yerleşik `__temporal_system` endpoint'i (workflow'dan Temporal API'si çağırma) yok.
+- Signal, iptal ve terminate cevaplarında link yok; handler'ın gönderdiği signal çağıranın geçmişinde bağlantı olarak görünmez.
 - `DiagnoseTaskQueue` Nexus lane'ini kapsamaz.
 - Poll'daki worker sürümü alanları (`deployment_options`) yok sayılır; öbür poll'lardaki gibi.
 - Dış (`external`) hedefli endpoint kaydedilebilir ama çağrılamaz.

@@ -1,6 +1,8 @@
 @page "/namespaces/{Namespace}/workflow"
 @implements IDisposable
+@using CallbackState = Temporalio.Api.Enums.V1.CallbackState
 @using PendingActivityState = Temporalio.Api.Enums.V1.PendingActivityState
+@using PendingNexusOperationState = Temporalio.Api.Enums.V1.PendingNexusOperationState
 @using PendingWorkflowTaskState = Temporalio.Api.Enums.V1.PendingWorkflowTaskState
 @using Temporalio.Api.History.V1
 @using Temporalio.Api.Workflow.V1
@@ -243,6 +245,49 @@
                                     <td><span class="sy-cell-id"><a class="sy-rowlink" href="@Links.Workflow(childNamespace, child.WorkflowId, child.RunId)">@child.WorkflowId</a></span></td>
                                     <td>@child.WorkflowTypeName</td>
                                     <td class="sy-dim">@childNamespace</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+
+            @if (d.PendingNexusOperations.Count > 0)
+            {
+                <div class="sy-section-title">Nexus işlemleri <span class="sy-count">@d.PendingNexusOperations.Count</span></div>
+                <div class="sy-table-wrap">
+                    <table>
+                        <thead><tr><th>İşlem</th><th>Endpoint</th><th>Durum</th><th>Biten deneme</th><th>Sonraki deneme</th><th>Son hata</th></tr></thead>
+                        <tbody>
+                            @foreach (var o in d.PendingNexusOperations)
+                            {
+                                <tr>
+                                    <td class="sy-mono">@o.Service/@o.Operation</td>
+                                    <td>@o.Endpoint</td>
+                                    <td><span class="sy-badge @(o.State == PendingNexusOperationState.Blocked ? "sy-badge--fail" : "")">@NexusState(o)</span></td>
+                                    <td>@o.Attempt</td>
+                                    <td><Time Value="o.NextAttemptScheduleTime?.ToDateTimeOffset()" Empty="—" /></td>
+                                    <td class="sy-dim">@o.LastAttemptFailure?.Message</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            @if (d.Callbacks.Count > 0)
+            {
+                <div class="sy-section-title">Tamamlanma geri çağrıları <span class="sy-count">@d.Callbacks.Count</span></div>
+                <div class="sy-table-wrap">
+                    <table>
+                        <thead><tr><th>Adres</th><th>Durum</th><th>Deneme</th><th>Son hata</th></tr></thead>
+                        <tbody>
+                            @foreach (var c in d.Callbacks)
+                            {
+                                <tr>
+                                    <td class="sy-mono">@c.Callback?.Nexus?.Url</td>
+                                    <td><span class="sy-badge @(c.State == CallbackState.Failed ? "sy-badge--fail" : "")">@CallbackText(c.State)</span></td>
+                                    <td>@c.Attempt</td>
+                                    <td class="sy-dim">@c.LastAttemptFailure?.Message</td>
                                 </tr>
                             }
                         </tbody>
@@ -846,8 +891,27 @@ else if (_error is null)
         }
     }
 
+    private static string NexusState(Temporalio.Api.Workflow.V1.PendingNexusOperationInfo o) => (o.CancellationInfo is null ? "" : "İptal istendi · ") + o.State switch
+    {
+        PendingNexusOperationState.Scheduled => "Çağrılıyor",
+        PendingNexusOperationState.BackingOff => "Yeniden deneme bekliyor",
+        PendingNexusOperationState.Started => "Çalışıyor",
+        PendingNexusOperationState.Blocked => "Engellendi: endpoint art arda hata verdi",
+        _ => o.State.ToString(),
+    };
+
+    private static string CallbackText(CallbackState state) => state switch
+    {
+        CallbackState.Standby => "Workflow'un bitmesi bekleniyor",
+        CallbackState.Scheduled => "Teslim ediliyor",
+        CallbackState.BackingOff => "Yeniden deneme bekliyor",
+        CallbackState.Succeeded => "Teslim edildi",
+        CallbackState.Failed => "Teslim edilemedi",
+        _ => state.ToString(),
+    };
+
     private static int PendingCount(DescribeWorkflowExecutionResponse d) =>
-        d.PendingActivities.Count + d.PendingChildren.Count + (d.PendingWorkflowTask is null ? 0 : 1);
+        d.PendingActivities.Count + d.PendingChildren.Count + d.PendingNexusOperations.Count + (d.PendingWorkflowTask is null ? 0 : 1);
 
     /// <summary>Bekleyenlerde yeniden denenen iş var mı (sekme sayısı uyarı renginde).</summary>
     private static bool PendingTrouble(DescribeWorkflowExecutionResponse d) =>

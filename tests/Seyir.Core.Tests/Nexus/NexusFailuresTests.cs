@@ -118,11 +118,15 @@ public sealed class NexusFailuresTests
             sent,
             Other(sent.Type, "temporal:///namespaces/n/workflows/w/r/history?eventType=EVENT_TYPE_WORKFLOW_EXECUTION_STARTED&referenceType=RequestIdReference&requestID=q"),
             Other("temporal.api.common.v1.Link.Activity", "temporal:///namespaces/n/activities/a/r/details"),
+            Other("temporal.api.common.v1.Link.Workflow", "temporal:///namespaces/n/workflows/w%2F1/r?reason=Query+processed"),
+            Other("temporal.api.common.v1.Link.Workflow", "temporal:///namespaces/n/workflows/w/r/history"),
+            Other(sent.Type, "temporal:///namespaces/n/workflows/w/r?eventType=WorkflowExecutionStarted&referenceType=EventReference"),
             Other(sent.Type, "https://example.com/x"),
             Other("başka", sent.Url),
             Other(sent.Type, "temporal:///namespaces/n/workflows/w/r/history?eventType=Yok&referenceType=EventReference"),
         ]);
-        Assert.Equal(3, links.Count);
+        Assert.Equal(4, links.Count);
+        Assert.Equal(("w/1", "r", "Query processed"), (links[3].Workflow.WorkflowId, links[3].Workflow.RunId, links[3].Workflow.Reason));
         var e = links[0].WorkflowEvent;
         Assert.Equal(("orders ns", "sipariş/1", "run-1", 5L, EventType.NexusOperationScheduled), (e.Namespace, e.WorkflowId, e.RunId, e.EventRef.EventId, e.EventRef.EventType));
         Assert.Equal(("q", EventType.WorkflowExecutionStarted), (links[1].WorkflowEvent.RequestIdRef.RequestId, links[1].WorkflowEvent.RequestIdRef.EventType));

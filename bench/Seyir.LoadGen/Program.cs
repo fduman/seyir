@@ -72,6 +72,13 @@ if (options.MixedNamespaces && options.Mode != "verify")
 {
     await RegisterNamespacesAsync(client, namespaces, options.Retention);
 }
+if (Scenarios.IsNexus(options.Scenario) && options.Mode != "verify")
+{
+    foreach (var c in clients)
+    {
+        await LoadNexus.RegisterAsync(c, options.EffectiveTaskQueue);
+    }
+}
 
 var recorder = new LatencyRecorder(meter, options.Scenario);
 using var stopWorker = new CancellationTokenSource();

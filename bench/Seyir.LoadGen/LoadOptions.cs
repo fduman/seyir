@@ -5,7 +5,7 @@ namespace Seyir.LoadGen;
 /// </summary>
 public sealed class LoadOptions
 {
-    /// <summary>Senaryo: activity, timer, signal, child, history, heartbeat, update, standalone (bkz. <see cref="Scenarios"/>).</summary>
+    /// <summary>Senaryo: activity, timer, signal, child, history, heartbeat, update, standalone, nexus, nexusasync (bkz. <see cref="Scenarios"/>).</summary>
     public string Scenario { get; set; } = "activity";
 
     /// <summary><c>both</c>: worker ve yük aynı süreçte; <c>worker</c>: yalnızca worker; <c>load</c>: yalnızca yük.</summary>

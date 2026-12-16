@@ -13,6 +13,7 @@ namespace Seyir.Core.Nexus;
 public static partial class NexusLinks
 {
     private const string WorkflowEventType = "temporal.api.common.v1.Link.WorkflowEvent";
+    private const string WorkflowType = "temporal.api.common.v1.Link.Workflow";
     private const string ActivityType = "temporal.api.common.v1.Link.Activity";
     private const string NexusOperationType = "temporal.api.common.v1.Link.NexusOperation";
 
@@ -58,6 +59,9 @@ public static partial class NexusLinks
         return (link.Type, path.Groups[2].Value, path.Groups[5].Value) switch
         {
             (WorkflowEventType, "workflows", "history") => EventLink(ns, id, runId, url.Query),
+            // Olay değil workflow'un kendisi (ör. query'nin cevapladığı run): yolun sonu yok.
+            (WorkflowType, "workflows", "") =>
+                new Link { Workflow = new Link.Types.Workflow { Namespace = ns, WorkflowId = id, RunId = runId, Reason = Query(url.Query).GetValueOrDefault("reason", "") } },
             (ActivityType, "activities", "details") =>
                 new Link { Activity = new Link.Types.Activity { Namespace = ns, ActivityId = id, RunId = runId } },
             (NexusOperationType, "nexus-operations", "details") =>
@@ -66,7 +70,7 @@ public static partial class NexusLinks
         };
     }
 
-    private static Link? EventLink(string ns, string workflowId, string runId, string query)
+    private static Dictionary<string, string> Query(string query)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (string pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
@@ -77,6 +81,12 @@ public static partial class NexusLinks
                 values[pair[..at]] = Uri.UnescapeDataString(pair[(at + 1)..].Replace('+', ' '));
             }
         }
+        return values;
+    }
+
+    private static Link? EventLink(string ns, string workflowId, string runId, string query)
+    {
+        var values = Query(query);
         if (TypeOf(values.GetValueOrDefault("eventType", "")) is not { } type)
         {
             return null;
@@ -111,6 +121,6 @@ public static partial class NexusLinks
         return name.Length > 0 && char.IsAsciiLetter(name[0]) && Enum.TryParse<EventType>(name, ignoreCase: true, out var type) ? type : null;
     }
 
-    [GeneratedRegex("^/namespaces/([^/]+)/([^/]+)/([^/]+)/([^/]+)/([^/]+)$")]
+    [GeneratedRegex("^/namespaces/([^/]+)/([^/]+)/([^/]+)/([^/]+)(?:/([^/]+))?$")]
     private static partial Regex PathPattern();
 }

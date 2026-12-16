@@ -344,7 +344,7 @@ worker baştan replay etmez. Worker süresinde almazsa task normal kuyruğa dön
 - `TimeOutStickyTurn` ([Sticky.cs:82](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L82)): sticky turn süresinde
   başlamadıysa `WorkflowTaskTimedOut(ScheduleToStart)` yazılır, turn normal kuyrukta deneme sayılmadan yeniden zamanlanır.
 - `ResetSticky` ([Sticky.cs:40](../../src/Seyir.Core/Flows/FlowMachine.Sticky.cs#L40)): `ResetStickyTaskQueue` RPC'si ve
-  sticky query'nin cevapsız kalması ([WorkflowServiceEndpoint.Query.cs:154](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L154))
+  sticky query'nin cevapsız kalması ([WorkflowServiceEndpoint.Query.cs:165](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Query.cs#L165))
   çağırır. **Olay ya da kayıt üretmez**: motorda değişiklik boş olduğundan yazı yapılmaz, yalnızca önbellekteki makine
   değişir ve sonraki yazıyla kalıcı olur (Temporal: Noop güncelleme). Makine önbellekten düşerse sticky geri gelir; en
   kötü bir sticky denemesi daha olur.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Karışık namespace yük testi: üç düğümlü küme (PostgreSQL), önünde Envoy (compose.rolling.yaml + compose.namespaces.yaml).
-# Beş senaryo (chaos-lib.sh) aynı anda, her biri --Namespaces ile bütün namespace'lere dağılır: aynı task queue adları ve
+# Beş senaryo (chaos-lib.sh) ve iki Nexus senaryosu (hemen dönen ve arkasında workflow çalışan işlem) aynı anda, her biri --Namespaces ile bütün namespace'lere dağılır: aynı task queue adları ve
 # aynı workflow ID'leri her namespace'te bulunur. Görev jetonu namespace denetimi zorlanır.
 #
 # Kapılar (chaos_gates'e ek olarak):
@@ -30,6 +30,7 @@ CHAOS_STORE=postgres
 project=seyir-ns
 c=(docker compose -p $project -f eng/load/compose.yaml -f eng/load/compose.rolling.yaml -f eng/load/compose.namespaces.yaml)
 lg_args=(--Namespaces=$namespaces --RetryPercent=${SEYIR_NS_RETRY_PERCENT:-10} --FailPercent=${SEYIR_NS_FAIL_PERCENT:-2})
+scenarios+=(nexus nexusasync)
 verify_addr=localhost:27300
 for s in "${scenarios[@]}"; do eval "addr_$s=localhost:27300"; done
 # Hız çarpanı: senaryo hızları (chaos-lib.sh) SEYIR_NS_RATE_X ile çarpılır (varsayılan 4: toplam ~340 başlatma/sn).
@@ -56,10 +57,11 @@ nscount=$(echo "$namespaces" | tr ',' '\n' | grep -c .)
   echo "--- namespace başına run (gerçek | beklenen)"
   actual=$(q "SELECT n.name, count(*) FROM flow_run r JOIN namespaces n ON n.id = r.realm_id GROUP BY 1 ORDER BY 1")
   echo "$actual"
-  ns_ok=$(python3 - "$dir" "$actual" <<'EOF'
+  ns_ok=$(python3 - "$dir" "$actual" "$runs_per" "${scenarios[@]}" <<'EOF'
 import json, sys
 d, actual = sys.argv[1], sys.argv[2]
-mult = {'activity': 1, 'signal': 1, 'child': 6, 'history': 4, 'timer': 1}
+per = eval(sys.argv[3])
+mult = {s: per.get(s, 1) for s in sys.argv[4:]}
 exp = {}
 for s, m in mult.items():
     for r in json.load(open(f'{d}/{s}.json')):
