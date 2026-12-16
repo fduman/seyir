@@ -47,6 +47,7 @@ public static class Palette
         all.Add(new("Git", "Worker'lar", "worker", Links.Workers(ns)));
         all.Add(new("Git", "Namespace ayrıntısı", "namespaces", Links.Namespace(ns), Hint: ns));
         all.Add(new("Git", "Namespace'ler", "namespaces", Links.Namespaces));
+        all.Add(new("Git", "Nexus endpoint'leri", "nexus", Links.Nexus));
         all.Add(new("Git", "Küme", "cluster", Links.Cluster, Hint: "Darboğazlar ve düğüm yükü"));
         foreach (var name in namespaces.Where(n => n != ns))
         {

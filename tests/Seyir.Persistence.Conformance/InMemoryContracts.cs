@@ -52,3 +52,8 @@ public sealed class InMemoryCatalogStoreTests : CatalogStoreContract
 {
     protected override Task<ICatalogStore> CreateStoreAsync() => Task.FromResult<ICatalogStore>(new InMemoryCatalogStore());
 }
+
+public sealed class InMemoryNexusEndpointStoreTests : NexusEndpointStoreContract
+{
+    protected override Task<INexusEndpointStore> CreateStoreAsync() => Task.FromResult<INexusEndpointStore>(new InMemoryNexusEndpointStore());
+}

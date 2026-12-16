@@ -11,9 +11,10 @@ namespace Seyir.Features.WorkflowApi;
 /// Temporal OperatorService'in search attribute RPC'leri (SQL visibility kuralları): özel attribute'lar realm'e kayıtlı
 /// takma adlardır, her biri tipinin önceden ayrılmış bir sütununa (ör. <c>Keyword01</c>) eşlenir. Kayıt paylaşılan
 /// görünürlük deposundadır; istek iletilmez. Kaydı yapan düğüm hemen, öbürleri en çok
-/// <see cref="SearchAttributeRegistry.RefreshInterval"/> sonra görür. Diğer RPC'ler Unimplemented.
+/// <see cref="SearchAttributeRegistry.RefreshInterval"/> sonra görür. Nexus endpoint RPC'leri ayrı dosyadadır. Diğer
+/// RPC'ler Unimplemented.
 /// </summary>
-public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.OperatorServiceBase
+public sealed partial class OperatorServiceEndpoint(SeyirNode node) : OperatorService.OperatorServiceBase
 {
     public override async Task<AddSearchAttributesResponse> AddSearchAttributes(AddSearchAttributesRequest request, ServerCallContext context)
     {
@@ -98,6 +99,7 @@ public sealed class OperatorServiceEndpoint(SeyirNode node) : OperatorService.Op
         }
         try
         {
+            await RequireNoEndpointTargetsAsync(request.Namespace, id, context.CancellationToken);
             var deleted = await node.Namespaces.DeleteAsync(request.Namespace, id, context.CancellationToken);
             node.WakeNamespacePurger();
             return new DeleteNamespaceResponse { DeletedNamespace = deleted.Name };

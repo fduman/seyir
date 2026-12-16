@@ -18,7 +18,7 @@ public static class Program
         // özellikler açık kalır (0 verilseydi kapanırdı).
         int schemaVersion = new MigrationRunner(PostgresSchema.Steps, TimeProvider.System).LatestVersion;
         var stores = StoreRegistration.Create<InMemoryStoreSet, InMemoryStoreSet, InMemoryStoreSet, InMemoryStoreSet, InMemoryLaneStore,
-            InMemoryClusterSettingsStore, InMemoryCatalogStore>("memory", schemaVersion, singleNode: true,
+            InMemoryClusterSettingsStore, InMemoryCatalogStore, InMemoryNexusEndpointStore>("memory", schemaVersion, singleNode: true,
             sp => new InMemoryMembershipStore(sp.GetRequiredService<TimeProvider>()));
         var app = await SeyirHost.BuildAsync(args, schemaSteps: null, stores);
         await app.RunAsync();

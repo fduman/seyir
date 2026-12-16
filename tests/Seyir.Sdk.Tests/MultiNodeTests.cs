@@ -73,6 +73,32 @@ public abstract class MultiNodeTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task A_nexus_endpoint_changed_on_one_node_is_seen_by_the_other_at_once()
+    {
+        await using var a = await StartNodeAsync("node-a");
+        await using var b = await StartNodeAsync("node-b");
+        var (_, nodeB) = await SplitAsync(a, b);
+        using var channel = a.OpenChannel();
+        var viaA = new protocol::Temporalio.Api.OperatorService.V1.OperatorService.OperatorServiceClient(channel);
+        await Within(async () =>
+        {
+            // B listeyi önceden okumuş olsun: değişiklik bildirimi beklemeden görülmeli (RefreshInterval 5 sn).
+            Assert.Null(await nodeB.NexusEndpoints!.FindAsync("orders", Ct));
+            var created = (await viaA.CreateNexusEndpointAsync(new() { Spec = NexusEndpointApiTests.Spec("orders", "default", "q1") }, cancellationToken: Ct)).Endpoint;
+            Assert.Equal("q1", (await nodeB.NexusEndpoints.FindAsync("orders", Ct))!.Data.Worker.TaskQueue);
+
+            await viaA.UpdateNexusEndpointAsync(new()
+            {
+                Id = created.Id, Version = 1, Spec = NexusEndpointApiTests.Spec("orders", "default", "q2"),
+            }, cancellationToken: Ct);
+            Assert.Equal("q2", (await nodeB.NexusEndpoints.FindAsync("orders", Ct))!.Data.Worker.TaskQueue);
+
+            await viaA.DeleteNexusEndpointAsync(new() { Id = created.Id, Version = 2 }, cancellationToken: Ct);
+            Assert.Null(await nodeB.NexusEndpoints.FindAsync("orders", Ct));
+        });
+    }
+
+    [Fact]
     public async Task Requests_for_a_flow_owned_by_another_node_are_forwarded_to_it()
     {
         using var spans = new SpanRecorder();

@@ -55,7 +55,7 @@ Temporal'dan önemli farklar:
 - Temporal'da şema yükseltmesi ayrı bir araçla (`temporal-sql-tool`) yapılır; Seyir'de sunucu açılışta kendisi uygular ve
   küme çapında bir "contract kapısı" işletir (bkz. §7.3).
 - Temporal SQL'de özel search attribute takma adları namespace kaydındadır (metadata); Seyir'de görünürlük deposunun
-  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L330)).
+  `search_attributes` tablosundadır (yorum: [MeteredStores.cs](../../src/Seyir.Observability/MeteredStores.cs#L354)).
 - Temporal'ın replikasyon tabloları yok; yalnızca `event_version` / `last_write_version` sütunları "ilk günden şemada"
   ([JournalStore.cs](../../src/Seyir.Core/Ports/JournalStore.cs#L32)).
 - Temporal `history_tree` tutar; Seyir tutmaz (yukarıda).
@@ -72,6 +72,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Core/Ports/CellQueueStore.cs` | 34 | `ICellQueueStore` (okuma, aralık silme, park etme) |
 | `src/Seyir.Core/Ports/LaneStore.cs` | 129 | `ILaneStore`, `LaneKey`, `LaneKind`, `LaneTask`, `LaneTaskId`, `LaneCursor`, `LaneSubqueues` |
 | `src/Seyir.Core/Ports/MembershipStore.cs` | 51 | `IMembershipStore`, `IClusterSettingsStore` |
+| `src/Seyir.Core/Ports/NexusEndpointStore.cs` | 50 | `INexusEndpointStore`, `NexusEndpointRow`, `NexusEndpointWrite` |
 | `src/Seyir.Core/Ports/CatalogStore.cs` | 150 | `ICatalogStore`, `CatalogEntry`, `NamespaceRecord`, `SearchAttributeAlias` ... |
 | `src/Seyir.Core/Ports/CatalogFilter.cs` | 69 | Görünürlük filtresinin AST'si (`CatalogFilter` alt tipleri), `CatalogColumn`, `CatalogValueType` |
 | `src/Seyir.Core/Ports/IClock.cs` | 16 | Zaman portu (`TimeProvider` sarmalayıcı) |
@@ -86,6 +87,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Sqlite/SqliteLaneStore.cs` | 140 | `ILaneStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteMembershipStore.cs` | 84 | `IMembershipStore` (süreç saatiyle) |
 | `src/Seyir.Persistence.Sqlite/SqliteClusterSettingsStore.cs` | 28 | `IClusterSettingsStore` |
+| `src/Seyir.Persistence.Sqlite/SqliteNexusEndpointStore.cs` | 127 | `INexusEndpointStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteCatalogStore.cs` | 433 | `ICatalogStore` |
 | `src/Seyir.Persistence.Sqlite/SqliteCatalogFilter.cs` | 124 | `CatalogFilter` → SQLite SQL (json_each, FTS5) |
 | `src/Seyir.Persistence.Sqlite/Schema/0001_baseline.sql` | 345 | SQLite şeması (gömülü kaynak) |
@@ -96,6 +98,7 @@ Temporal'dan önemli farklar:
 | `src/Seyir.Persistence.Postgres/PostgresLaneStore.cs` | 162 | `ILaneStore` |
 | `src/Seyir.Persistence.Postgres/PostgresMembershipStore.cs` | 61 | `IMembershipStore` (`clock_timestamp()`) |
 | `src/Seyir.Persistence.Postgres/PostgresClusterSettingsStore.cs` | 30 | `IClusterSettingsStore` |
+| `src/Seyir.Persistence.Postgres/PostgresNexusEndpointStore.cs` | 119 | `INexusEndpointStore` |
 | `src/Seyir.Persistence.Postgres/PostgresCatalogStore.cs` | 381 | `ICatalogStore` |
 | `src/Seyir.Persistence.Postgres/PostgresCatalogFilter.cs` | 82 | `CatalogFilter` → PostgreSQL SQL (JSONB `@>`, tsvector) |
 | `src/Seyir.Persistence.Postgres/Schema/0001_baseline.sql` | 318 | PostgreSQL şeması (gömülü kaynak) |
@@ -122,6 +125,7 @@ için tablo `lane_task_new` olarak yeniden kurulup satırlar kopyalanır. Eski i
 düğüm başka seviyedeki ya da pass'li işleri sırasız okur (MongoDB'de hiç göremez; [17](17-mongodb.md)). Seçenek
 `LaneOptions.PriorityEnabled`, `SeyirHost`'ta `format.Supports(RecordFormats.LanePriority)`'ye bağlanır; düzey gelince
 öncelik ve fairness sıralaması yeniden başlatma gerekmeden açılır ([07](07-lanes-workers.md) §4.11).
+`0006_nexus_endpoints.sql` (expand) Nexus endpoint tablosunu ve tek satırlık tablo sürümünü ekler ([19](19-nexus.md) §2.2).
 
 ## 4. Temel tipler ve sözleşmeler
 
@@ -360,6 +364,12 @@ kalıcı olarak bekler; dispatch kuyruğundaki kayıt ancak lane'e yazıldıktan
   `activity_predicate`; bitişi boş olabilir) taşır; bir girdi ikisinden yalnızca birine ait olabilir.
 - Üyelik tavsiyedir; asıl güvenlik cell epoch fence'idir.
 
+### 4.7.1 `INexusEndpointStore` (Temporal: NexusEndpointManager)
+
+[NexusEndpointStore.cs](../../src/Seyir.Core/Ports/NexusEndpointStore.cs): küme geneli endpoint satırları ve tablo sürümü.
+`CreateAsync`, `UpdateAsync` (satır sürümüyle iyimser) ve `DeleteAsync` tablo sürümünü aynı transaction'da artırır;
+`ListAsync` sürümü satırlardan önce okur. Ayrıntı ve invariant'lar: [19](19-nexus.md) §2.2.
+
 ### 4.8 `ICatalogStore` (Temporal: VisibilityStore + MetadataStore'un namespace kısmı)
 
 [CatalogStore.cs:95](../../src/Seyir.Core/Ports/CatalogStore.cs#L95). Ayrıntılı iş mantığı:
@@ -555,6 +565,8 @@ adlarındaki "kullanan port" yazan/okuyanı gösterir.
 | `lane_task` | `(realm_id, lane_name, lane_kind, subqueue, pass, task_no)` | — | `ILaneStore` | `payload`: `DispatchRecord` (workflow'larınki `HoldFacts` taşır, [18](18-workflow-kurallari.md)) |
 | `cluster_member` | `node_id` | — | `IMembershipStore` | Zamanlar: SQLite UTC tick (INTEGER), Postgres `timestamptz` |
 | `cluster_setting` | `name` | — | `IClusterSettingsStore` | Bir kez yazılır; `workflow_rules` karşılaştır-ve-yaz ile değişir |
+| `nexus_endpoints` | `id`, `name UNIQUE` | — | `INexusEndpointStore` | `data`: `NexusEndpointData`; `version` satır sürümü |
+| `nexus_endpoints_version` | `id` (hep 1) | — | `INexusEndpointStore` | Tablo sürümü; her endpoint değişikliğinde artar |
 | `executions_visibility` | Postgres: PK `(realm_id, run_id)`; SQLite: `id INTEGER PRIMARY KEY` + `UNIQUE (realm_id, run_id)` | `vis_default` ve her sorgulanabilir sütun için `(realm_id, <sütun>, COALESCE(close_time, ∞) DESC, start_time DESC, run_id DESC)`; Postgres'te KeywordList/predefined liste sütunları için GIN `jsonb_path_ops`, Text için GIN tsvector | `ICatalogStore` | Ayrıntı §5.3 |
 | `executions_visibility_fts_text` (yalnızca SQLite) | FTS5 sanal tablo, `content='executions_visibility'`, `content_rowid='id'` | — | `ICatalogStore` | Tetikleyicilerle eşitlenir (insert/delete/update; yalnızca Text değeri değişince) |
 | `search_attributes` | `(realm_id, name)`, `UNIQUE (realm_id, column_name)` | — | `ICatalogStore` | `value_type` = `CatalogValueType` (kalıcı enum) |
@@ -743,11 +755,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:553](../../src/Seyir.Server/SeyirHost.cs#L598), iki geçişli `MigrateAsync`
-[SeyirHost.cs:640](../../src/Seyir.Server/SeyirHost.cs#L685), izleyici [SeyirHost.cs:699](../../src/Seyir.Server/SeyirHost.cs#L744),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:772](../../src/Seyir.Server/SeyirHost.cs#L817). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:556](../../src/Seyir.Server/SeyirHost.cs#L601), iki geçişli `MigrateAsync`
+[SeyirHost.cs:643](../../src/Seyir.Server/SeyirHost.cs#L688), izleyici [SeyirHost.cs:702](../../src/Seyir.Server/SeyirHost.cs#L747),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:775](../../src/Seyir.Server/SeyirHost.cs#L820). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:593](../../src/Seyir.Server/SeyirHost.cs#L638)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L641)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -892,7 +904,7 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | Konu | SQLite | PostgreSQL |
 | --- | --- | --- |
 | Sürücü | `Microsoft.Data.Sqlite` | `Npgsql` (`NpgsqlDataSource`) |
-| Bağlantı ayarı | `ForeignKeys=true` bağlantı dizesinde; `journal_mode=WAL` kurucuda bir kez (kurulamazsa açılış durur); yazı bağlantısında `synchronous=NORMAL`; `Mode=Memory` ise paylaşımlı bellek veritabanını açık tutan `_keepAlive` bağlantısı | `SeyirHost.PostgresConnectionString` verilmemişse `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` ekler ([SeyirHost.cs:122](../../src/Seyir.Server/SeyirHost.cs#L122)) |
+| Bağlantı ayarı | `ForeignKeys=true` bağlantı dizesinde; `journal_mode=WAL` kurucuda bir kez (kurulamazsa açılış durur); yazı bağlantısında `synchronous=NORMAL`; `Mode=Memory` ise paylaşımlı bellek veritabanını açık tutan `_keepAlive` bağlantısı | `SeyirHost.PostgresConnectionString` verilmemişse `No Reset On Close=true`, `Max Auto Prepare=64` ve `Options=-c idle_in_transaction_session_timeout=10s` ekler ([SeyirHost.cs:125](../../src/Seyir.Server/SeyirHost.cs#L125)) |
 | Varsayılan bağlantı | `Seyir:Sqlite:ConnectionString` yoksa `Data Source=seyir.db` | `Seyir:Postgres:ConnectionString` zorunlu |
 | Bağlantı havuzu | Okumalar sürücü havuzundan; yazılar tek kalıcı bağlantı | Npgsql havuzu; Seyir boyut ayarlamaz (bağlantı dizesinden) |
 | Prepared statement | Açık hazırlama yok; komutlar her çağrıda kurulur (`CompleteAsync`'te tek komut, parametre değeri döngüde değişir) | `Max Auto Prepare=64`: sık ifadeler sunucuda otomatik hazırlanır. Şema değişince izleyici `NpgsqlDataSource.Clear()` ile havuzu boşaltır. PgBouncer transaction modunda `Max Auto Prepare=0` önerilir (README) |
@@ -919,11 +931,12 @@ bu taşıma kodda görülmedi: yazılar hâlâ çağıranın iş parçacığınd
 | `ILaneStore` | `Lane`, `LaneRegistry`, `NamespacePurger` ([07-lanes-workers.md](07-lanes-workers.md)) |
 | `IMembershipStore` | `MembershipAgent`, `AdminServiceEndpoint`, `SeyirHost` (migration kapısı) |
 | `IClusterSettingsStore` | `SeyirNode` (cell sayısı), `WorkflowRuleStore` (workflow kuralları) |
+| `INexusEndpointStore` | `NexusEndpointRegistry` ([19](19-nexus.md)) |
 | `ICatalogStore` | `QueueProcessors` (catalog kuyruğu), `NamespaceRegistry`, `SearchAttributeRegistry`, `NamespacePurger`, `WorkflowServiceEndpoint` |
 
 **Bağlama:** `SeyirHost.AddStores<...>` her somut store'u kendi tipiyle kaydeder, arayüzleri `Metered*Store`
 dekoratörüyle verir ([SeyirHost.cs:29](../../src/Seyir.Server/SeyirHost.cs#L29)); adapter seçimi `Seyir:Store`
-(`sqlite` varsayılan / `postgres`, [SeyirHost.cs:240](../../src/Seyir.Server/SeyirHost.cs#L240)). Test ve yük sunucuları depoyu
+(`sqlite` varsayılan / `postgres`, [SeyirHost.cs:243](../../src/Seyir.Server/SeyirHost.cs#L243)). Test ve yük sunucuları depoyu
 `StoreRegistration` ile dışarıdan da verebilir; o zaman `Seyir:Store` ve migration kullanılmaz, store'lar yine `AddStores`
 ile ölçülerek kaydedilir. Tek kullanıcısı `bench/Seyir.MemoryServer` (bellek içi depo, yalnızca yük testi;
 [Host](12-host-gozlem-ui.md)).
@@ -964,6 +977,7 @@ sınıfları** testleri içerir; her adapter yalnızca bir fabrika yöntemini uy
 | `LaneStoreContract` | `CreateStoreAsync()` | epoch artışı, realm silme ve fence, sıra (seviye, pass, task_no; varsayılan seviyede pass'siz işler önce), eski sahip reddi, idempotentlik, sayım üst sınırı, en büyük pass, izolasyon |
 | `MembershipStoreContract` | `CreateStoreAsync()`, `AdvanceAsync(TimeSpan)` | store saatiyle sona erme, oturum önceliği, süresi dolmuş kaydın eski saatle yeniden başlaması, leave/prune |
 | `ClusterSettingsStoreContract` | `CreateStoreAsync()` | ilk öneri kalır, eşzamanlı ilk öneride uzlaşma |
+| `NexusEndpointStoreContract` | `CreateStoreAsync()` | kimlik sırası, tekil ad, reddedilen yazının iz bırakmaması, satır sürümü, tablo sürümü, eşzamanlı yazıların sıralanması |
 | `CatalogStoreContract` | `CreateStoreAsync()` | sürüm koruması, sıralama ve imleç, Temporal semantiğiyle filtreler (`VisibilityQueries.Parse` üzerinden gerçek sorgular), olumsuzlama/önek/bölüm uyumu, takma ad atomikliği, namespace iyimser güncelleme, realm temizliği, metin dizininin güncellemeyi izlemesi, scrub |
 | `MigrationRunnerTests` | sahte `ISchemaStep`/`ISchemaSession` | sürüm atlama, bilinmeyen contract reddi, bilinmeyen expand toleransı, delik, checksum, kapının kilit altında hesaplanması, kapalı kapıda durma, küme kapısı, başarısız adımın commit edilmemesi, `_notx` tek ifade |
 | `SchemaPolicyTests` | — | contract adı `contract_format_*`, `_notx` yok |
@@ -1056,8 +1070,8 @@ Gerekenler:
    `ISqlSchemaSession` + gömülü `.sql` dosyaları ve `EmbeddedSqlSteps.Load`. SQL dışı (MongoDB) bir depo için
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
-3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:251](../../src/Seyir.Server/SeyirHost.cs#L251))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:568](../../src/Seyir.Server/SeyirHost.cs#L613)). Hazırlanmış
+3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:254](../../src/Seyir.Server/SeyirHost.cs#L254))
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:571](../../src/Seyir.Server/SeyirHost.cs#L616)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

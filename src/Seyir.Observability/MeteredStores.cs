@@ -291,6 +291,30 @@ public sealed class MeteredClusterSettingsStore(IClusterSettingsStore inner, Sey
         MeteredStores.Track(metrics, SeyirMetrics.History, SeyirCompareAndSetClusterSetting.Begin(), inner.CompareAndSetAsync(name, expected, value, ct));
 }
 
+/// <summary>Nexus endpoint kayıtları; işlem adları Temporal'ın NexusEndpointManager'ınınkiler.</summary>
+public sealed class MeteredNexusEndpointStore(INexusEndpointStore inner, SeyirMetrics metrics) : INexusEndpointStore
+{
+    private static readonly StoreOp SeyirGetNexusEndpointsVersion = new("NexusEndpointStore", "SeyirGetNexusEndpointsVersion");
+    private static readonly StoreOp ListNexusEndpoints = new("NexusEndpointStore", "ListNexusEndpoints");
+    private static readonly StoreOp CreateOrUpdateNexusEndpoint = new("NexusEndpointStore", "CreateOrUpdateNexusEndpoint");
+    private static readonly StoreOp DeleteNexusEndpoint = new("NexusEndpointStore", "DeleteNexusEndpoint");
+
+    public ValueTask<long> GetVersionAsync(CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, SeyirGetNexusEndpointsVersion.Begin(), inner.GetVersionAsync(ct));
+
+    public ValueTask<NexusEndpointTable> ListAsync(CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, ListNexusEndpoints.Begin(), inner.ListAsync(ct));
+
+    public ValueTask<NexusEndpointWrite> CreateAsync(Guid id, string name, Blob data, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CreateOrUpdateNexusEndpoint.Begin(), inner.CreateAsync(id, name, data, ct));
+
+    public ValueTask<NexusEndpointWrite> UpdateAsync(Guid id, long expectedVersion, string name, Blob data, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, CreateOrUpdateNexusEndpoint.Begin(), inner.UpdateAsync(id, expectedVersion, name, data, ct));
+
+    public ValueTask<bool> DeleteAsync(Guid id, CancellationToken ct) =>
+        MeteredStores.Track(metrics, SeyirMetrics.Matching, DeleteNexusEndpoint.Begin(), inner.DeleteAsync(id, ct));
+}
+
 public sealed class MeteredCellLeaseStore(ICellLeaseStore inner, SeyirMetrics metrics) : ICellLeaseStore
 {
     private static readonly StoreOp GetOrCreateShard = new("ShardStore", "GetOrCreateShard");

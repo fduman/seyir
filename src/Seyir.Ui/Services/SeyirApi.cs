@@ -84,6 +84,22 @@ public sealed partial class SeyirApi(
     public async Task<ListSearchAttributesResponse> SearchAttributesAsync(string ns, CancellationToken ct) =>
         await Operators.ListSearchAttributesAsync(new ListSearchAttributesRequest { Namespace = ns }, deadline: Deadline, cancellationToken: ct);
 
+    /// <summary>Kümenin Nexus endpoint'leri, ada göre (Temporal: OperatorService.ListNexusEndpoints).</summary>
+    public async Task<IReadOnlyList<Temporalio.Api.Nexus.V1.Endpoint>> ListNexusEndpointsAsync(CancellationToken ct)
+    {
+        var all = new List<Temporalio.Api.Nexus.V1.Endpoint>();
+        var token = ByteString.Empty;
+        do
+        {
+            var page = await Operators.ListNexusEndpointsAsync(new ListNexusEndpointsRequest { PageSize = 100, NextPageToken = token },
+                deadline: Deadline, cancellationToken: ct);
+            all.AddRange(page.Endpoints);
+            token = page.NextPageToken;
+        }
+        while (!token.IsEmpty);
+        return [.. all.OrderBy(e => e.Spec.Name, StringComparer.Ordinal)];
+    }
+
     /// <summary>Görünürlük sorgusuyla (Temporal sorgu dili) bir sayfa workflow.</summary>
     public async Task<WorkflowPage> ListWorkflowsAsync(string ns, string query, int pageSize, ByteString? nextPageToken, CancellationToken ct)
     {

@@ -32,6 +32,7 @@ transaction çalıştırıcı, hata tablosu, anahtar yardımcıları), migration
 | [MongoJournalAndQueueStores.cs](../../src/Seyir.Persistence.Mongo/MongoJournalAndQueueStores.cs) | `MongoJournalStore`, `MongoJournalWrites` (düğüm upsert'i ve içerik karşılaştırması), `MongoCellQueueStore`, `MongoLeaseProbe` (yazısız kira denetimi) |
 | [MongoLaneStore.cs](../../src/Seyir.Persistence.Mongo/MongoLaneStore.cs) | `MongoLaneStore` (Temporal: matching'in task store'u): epoch belgesi, lane fence şeritleri, işler |
 | [MongoMembershipStores.cs](../../src/Seyir.Persistence.Mongo/MongoMembershipStores.cs) | `MongoMembershipStore` (sunucu saatiyle heartbeat), `MongoClusterSettingsStore` |
+| [MongoNexusEndpointStore.cs](../../src/Seyir.Persistence.Mongo/MongoNexusEndpointStore.cs) | `MongoNexusEndpointStore`: `nexus_endpoints` (`{_id, name, ver, d}`) ve tek belgelik `nexus_endpoints_version`; her yazı önce sürümü artırır, eşzamanlı yazılar orada çakışıp yeniden çalışır ([19](19-nexus.md)) |
 | [MongoCatalogStore.cs](../../src/Seyir.Persistence.Mongo/MongoCatalogStore.cs) | `MongoCatalogStore` (Temporal: visibility store): görünürlük belgesi, sürüm korumalı upsert, liste/sayım, search attribute takma adları ve temizliği, namespace kayıtları |
 | [MongoCatalogFilter.cs](../../src/Seyir.Persistence.Mongo/MongoCatalogFilter.cs) | `MongoCatalogFilter`: `CatalogFilter` → Mongo sorgusu (SQL'in üç değerli mantığıyla), Text kelimelerine bölme |
 | [MongoKeys.cs](../../src/Seyir.Persistence.Mongo/MongoKeys.cs) | `MongoKeys`: sıralı ikili kodlama (büyük uçlu, işaret biti çevrilmiş), UUID ve blob dönüşümleri, harita anahtarlarının alan adına kaçışlanması. `MongoIds`: belge kimlikleri ve `_id` aralıkları |
@@ -105,7 +106,7 @@ sırayı verir; `JournalChain`'in beklediği sıra budur, sıralama ya da ters �
 
 ### 3.5 Migration
 
-SQL dosyası yoktur; adımlar kodla tanımlanır ([MongoSchemaStep](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L43)):
+SQL dosyası yoktur; adımlar kodla tanımlanır ([MongoSchemaStep](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L45)):
 oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atlama, checksum, contract kapısı;
 [10 §7.3](10-persistence.md)) aynen kullanılır.
 
@@ -116,18 +117,19 @@ oluşturulacak koleksiyonlar ve indeksler. Ortak `MigrationRunner` (sürüm atla
 | 3 | `visibility_pause_info` | Expand | Kısmi `vis_by_temporalpauseinfo (_id.r, sa.TemporalPauseInfo, ck, start_time, _id.u)` indeksi (`sa.TemporalPauseInfo` varsa). Alan zaten `sa` belgesinde yazılır. PostgreSQL/SQLite'taki `0003_visibility_pause_info` ile aynı sürüm |
 | 4 | `lane_task_subqueue` | Expand | Şema değişikliği yok: lane işlerinin seviye ve pass'li `_id` biçimleri (§3.10). Eski belgeler yerinde kalır, taşınmaz. PostgreSQL/SQLite'taki `0004_lane_task_subqueue` ile aynı sürüm |
 | 5 | `contract_format_lane_priority` | Contract | Şema değişikliği yok; küme biçim düzeyi 5 (`RecordFormats.LanePriority`): o zamana kadar lane yalnızca `{r, n, k, t}` biçimini yazar (§3.10). PostgreSQL/SQLite'taki `0005_contract_format_lane_priority` ile aynı sürüm |
+| 6 | `nexus_endpoints` | Expand | `nexus_endpoints` ve `nexus_endpoints_version` koleksiyonları, tekil `name` indeksi. Sürüm belgesi ilk yazıda oluşur |
 
 - **Checksum:** adımın kanonik metninin (sürüm, ad, faz, koleksiyon adları, indeks tanımlarının JSON'u) SHA-256'sı. Bir
   indeks tanımı değişirse uygulanmış veritabanı açılmaz (alfa'da baseline yerinde düzenlenir, [10 §13.1](10-persistence.md)).
 - **İdempotent:** var olan koleksiyon atlanır (yarışta `NamespaceExists` yutulur); aynı tanımlı indeks yeniden
   oluşturulmaz. `Transactional = true` (Mongo'da `_notx` kavramı yok); `SchemaPolicyTests` Mongo adımlarını da sınar.
-- **Kilit** ([TryLockAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L187)): `schema_lock` koleksiyonunda
+- **Kilit** ([TryLockAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L189)): `schema_lock` koleksiyonunda
   `_id: "migration"` belgesi, sahibi ve bitişi (`$$NOW + 10 dk`, sunucu saati). Upsert filtresinde `$expr` kullanılamadığı
   için (sunucu hatası 224) önce belge yoksa eklenir, sonra "bizimse ya da süresi dolmuşsa" koşuluyla güncellenir.
   Çöken düğümün kilidi süre dolunca devralınır. Alınamazsa 1 sn aralıkla 5 dk denenir, sonra `TimeoutException`.
   `DisposeAsync` kendi kilidini siler.
 - **Geri alma karşılığı:** Mongo DDL'i transaction'a alınamaz. Geçmiş kayıtları bellekte toplanır ve
-  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L261)'te yazılır; commit edilmeden kapanan oturumun
+  [CommitAsync](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L272)'te yazılır; commit edilmeden kapanan oturumun
   adımları kaydedilmez, sonraki açılışta yeniden (idempotent olarak) çalışır. `applied_at` istemci saatidir
   (`DateTime.UtcNow`, SQLite'taki gibi adaptör istisnası).
 
@@ -297,7 +299,7 @@ Görünürlük, Temporal'daki "visibility store"un karşılığıdır: run'ları
   `$nin`'dir. KeywordList ve Text koşulları PostgreSQL'de boş sütunda yanlıştır: olumsuzlamaları (`$nor`) boş belgeleri
   kapsar. `STARTS_WITH` başa bağlı, ASCII noktalama karakterleri kaçışlanmış düzenli ifadedir (büyük/küçük harf duyarlı,
   indeks aralığına döner). Text eşleşmesi: token'lardan biri (VEYA), bir token birden çok kelimeye bölünürse hepsi (`$all`).
-- İndeksler ([MongoSchema.VisibilityIndexes](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L153)) PostgreSQL'dekilerin
+- İndeksler ([MongoSchema.VisibilityIndexes](../../src/Seyir.Persistence.Mongo/MongoSchema.cs#L155)) PostgreSQL'dekilerin
   karşılığı: hepsi `_id.r` ile başlar ve sıralama alanlarıyla biter. Her belgede dolu alanlar ve bölüm
   (`sa.TemporalNamespaceDivision`, filtresiz her sorgunun "boş" koşulu için) tam indekslidir; search attribute'lar ve
   çoğu belgede boş alanlar `$exists: true` ile kısmidir. KeywordList ve `tok` dizileri çok anahtarlıdır (multikey).
@@ -324,7 +326,7 @@ da shard'lı küme olduğunu denetler; değilse açılış açık bir hatayla du
 (Testcontainers, `WithReplicaSet("rs0")`), her test kendi veritabanını kullanır. Docker yoksa testler başarısız olur.
 `MongoCellLeaseStoreTests`: ortak kira sözleşmesi (`CellLeaseStoreContract`). `MongoStoreSetTests`: flow, journal ve
 kuyruk sözleşmesi (`StoreSetContract`). `MongoLaneStoreTests`, `MongoLaneTaskIdTests` (varsayılan seviyede pass'siz işin eski `_id` biçiminde kalması), `MongoMembershipStoreTests`,
-`MongoClusterSettingsStoreTests`, `MongoCatalogStoreTests`: ortak lane, üyelik, küme ayarları ve katalog sözleşmeleri.
+`MongoClusterSettingsStoreTests`, `MongoNexusEndpointStoreTests`, `MongoCatalogStoreTests`: ortak lane, üyelik, küme ayarları, Nexus endpoint ve katalog sözleşmeleri.
 `MongoCatalogPlanTests`: search attribute filtrelerinin kısmi indeksleri kullandığı (explain) ve değeri olmayan
 belgelerin bu indekslere girmediği (`validate` anahtar sayıları). `MongoFlowStoreTests`: 16 MB'ı aşan durum (tek dev blob ya da küçük yazılarla
 büyüyen belge) `StateTooLargeException` olur ve hiçbir şey yazılmaz; tek şeride düşen eşzamanlı yazıların hepsi commit

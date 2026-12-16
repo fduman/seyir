@@ -271,3 +271,30 @@ public sealed class SqliteCatalogStoreTests : CatalogStoreContract
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Nexus endpoint deposu sözleşmesi SQLite'ta (bellekte).</summary>
+public sealed class SqliteNexusEndpointStoreTests : NexusEndpointStoreContract
+{
+    private SqliteDatabase? _db;
+
+    protected override async Task<INexusEndpointStore> CreateStoreAsync()
+    {
+        _db = new SqliteDatabase($"Data Source=nexus-{Guid.NewGuid():N};Mode=Memory;Cache=Shared");
+        await using (var conn = await _db.OpenAsync(Ct))
+        await using (var session = new SqliteSchemaSession(conn))
+        {
+            var runner = new MigrationRunner(SqliteSchema.Steps, TimeProvider.System);
+            await runner.MigrateAsync(session, runner.LatestVersion, contractGateOpen: true, Ct);
+        }
+        return new SqliteNexusEndpointStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

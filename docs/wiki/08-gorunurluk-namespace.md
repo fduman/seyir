@@ -365,7 +365,7 @@ sequenceDiagram
 ### 4.6 Search attribute kaydı, doğrulama ve kaldırma
 
 - **Ekleme** ([SearchAttributeRegistry.AddAsync](../../src/Seyir.Core/Visibility/SearchAttributeRegistry.cs#L132)):
-  uç nokta ([OperatorServiceEndpoint.cs:19](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L19)) adı
+  uç nokta ([OperatorServiceEndpoint.cs:20](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L20)) adı
   denetler (boş değil, ≤255, ters tırnak ve kontrol karakteri yok: sorgu dilinde yazılamazdı; ayrılmış değil). Kayıt en çok
   5 denemede yapılır: mevcut eşleme ve temizlenmeyi bekleyen sütunlar okunur; aynı ad aynı tiple kayıtlıysa atlanır, başka
   tiple kayıtlıysa reddedilir; aynı ad ve tiple kaldırılıp temizlenmekte olan sütun geri alınır; yoksa tipin ilk boş
@@ -449,7 +449,7 @@ reddedilir. `DescribeNamespace` ad ya da kimlikle; yanıtta yetenekler (`SyncUpd
 takma adları (sütun → ad) döner.
 
 **Silme** ([DeleteAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L295),
-[OperatorServiceEndpoint.DeleteNamespace](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L81)):
+[OperatorServiceEndpoint.DeleteNamespace](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L82)):
 
 1. Görünürlük deposu yoksa `FailedPrecondition` (temizlik ilerlemesi o depoda tutulur).
 2. Tam olarak ad ya da kimlik verilmeli. Zaten silinmişse kayıt değiştirilmeden döner. Korunan ad (`Seyir:Namespaces:Protected`,
@@ -467,7 +467,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.cs#L483)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L486)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 
@@ -475,7 +475,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:444](../../src/Seyir.Server/SeyirHost.c
   gitmez, çünkü run kapanırken yazı yolunda çağrılır). Liste henüz yüklenmediyse ya da realm bilinmiyorsa `null` döner:
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
-  ([SeyirNode.cs:166](../../src/Seyir.Features/Node/SeyirNode.cs#L200)).
+  ([SeyirNode.cs:168](../../src/Seyir.Features/Node/SeyirNode.cs#L203)).
 - Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4017) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1778) (istenmiş silme değilse)

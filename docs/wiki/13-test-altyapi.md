@@ -74,6 +74,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
+| `Nexus/NexusEndpointRegistryTests.cs` | 138 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |
 | `Visibility/VisibilityQueryTests.cs` + `TemporalQueryVectors.cs` | 172 + 196 | Sorgu dili; Temporal sunucusunun paylaşılan sorgu çevirici vakalarından türetilmiş `TheoryData` (MIT). |
 | `Visibility/SearchAttributeRegistryTests.cs`, `SearchAttributeSchemaTests.cs` | 169 / 257 | Şema önbelleği, doğrulama mesajları. |
@@ -106,6 +107,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `CatalogStoreContract.cs` | 372 | Soyut: görünürlük deposu (sürüm korumalı upsert ve toplu upsert, Temporal SQL sırası, sayfalama, realm ayrımı). |
 | `PostgresCatalogPlanTests.cs`, `SqliteCatalogPlanTests.cs` | 113 / 86 | Görünürlük sorgusunun store'un ürettiği SQL'i üzerinde `EXPLAIN` / `EXPLAIN QUERY PLAN`: search attribute filtreleri kısmi indeksleri (`WHERE sütun IS NOT NULL`) kullanır, `IS NULL` kullanamaz; değeri olmayan satır indekste yoktur. |
 | `MembershipStoreContract.cs` | 145 | Soyut: üyelik (store saati; PostgreSQL `clock_timestamp`) ve `ClusterSettingsStoreContract`. |
+| `NexusEndpointStoreContract.cs` | 105 | Soyut: Nexus endpoint deposu (ad tekilliği, satır ve tablo sürümü, eşzamanlı yazılar). |
 | `CellLeaseStoreContract.cs`, `LaneStoreContract.cs` | 129 / 267 | Soyut: kira ve lane store sözleşmeleri. Lane sözleşmesi (subqueue, pass, task_no) okuma sırasını ve okumanın sonraki seviyelere geçişini, (pass, task_no) konumunu, tam anahtarla silmeyi, varsayılan seviyede pass'siz ve pass'li işlerin sırasını ve şema 4'ten önce yazılmış işlerin orta seviyeden okunmasını da sınar (`CreateStoreWithLegacyTasksAsync`: SQLite ve Postgres eski şemaya taşıyıp satır ekler, Mongo eski biçimli belge yazar). |
 | `SqliteContracts.cs` | 241 | Bellek içi SQLite (her sınıf kendi `Mode=Memory;Cache=Shared` veritabanı) + dosya tabanlı SQLite (yalnızca kira sözleşmesi, WAL ve dosya kilitleri) + SQLite migration testleri. |
 | `PostgresContracts.cs` | 337 | `PostgresFixture` (tek `postgres:17-alpine` konteyneri, her test kendi `CREATE DATABASE`'i), `[Collection("postgres")]`; Postgres migration, commit sonucu, eşzamansız commit ayarının transaction'a yerel kalması ve hata eşlemesi testleri. Konteyner hız için `synchronous_commit=off` ile koşar (Testcontainers varsayılanı): dayanıklılık burada sınanmaz. |
@@ -138,6 +140,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `NamespaceTests.cs`, `DeleteWorkflowTests.cs`, `ScheduleTests.cs`, `BatchTests.cs`, `BatchOperationsTests.cs`, `ActivityOperationsTests.cs`, `StandaloneActivityTests.cs`, `TaskQueueTests.cs`, `PriorityTests.cs` (backlog'un priority_key sırasıyla verilmesi, `stats_by_priority_key`, fairness açıkken küçük anahtarın araya girmesi, activity'nin run'la birleşmiş önceliği), `WorkerHeartbeatTests.cs`, `ResetChildTests.cs`, `ResetUpdateTests.cs` | 50–143 | İlgili RPC'lerin tel davranışı. |
 | `ClusterFormatTests.cs`, `ClusterInfoTests.cs`, `AdminServiceTests.cs`, `PostgresConnectionDefaultsTests.cs` | 131 / 71 / 54 / 28 | Kademeli yükseltme, GetClusterInfo, yönetim servisi, Postgres bağlantı varsayılanları. |
 | `WorkflowRuleApiTests.cs` | 298 | Workflow kuralı RPC'leri ve hataları, namespace denetimi, yinelenen oluşturma, bozuk kural; SDK'yla engellenen başlatma; SDK worker'ıyla durdurma: signal bekler, update/query `FailedPrecondition`, kural kalkınca biter ([18](18-workflow-kurallari.md)). |
+| `NexusEndpointApiTests.cs` | 147 | `OperatorService` Nexus endpoint RPC'leri: yaşam döngüsü, doğrulama mesajları, sayfalama, hedef namespace'in silinememesi. |
 
 ### 2.7 `bench/` ve `eng/`
 
@@ -732,7 +735,7 @@ Derleme kuralları testleri de bağlar: `TreatWarningsAsErrors` + `AnalysisLevel
 - Mimari testleri `Seyir.Ui`, `Seyir.Server` ve `Seyir.Protocol`'ü kapsamıyor; `Node_types` kuralı yalnızca imzalara bakıyor.
 - Arayüz Razor bileşenleri için bileşen testi yok (yalnızca servis katmanı).
 - Testlerde `[Trait]` yok: Docker gerektiren testleri kategoriyle ayırmak mümkün değil, sınıf adına göre süzmek gerekiyor.
-- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (`OperatorService.CreateNexusEndpoint` yok), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
-- Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus endpoint'i, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
+- Features paketinde dışarıda kalanlar (`eng/features/*.txt`): Nexus (işlem çağrısı yok; [19](19-nexus.md)), dynamic config isteyen `worker_shutdown/poll_complete_on_shutdown` varyantları; Go'da yalnızca schedule'lar.
+- Python SDK paketinde dışarıda kalanlar (`eng/python-sdk/deselect.txt`): worker deployment/versioning, Nexus, zamanlamaya ve ortama bağlı birkaç test; `requires_local_server` testleri; `nexus/`, `contrib/`, `testing/` (zaman atlatmalı test sunucusu), `api/`, `bridge/` klasörleri ve birkaç dosya.
 - omes `workflow_with_many_actions` yalnızca `--max-concurrent 1` ile geçiyor (child ID'leri koşuya bağlı; `eng/load/omes.sh` yorumu).
 - README'ye göre Temporal UI'ın batch sayfası ve toplu işlemleri çalışır (plan-batch B4: UI sunucusunun batch API'si ve Temporal CLI ile doğrulandı).

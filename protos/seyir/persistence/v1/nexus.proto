@@ -1,0 +1,30 @@
+// Nexus kayıtlarının saklama mesajları. Kurallar flow.proto'daki gibi: alan numaraları asla yeniden kullanılmaz.
+syntax = "proto3";
+
+package seyir.persistence.v1;
+
+option csharp_namespace = "Seyir.Protocol.Persistence";
+
+import "google/protobuf/timestamp.proto";
+import "temporal/api/common/v1/message.proto";
+
+// Nexus endpoint kaydının gövdesi (nexus_endpoints.data). Kimlik, ad ve sürüm tablo sütunlarındadır.
+message NexusEndpointData {
+  // Worker hedefi: istekler bu namespace'in Nexus task queue'suna gider.
+  message Worker {
+    string namespace_id = 1;  // namespace adı değişebilir; kimlik saklanır
+    string task_queue = 2;
+  }
+  // Dış HTTP hedefi.
+  message External {
+    string url = 1;
+  }
+
+  temporal.api.common.v1.Payload description = 1;
+  oneof target {
+    Worker worker = 2;
+    External external = 3;
+  }
+  google.protobuf.Timestamp created_time = 4;
+  google.protobuf.Timestamp modified_time = 5;
+}

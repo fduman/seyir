@@ -36,15 +36,17 @@ public sealed class StoreRegistration
     /// <summary>Somut store tipleriyle kayıt; sunucu onları kendi tipleriyle kaydeder, arayüzleri ölçüm sarmalayıcısıyla verir.</summary>
     public static StoreRegistration Create<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLease, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFlow, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TJournal,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TQueue, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLane, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSettings,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCatalog>(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCatalog,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TNexus>(
         string name, int schemaVersion, bool singleNode, Func<IServiceProvider, IMembershipStore> membership)
         where TLease : class, ICellLeaseStore where TFlow : class, IFlowStore where TJournal : class, IJournalStore
         where TQueue : class, ICellQueueStore where TLane : class, ILaneStore where TSettings : class, IClusterSettingsStore where TCatalog : class, ICatalogStore
+        where TNexus : class, INexusEndpointStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
         ArgumentOutOfRangeException.ThrowIfNegative(schemaVersion);
         ArgumentNullException.ThrowIfNull(membership);
         return new StoreRegistration(name, schemaVersion, singleNode,
-            services => SeyirHost.AddStores<TLease, TFlow, TJournal, TQueue, TLane, TSettings, TCatalog>(services, membership));
+            services => SeyirHost.AddStores<TLease, TFlow, TJournal, TQueue, TLane, TSettings, TCatalog, TNexus>(services, membership));
     }
 }

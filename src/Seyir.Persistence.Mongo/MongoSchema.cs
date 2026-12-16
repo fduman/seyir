@@ -26,6 +26,8 @@ internal static class MongoNames
     public const string SearchAttributeScrub = "search_attribute_scrub";
     public const string Namespaces = "namespaces";
     public const string NamespacePurge = "namespace_purge";
+    public const string NexusEndpoints = "nexus_endpoints";
+    public const string NexusEndpointsVersion = "nexus_endpoints_version";
     public const string SchemaHistory = "schema_history";
     public const string SchemaLock = "schema_lock";
 }
@@ -223,7 +225,16 @@ public static class MongoSchema
     /// </summary>
     public static MongoSchemaStep FormatLanePriority { get; } = new(5, "contract_format_lane_priority", MigrationPhase.Contract, [], []);
 
-    public static IReadOnlyList<ISchemaStep> Steps { get; } = [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority];
+    /// <summary>
+    /// Sürüm 6 (expand): Nexus endpoint kayıtları ve tablo sürümü (PostgreSQL: 0006_nexus_endpoints). Sürüm belgesi ilk
+    /// yazıda oluşur (<see cref="MongoNexusEndpointStore"/>).
+    /// </summary>
+    public static MongoSchemaStep NexusEndpoints { get; } = new(6, "nexus_endpoints", MigrationPhase.Expand,
+        [MongoNames.NexusEndpoints, MongoNames.NexusEndpointsVersion],
+        [new(MongoNames.NexusEndpoints, "nexus_endpoints_name", Asc("name"), Unique: true)]);
+
+    public static IReadOnlyList<ISchemaStep> Steps { get; } =
+        [Baseline, FormatBatch, VisibilityPauseInfo, LaneTaskSubqueue, FormatLanePriority, NexusEndpoints];
 }
 
 /// <summary>

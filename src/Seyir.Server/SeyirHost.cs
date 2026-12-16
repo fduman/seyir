@@ -28,14 +28,16 @@ public static class SeyirHost
     /// </summary>
     internal static void AddStores<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLease, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TFlow, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TJournal,
         [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TQueue, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TLane, [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TSettings,
-        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCatalog>(
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TCatalog,
+        [DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicConstructors)] TNexus>(
         IServiceCollection services,
         Func<IServiceProvider, IMembershipStore> membership)
         where TLease : class, ICellLeaseStore where TFlow : class, IFlowStore where TJournal : class, IJournalStore
         where TQueue : class, ICellQueueStore where TLane : class, ILaneStore where TSettings : class, IClusterSettingsStore where TCatalog : class, ICatalogStore
+        where TNexus : class, INexusEndpointStore
     {
         services.AddSingleton<TLease>().AddSingleton<TFlow>().AddSingleton<TJournal>().AddSingleton<TQueue>().AddSingleton<TLane>()
-            .AddSingleton<TSettings>().AddSingleton<TCatalog>();
+            .AddSingleton<TSettings>().AddSingleton<TCatalog>().AddSingleton<TNexus>();
         services.AddSingleton<ICellLeaseStore>(sp => new MeteredCellLeaseStore(sp.GetRequiredService<TLease>(), sp.GetRequiredService<SeyirMetrics>()));
         services.AddSingleton<IFlowStore>(sp => new MeteredFlowStore(sp.GetRequiredService<TFlow>(), sp.GetRequiredService<SeyirMetrics>()));
         services.AddSingleton<IJournalStore>(sp => new MeteredJournalStore(sp.GetRequiredService<TJournal>(), sp.GetRequiredService<SeyirMetrics>()));
@@ -44,6 +46,7 @@ public static class SeyirHost
         services.AddSingleton<IClusterSettingsStore>(sp => new MeteredClusterSettingsStore(sp.GetRequiredService<TSettings>(), sp.GetRequiredService<SeyirMetrics>()));
         services.AddSingleton<IMembershipStore>(sp => new MeteredMembershipStore(membership(sp), sp.GetRequiredService<SeyirMetrics>()));
         services.AddSingleton<ICatalogStore>(sp => new MeteredCatalogStore(sp.GetRequiredService<TCatalog>(), sp.GetRequiredService<SeyirMetrics>()));
+        services.AddSingleton<INexusEndpointStore>(sp => new MeteredNexusEndpointStore(sp.GetRequiredService<TNexus>(), sp.GetRequiredService<SeyirMetrics>()));
     }
 
     /// <summary>
@@ -254,20 +257,20 @@ public static class SeyirHost
                     builder.Services.AddSingleton(sp => new SqliteDatabase(config["Seyir:Sqlite:ConnectionString"] ?? "Data Source=seyir.db",
                         sp.GetRequiredService<Core.NodeCounters>()));
                     AddStores<SqliteCellLeaseStore, SqliteFlowStore, SqliteJournalStore, SqliteCellQueueStore, SqliteLaneStore,
-                        SqliteClusterSettingsStore, SqliteCatalogStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
+                        SqliteClusterSettingsStore, SqliteCatalogStore, SqliteNexusEndpointStore>(builder.Services, sp => new SqliteMembershipStore(sp.GetRequiredService<SqliteDatabase>()));
                     break;
                 case "postgres":
                     builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(PostgresConnectionString(
                         config["Seyir:Postgres:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Postgres:ConnectionString is required."))));
                     AddStores<PostgresCellLeaseStore, PostgresFlowStore, PostgresJournalStore, PostgresCellQueueStore, PostgresLaneStore,
-                        PostgresClusterSettingsStore, PostgresCatalogStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
+                        PostgresClusterSettingsStore, PostgresCatalogStore, PostgresNexusEndpointStore>(builder.Services, sp => new PostgresMembershipStore(sp.GetRequiredService<NpgsqlDataSource>()));
                     break;
                 case "mongodb":
                     builder.Services.AddSingleton(_ => MongoContext.Create(
                         config["Seyir:Mongo:ConnectionString"] ?? throw new InvalidOperationException("Seyir:Mongo:ConnectionString is required."),
                         MongoOptionsOf(config)));
                     AddStores<MongoCellLeaseStore, MongoFlowStore, MongoJournalStore, MongoCellQueueStore, MongoLaneStore,
-                        MongoClusterSettingsStore, MongoCatalogStore>(builder.Services, sp => new MongoMembershipStore(sp.GetRequiredService<MongoContext>()));
+                        MongoClusterSettingsStore, MongoCatalogStore, MongoNexusEndpointStore>(builder.Services, sp => new MongoMembershipStore(sp.GetRequiredService<MongoContext>()));
                     break;
                 default:
                     throw new NotSupportedException($"Unknown store '{store}'. Supported: sqlite, postgres, mongodb.");

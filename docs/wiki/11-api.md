@@ -87,7 +87,7 @@ arası iç servisi sunar. Toplam 81 WorkflowService RPC'si uygulanmıştır; uyg
 | [protos/seyir/node/v1/node.proto](../../protos/seyir/node/v1/node.proto) | 279 | İç servis sözleşmesi (`Delivery`, `DispatchRecord` taşıyan istekler, `StartedTurn`, `HistoryContinuation`, `QueryTask`). |
 | [protos/seyir/wire/v1/task_token.proto](../../protos/seyir/wire/v1/task_token.proto) | — | SDK'ya verilen opak görev jetonu. |
 
-Barındırma: [SeyirHost.cs:400–389](../../src/Seyir.Server/SeyirHost.cs#L492) dört servisi aynı Kestrel üzerinde eşler (SDK portu
+Barındırma: [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L495) dört servisi aynı Kestrel üzerinde eşler (SDK portu
 ve iç port; `NodeService` iç port dışında `PermissionDenied`). Tek gRPC interceptor'ı `TelemetryInterceptor` (metrik ve trace; hata
 eşlemez, bkz. [12-host-gozlem-ui.md](12-host-gozlem-ui.md)).
 
@@ -544,14 +544,14 @@ depoda. Kaydı yapan düğüm hemen, öbürleri en çok `SearchAttributeRegistry
 
 | RPC | İşleyici | Core API | Not |
 | --- | --- | --- | --- |
-| `AddSearchAttributes` | [:19](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L19) | `SearchAttributeRegistry.AddAsync(realm, ad→tip)` | Ad 1–255 karakter, ters tırnak/kontrol karakteri yok, ayrılmış ad değil; tip `IndexedTypes.From`. `SearchAttributeRegistrationException` → `InvalidArgument` ya da `Unavailable`. |
-| `RemoveSearchAttributes` | [:46](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L46) | `SearchAttributeRegistry.RemoveAsync` | Kayıtsız ad sessizce geçilir (README). |
-| `ListSearchAttributes` | [:59](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L59) | `SearchAttributes.GetAsync`, `SearchAttributeSchema.SystemAttributes` | |
-| `DeleteNamespace` | [:81](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L81) | `NamespaceRegistry.DeleteAsync`, `node.WakeNamespacePurger()` | Görünürlük deposu yoksa `FailedPrecondition`; ad ve kimlik birlikte verilemez; `namespace_delete_delay` yok sayılır. |
+| `AddSearchAttributes` | [:20](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L20) | `SearchAttributeRegistry.AddAsync(realm, ad→tip)` | Ad 1–255 karakter, ters tırnak/kontrol karakteri yok, ayrılmış ad değil; tip `IndexedTypes.From`. `SearchAttributeRegistrationException` → `InvalidArgument` ya da `Unavailable`. |
+| `RemoveSearchAttributes` | [:47](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L47) | `SearchAttributeRegistry.RemoveAsync` | Kayıtsız ad sessizce geçilir (README). |
+| `ListSearchAttributes` | [:60](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L60) | `SearchAttributes.GetAsync`, `SearchAttributeSchema.SystemAttributes` | |
+| `DeleteNamespace` | [:82](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L82) | `NamespaceRegistry.DeleteAsync`, `node.WakeNamespacePurger()` | Görünürlük deposu yoksa ya da namespace bir Nexus endpoint'inin hedefiyse `FailedPrecondition`; ad ve kimlik birlikte verilemez; `namespace_delete_delay` yok sayılır. |
+| `CreateNexusEndpoint`, `UpdateNexusEndpoint`, `DeleteNexusEndpoint`, `GetNexusEndpoint`, `ListNexusEndpoints` | [OperatorServiceEndpoint.Nexus.cs](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.Nexus.cs) | `NexusEndpointRegistry` | Doğrulama, sürüm ve sayfalama: [19](19-nexus.md) §2.4. Deposu olmayan düğümde `Unimplemented`. |
 
 Uygulanmayanlar (`Unimplemented`): `SoftDeleteNamespace`, `RestoreNamespace`, `DescribeNamespaceRestore`, `AddOrUpdateRemoteCluster`,
-`RemoveRemoteCluster`, `ListClusters`, `GetNexusEndpoint`, `CreateNexusEndpoint`, `UpdateNexusEndpoint`, `DeleteNexusEndpoint`,
-`ListNexusEndpoints`. Liste, v1.64.3'teki `operatorservice/v1/service.proto` dosyasının 15 RPC'sinden uygulanan 4'ü çıkarılarak elde edildi.
+`RemoveRemoteCluster`, `ListClusters`. Liste, v1.64.3'teki `operatorservice/v1/service.proto` dosyasının 15 RPC'sinden uygulanan 9'u çıkarılarak elde edildi.
 
 ## AdminService (Seyir'e özgü)
 
@@ -733,7 +733,7 @@ sayılıp yükselir (park kararına girer).
 
 | Sabit / ayar | Değer | Yer |
 | --- | --- | --- |
-| `SeyirNodeOptions.LongPollTimeout` | 55 sn | [SeyirNode.cs:42](../../src/Seyir.Features/Node/SeyirNode.cs#L43) |
+| `SeyirNodeOptions.LongPollTimeout` | 55 sn | [SeyirNode.cs:43](../../src/Seyir.Features/Node/SeyirNode.cs#L44) |
 | `HistoryLongPoll` / `HistoryRecheck` | 20 sn / 1 sn | [WorkflowServiceEndpoint.cs:32–35](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L32) |
 | `NotOwnedPollWait` | 1 sn | [:41](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L41) |
 | `MaxHistoryPageSize` | 1000 | [:1137](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1156) |
@@ -799,7 +799,7 @@ README "Bilinen eksikler"inden ve koddan bu alana ait olanlar:
   yalnızca iç porttan kabul edilir; iç port güvenlik duvarıyla küme ağına kapatılmalı. Yönetim servisi düğüm adlarını ve iç adresleri gösterir.
   Başka namespace'in görev jetonu varsayılan olarak yalnızca sayılır; `Seyir:Namespaces:EnforceTokenNamespace=true` ile reddedilir.
   `DescribeNamespace` (id ile de) ve `ListNamespaces` her namespace'i gösterir; namespace başına yetki yetkilendirme adımıyla gelecek.
-- Uygulanmayan RPC grupları: Nexus, worker deployment ve versioning,
+- Uygulanmayan RPC grupları: Nexus (endpoint yönetimi dışında), worker deployment ve versioning,
   `UpdateWorkflowExecutionOptions`, eski `ListOpen/ListClosed` (bkz. tablo).
 - Başlatmada `ContinuedFailure`/`LastCompletionResult`/`CompletionCallbacks`, standalone activity'de `completion_callbacks`,
   Reset'te `PostResetOperations` yok. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions`,

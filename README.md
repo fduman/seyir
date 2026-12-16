@@ -234,7 +234,7 @@ yalnızca kapanışta yazılır. Child'ın kökü (`RootExecution`) zincirin en 
 
 Namespace kaydı Temporal gibi zorunludur (yerel namespace'ler; çoğaltma ve arşivleme yok): `RegisterNamespace`,
 `DescribeNamespace` (ad ya da kimlikle), `ListNamespaces`, `UpdateNamespace` (açıklama, e-posta, veri birleştirme,
-saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`, `DeleteNamespace` (OperatorService). Kayıtsız namespace `NamespaceNotFound` alır; `default`
+saklama süresi, Deprecated'a geçiş), `DeprecateNamespace`, `DeleteNamespace` (OperatorService; bir Nexus endpoint'inin hedefi olan namespace silinemez). Kayıtsız namespace `NamespaceNotFound` alır; `default`
 küme açılışında (hiç kaydedilmemişse) kendiliğinden kaydedilir. `temporal-system` adı ayrılmıştır, kaydedilemez. Deprecated namespace'te yeni iş başlatılamaz (Start, SignalWithStart), var
 olan run'lar yönetilir. Saklama süresi en az 1 saat (varsayılan 3 gün). Kayıtlar `namespaces`
 tablosunda; her düğüm hepsini 10 sn önbellekte tutar, bilinmeyen adı ilk görüşte tabloyu yeniden okur (başka düğümde
@@ -577,7 +577,7 @@ vermeyen üye "ulaşılamadı", eski sürüm "eski sürüm", adreste başka bir 
   (boşsa `default`) kurala bakar. `CreateWorkflowRule`'a `request_id` verilirse yinelenen istek ikinci kural yaratmaz.
   Okunamayan bir kural kaydı (bozulma ya da daha yeni sürümün kuralı) kümeyi durdurmaz: atlanır, `Error` log ve metrikle
   bildirilir, listede `broken` olarak görünür ve yalnızca silinebilir; arayüz her sayfada uyarı gösterir.
-- **Eksik özellikler:** Nexus; worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
+- **Eksik özellikler:** Nexus işlemleri (endpoint kaydı var, çağrı henüz yok); worker deployment ve versioning; batch'te `update_workflow_options`; `UpdateWorkflowExecutionOptions`. Turn tamamlamadaki `BinaryChecksum`, `WorkerVersionStamp`, `DeploymentOptions` ve `VersioningBehavior` yok
   sayılır.
 - **Sticky yürütme:** Temporal gibi. Turn'ü tamamlayan worker kendi sticky kuyruğunu bildirirse sonraki turn önce oraya
   gider ve yalnızca son tamamlanan turn'den sonraki olayları taşır. Worker sticky süresinde (SDK'nın bildirdiği

@@ -1,0 +1,101 @@
+@page "/nexus"
+@using Temporalio.Api.Nexus.V1
+@implements IDisposable
+@inject SeyirApi Api
+
+<PageTitle>Nexus endpoint'leri · Seyir</PageTitle>
+
+<div class="sy-head">
+    <h1>Nexus endpoint'leri</h1>
+    <span class="sy-spacer"></span>
+    <button type="button" class="sy-btn sy-btn--icon" title="Yenile" aria-label="Yenile" @onclick="LoadAsync" disabled="@_loading"><Icon Name="refresh" /></button>
+</div>
+<p class="sy-dim" style="margin: -6px 0 14px">
+    Bir workflow'un başka bir namespace'teki işlemi adıyla çağırmasını sağlayan kayıtlar. Küme genelidir; Temporal CLI'ın
+    <code>temporal operator nexus endpoint</code> komutlarıyla oluşturulur ve değiştirilir.
+</p>
+
+@if (_error is not null)
+{
+    <Banner Kind="error" Title="Endpoint'ler okunamadı">@_error</Banner>
+}
+
+@if (_endpoints is null && _loading)
+{
+    <div class="sy-card"><div class="sy-card__body"><span class="sy-skel" style="width: 55%"></span></div></div>
+}
+else if (_endpoints is { Count: 0 })
+{
+    <div class="sy-empty">
+        <div class="sy-empty__title">Nexus endpoint'i yok</div>
+        <div>Kaydedilen endpoint'ler hedefleriyle burada görünür.</div>
+    </div>
+}
+else if (_endpoints is { } endpoints)
+{
+    <div class="sy-table-wrap">
+        <table>
+            <thead>
+                <tr><th>Ad</th><th>Hedef</th><th>Açıklama</th><th>Sürüm</th><th>Oluşturuldu</th><th>Değişti</th><th>ID</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var e in endpoints)
+                {
+                    <tr @key="e.Id">
+                        <td class="sy-mono">@e.Spec.Name</td>
+                        <td>
+                            @if (e.Spec.Target?.Worker is { } worker)
+                            {
+                                <a href="@Links.TaskQueue(worker.Namespace, worker.TaskQueue)">@worker.Namespace / @worker.TaskQueue</a>
+                            }
+                            else
+                            {
+                                <span class="sy-mono">@e.Spec.Target?.External?.Url</span>
+                            }
+                        </td>
+                        <td>@(e.Spec.Description is { } d ? PayloadText.Of(d) : "")</td>
+                        <td class="sy-num">@e.Version</td>
+                        <td><Time Value="e.CreatedTime?.ToDateTimeOffset()" /></td>
+                        <td>@if (e.LastModifiedTime is { } modified) { <Time Value="modified.ToDateTimeOffset()" /> }</td>
+                        <td class="sy-mono">@e.Id<CopyButton Text="@e.Id" /></td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    private readonly CancellationTokenSource _disposed = new();
+    private IReadOnlyList<Endpoint>? _endpoints;
+    private bool _loading = true;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        (_loading, _error) = (true, null);
+        try
+        {
+            _endpoints = await Api.ListNexusEndpointsAsync(_disposed.Token);
+        }
+        catch (Exception e) when (_disposed.IsCancellationRequested && e is RpcException or OperationCanceledException)
+        {
+        }
+        catch (RpcException e)
+        {
+            _error = UiErrors.Of(e);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed.Cancel();
+        _disposed.Dispose();
+    }
+}

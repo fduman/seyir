@@ -416,3 +416,25 @@ public sealed class PostgresCatalogStoreTests(PostgresFixture fixture) : Catalog
         await base.DisposeAsync();
     }
 }
+
+/// <summary>Nexus endpoint deposu sözleşmesi PostgreSQL'de.</summary>
+[Collection(PostgresCollection.Name)]
+public sealed class PostgresNexusEndpointStoreTests(PostgresFixture fixture) : NexusEndpointStoreContract
+{
+    private NpgsqlDataSource? _db;
+
+    protected override async Task<INexusEndpointStore> CreateStoreAsync()
+    {
+        _db = await fixture.CreateMigratedDatabaseAsync();
+        return new PostgresNexusEndpointStore(_db);
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        if (_db is not null)
+        {
+            await _db.DisposeAsync();
+        }
+        await base.DisposeAsync();
+    }
+}

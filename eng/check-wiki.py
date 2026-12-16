@@ -20,6 +20,10 @@ WIKI = os.path.join(ROOT, "docs", "wiki")
 
 # Kod yolu öneki -> wiki sayfaları. En uzun eşleşen önek(ler) kazanır; yeni dosya/klasör eklenince burayı güncelle.
 MAP = [
+    ("src/Seyir.Core/Nexus/", ["19"]),
+    ("src/Seyir.Core/Ports/NexusEndpointStore.cs", ["10", "19"]),
+    ("src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.Nexus.cs", ["11", "19"]),
+    ("protos/seyir/persistence/v1/nexus.proto", ["10", "19"]),
     ("src/Seyir.Core/Flows/FlowEngine.Reset.cs", ["06"]),
     ("src/Seyir.Core/Flows/FlowEngine", ["05"]),
     ("src/Seyir.Core/Flows/FlowMachine.Schedule.cs", ["09"]),

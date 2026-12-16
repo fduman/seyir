@@ -6,6 +6,7 @@ using Seyir.Core;
 using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
+using Seyir.Core.Nexus;
 using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Core.Realms;
@@ -161,7 +162,8 @@ public sealed class CellNotOwnedException(CellId cell, string? ownerAddress)
 /// gRPC uç noktaları flow'un motoruna <see cref="EngineForAsync"/>, lane'in yerine <see cref="RouteLaneAsync"/> ile
 /// ulaşır. Lane ile flow farklı düğümlerdeyse iş <paramref name="peers"/> üzerinden teslim edilir ve başlatılır;
 /// verilmemişse (tek düğüm, testler) yalnızca yerel lane'ler ve cell'ler kullanılır. <paramref name="catalog"/>
-/// verilmemişse görünürlük kaydı yazılmaz (catalog görevleri silinir). Kapanırken önce cell'leri bırakır, sonra
+/// verilmemişse görünürlük kaydı yazılmaz (catalog görevleri silinir). <paramref name="nexusEndpoints"/> verilmemişse Nexus
+/// endpoint'leri yoktur. Kapanırken önce cell'leri bırakır, sonra
 /// üyelikten ayrılır.
 /// </summary>
 public sealed class SeyirNode(
@@ -175,7 +177,8 @@ public sealed class SeyirNode(
     SeyirNodeOptions options,
     INodeEvents? events = null,
     IPeerNodes? peers = null,
-    ICatalogStore? catalog = null) : BackgroundService, IHostedLifecycleService
+    ICatalogStore? catalog = null,
+    INexusEndpointStore? nexusEndpoints = null) : BackgroundService, IHostedLifecycleService
 {
     private readonly INodeEvents _events = events ?? NullNodeEvents.Instance;
     private readonly TaskCompletionSource<Runtime> _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -221,6 +224,21 @@ public sealed class SeyirNode(
 
     /// <summary>Kümenin kayıtlı workflow kuralları (yönetim servisi değiştirir, sonra <see cref="RulesChangedAsync"/>).</summary>
     public WorkflowRuleStore RuleStore { get; } = new(settings, options.Time);
+
+    /// <summary>Kümenin Nexus endpoint'leri; deposu verilmemişse (gömülü düğüm, testler) null ve özellik kapalı.</summary>
+    public NexusEndpointRegistry? NexusEndpoints { get; } = nexusEndpoints is null ? null : new(nexusEndpoints, options.Time);
+
+    /// <summary>
+    /// Endpoint'ler bu düğümde değiştirildi: diğer düğümlere söylenir, sonraki kullanımda yeniden okurlar (ulaşılamayan düğüm
+    /// en geç <see cref="NexusEndpointRegistry.RefreshInterval"/> sonra görür).
+    /// </summary>
+    public async ValueTask NexusEndpointsChangedAsync()
+    {
+        if (_runtime is { } runtime)
+        {
+            await NotifyPeersAsync(runtime.Membership.View);
+        }
+    }
 
     /// <summary>Realm'lerin search attribute şemaları (görünürlük deposu yoksa boş).</summary>
     public SearchAttributeRegistry SearchAttributes { get; } = new(catalog, options.Time);
@@ -283,6 +301,7 @@ public sealed class SeyirNode(
     {
         _runtime?.Membership.Nudge();
         Volatile.Read(ref _rulesWake).TrySetResult(); // aynı haber kural değişince de verilir (ayrı bir RPC eski düğümlerde olmazdı)
+        NexusEndpoints?.Invalidate(); // Nexus endpoint'i değişince de
     }
 
     /// <summary>

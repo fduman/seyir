@@ -36,6 +36,9 @@ public static class Links
 
     public const string Namespaces = "/namespaces";
 
+    /// <summary>Küme geneli Nexus endpoint listesi.</summary>
+    public const string Nexus = "/nexus";
+
     public const string Cluster = "/cluster";
 
     public static string Namespace(string ns) => $"/namespaces/{Uri.EscapeDataString(ns)}";

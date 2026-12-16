@@ -427,3 +427,9 @@ public sealed class MongoCatalogPlanTests(MongoFixture fixture) : IAsyncLifetime
         Assert.Equal(4000, keys["vis_by_division"].ToInt64());
     }
 }
+
+[Collection(MongoCollection.Name)]
+public sealed class MongoNexusEndpointStoreTests(MongoFixture fixture) : NexusEndpointStoreContract
+{
+    protected override async Task<INexusEndpointStore> CreateStoreAsync() => new MongoNexusEndpointStore(await fixture.CreateMigratedAsync());
+}

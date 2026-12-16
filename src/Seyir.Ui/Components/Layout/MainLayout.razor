@@ -42,6 +42,7 @@
             <a href="@Links.TaskQueues(_namespace)" class="@Active(Section.TaskQueues)"><Icon Name="queue" /> Task queue'lar</a>
             <a href="@Links.Workers(_namespace)" class="@Active(Section.Workers)"><Icon Name="worker" /> Worker'lar</a>
             <a href="@Links.Namespaces" class="@Active(Section.Namespaces)"><Icon Name="namespaces" /> Namespace'ler</a>
+            <a href="@Links.Nexus" class="@Active(Section.Nexus)"><Icon Name="nexus" /> Nexus</a>
             <a href="@Links.Cluster" class="@Active(Section.Cluster)"><Icon Name="cluster" /> Küme</a>
         </nav>
 
@@ -95,7 +96,7 @@
 </div>
 
 @code {
-    private enum Section { None, Workflows, Activities, Schedules, Batches, Rules, TaskQueues, Workers, Namespaces, Cluster }
+    private enum Section { None, Workflows, Activities, Schedules, Batches, Rules, TaskQueues, Workers, Namespaces, Nexus, Cluster }
 
     /// <summary>Kurallar ne sıklıkla okunur (banner ve menüdeki sayı).</summary>
     private static readonly TimeSpan RulesRefresh = TimeSpan.FromSeconds(10);
@@ -220,6 +221,7 @@
             ["namespaces", _, "task-queues", ..] or ["namespaces", _, "task-queue", ..] => Section.TaskQueues,
             ["namespaces", _, "workers", ..] => Section.Workers,
             ["namespaces", ..] => Section.Namespaces,
+            ["nexus", ..] => Section.Nexus,
             ["cluster", ..] => Section.Cluster,
             _ => Section.None,
         };
