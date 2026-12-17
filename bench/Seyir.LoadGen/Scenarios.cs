@@ -191,7 +191,7 @@ public static class Scenarios
             },
             "nexus" or "nexusasync" => async (id, m) =>
             {
-                var input = In(o.Scenario == "nexusasync" ? 1 : 0);
+                var input = In(o.Scenario == "nexusasync" ? 1 : 0) with { NexusTarget = o.NexusCross ? o.NexusTargetOf(client.Options.Namespace) : null };
                 var h = await StartAsync(id, m, async () => (WorkflowHandle<NexusWorkflow>)await client.StartWorkflowAsync((NexusWorkflow wf) => wf.RunAsync(input), options(id)));
                 await retry.RunAsync(() => h.GetResultAsync());
             },

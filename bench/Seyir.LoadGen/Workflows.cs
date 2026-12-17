@@ -14,8 +14,9 @@ namespace Seyir.LoadGen;
 /// <see cref="FailAttempts"/>: hata enjeksiyonu (<see cref="FailureInjection"/>); activity'nin ilk bu kadar denemesi hata
 /// verir. 0 değilse activity en çok <see cref="FailureInjection.MaxAttempts"/> kez denenir: daha büyük değer workflow'u
 /// başarısız bırakır.
+/// <see cref="NexusTarget"/>: Nexus çağrısının gittiği namespace; null ise workflow'un kendi namespace'i.
 public sealed record LoadInput(byte[] Payload, int Count = 0, int Every = 0, int Done = 0, TimeSpan Interval = default, string? Namespace = null,
-    int FailAttempts = 0);
+    int FailAttempts = 0, string? NexusTarget = null);
 
 /// <summary>
 /// Hata enjeksiyonu (<see cref="LoadOptions.RetryPercent"/>, <see cref="LoadOptions.FailPercent"/>): workflow ID'sinin

@@ -44,6 +44,10 @@ public static class Verifier
             int verified = 0, missing = 0;
             int problemsBefore = problems.Count;
             var histories = new ConcurrentBag<WorkflowHistory>();
+            // Eşzamansız Nexus işleminin handler workflow'u (--NexusCross: başka namespace'te).
+            var handlerClient = clients.First(c => c.Options.Namespace == o.NexusTargetOf(ns));
+            string handlerNs = handlerClient.Options.Namespace;
+            var handlerHistories = new ConcurrentBag<WorkflowHistory>();
             await Parallel.ForEachAsync(Enumerable.Range(0, count), new ParallelOptions { MaxDegreeOfParallelism = 32 }, async (i, _) =>
             {
                 string id = $"{o.RunId}-0-{o.Scenario}-{i}";
@@ -60,14 +64,14 @@ public static class Verifier
                 {
                     // Eşzamansız işlemin arkasındaki workflow (NexusWorkflow: kimlik + "-h").
                     string handlerId = id + "-h";
-                    if (await ChainAsync(client, handlerId, problems) is { } handler)
+                    if (await ChainAsync(handlerClient, handlerId, problems) is { } handler)
                     {
-                        Check(handlerId, handler, "activity", 0, problems, histories);
-                        CheckIsolation(client, ns, marker, handlerId, handler, problems, runOwners);
+                        Check(handlerId, handler, "activity", 0, problems, handlerHistories);
+                        CheckIsolation(handlerClient, handlerNs, marker is null ? null : handlerNs, handlerId, handler, problems, runOwners);
                     }
                     else
                     {
-                        problems.Add($"{ns}/{handlerId}: handler workflow'unun geçmişi yok");
+                        problems.Add($"{handlerNs}/{handlerId}: handler workflow'unun geçmişi yok");
                     }
                 }
                 if (o.Scenario == "child")
@@ -93,20 +97,7 @@ public static class Verifier
                 // Yük yeniden denemeyle koştuysa her başlatma ya oldu ya da hâlâ sürüyordu: bulunamayan workflow kayıptır.
                 problems.Add($"{ns}: {missing} workflow bulunamadı (yük --RetryFor ile koştu)");
             }
-            // Replay: toplu, aynı worker seçenekleriyle (bütün yük workflow'ları kayıtlı) ve namespace'in adıyla (işaret
-            // denetimi Workflow.Info.Namespace'e bakar).
-            var replayer = new WorkflowReplayer(new WorkflowReplayerOptions { Namespace = ns }
-                .AddWorkflow<ActivityWorkflow>().AddWorkflow<TimerWorkflow>().AddWorkflow<SignalWorkflow>()
-                .AddWorkflow<ChildFanOutWorkflow>().AddWorkflow<HistoryWorkflow>().AddWorkflow<HeartbeatWorkflow>()
-                .AddWorkflow<UpdateWorkflow>().AddWorkflow<NexusWorkflow>().AddWorkflow<NexusBackingWorkflow>());
-            await foreach (var result in replayer.ReplayWorkflowsAsync(ToAsync(histories)))
-            {
-                replayed++;
-                if (result.ReplayFailure is { } failure)
-                {
-                    problems.Add($"{ns}/{result.History.Id}: replay hatası: {failure.Message}");
-                }
-            }
+            replayed += await ReplayAsync(ns, histories, problems) + await ReplayAsync(handlerNs, handlerHistories, problems);
             if (o.MixedNamespaces)
             {
                 Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
@@ -121,6 +112,32 @@ public static class Verifier
         Console.WriteLine(string.Create(CultureInfo.InvariantCulture,
             $"verify {o.Scenario} {o.RunId}: namespace {n}, doğrulanan run {runOwners.Count}, replay edilen geçmiş {replayed}, sorun {problems.Count}"));
         return problems.IsEmpty ? 0 : 1;
+    }
+
+    /// <summary>
+    /// Toplu replay, aynı worker seçenekleriyle (bütün yük workflow'ları kayıtlı) ve namespace'in adıyla (işaret denetimi
+    /// Workflow.Info.Namespace'e bakar). Replay edilen geçmiş sayısını döner.
+    /// </summary>
+    private static async Task<int> ReplayAsync(string ns, ConcurrentBag<WorkflowHistory> histories, ConcurrentBag<string> problems)
+    {
+        if (histories.IsEmpty)
+        {
+            return 0;
+        }
+        int replayed = 0;
+        var replayer = new WorkflowReplayer(new WorkflowReplayerOptions { Namespace = ns }
+            .AddWorkflow<ActivityWorkflow>().AddWorkflow<TimerWorkflow>().AddWorkflow<SignalWorkflow>()
+            .AddWorkflow<ChildFanOutWorkflow>().AddWorkflow<HistoryWorkflow>().AddWorkflow<HeartbeatWorkflow>()
+            .AddWorkflow<UpdateWorkflow>().AddWorkflow<NexusWorkflow>().AddWorkflow<NexusBackingWorkflow>());
+        await foreach (var result in replayer.ReplayWorkflowsAsync(ToAsync(histories)))
+        {
+            replayed++;
+            if (result.ReplayFailure is { } failure)
+            {
+                problems.Add($"{ns}/{result.History.Id}: replay hatası: {failure.Message}");
+            }
+        }
+        return replayed;
     }
 
     private static async IAsyncEnumerable<WorkflowHistory> ToAsync(IEnumerable<WorkflowHistory> histories)

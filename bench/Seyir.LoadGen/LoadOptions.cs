@@ -86,6 +86,12 @@ public sealed class LoadOptions
     /// <summary>signal senaryosu: workflow'un tamamlanmak için beklediği signal sayısı.</summary>
     public int Signals { get; set; } = 5;
 
+    /// <summary>
+    /// nexus ve nexusasync: çağrı, çağıranın namespace'i yerine listede (<see cref="Namespaces"/>) ondan sonra gelen
+    /// namespace'in endpoint'ine gider (sonuncusu ilkine). En az iki namespace ister; doğrulama aynı ayarla koşmalıdır.
+    /// </summary>
+    public bool NexusCross { get; set; }
+
     /// <summary>child senaryosu: workflow başına child sayısı.</summary>
     public int Children { get; set; } = 5;
 
@@ -148,6 +154,17 @@ public sealed class LoadOptions
 
     public string EffectiveTaskQueue => string.IsNullOrEmpty(TaskQueue) ? $"loadgen-{Scenario}" : TaskQueue;
 
+    /// <summary>Bu namespace'teki workflow'un Nexus çağrısının gittiği namespace (<see cref="NexusCross"/>).</summary>
+    public string NexusTargetOf(string ns)
+    {
+        if (!NexusCross)
+        {
+            return ns;
+        }
+        var all = NamespaceList.ToList();
+        return all[(all.IndexOf(ns) + 1) % all.Count];
+    }
+
     public void Validate()
     {
         if (!Scenarios.Names.Contains(Scenario))
@@ -166,6 +183,10 @@ public sealed class LoadOptions
         if (NamespaceList.Count == 0 || NamespaceList.Distinct(StringComparer.Ordinal).Count() != NamespaceList.Count)
         {
             throw new ArgumentException("Namespaces must list at least one namespace, each once.");
+        }
+        if (NexusCross && (!Scenarios.IsNexus(Scenario) || NamespaceList.Count < 2))
+        {
+            throw new ArgumentException("NexusCross needs a nexus scenario and at least two Namespaces.");
         }
         if (RetryPercent < 0 || FailPercent < 0 || RetryPercent + FailPercent > 100)
         {
