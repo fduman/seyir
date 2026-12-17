@@ -1463,9 +1463,18 @@ public sealed partial class FlowMachine
             }
             _changedInputs.Clear(); // yazı düşerse makine zaten atılır (sınıf açıklaması)
         }
+        // Boş kümeler paylaşılan boş koleksiyondur: çoğu yazıda kümelerin çoğu boş.
         var changes = new FlowChanges(
-            [.. Pending.NewEvents], [.. Pending.NewInbox], _clearInbox,
-            [.. Pending.UpsertSteps], [.. Pending.DeleteSteps], [.. Pending.UpsertAlarms], [.. Pending.DeleteAlarms], [.. Pending.UpsertLinks], [.. Pending.DeleteLinks], [.. Pending.Tasks])
+            Pending.NewEvents.Count == 0 ? [] : [.. Pending.NewEvents],
+            Pending.NewInbox.Count == 0 ? [] : [.. Pending.NewInbox],
+            _clearInbox,
+            Pending.UpsertSteps.Count == 0 ? [] : [.. Pending.UpsertSteps],
+            Pending.DeleteSteps.Count == 0 ? [] : [.. Pending.DeleteSteps],
+            Pending.UpsertAlarms.Count == 0 ? [] : [.. Pending.UpsertAlarms],
+            Pending.DeleteAlarms.Count == 0 ? [] : [.. Pending.DeleteAlarms],
+            Pending.UpsertLinks.Count == 0 ? [] : [.. Pending.UpsertLinks],
+            Pending.DeleteLinks.Count == 0 ? [] : [.. Pending.DeleteLinks],
+            Pending.Tasks.Count == 0 ? [] : [.. Pending.Tasks])
         {
             UpsertStepInputs = (IReadOnlyCollection<long>?)inputs ?? [],
             UpsertNexusOperations = Pending.UpsertNexus.Count == 0 ? [] : [.. Pending.UpsertNexus],

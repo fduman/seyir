@@ -70,6 +70,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowMachineHeartbeatTests.cs` | 155 | Local activity: turn uzatma ve marker'lar. |
 | `FlowMachineStandaloneTests.cs` | 225 | Standalone activity flow'u. |
 | `CellContextTests.cs` | 411 | Okuma sınırları, kira, drain; `InMemoryCellLeaseStore` + `FaultInjectingCellLeaseStore`, deterministik. |
+| `WakeSignalTests.cs` | 203 | Kuyruk uyandırma sinyali: kayıpsız bildirim, istisnasız süre dolumu (süreç geneli istisna sayımı, bu yüzden paralelsiz koleksiyon), kesirli sürenin yukarı yuvarlanması, iptal, yarış. |
 | `JournalReaderTests.cs` / `JournalChainTests.cs` | 122 / 61 | Atalı daldan okuma; düğüm başına en yüksek geçerli txn seçimi. |
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |

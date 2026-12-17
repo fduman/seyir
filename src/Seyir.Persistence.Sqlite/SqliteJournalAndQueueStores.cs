@@ -147,7 +147,7 @@ public sealed class SqliteCellQueueStore(SqliteDatabase db) : ICellQueueStore
         select.Parameters.AddWithValue("$maxT", exclusiveMax.TaskId);
         select.Parameters.AddWithValue("$limit", batchSize + 1);
 
-        var tasks = new List<QueuedTask>(batchSize);
+        var tasks = new List<QueuedTask>(Math.Min(batchSize, 16)); // sayfaların çoğu boş ya da birkaç task: 256'lık dizi ≈ 12 KB
         QueueKey? next = null;
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))

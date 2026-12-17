@@ -187,7 +187,7 @@ sonra `ReleaseParked`'ı kendisi çağırır; hâlâ durdurulanlar yeniden park 
 ### Alarmlar: erteleme
 
 `AlarmProcessor`, `IAlarmHandler.IsHeld` doğru dönen alarmı işlemez ve silmez
-([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L622)). `PageProcessor` biriken silme aralığını ertelenen alarmın
+([`Keep`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L631)). `PageProcessor` biriken silme aralığını ertelenen alarmın
 önünde yazar ve arkasından yeniden başlatır: silinen aralık ertelenen alarmı hiçbir zaman kapsamaz. İşleyici ertelenen en
 küçük anahtarı hatırlar. `CellHost`, `Released` olayında işleyiciyi dürter. Cell el değiştirirse yeni sahip kuyruğu
 baştan okur.
@@ -200,7 +200,7 @@ turn açar, worker'lara gider) canlı trafik yavaşlar: 100K durdurulmuş ve ask
 
 - `HoldReleases` değişince `AlarmProcessor` okuma konumunu geri almaz. Ertelenen alarmların bölgesi (en küçük ertelenenden
   o anki konuma kadar) ayrı bir **salıverme geçişine** verilir
-  ([`ReleaseAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L764)). Geçişin kendi konumu (`_releaseFrom`) ve kendi
+  ([`ReleaseAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L773)). Geçişin kendi konumu (`_releaseFrom`) ve kendi
   silme aralığı (`_releasePages`) vardır. Ana konum yeni alarmları okumaya devam eder: salıverme sürerken kurulan timer
   sırasını beklemez.
 - Geçiş bölgeden sayfa okur. Hâlâ durdurulan alarm yine atlanır (`_heldMin`'e girer). Diğerleri için
@@ -233,7 +233,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1259)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
-  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1390)); `PlanQuery` `NotReady` döner (#L1427).
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1391)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
 - Durdurulmuşken biten activity denemesi (worker hatası, SDK'nın "duraklatıldı" üzerine bıraktığı denemenin iptal hatası,
   `StartToClose` ya da `Heartbeat` zaman aşımı) deneme hakkı tüketmez
@@ -280,7 +280,7 @@ activity retry politikasına göre yeniden denenir.
 ## Yeni başlatmayı engelleme (BLOCK_START)
 
 Karar başlatma yazısından önce, motorun başlatma kararında verilir
-([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L772)): yeni bir workflow run'ı doğacaksa (kayıt yok,
+([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L773)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
 uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L192) ile bulunur.

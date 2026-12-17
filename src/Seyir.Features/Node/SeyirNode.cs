@@ -607,6 +607,10 @@ public sealed class SeyirNode(
         var cell = runtime.Router.Route(realm, flowId);
         if (runtime.Cells.HostOf(cell) is { } host)
         {
+            if (host.EngineIfRunning is { } running)
+            {
+                return running; // olağan yol: istek başına zamanlayıcı ve bağlı iptal kaynağı kurulmaz
+            }
             // Devralma sürüyorsa (eski sahip henüz bırakmadı) istek sonsuza dek beklemesin: kısa bir süre sonra
             // Unavailable, istemci yeniden dener.
             using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);

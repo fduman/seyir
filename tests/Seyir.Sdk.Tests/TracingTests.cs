@@ -117,4 +117,38 @@ public sealed class TracingTests
         Assert.Equal(5, SpanRecorder.Tag(describe, "rpc.grpc.status_code")); // NotFound: istemci hatası
         Assert.Equal(ActivityStatusCode.Unset, describe.Status);
     }
+    /// <summary>
+    /// Varsayılan log ayarıyla (Microsoft.AspNetCore.Hosting.Diagnostics = None) ASP.NET Core istek başına activity açmaz;
+    /// yapılandırma o kategoriyi açınca açar (testin kendisi doğru şeyi gözlüyor mu).
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("Information", true)]
+    public async Task Hosting_request_activity_is_created_only_when_its_logger_is_enabled(string? level, bool expected)
+    {
+        int hosting = 0;
+        void Count(object? sender, ActivityChangedEventArgs e)
+        {
+            if (e.Current?.OperationName == "Microsoft.AspNetCore.Hosting.HttpRequestIn")
+            {
+                Interlocked.Increment(ref hosting);
+            }
+        }
+        string[] extra = level is null ? [] : [$"--Logging:LogLevel:Microsoft.AspNetCore.Hosting.Diagnostics={level}"];
+        await using var server = await TestServer.StartAsync(TestServer.NewDatabasePath(), TestServer.FreePort(), true, extra);
+        var client = await server.ConnectAsync();
+        Activity.CurrentChanged += Count;
+        try
+        {
+            for (int i = 0; i < 5; i++)
+            {
+                await Assert.ThrowsAsync<RpcException>(() => client.GetWorkflowHandle($"hosting-{Guid.NewGuid():N}").DescribeAsync());
+            }
+        }
+        finally
+        {
+            Activity.CurrentChanged -= Count;
+        }
+        Assert.Equal(expected, Volatile.Read(ref hosting) > 0);
+    }
 }

@@ -118,7 +118,10 @@ public sealed class TelemetryInterceptor(SeyirMetrics metrics, PeerClients peers
         var rpc = RpcName.Of(context.Method);
         _ = ActivityContext.TryParse(context.RequestHeaders.GetValue("traceparent"), context.RequestHeaders.GetValue("tracestate"),
             isRemote: true, out var parent);
-        Activity.Current = null; // yalnızca bu async metodun bağlamında
+        if (Activity.Current is not null)
+        {
+            Activity.Current = null; // yalnızca bu async metodun bağlamında
+        }
         var span = SeyirTracing.Source.StartActivity(rpc.SpanName, ActivityKind.Server, parent);
         if (span is { IsAllDataRequested: true }) // yalnızca bağlam taşıyan (örneklenmemiş) span'a etiket yazılmaz
         {

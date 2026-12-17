@@ -136,27 +136,36 @@ public sealed class WakeSignal
 
     public void Set() => Volatile.Read(ref _tcs).TrySetResult();
 
-    /// <summary>Bildirim ya da süre dolumu; iptal edilirse <see cref="OperationCanceledException"/>.</summary>
-    /// <returns>true: bildirimle uyanıldı; false: süre doldu.</returns>
+    /// <summary>
+    /// Bildirim ya da süre dolumu. Süre dolması normal yoldur ve istisnasız döner: eskiden <see cref="TimeoutException"/>
+    /// fırlatılıp yakalanıyordu, yükte saniyede binlerce kez (profilde CPU'nun ~%2'si). İptalde (bildirim gelmediyse)
+    /// <see cref="OperationCanceledException"/> fırlatılır. Eski davranıştan farklar: iptal ile bildirim yarışırsa
+    /// bildirim kazanır (true); süre dolup hemen ardından iptal gelirse false yerine istisna; istisnanın türü
+    /// <see cref="TaskCanceledException"/> değil <see cref="OperationCanceledException"/>.
+    /// </summary>
+    /// <returns>true: bildirimle uyanıldı (sinyal sıfırlanır); false: süre doldu.</returns>
     public async ValueTask<bool> WaitAsync(TimeSpan timeout, TimeProvider time, CancellationToken ct)
     {
         var current = Volatile.Read(ref _tcs);
-        if (!current.Task.IsCompleted)
+        if (!current.Task.IsCompleted && timeout != TimeSpan.Zero)
         {
-            try
+            // Task.WaitAsync süreyi milisaniyeye keser: 1 ms'den kısa süre 0 olur ve bekleme hemen biter, çağıran döngü süre
+            // gerçekten dolana kadar uyumadan döner. Kesirli süre yukarı yuvarlanır (en çok 1 ms geç uyanılır).
+            long partial = timeout.Ticks % TimeSpan.TicksPerMillisecond;
+            if (partial > 0)
             {
-                await current.Task.WaitAsync(timeout, time, ct);
+                timeout += TimeSpan.FromTicks(TimeSpan.TicksPerMillisecond - partial);
             }
-            catch (TimeoutException)
-            {
-                // süre doldu: kuyruğa yine bak
-            }
+            // SuppressThrowing: süre dolumu ve iptal istisna fırlatmaz (görevin istisnası görülmüş sayılır); sonuç aşağıda
+            // sinyalden ve belirteçten okunur.
+            await current.Task.WaitAsync(timeout, time, ct).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
         }
         if (current.Task.IsCompleted)
         {
             Interlocked.CompareExchange(ref _tcs, New(), current);
             return true;
         }
+        ct.ThrowIfCancellationRequested();
         return false;
     }
 

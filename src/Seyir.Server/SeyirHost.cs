@@ -240,6 +240,10 @@ public static class SeyirHost
             {
                 ["Logging:LogLevel:Default"] = "Information",
                 ["Logging:LogLevel:Microsoft.AspNetCore"] = "Warning",
+                // HostingApplicationDiagnostics, bu logger Critical'da açıkken her istekte bir Activity ve log scope açar;
+                // TelemetryInterceptor o activity'yi zaten ebeveyn yapmaz (dışa aktarılmaz). Kategorinin diğer satırı başlangıç
+                // hatasıdır (ApplicationError); istisna yine fırlatılır, host açılmaz.
+                ["Logging:LogLevel:Microsoft.AspNetCore.Hosting.Diagnostics"] = "None",
             },
         });
         // Ayrıntılı teşhis logu: satırlara zaman damgası; gRPC'nin hata başına bir satırlık (metot adı taşımayan) bilgi logu

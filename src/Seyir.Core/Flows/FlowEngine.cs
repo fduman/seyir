@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.CompilerServices;
 using Seyir.Core.Cells;
 using Seyir.Core.Ports;
@@ -2231,27 +2232,38 @@ public sealed partial class FlowEngine
         {
             return;
         }
-        var idle = new List<(FlowRef Key, bool Running, long LastUsed)>();
-        foreach (var (key, value) in _entries)
+        // Sıra: önce kapanmışlar, sonra en uzun süredir kullanılmayan (çalışanlar en üst bitle arkaya düşer). Dizi havuzdan:
+        // binlerce kayıtlık liste her atmada LOH'a düşüyordu. Kilit altında ve eşzamanlı (await yok).
+        const long runningBit = 1L << 62;
+        var idle = ArrayPool<(Entry Entry, long Order)>.Shared.Rent(_entries.Count);
+        int count = 0, evicted = 0;
+        try
         {
-            if (value.Users == 0 && value.Machine?.HasSpeculativeTurn != true) // spekülatif turn yalnızca bellekte
+            foreach (var value in _entries.Values)
             {
-                idle.Add((key, value.Machine?.IsRunning == true, value.LastUsed));
+                if (value.Users == 0 && value.Machine?.HasSpeculativeTurn != true) // spekülatif turn yalnızca bellekte
+                {
+                    idle[count++] = (value, value.Machine?.IsRunning == true ? value.LastUsed | runningBit : value.LastUsed);
+                }
+            }
+            idle.AsSpan(0, count).Sort(static (a, b) => a.Order.CompareTo(b.Order));
+            for (int i = 0; i < count && i < excess; i++)
+            {
+                if (_entries.Remove(idle[i].Entry.Flow, out var removed))
+                {
+                    if (removed.Machine is { IsRunning: false })
+                    {
+                        _closedRuns.Add(removed.Flow.RunId); // kapanmış: bayat alarmları yüklemeden düşsün (FireAlarmAsync)
+                    }
+                    removed.Dispose();
+                    evicted++;
+                }
             }
         }
-        idle.Sort(static (a, b) => a.Running != b.Running ? a.Running.CompareTo(b.Running) : a.LastUsed.CompareTo(b.LastUsed));
-        int evicted = 0;
-        for (int i = 0; i < idle.Count && i < excess; i++)
+        finally
         {
-            if (_entries.Remove(idle[i].Key, out var removed))
-            {
-                if (removed.Machine is { IsRunning: false })
-                {
-                    _closedRuns.Add(idle[i].Key.RunId); // kapanmış: bayat alarmları yüklemeden düşsün (FireAlarmAsync)
-                }
-                removed.Dispose();
-                evicted++;
-            }
+            idle.AsSpan(0, count).Clear(); // havuz atılan flow'ları bellekte tutmasın
+            ArrayPool<(Entry Entry, long Order)>.Shared.Return(idle);
         }
         _options.Counters.FlowCacheEvicted(evicted);
     }

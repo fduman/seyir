@@ -165,7 +165,10 @@ public sealed class MembershipAgent
             }
             var live = await _store.ListLiveAsync(timeout.Token);
             Interlocked.Exchange(ref _lastSuccess, started);
-            Publish(new CellRing(live.Select(m => new ClusterMember(m.NodeId, m.Address, m.SessionId))),
+            // Halka (düğüm başına 128 sanal nokta) yalnızca üyelik değişince kurulur, her heartbeat'te değil.
+            var members = live.Select(m => new ClusterMember(m.NodeId, m.Address, m.SessionId)).DistinctBy(m => m.NodeId).ToList();
+            var ring = View.Ring;
+            Publish(ring.Members.SetEquals(members) ? ring : new CellRing(members),
                 selfLive: live.Any(m => m.NodeId == _options.NodeId && m.SessionId == _sessionId));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)

@@ -161,7 +161,7 @@ public sealed class PostgresCellQueueStore(NpgsqlDataSource db) : ICellQueueStor
         AddRange(select.Parameters, cell, kind, inclusiveMin, exclusiveMax);
         select.Parameters.Add(new NpgsqlParameter<int> { TypedValue = batchSize + 1 });
 
-        var tasks = new List<QueuedTask>(batchSize);
+        var tasks = new List<QueuedTask>(Math.Min(batchSize, 16)); // sayfaların çoğu boş ya da birkaç task: 256'lık dizi ≈ 12 KB
         QueueKey? next = null;
         await using var r = await select.ExecuteReaderAsync(ct);
         while (await r.ReadAsync(ct))
