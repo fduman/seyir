@@ -104,7 +104,7 @@ public sealed partial class WorkflowServiceEndpoint
         var schema = await node.SearchAttributes.GetAsync(realm, ct);
         try
         {
-            return VisibilityQueries.Parse(query ?? "", schema.Custom, node.Options.Time.GetUtcNow());
+            return VisibilityQueries.Parse(query, schema.Custom, node.Options.Time.GetUtcNow());
         }
         catch (VisibilityQueryException ex) when (ex.Message.StartsWith(VisibilityQueryException.InvalidSearchAttribute, StringComparison.Ordinal))
         {
@@ -112,7 +112,7 @@ public sealed partial class WorkflowServiceEndpoint
             var fresh = await node.SearchAttributes.RefreshAsync(realm, ct);
             try
             {
-                return VisibilityQueries.Parse(query ?? "", fresh.Custom, node.Options.Time.GetUtcNow());
+                return VisibilityQueries.Parse(query, fresh.Custom, node.Options.Time.GetUtcNow());
             }
             catch (VisibilityQueryException again)
             {

@@ -26,9 +26,9 @@ public sealed class CellRouter
         Span<byte> realmBytes = stackalloc byte[16];
         realm.Value.TryWriteBytes(realmBytes);
 
-        ulong hash = Fnv1a.Offset;
-        hash = Fnv1a.Append(hash, realmBytes);
-        hash = Fnv1a.Append(hash, (byte)'/');
+        ulong hash = FnvHash.Offset;
+        hash = FnvHash.Append(hash, realmBytes);
+        hash = FnvHash.Append(hash, (byte)'/');
 
         int max = Encoding.UTF8.GetMaxByteCount(flowId.Length);
         byte[]? rented = null;
@@ -38,7 +38,7 @@ public sealed class CellRouter
         try
         {
             int written = Encoding.UTF8.GetBytes(flowId, buffer);
-            hash = Fnv1a.Append(hash, buffer[..written]);
+            hash = FnvHash.Append(hash, buffer[..written]);
         }
         finally
         {
@@ -51,7 +51,7 @@ public sealed class CellRouter
         return new CellId((int)(hash % (ulong)_cellCount) + 1);
     }
 
-    private static class Fnv1a
+    private static class FnvHash
     {
         public const ulong Offset = 14695981039346656037UL;
         private const ulong Prime = 1099511628211UL;

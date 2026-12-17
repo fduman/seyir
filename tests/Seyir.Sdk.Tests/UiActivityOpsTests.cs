@@ -192,7 +192,7 @@ public sealed class UiActivityOpsTests
         using var channel = server.OpenChannel();
         var api = Api(channel, readOnly: true);
         var target = new ActivityTarget("default", "", "", "a", false, false, null);
-        foreach (var call in new Func<Task>[]
+        foreach (var call in new[]
         {
             () => api.PauseActivityAsync(target, "", "", Ct), () => api.UnpauseActivityAsync(target, "", Ct), () => api.ResetActivityAsync(target, false, false, false, "", Ct),
             () => api.UpdateActivityOptionsAsync(target, null, "", Ct), () => api.CompleteActivityAsync(target, null, Ct), () => api.FailActivityAsync(target, "x", "", false, Ct),

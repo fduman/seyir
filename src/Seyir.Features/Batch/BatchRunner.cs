@@ -267,22 +267,22 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
     /// <summary>Sorguya uyan sayı; okunamazsa null (yeniden tarama yapılmaz).</summary>
     private async Task<long?> CountAsync(WorkflowService.WorkflowServiceClient api, string ns, string query, CancellationToken ct)
     {
-        var (count, _) = await CallAsync(async options =>
-            (object)(await api.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, options)).Count, ct);
+        var (count, _) = await CallAsync(async call =>
+            (object)(await api.CountWorkflowExecutionsAsync(new CountWorkflowExecutionsRequest { Namespace = ns, Query = query }, call)).Count, ct);
         return count as long?;
     }
 
     private async Task<Page> ListAsync(WorkflowService.WorkflowServiceClient api, StartBatchOperationRequest request, string query, ByteString token,
         int pageSize, CancellationToken ct)
     {
-        var (page, error) = await CallAsync(async options =>
+        var (page, error) = await CallAsync(async call =>
         {
             if (BatchOperationKinds.TargetsStandaloneActivities(request))
             {
                 var activities = await api.ListActivityExecutionsAsync(new ListActivityExecutionsRequest
                 {
                     Namespace = request.Namespace, Query = query, PageSize = pageSize, NextPageToken = token,
-                }, options);
+                }, call);
                 return new Page([.. activities.Executions.Select(a => new Execution
                 {
                     Type = Temporalio.Api.Enums.V1.ExecutionType.Activity, BusinessId = a.ActivityId, RunId = a.RunId,
@@ -291,7 +291,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             var workflows = await api.ListWorkflowExecutionsAsync(new ListWorkflowExecutionsRequest
             {
                 Namespace = request.Namespace, Query = query, PageSize = pageSize, NextPageToken = token,
-            }, options);
+            }, call);
             return new Page([.. workflows.Executions.Select(w => new Execution
             {
                 Type = Temporalio.Api.Enums.V1.ExecutionType.Workflow, BusinessId = w.Execution.WorkflowId, RunId = w.Execution.RunId,
@@ -323,7 +323,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             }
             resetEventId = eventId;
         }
-        var outcome = await CallFullAsync<object>(async options =>
+        var outcome = await CallFullAsync<object>(async call =>
         {
             switch (request.OperationCase)
             {
@@ -333,7 +333,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         Namespace = ns, WorkflowExecution = execution, SignalName = signal.Signal, Input = signal.Input, Header = signal.Header,
                         Identity = signal.Identity, RequestId = RequestIdOf(jobId, target, signal.Signal),
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.ResetOperation:
                     var reset = request.ResetOperation;
@@ -347,7 +347,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
 #pragma warning restore CS0612
                     };
                     resetRequest.ResetReapplyExcludeTypes.Add(resetOptions.ResetReapplyExcludeTypes);
-                    await api.ResetWorkflowExecutionAsync(resetRequest, options);
+                    await api.ResetWorkflowExecutionAsync(resetRequest, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.UnpauseActivitiesOperation:
                     var unpause = request.UnpauseActivitiesOperation;
@@ -364,7 +364,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         unpauseRequest.UnpauseAll = true;
                     }
-                    await api.UnpauseActivityAsync(unpauseRequest, options);
+                    await api.UnpauseActivityAsync(unpauseRequest, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.ResetActivitiesOperation:
                     var resetActivities = request.ResetActivitiesOperation;
@@ -381,7 +381,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         resetActivityRequest.MatchAll = true;
                     }
-                    await api.ResetActivityAsync(resetActivityRequest, options);
+                    await api.ResetActivityAsync(resetActivityRequest, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.UpdateActivityOptionsOperation:
                     var update = request.UpdateActivityOptionsOperation;
@@ -398,7 +398,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         updateRequest.MatchAll = true;
                     }
-                    await api.UpdateActivityOptionsAsync(updateRequest, options);
+                    await api.UpdateActivityOptionsAsync(updateRequest, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.CancelActivitiesOperation:
                     var cancelActivity = request.CancelActivitiesOperation;
@@ -406,7 +406,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId, Identity = cancelActivity.Identity,
                         Reason = string.IsNullOrEmpty(cancelActivity.Reason) ? request.Reason : cancelActivity.Reason, RequestId = RequestIdOf(jobId, target),
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.TerminateActivitiesOperation:
                     var terminateActivity = request.TerminateActivitiesOperation;
@@ -414,30 +414,30 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId, Identity = terminateActivity.Identity,
                         Reason = string.IsNullOrEmpty(terminateActivity.Reason) ? request.Reason : terminateActivity.Reason, RequestId = RequestIdOf(jobId, target),
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.DeleteActivitiesOperation:
                     await api.DeleteActivityExecutionAsync(new DeleteActivityExecutionRequest
                     {
                         Namespace = ns, ActivityId = target.BusinessId, RunId = target.RunId,
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.TerminationOperation:
                     var terminate = request.TerminationOperation;
                     await api.TerminateWorkflowExecutionAsync(new TerminateWorkflowExecutionRequest
                     {
                         Namespace = ns, WorkflowExecution = execution, Reason = request.Reason, Details = terminate.Details, Identity = terminate.Identity,
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.CancellationOperation:
                     await api.RequestCancelWorkflowExecutionAsync(new RequestCancelWorkflowExecutionRequest
                     {
                         Namespace = ns, WorkflowExecution = execution, Reason = request.Reason, Identity = request.CancellationOperation.Identity,
                         RequestId = RequestIdOf(jobId, target),
-                    }, options);
+                    }, call);
                     break;
                 case StartBatchOperationRequest.OperationOneofCase.DeletionOperation:
-                    await api.DeleteWorkflowExecutionAsync(new DeleteWorkflowExecutionRequest { Namespace = ns, WorkflowExecution = execution }, options);
+                    await api.DeleteWorkflowExecutionAsync(new DeleteWorkflowExecutionRequest { Namespace = ns, WorkflowExecution = execution }, call);
                     break;
                 default:
                     throw new RpcException(new Status(StatusCode.Unimplemented, $"Batch operation {request.OperationCase} is not supported."));
@@ -453,18 +453,18 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
     /// ilk/son <c>WorkflowTaskStarted</c> (Seyir'in reset'i yalnızca turn sonu olaylarını kabul eder: o hedef hatalı sayılır).
     /// </summary>
     private async Task<(long EventId, string? Error)> ResetEventIdAsync(WorkflowService.WorkflowServiceClient api, string ns,
-        WorkflowExecution execution, ResetOptions options, CancellationToken ct)
+        WorkflowExecution execution, ResetOptions reset, CancellationToken ct)
     {
-        if (options.TargetCase == ResetOptions.TargetOneofCase.WorkflowTaskId)
+        if (reset.TargetCase == ResetOptions.TargetOneofCase.WorkflowTaskId)
         {
-            return (options.WorkflowTaskId, null);
+            return (reset.WorkflowTaskId, null);
         }
-        bool first = options.TargetCase == ResetOptions.TargetOneofCase.FirstWorkflowTask;
+        bool first = reset.TargetCase == ResetOptions.TargetOneofCase.FirstWorkflowTask;
         long started = 0;
         ByteString token = ByteString.Empty;
         do
         {
-            var (events, error) = await CallAsync(async call =>
+            var (read, error) = await CallAsync(async call =>
             {
                 if (first)
                 {
@@ -480,11 +480,11 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                 }, call);
                 return new HistoryPage(reverse.History?.Events ?? [], reverse.NextPageToken);
             }, ct);
-            if (events is null)
+            if (read is null)
             {
                 return (0, error);
             }
-            foreach (var e in events.Events)
+            foreach (var e in read.Events)
             {
                 if (e.EventType == Temporalio.Api.Enums.V1.EventType.WorkflowTaskCompleted)
                 {
@@ -495,7 +495,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     started = e.EventId;
                 }
             }
-            token = events.Next;
+            token = read.Next;
         }
         while (!token.IsEmpty);
         return started > 0 ? (started, null) : (0, "no workflow task to reset to");

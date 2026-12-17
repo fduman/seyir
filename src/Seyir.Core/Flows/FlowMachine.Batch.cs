@@ -231,7 +231,7 @@ public static class BatchOperationKinds
 
     /// <summary>İşlem standalone activity'leri mi hedefliyor (sorgu activity bölümünde çalışır).</summary>
     public static bool TargetsStandaloneActivities(StartBatchOperationRequest request) =>
-        request?.OperationCase is StartBatchOperationRequest.OperationOneofCase.CancelActivitiesOperation
+        request.OperationCase is StartBatchOperationRequest.OperationOneofCase.CancelActivitiesOperation
             or StartBatchOperationRequest.OperationOneofCase.TerminateActivitiesOperation
             or StartBatchOperationRequest.OperationOneofCase.DeleteActivitiesOperation;
 }

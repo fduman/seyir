@@ -61,12 +61,12 @@ public sealed class FlowMachinePauseTests
     private static IEnumerable<AlarmRecord> Alarms(FlowChanges c) =>
         c.Tasks.Where(t => t.Kind == CellQueueKind.Alarm).Select(t => (AlarmRecord)t.Record);
 
-    /// <summary>İlk turn'ü verilen komutlarla bitirir; değişiklikleri döner.</summary>
-    private static FlowChanges Complete(FlowMachine m, DateTimeOffset at, params Command[] commands)
+    /// <summary>İlk turn'ü verilen komutlarla bitirir; değişiklikleri alıp atar.</summary>
+    private static void Complete(FlowMachine m, DateTimeOffset at, params Command[] commands)
     {
         long started = StartTurn(m, at);
         Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(started, new TurnCompletion(commands, "worker"), at));
-        return m.TakeChanges();
+        m.TakeChanges();
     }
 
     [Fact]
@@ -339,7 +339,7 @@ public sealed class FlowMachinePauseTests
     [Fact]
     public void Activity_rule_pause_is_reflected_in_TemporalPauseInfo()
     {
-        var (limits, _) = WithActivityRule("ActivityType = 'Charge'");
+        var limits = WithActivityRule("ActivityType = 'Charge'");
         var m = Start(limits);
         Complete(m, T0, Activity("a1", "Charge"));
         Assert.Null(PauseInfo(m));
@@ -392,7 +392,7 @@ public sealed class FlowMachinePauseTests
 
     // ------------------------------------------------------------------ activity kuralları
 
-    private static (FlowMachineLimits Limits, FakeTimeProvider Time) WithActivityRule(string predicate, string query = "WorkflowType = 'OrderFlow'")
+    private static FlowMachineLimits WithActivityRule(string predicate, string query = "WorkflowType = 'OrderFlow'")
     {
         var time = new FakeTimeProvider(T0);
         var book = new WorkflowRuleBook(time);
@@ -408,13 +408,13 @@ public sealed class FlowMachinePauseTests
                 },
             },
         });
-        return (FlowMachineLimits.Default with { Rules = book }, time);
+        return FlowMachineLimits.Default with { Rules = book };
     }
 
     [Fact]
     public void Activity_rule_pauses_a_matching_activity_when_it_is_about_to_start()
     {
-        var (limits, _) = WithActivityRule("ActivityType = 'Charge'");
+        var limits = WithActivityRule("ActivityType = 'Charge'");
         var m = Start(limits);
         Complete(m, T0, Activity("a1", "Charge"), Activity("a2", "Ship"));
         var charge = m.Steps.Values.Single(s => s.ActivityId == "a1");
@@ -442,7 +442,7 @@ public sealed class FlowMachinePauseTests
     [Fact]
     public void Activity_rule_is_evaluated_when_a_failed_attempt_is_retried()
     {
-        var (limits, _) = WithActivityRule("ActivityType = 'Charge' AND Attempts >= 2");
+        var limits = WithActivityRule("ActivityType = 'Charge' AND Attempts >= 2");
         var m = Start(limits);
         Complete(m, T0, Activity());
         long step = m.Steps.Keys.Single();
@@ -459,7 +459,7 @@ public sealed class FlowMachinePauseTests
     public void Activity_rule_pauses_instead_of_failing_when_retries_are_exhausted()
     {
         // Temporal (RetryActivity): kural deneme hakkı denetiminden önce değerlendirilir; uyan activity başarısız olmaz.
-        var (limits, _) = WithActivityRule("ActivityState = 'Started'");
+        var limits = WithActivityRule("ActivityState = 'Started'");
         var m = Start(limits);
         var last = Activity();
         last.ScheduleActivityTaskCommandAttributes.RetryPolicy.MaximumAttempts = 1;
@@ -484,7 +484,7 @@ public sealed class FlowMachinePauseTests
     {
         // Temporal: BackoffInterval = denemenin zamanlandığı an − önceki denemenin bittiği an; geri çekilme zamanlayıcısında
         // 2. deneme dağıtılmadan önce uyar.
-        var (limits, _) = WithActivityRule("BackoffInterval >= 2");
+        var limits = WithActivityRule("BackoffInterval >= 2");
         var m = Start(limits);
         Complete(m, T0, Activity()); // ilk aralık 2 sn
         long step = m.Steps.Keys.Single();
@@ -527,7 +527,7 @@ public sealed class FlowMachinePauseTests
     [Fact]
     public void Activity_rule_respects_the_workflow_query()
     {
-        var (limits, _) = WithActivityRule("ActivityState = 'Scheduled'", "WorkflowType = 'Other'");
+        var limits = WithActivityRule("ActivityState = 'Scheduled'", "WorkflowType = 'Other'");
         var m = Start(limits);
         Complete(m, T0, Activity());
         Assert.Equal(FlowOpResult.Ok, m.RecordStepStarted(m.Steps.Keys.Single(), "p1", "w", T0, attempt: 1));

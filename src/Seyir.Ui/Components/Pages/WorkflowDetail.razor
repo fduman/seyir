@@ -870,7 +870,7 @@ else if (_error is null)
         StateHasChanged();
     }
 
-    private static string PauseTitle(Temporalio.Api.Workflow.V1.WorkflowExecutionPauseInfo pause) =>
+    private static string PauseTitle(WorkflowExecutionPauseInfo pause) =>
         "Workflow duraklatıldı: yeni workflow task ve activity worker'lara verilmiyor."
         + (pause.Identity.Length > 0 ? $" Duraklatan: {pause.Identity}." : "")
         + (pause.Reason.Length > 0 ? $" Neden: {pause.Reason}." : "")
@@ -898,7 +898,7 @@ else if (_error is null)
         }
     }
 
-    private static string NexusState(Temporalio.Api.Workflow.V1.PendingNexusOperationInfo o) => (o.CancellationInfo is null ? "" : "İptal istendi · ") + o.State switch
+    private static string NexusState(PendingNexusOperationInfo o) => (o.CancellationInfo is null ? "" : "İptal istendi · ") + o.State switch
     {
         PendingNexusOperationState.Scheduled => "Çağrılıyor",
         PendingNexusOperationState.BackingOff => "Yeniden deneme bekliyor",

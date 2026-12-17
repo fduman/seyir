@@ -610,7 +610,7 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             {
                 _loading = null;
                 _failedAt = _time.GetTimestamp();
-                _snapshot ??= previous; // geçersizleştirmeden sonra da eski liste kısa süre kullanılır
+                _snapshot = _snapshot ?? previous; // geçersizleştirmeden sonra da eski liste kısa süre kullanılır
             }
             return previous; // depo geçici olarak okunamıyor: kısa süre eski listeyle devam
         }

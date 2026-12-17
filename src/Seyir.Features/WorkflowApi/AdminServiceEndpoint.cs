@@ -34,11 +34,11 @@ public sealed partial class AdminServiceEndpoint(ClusterDescriber describer, Dia
             return full;
         }
         var trimmed = full.Clone(); // paylaşılan cevap değiştirilmez
-        foreach (var node in trimmed.Nodes.Where(n => n.Samples.Count > request.MaxSamples))
+        foreach (var member in trimmed.Nodes.Where(n => n.Samples.Count > request.MaxSamples))
         {
-            var keep = node.Samples.Skip(node.Samples.Count - request.MaxSamples).ToList();
-            node.Samples.Clear();
-            node.Samples.AddRange(keep);
+            var keep = member.Samples.Skip(member.Samples.Count - request.MaxSamples).ToList();
+            member.Samples.Clear();
+            member.Samples.AddRange(keep);
         }
         return trimmed;
     }

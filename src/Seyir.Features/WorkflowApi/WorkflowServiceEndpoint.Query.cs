@@ -327,7 +327,7 @@ public sealed partial class WorkflowServiceEndpoint
                 Sticky = query.Lane.Kind == LaneKind.StickyTurn,
             }.ToByteString(),
             WorkflowExecution = Execution(query.Flow),
-            WorkflowType = new Temporalio.Api.Common.V1.WorkflowType { Name = read.WorkflowType },
+            WorkflowType = new WorkflowType { Name = read.WorkflowType },
             PreviousStartedEventId = read.PreviousStartedEventId,
             Attempt = 1,
             History = history,

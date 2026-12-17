@@ -261,7 +261,7 @@ public static class ApiMetadata
     public static IReadOnlyDictionary<string, ApiMethodMetadata> All => Table;
 
     /// <summary>Metodun bilgisi; tabloda yoksa <see cref="ApiMethodMetadata.Unknown"/> (reddedilir).</summary>
-    public static ApiMethodMetadata Get(string fullMethod) =>
+    public static ApiMethodMetadata Get(string? fullMethod) =>
         fullMethod is not null && Table.TryGetValue(fullMethod, out var metadata) ? metadata : ApiMethodMetadata.Unknown;
 
     private static ApiMethodMetadata Internal => new(ApiScope.Internal, ApiAccess.Admin, ApiPolling.None);

@@ -309,7 +309,7 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 
 | Adım | Kod |
 | --- | --- |
-| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3932) → `TimerStarted` + Alarm görevi (`fire_at`) |
+| Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3931) → `TimerStarted` + Alarm görevi (`fire_at`) |
 | İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L577): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
 | Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1554) → `engine.UpdateAsync(machine.FireAlarm)` |
 | Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1368) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
@@ -445,7 +445,7 @@ Ayrıntı: [06](06-flow-ozellikler.md) (Reset, Rebuild).
 Ayrıntı: [08](08-gorunurluk-namespace.md), [05](05-flow-cekirdek.md).
 
 1. Run kapanırken aynı yazıda `kapanış + namespace saklama süresi` zamanlı silme alarmı kurulur
-   (`AddRetentionAlarm`, [FlowMachine.cs:4049](../../src/Seyir.Core/Flows/FlowMachine.cs#L4098)).
+   (`AddRetentionAlarm`, [FlowMachine.cs:4049](../../src/Seyir.Core/Flows/FlowMachine.cs#L4097)).
 2. Alarm ateşlenince [`FlowEngine.DeleteRunAsync`](../../src/Seyir.Core/Flows/FlowEngine.cs#L1812) kapanış işlerine
    (ebeveyne bildirim, child politikası) bakar. Bitmemişlerse `Busy` döner ve silme ertelenir (`FlowAlarmHandler.DeletionRetryDelay`, 1 dk).
    Bitmişse durumu ve current işaretçisini siler; görünürlük kaydının silinmesi aynı yazıda Catalog görevi olarak kuyruğa girer.

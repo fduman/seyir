@@ -61,8 +61,9 @@ public sealed class RecordFormatTests
     private static IEnumerable<T> Kinds<T>() where T : struct, Enum =>
         Enum.GetValues<T>().Where(k => Convert.ToInt32(k, System.Globalization.CultureInfo.InvariantCulture) != 0);
 
-    private static void AssertCovers<T>(IEnumerable<T> table, IEnumerable<T> kinds, string what) where T : struct, Enum
+    private static void AssertCovers<T>(IEnumerable<T> tableKinds, IEnumerable<T> knownKinds, string what) where T : struct, Enum
     {
+        var (table, kinds) = (tableKinds.ToList(), knownKinds.ToList());
         var missing = kinds.Except(table).ToList();
         var extra = table.Except(kinds).ToList();
         Assert.True(missing.Count == 0, $"{what}: RecordFormats'ta düzeyi olmayan türler: {string.Join(", ", missing)}. " +

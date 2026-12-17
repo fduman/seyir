@@ -16,7 +16,7 @@ internal sealed class SpanRecorder : IDisposable
         _listener = new ActivityListener
         {
             ShouldListenTo = source => source.Name == SeyirTracing.Name,
-            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+            Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
             ActivityStopped = Spans.Enqueue,
         };
         ActivitySource.AddActivityListener(_listener);

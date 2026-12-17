@@ -158,7 +158,7 @@ else if (_rules is { } rules)
     private static readonly TimeSpan Refresh = TimeSpan.FromSeconds(5);
 
     private readonly CancellationTokenSource _disposed = new();
-    private IReadOnlyList<Seyir.Protocol.Admin.WorkflowRuleInfo>? _rules;
+    private IReadOnlyList<Protocol.Admin.WorkflowRuleInfo>? _rules;
     private readonly Dictionary<string, long?> _running = new(StringComparer.Ordinal);
     private long _version;
     private RuleSpread? _spread;
@@ -170,7 +170,7 @@ else if (_rules is { } rules)
 
     private bool _confirmOpen;
     private Ask _ask;
-    private Seyir.Protocol.Admin.WorkflowRuleInfo? _target;
+    private Protocol.Admin.WorkflowRuleInfo? _target;
     private string? _confirm;
     private string _jobId = "";
     private string? _jobRule; // _jobId'nin kuralı: aynı kural için yeniden denemede aynı iş kimliği (ikinci batch başlamasın)
@@ -240,7 +240,7 @@ else if (_rules is { } rules)
         }
     }
 
-    private void AskFor(Seyir.Protocol.Admin.WorkflowRuleInfo rule, Ask ask)
+    private void AskFor(Protocol.Admin.WorkflowRuleInfo rule, Ask ask)
     {
         (_target, _ask, _confirm, _confirmOpen, _actionError, _dialogError) = (rule, ask, null, true, null, null);
         if (_jobRule != rule.Id)
@@ -292,7 +292,7 @@ else if (_rules is { } rules)
         }
     }
 
-    private async Task ExtendAsync(Seyir.Protocol.Admin.WorkflowRuleInfo rule)
+    private async Task ExtendAsync(Protocol.Admin.WorkflowRuleInfo rule)
     {
         _busy = true;
         _actionError = null;

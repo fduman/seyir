@@ -287,7 +287,7 @@ sequenceDiagram
   - **Poll'lar**: `PollLaneAsync` ([:1329](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L1353)) lane'in sahibine iletir;
     bölümü ilk düğüm seçer (`LanePartitions.Pick()`) ve `seyir-partition` başlığıyla taşır; sticky kuyruk bölümsüzdür.
   - **`RespondQueryTaskCompleted`, `RespondNexusTaskCompleted`, `RespondNexusTaskFailed`**: jetondaki lane'in sahibine (cevabı bekleyen çağrı orada).
-  - **Worker heartbeat RPC'leri**: namespace'in ayrılmış "worker registry lane"inin sahibine (`OnWorkerRegistryAsync`, [Workers.cs:153](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153)).
+  - **Worker heartbeat RPC'leri**: namespace'in ayrılmış "worker registry lane"inin sahibine (`OnWorkerRegistryAsync`, [Workers.cs:153](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L154)).
   - **`DescribeTaskQueue`**: her bölüm ayrı sahibine tek türlük istekle iletilir, sonuçlar birleştirilir ([TaskQueues.cs:107](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.TaskQueues.cs#L108)).
   - **`ShutdownWorker`**: sticky lane uzaktaysa en iyi çabayla iletilir.
   - **İletilmeyenler** (paylaşılan depodan yerel yanıt): namespace RPC'leri, görünürlük (`List/Count/Scan`, `ListSchedules`,

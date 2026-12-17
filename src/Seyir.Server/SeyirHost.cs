@@ -480,10 +480,10 @@ public static class SeyirHost
         builder.Services.AddSingleton<IPeerNodes>(sp => sp.GetRequiredService<PeerClients>());
         builder.Services.AddSingleton<SeyirNode>();
         builder.Services.AddSingleton<ClusterDescriber>(); // yönetim servisinin görüntüsü (kısa süre paylaşılır)
-        builder.Services.AddSingleton<Features.Diagnostics.TaskQueueDiagnostics>(); // yönetim servisinin task queue teşhisi
-        builder.Services.AddSingleton<Features.Diagnostics.WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
-        builder.Services.AddSingleton<Features.Diagnostics.NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
-        builder.Services.AddHostedService(sp => sp.GetRequiredService<Features.Diagnostics.NodeLoadMonitor>());
+        builder.Services.AddSingleton<TaskQueueDiagnostics>(); // yönetim servisinin task queue teşhisi
+        builder.Services.AddSingleton<WorkflowDiagnostics>(); // yönetim servisinin workflow teşhisi
+        builder.Services.AddSingleton<NodeLoadMonitor>(); // sürekli açık yük örnekleyici (küme analizi)
+        builder.Services.AddHostedService(sp => sp.GetRequiredService<NodeLoadMonitor>());
         if (diagnosticsLog)
         {
             builder.Services.AddSingleton(new DiagnosticsLogOptions
@@ -494,9 +494,9 @@ public static class SeyirHost
             });
             builder.Services.AddHostedService<DiagnosticsLog>();
         }
-        builder.Services.AddSingleton<Features.Diagnostics.ClusterDiagnostics>(); // yönetim servisinin küme analizi
-        builder.Services.AddSingleton<Features.Diagnostics.SchedulePreview>(); // yönetim servisinin schedule önizlemesi
-        builder.Services.AddSingleton<Features.Diagnostics.DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
+        builder.Services.AddSingleton<ClusterDiagnostics>(); // yönetim servisinin küme analizi
+        builder.Services.AddSingleton<SchedulePreview>(); // yönetim servisinin schedule önizlemesi
+        builder.Services.AddSingleton<DiagnosticsLimits>(); // teşhis RPC'lerinin sınırı ve kısa süreli paylaşımı
         builder.Services.AddHostedService(sp => sp.GetRequiredService<SeyirNode>());
         builder.Services.AddSingleton<TelemetryInterceptor>();
         builder.Services.AddGrpc(o => o.Interceptors.Add<TelemetryInterceptor>());

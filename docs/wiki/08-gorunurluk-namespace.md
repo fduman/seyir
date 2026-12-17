@@ -476,7 +476,7 @@ kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.c
   tahmin edilmez (varsayılan, daha uzun süreli bir namespace'in run'ını erken silerdi).
 - Düğüm bunu motorun `MachineLimits.Retention` temsilcisine bağlar
   ([SeyirNode.cs:168](../../src/Seyir.Features/Node/SeyirNode.cs#L203)).
-- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4107) `kapanış + retention`
+- Run kapanırken aynı yazıda [AddRetentionAlarm](../../src/Seyir.Core/Flows/FlowMachine.cs#L4106) `kapanış + retention`
   zamanlı bir silme alarmı kurar; retention bilinmiyorsa `UnknownRetentionRecheck` (1 sa) sonrasına.
 - Alarm ateşlenince [FlowEngine.DeleteRunAsync](../../src/Seyir.Core/Flows/FlowEngine.cs#L1803) (istenmiş silme değilse)
   süreyi o anki retention ile yeniden hesaplar; dolmadıysa `NotDue` ve yeni zaman. Sonuç: retention'ın **uzatılması**

@@ -167,15 +167,15 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
         try
         {
             // Turn başlatma yazısında bu poll'a başlatıldı; aynı poll kimliğiyle başlatma tekrarı onun task'ını kurar.
-            var record = await engine.ReadAsync(flow, m => m.Info.Turn is { } turn && turn.RequestId == eager.RequestId
+            var record = await engine.ReadAsync(flow, m => m.Info.Turn is { } started && started.RequestId == eager.RequestId
                 ? new Protocol.Persistence.DispatchRecord
                 {
                     RealmId = m.Info.RealmId,
                     FlowId = m.Info.FlowId,
                     RunId = m.Info.RunId,
-                    TaskQueue = turn.TaskQueue,
+                    TaskQueue = started.TaskQueue,
                     NormalTaskQueue = m.Info.TaskQueue,
-                    Turn = new Protocol.Persistence.TurnDispatch { ScheduledEventId = turn.ScheduledEventId, Attempt = turn.Attempt },
+                    Turn = new Protocol.Persistence.TurnDispatch { ScheduledEventId = started.ScheduledEventId, Attempt = started.Attempt },
                 }
                 : null, context.CancellationToken);
             if (record is null)
@@ -934,11 +934,11 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
     /// jetonu döner.
     /// </summary>
     public override Task<GetWorkflowExecutionHistoryResponse> GetWorkflowExecutionHistory(GetWorkflowExecutionHistoryRequest request, ServerCallContext context) =>
-        request?.WaitNewEvent == true
+        request.WaitNewEvent
             ? RoutedLongPollAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request, context),
                 (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options),
                 () => DrainedHistoryPage(request))
-            : RoutedAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request!, context), (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options));
+            : RoutedAsync(context, () => GetWorkflowExecutionHistoryLocalAsync(request, context), (client, options) => client.GetWorkflowExecutionHistoryAsync(request, options));
 
     /// <summary>Bekleyen history isteğinin kapanışta döndüğü boş sayfa (yereldeki boşaltma dalıyla aynı jeton).</summary>
     private static GetWorkflowExecutionHistoryResponse DrainedHistoryPage(GetWorkflowExecutionHistoryRequest request) => new()
@@ -1531,7 +1531,7 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
 
     /// <summary>Temporal: Identity length exceeds limit (kimlik olaya yazılır).</summary>
     private void RequireIdentity(string identity) =>
-        Require(System.Text.Encoding.UTF8.GetByteCount(identity ?? "") <= node.Options.Engine.MachineLimits.MaxIdBytes, "Identity length exceeds limit.");
+        Require(System.Text.Encoding.UTF8.GetByteCount(identity) <= node.Options.Engine.MachineLimits.MaxIdBytes, "Identity length exceeds limit.");
 
     private static FlowRef FlowOf(TaskToken token) =>
         new(new RealmId(Guid.ParseExact(token.RealmId, "N")), token.FlowId, Guid.Parse(token.RunId, CultureInfo.InvariantCulture));

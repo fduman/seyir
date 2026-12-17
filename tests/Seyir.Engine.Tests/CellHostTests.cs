@@ -1,7 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
 using Seyir.Core;
-using Seyir.Core.Cells;
 using Seyir.Core.Flows;
 using Seyir.Core.Lanes;
 using Seyir.Core.Nexus;
@@ -82,7 +81,7 @@ public sealed class CellHostTests : IAsyncLifetime, IDispatchSink, IRelayTranspo
     public async Task A_processor_that_ends_while_the_cell_is_owned_makes_the_host_take_the_cell_again()
     {
         var queue = DispatchProxy.Create<ICellQueueStore, MisleadingQueue>();
-        ((MisleadingQueue)(object)queue).Inner = new SqliteCellQueueStore(_db);
+        ((MisleadingQueue)queue).Inner = new SqliteCellQueueStore(_db);
         var events = new Events();
         using var gate = new SemaphoreSlim(1);
         await using var host = new CellHost(new CellId(1), new CellHostServices(new SqliteCellLeaseStore(_db), new SqliteFlowStore(_db),

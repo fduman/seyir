@@ -1,7 +1,6 @@
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Flows;
 using Seyir.Core.Nexus;
-using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;

@@ -102,7 +102,7 @@
     /// <summary>Kurallar ne sıklıkla okunur (banner ve menüdeki sayı).</summary>
     private static readonly TimeSpan RulesRefresh = TimeSpan.FromSeconds(10);
 
-    private IReadOnlyList<Seyir.Protocol.Admin.WorkflowRuleInfo>? _activeRules;
+    private IReadOnlyList<Protocol.Admin.WorkflowRuleInfo>? _activeRules;
     private string? _rulesFor;
 
     private static readonly (string Key, string Icon, string Title)[] Themes =

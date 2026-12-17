@@ -179,10 +179,9 @@ public sealed partial class OperatorServiceEndpoint
             }
         }
         var data = new NexusEndpointData();
-        switch (spec?.Target?.VariantCase ?? EndpointTarget.VariantOneofCase.None)
+        switch (spec?.Target)
         {
-            case EndpointTarget.VariantOneofCase.Worker:
-                var worker = spec!.Target.Worker;
+            case { VariantCase: EndpointTarget.VariantOneofCase.Worker, Worker: var worker }:
                 data.Worker = new NexusEndpointData.Types.Worker { TaskQueue = worker.TaskQueue };
                 if (worker.Namespace.Length == 0)
                 {
@@ -197,8 +196,7 @@ public sealed partial class OperatorServiceEndpoint
                     issues.Add($"invalid target task queue: \"{issue}\"");
                 }
                 break;
-            case EndpointTarget.VariantOneofCase.External:
-                string url = spec!.Target.External.Url;
+            case { VariantCase: EndpointTarget.VariantOneofCase.External, External.Url: var url }:
                 data.External = new NexusEndpointData.Types.External { Url = url };
                 if (url.Length == 0)
                 {

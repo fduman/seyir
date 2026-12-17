@@ -158,7 +158,7 @@ public static class StartWithText
         }
         try
         {
-            foreach (var detail in Seyir.Protocol.Rpc.Status.Parser.ParseFrom(bytes).Details)
+            foreach (var detail in Protocol.Rpc.Status.Parser.ParseFrom(bytes).Details)
             {
                 if (detail.TryUnpack<MultiOperationExecutionFailure>(out var failure))
                 {

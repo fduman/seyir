@@ -3629,7 +3629,7 @@ public sealed partial class FlowMachine
     /// üretilir): StartToClose ve ScheduleToStart yoksa ScheduleToClose'a eşitlenir ve onu aşamaz; ayarlanmamış süreler
     /// olayda yer almaz.
     /// </summary>
-    private StepInfo ScheduleStep(ScheduleActivityTaskCommandAttributes a, long completedEventId, DateTimeOffset now, TimeSpan startDelay = default)
+    private void ScheduleStep(ScheduleActivityTaskCommandAttributes a, long completedEventId, DateTimeOffset now, TimeSpan startDelay = default)
     {
         var scheduleToClose = Positive(a.ScheduleToCloseTimeout);
         var startToClose = Positive(a.StartToCloseTimeout) ?? scheduleToClose;
@@ -3694,7 +3694,6 @@ public sealed partial class FlowMachine
         {
             AddStepTasks(step, now);
         }
-        return step;
     }
 
     /// <summary>

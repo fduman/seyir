@@ -253,10 +253,10 @@ public abstract class LaneStoreContract : IAsyncLifetime
         Assert.True(await Store.AppendAsync(Lane, epoch, [T(5L << 32, 3), T((5L << 32) + 1, 4, subqueue: 1)], Ct));
 
         var level = await ReadAsync(Lane, 10);
-        Assert.Equal(new long[] { 1, 2, 5L << 32 }, level.Select(t => t.TaskNo));
+        Assert.Equal(new[] { 1, 2, 5L << 32 }, level.Select(t => t.TaskNo));
         Assert.All(level, t => Assert.Equal((LaneSubqueues.Default, 0L), (t.Subqueue, t.Pass)));
         Assert.Equal(new byte[] { 1, 2, 3 }, level.Select(t => t.Payload.Data.Span[0]));
-        Assert.Equal(new long[] { 2, 5L << 32 }, (await Store.ReadAsync(Lane, LaneSubqueues.Default, level[0].Cursor, 10, Ct)).Select(t => t.TaskNo));
+        Assert.Equal(new[] { 2, 5L << 32 }, (await Store.ReadAsync(Lane, LaneSubqueues.Default, level[0].Cursor, 10, Ct)).Select(t => t.TaskNo));
         Assert.Single(await Store.ReadAsync(Lane, LaneSubqueues.Default, LaneCursor.Start, 1, Ct));
         Assert.Equal(4, await Store.CountAsync(Lane, 100, Ct));
 

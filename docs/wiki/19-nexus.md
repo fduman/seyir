@@ -195,12 +195,12 @@ sequenceDiagram
 
 1. API komutlardaki endpoint adlarını kayıttan çözer (`TurnCompletion.NexusEndpoints`). Kümede biçim düzeyi 7
    (`RecordFormats.NexusOperation`) yoksa çözmez ve makine komutu `FeatureDisabled` ile reddeder.
-2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L111) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
+2. [`FlowMachine.ScheduleNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L110) olayı yazar, `NexusOperationInfo` kaydını ve `OutboundRecord`'u ekler. Girdi yalnızca
    olaydadır; kayıt onu taşımaz. İstek kimliği 128 bit rastgeledir: handler tekrarı onunla tanır, geri çağrının
    kanıtı da odur (§5.4).
 3. [`NexusOutboundHandler.CallAsync`](../../src/Seyir.Core/Nexus/NexusOutboundHandler.cs#L55) işlemin hâlâ bu denemeyi beklediğine bakar (`NexusCallOf`), endpoint'i kimliğiyle, silinmişse adıyla
    bulur, isteği geri çağrının adresiyle (`Callback`, `CallbackHeader`) kurar ve hedefin lane'ine verir.
-4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L240) ile yazılır.
+4. Cevap [`NexusFailures.Classify`](../../src/Seyir.Core/Nexus/NexusFailures.cs#L35) ile sonuca çevrilir ve [`FlowMachine.RecordNexusOutcome`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L239) ile yazılır.
 
 Eşzamanlı işlem çağıranın flow'una iki yazıdır: zamanlama (turn'ün tamamlanmasıyla aynı yazı) ve sonuç.
 
@@ -342,7 +342,7 @@ sequenceDiagram
 
 ### 5.4 Çağıran tarafı
 
-[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L336) sonucu uygular:
+[`FlowMachine.CompleteNexusOperation`](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs#L335) sonucu uygular:
 
 - **Kanıt** istek kimliğidir (128 bit rastgele). Jeton (`NexusCallbackToken`) realm, flow, run, zamanlama olayı ve istek
   kimliğini taşır, imzalı değildir; kimliği tutmayan sonuç `Invalid` olur.

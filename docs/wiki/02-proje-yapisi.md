@@ -144,7 +144,7 @@ dönüşür. Test projeleri `OutputType=Exe` olur (xunit v3) ve `Xunit` isim ala
 
 `global.json`: SDK `11.0.100` (`rollForward: latestFeature`), test koşucusu `Microsoft.Testing.Platform`.
 
-`.editorconfig` kod stilini belirler, `EnforceCodeStyleInBuild` da onu build'de zorlar.
+`.editorconfig` kod stilini belirler, `EnforceCodeStyleInBuild` da onu build'de zorlar. `resharper_*` anahtarları yalnızca Rider'ın incelemelerini ayarlar. İncelenmiş yanlış alarmlar gerekçesiyle, mümkünse dosya bazında kapatılır.
 
 ## Çalışma zamanı topolojisi (tek bakışta)
 

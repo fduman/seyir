@@ -1162,14 +1162,6 @@ public sealed partial class Lane : IDisposable
         }
     }
 
-    private void MarkStoreMayHaveMore()
-    {
-        lock (_lock)
-        {
-            MarkStoreMayHaveMoreLocked();
-        }
-    }
-
     private void MarkStoreMayHaveMoreLocked()
     {
         foreach (var q in _subqueues)

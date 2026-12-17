@@ -112,6 +112,6 @@ public sealed class BatchWindowTests
         Assert.Equal(2500, BatchRunner.RateOf(0, 2500)); // küme tavanı
         Assert.Equal(2500, BatchRunner.RateOf(10_000, 2500)); // istek küme tavanını aşamaz
         Assert.Equal(10, BatchRunner.RateOf(10, 2500));
-        Assert.Equal(0, new Seyir.Features.Node.BatchOptions().MaxOperationsPerSecond);
+        Assert.Equal(0, new Features.Node.BatchOptions().MaxOperationsPerSecond);
     }
 }

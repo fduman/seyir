@@ -118,13 +118,13 @@ public sealed class NexusAsyncOperationTests
     public async Task Operation_backed_by_a_workflow_returns_its_result()
     {
         await using var server = await TestServer.StartAsync();
-        await WithWorkersAsync(server, async (caller, handler, endpoint, queue) =>
+        await WithWorkersAsync(server, async (caller, _, endpoint, queue) =>
         {
             async Task<(string Result, List<string> Events)> RunAsync(string behaviour)
             {
                 var handle = await StartAsync(caller, endpoint, queue, $"order-{Guid.NewGuid():N}|{behaviour}");
-                string result = await handle.GetResultAsync();
-                return (result, [.. (await handle.FetchHistoryAsync()).Events.Select(e => e.EventType.ToString()).Where(e => e.StartsWith("Nexus", StringComparison.Ordinal))]);
+                string value = await handle.GetResultAsync();
+                return (value, [.. (await handle.FetchHistoryAsync()).Events.Select(e => e.EventType.ToString()).Where(e => e.StartsWith("Nexus", StringComparison.Ordinal))]);
             }
 
             var (result, events) = await RunAsync("hemen");

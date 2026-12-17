@@ -312,7 +312,7 @@ public sealed partial class WorkflowServiceEndpoint
         var schema = await node.SearchAttributes.GetAsync(realm, ct);
         try
         {
-            return VisibilityQueries.ParseActivityQuery(query ?? "", schema.Custom, node.Options.Time.GetUtcNow());
+            return VisibilityQueries.ParseActivityQuery(query, schema.Custom, node.Options.Time.GetUtcNow());
         }
         catch (VisibilityQueryException ex)
         {

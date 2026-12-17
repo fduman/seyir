@@ -214,7 +214,7 @@ public sealed class WorkflowRuleTests : IAsyncLifetime
     private async Task StoreWithBrokenRulesAsync()
     {
         var set = Set(5, Hold("good", TimeSpan.FromDays(30))); // düğüm testi gerçek saatle çalışır
-        set.BrokenRules.Add(new BrokenWorkflowRule { Raw = Google.Protobuf.ByteString.CopyFrom(0xFF, 0xFF, 0xFF) });
+        set.BrokenRules.Add(new BrokenWorkflowRule { Raw = ByteString.CopyFrom(0xFF, 0xFF, 0xFF) });
         set.BrokenRules.Add(new BrokenWorkflowRule { Raw = new WorkflowRule { Id = "no-expiry", RealmId = Realm.ToString(), Hold = true }.ToByteString() });
         var newer = Hold("newer", TimeSpan.FromHours(1), "FutureField = 'x'");
         newer.RealmId = OtherRealm.ToString();

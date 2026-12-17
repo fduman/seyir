@@ -133,10 +133,11 @@ public sealed partial class WorkflowServiceEndpoint
                     cancellation: timeout.Token);
             }
         }
-#pragma warning disable CA1031 // en iyi çaba: kapanış heartbeat'i hiçbir hatada ShutdownWorker'ı başarısız kılmaz
+#pragma warning disable CA1031
         catch (Exception)
 #pragma warning restore CA1031
         {
+            // en iyi çaba: kapanış heartbeat'i hiçbir hatada ShutdownWorker'ı başarısız kılmaz
         }
     }
 

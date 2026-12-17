@@ -29,7 +29,7 @@ public sealed record WorkflowFilter(string? WorkflowId = null, string? Type = nu
         && RangeSpan is null && string.IsNullOrWhiteSpace(Raw);
 
     /// <summary>Tanınan aralığın süresi; tanınmayan anahtar yok sayılır.</summary>
-    public TimeSpan? RangeSpan => Ranges.FirstOrDefault(r => r.Key == Range) is { Key: not null } r ? r.Span : null;
+    public TimeSpan? RangeSpan => Ranges.FirstOrDefault(x => x.Key == Range) is { Key: not null } r ? r.Span : null;
 
     /// <summary>Alanların <c>AND</c> ile birleşimi; aralık <paramref name="now"/>'a göre mutlak zamana çevrilir. Filtre yoksa boş.</summary>
     public string Build(DateTimeOffset now)

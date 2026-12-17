@@ -16,7 +16,7 @@ public sealed class ChaosClockTests
             "--Seyir:Chaos:Enabled=true");
         var clock = Assert.IsType<ChaosTimeProvider>(server.Services.GetRequiredService<TimeProvider>());
         Assert.Same(clock, server.Services.GetRequiredService<SeyirNodeOptions>().Time);
-        using var http = H2c(server);
+        using var http = Http2Client(server);
 
         Assert.Equal("offsetMs=3600000\n", await SendAsync(http, HttpMethod.Post, "/seyir/chaos/clock?offsetMs=3600000", HttpStatusCode.OK));
         Assert.Equal(TimeSpan.FromHours(1), clock.Offset);
@@ -41,7 +41,7 @@ public sealed class ChaosClockTests
     {
         await using var server = await TestServer.StartAsync();
         Assert.Same(TimeProvider.System, server.Services.GetRequiredService<TimeProvider>());
-        using var http = H2c(server);
+        using var http = Http2Client(server);
         await SendAsync(http, HttpMethod.Post, "/seyir/chaos/clock?offsetMs=1000", HttpStatusCode.NotFound);
     }
 
@@ -56,7 +56,7 @@ public sealed class ChaosClockTests
         Assert.Throws<ArgumentOutOfRangeException>(() => clock.Offset = TimeSpan.FromDays(2));
     }
 
-    private static HttpClient H2c(TestServer server) => new() { BaseAddress = new Uri($"http://localhost:{server.Port}") };
+    private static HttpClient Http2Client(TestServer server) => new() { BaseAddress = new Uri($"http://localhost:{server.Port}") };
 
     private static async Task<string> SendAsync(HttpClient http, HttpMethod method, string path, HttpStatusCode expected)
     {

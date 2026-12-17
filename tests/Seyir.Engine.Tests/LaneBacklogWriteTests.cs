@@ -20,13 +20,13 @@ public sealed class LaneBacklogWriteTests
     private sealed class Starter : ITaskStarter
     {
         public HashSet<string> Stale { get; } = [];
-        public List<string> Started { get; } = [];
+        public List<string> StartedFlows { get; } = [];
 
         public ValueTask<StartedTask?> TryStartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct)
         {
-            lock (Started)
+            lock (StartedFlows)
             {
-                Started.Add(record.FlowId);
+                StartedFlows.Add(record.FlowId);
             }
             return ValueTask.FromResult<StartedTask?>(Stale.Contains(record.FlowId) ? null
                 : new Started(new FlowRef(Realm, record.FlowId, Guid.Parse(record.RunId))));
@@ -105,18 +105,16 @@ public sealed class LaneBacklogWriteTests
     private sealed class UnreachableStarter : ITaskStarter
     {
         public HashSet<string> Unreachable { get; } = [];
-        public List<string> Started { get; } = [];
 
         public ValueTask<StartedTask?> TryStartAsync(DispatchRecord record, PollRequest poll, CancellationToken ct)
         {
             var flow = new FlowRef(Realm, record.FlowId, Guid.Parse(record.RunId));
-            lock (Started)
+            lock (Unreachable)
             {
                 if (Unreachable.Contains(record.FlowId))
                 {
                     throw new TaskStartUnavailableException(flow);
                 }
-                Started.Add(record.FlowId);
             }
             return ValueTask.FromResult<StartedTask?>(new Started(flow));
         }
@@ -249,7 +247,7 @@ public sealed class LaneBacklogWriteTests
 
         Assert.Equal("y", await PollFlowAsync(lane)); // x denenip sona alındı ve bekletiliyor
         Assert.Equal("z", await PollFlowAsync(lane));
-        lock (starter.Started)
+        lock (starter.Unreachable)
         {
             starter.Unreachable.Clear();
         }
@@ -280,7 +278,7 @@ public sealed class LaneBacklogWriteTests
 
         Assert.IsType<Started>(await lane.PollAsync(Poll(), LongPoll, Ct).AsTask().WaitAsync(TimeSpan.FromSeconds(5), Ct));
         Assert.Single(await store.ReadAllAsync(Key, 10, Ct)); // henüz silinmedi
-        Assert.Equal(["a"], starter.Started);
+        Assert.Equal(["a"], starter.StartedFlows);
 
         store.DeleteGate.SetResult();
         await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0);
@@ -341,7 +339,7 @@ public sealed class LaneBacklogWriteTests
         store.LoseNextAppend = true;
         await Assert.ThrowsAsync<LaneLostException>(() => lane.OfferAsync(Record("b"), Ct).AsTask());
         Assert.Null(await lane.PollAsync(Poll(), TimeSpan.FromMilliseconds(100), Ct));
-        Assert.Equal(["a"], starter.Started);
+        Assert.Equal(["a"], starter.StartedFlows);
 
         store.DeleteFails = false; // silici geri çekilip yeniden dener
         await WaitForAsync(() => store.ReadAllAsync(Key, 10, Ct).AsTask().Result.Count == 0);

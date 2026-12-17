@@ -145,12 +145,12 @@ public static class RuleText
         _ => action.ToString(),
     };
 
-    public static bool Holds(WorkflowRuleInfo rule) => rule?.Actions.Contains(WorkflowRuleAction.Hold) == true;
+    public static bool Holds(WorkflowRuleInfo rule) => rule.Actions.Contains(WorkflowRuleAction.Hold);
 
-    public static bool Blocks(WorkflowRuleInfo rule) => rule?.Actions.Contains(WorkflowRuleAction.BlockStart) == true;
+    public static bool Blocks(WorkflowRuleInfo rule) => rule.Actions.Contains(WorkflowRuleAction.BlockStart);
 
     /// <summary>Temporal API'siyle konmuş activity kuralı (activity başlarken duraklatır; süresiz olabilir).</summary>
-    public static bool PausesActivities(WorkflowRuleInfo rule) => rule?.Actions.Contains(WorkflowRuleAction.ActivityPause) == true;
+    public static bool PausesActivities(WorkflowRuleInfo rule) => rule.Actions.Contains(WorkflowRuleAction.ActivityPause);
 
     /// <summary>Kalan süre metni ("2 sa 5 dk kaldı", "doldu", süresiz kuralda "süresiz").</summary>
     public static string RemainingText(WorkflowRuleInfo rule, DateTimeOffset now)
@@ -192,5 +192,5 @@ public static class RuleText
     }
 
     public static string Spread(RuleSpread spread) =>
-        spread is null ? "" : string.Create(CultureInfo.CurrentCulture, $"{spread.Applied}/{spread.Total} düğüm uyguladı");
+        string.Create(CultureInfo.CurrentCulture, $"{spread.Applied}/{spread.Total} düğüm uyguladı");
 }

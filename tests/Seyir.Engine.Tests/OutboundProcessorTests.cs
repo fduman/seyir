@@ -237,7 +237,7 @@ public sealed class OutboundProcessorTests : IAsyncLifetime
         int failures = 0;
         var target = new Target
         {
-            Answer = _ => Interlocked.Increment(ref failures) <= 15 ? throw new Seyir.Core.Lanes.LaneUnavailableException("lane taşınıyor") : OutboundResult.Answered,
+            Answer = _ => Interlocked.Increment(ref failures) <= 15 ? throw new Core.Lanes.LaneUnavailableException("lane taşınıyor") : OutboundResult.Answered,
         };
         await using var run = Run(target, new OutboundOptions { MaxOpenPerDestination = 1 });
         await WaitUntilAsync(async () => await QueueLengthAsync() == 0);
@@ -252,7 +252,7 @@ public sealed class OutboundProcessorTests : IAsyncLifetime
         await EnqueueAsync("fast", 60);
         var target = new Target
         {
-            Answer = r => r.EndpointId == "moved" ? throw new Seyir.Core.Lanes.LaneBusyException("lane dolu") : OutboundResult.Answered,
+            Answer = r => r.EndpointId == "moved" ? throw new Core.Lanes.LaneBusyException("lane dolu") : OutboundResult.Answered,
         };
         await using var run = Run(target, new OutboundOptions { MaxSpan = 10 });
         await WaitUntilAsync(async () => await QueueLengthAsync() == 0);

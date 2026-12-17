@@ -20,7 +20,7 @@ public static class Palette
     {
         ArgumentNullException.ThrowIfNull(namespaces);
         ArgumentNullException.ThrowIfNull(recent);
-        string q = (query ?? "").Trim();
+        string q = query.Trim();
         var open = new List<PaletteItem>();
         if (q.Length > 0)
         {
@@ -80,8 +80,8 @@ public static class Palette
     /// <summary>Küçük harf ve Türkçe harflerin sade karşılığı (ı→i, ş→s, ğ→g, ü→u, ö→o, ç→c; İ→i).</summary>
     public static string Fold(string text)
     {
-        var sb = new StringBuilder(text?.Length ?? 0);
-        foreach (char c in text ?? "")
+        var sb = new StringBuilder(text.Length);
+        foreach (char c in text)
         {
             if (c is '\'' or '’')
             {

@@ -775,7 +775,7 @@ public sealed partial class FlowEngine
     private string? BlockOf(FlowStartRequest request) =>
         Rules is { HasBlocks: true } rules && request.Parent is null && request.Continuation is null && request.Schedule is null
             && request.Batch is null && request.Activity is null
-            ? rules.BlockOf(new global::Seyir.Core.Rules.RuleSubject(request.Realm, request.WorkflowType, request.FlowId, request.TaskQueue,
+            ? rules.BlockOf(new Rules.RuleSubject(request.Realm, request.WorkflowType, request.FlowId, request.TaskQueue,
                 _options.Time.GetUtcNow()))
             : null;
 
@@ -1225,12 +1225,12 @@ public sealed partial class FlowEngine
         // Ardılın Started olayı tek journal düğümüne sığmalı (aksi halde kapanış hiç yazılamaz): önce önceki hatanın
         // ayrıntısı, sonra son tamamlanma sonucu kırpılır. Girdi, header ve memo başlatmada tek tek sınırlandı.
         long budget = _options.MaxEventBatchBytes - 64 * 1024;
-        long Size() => (started.Input?.CalculateSize() ?? 0) + (started.Header?.CalculateSize() ?? 0)
+        long Size(FlowContinuation c) => (started.Input?.CalculateSize() ?? 0) + (started.Header?.CalculateSize() ?? 0)
             + (successor.Request.Memo?.CalculateSize() ?? 0) + (started.SearchAttributes?.CalculateSize() ?? 0)
-            + (continuation?.ContinuedFailure?.CalculateSize() ?? 0)
-            + successor.Request.Callbacks.Sum(c => c.CalculateSize())
-            + (continuation?.LastCompletionResult?.CalculateSize() ?? 0);
-        if (continuation is not null && Size() > budget && continuation.ContinuedFailure is { } failure)
+            + (c.ContinuedFailure?.CalculateSize() ?? 0)
+            + successor.Request.Callbacks.Sum(callback => callback.CalculateSize())
+            + (c.LastCompletionResult?.CalculateSize() ?? 0);
+        if (continuation is not null && Size(continuation) > budget && continuation.ContinuedFailure is { } failure)
         {
             continuation = continuation with
             {
@@ -1244,7 +1244,7 @@ public sealed partial class FlowEngine
                 },
             };
         }
-        if (continuation is not null && Size() > budget)
+        if (continuation is not null && Size(continuation) > budget)
         {
             continuation = continuation with { LastCompletionResult = null };
         }

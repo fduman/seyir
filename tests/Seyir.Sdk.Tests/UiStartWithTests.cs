@@ -196,10 +196,10 @@ public sealed class UiStartWithTests
     {
         var options = new UiOptions();
         var draft = new StartDraft { WorkflowId = "o-1", Type = "Order", TaskQueue = "orders", ConflictPolicy = WorkflowIdConflictPolicy.UseExisting };
-        const string Common = "--workflow-id o-1 --type Order --task-queue orders --id-conflict-policy UseExisting";
-        Assert.Equal($"temporal workflow signal-with-start {Common} --signal-name add --signal-input '\"a b\"' --signal-input 2 --namespace default",
+        const string common = "--workflow-id o-1 --type Order --task-queue orders --id-conflict-policy UseExisting";
+        Assert.Equal($"temporal workflow signal-with-start {common} --signal-name add --signal-input '\"a b\"' --signal-input 2 --namespace default",
             StartWithText.Cli(options, "default", draft, new StartWithDraft { Kind = StartWithKind.Signal, Name = "add", Input = "[\"a b\", 2]", Spread = true }).Text);
-        Assert.Equal($"temporal workflow execute-update-with-start {Common} --update-name put --namespace default",
+        Assert.Equal($"temporal workflow execute-update-with-start {common} --update-name put --namespace default",
             StartWithText.Cli(options, "default", draft, new StartWithDraft { Kind = StartWithKind.Update, Name = "put" }).Text);
         Assert.Equal(StartForm.Cli(options, "default", draft).Text, StartWithText.Cli(options, "default", draft, new StartWithDraft()).Text);
         Assert.DoesNotContain(StartWithText.ConflictPolicies(StartWithKind.Signal), p => p.Value == WorkflowIdConflictPolicy.Fail); // sunucu reddeder

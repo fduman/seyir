@@ -119,22 +119,22 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
             return OutboundResult.NotCalled;
         }
         var operation = work.Operation;
-        async ValueTask<OutboundResult> RecordAsync(Failure? failure, bool retryable, OutboundResult result)
+        async ValueTask<OutboundResult> RecordCancelAsync(Failure? error, bool retry, OutboundResult result)
         {
-            double? jitter = retryable ? Random.Shared.NextDouble() : null;
-            return Recorded(await WriteAsync(source, (m, now) => m.RecordNexusCancellation(record, operation.RequestId, failure, jitter, now), ct), record)
+            double? jitter = retry ? Random.Shared.NextDouble() : null;
+            return Recorded(await WriteAsync(source, (m, now) => m.RecordNexusCancellation(record, operation.RequestId, error, jitter, now), ct), record)
                 ? result
                 : OutboundResult.CellLost;
         }
 
         if (await transport.FindEndpointAsync(operation.EndpointId, operation.Endpoint, ct) is not { } endpoint)
         {
-            return await RecordAsync(NexusFailures.HandlerFailure(NexusFailures.NotFound, "endpoint not registered"), retryable: false, OutboundResult.NotCalled);
+            return await RecordCancelAsync(NexusFailures.HandlerFailure(NexusFailures.NotFound, "endpoint not registered"), retry: false, OutboundResult.NotCalled);
         }
         if (endpoint.TargetRealm is not { } target)
         {
-            return await RecordAsync(NexusFailures.HandlerFailure(NexusFailures.NotImplemented, "external endpoints are not supported by this Seyir server yet"),
-                retryable: false, OutboundResult.NotCalled);
+            return await RecordCancelAsync(NexusFailures.HandlerFailure(NexusFailures.NotImplemented, "external endpoints are not supported by this Seyir server yet"),
+                retry: false, OutboundResult.NotCalled);
         }
         var limit = RequestTimeout;
         var type = TimeoutType.Unspecified;
@@ -149,8 +149,8 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
         }
         if (limit < MinRequestTimeout)
         {
-            return await RecordAsync(new Failure { Message = "operation timed out", TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type } },
-                retryable: false, OutboundResult.NotCalled);
+            return await RecordCancelAsync(new Failure { Message = "operation timed out", TimeoutFailureInfo = new TimeoutFailureInfo { TimeoutType = type } },
+                retry: false, OutboundResult.NotCalled);
         }
         if (await ScheduledEventAsync(source, operation, ct) is not { } scheduled)
         {
@@ -175,7 +175,7 @@ public sealed class NexusOutboundHandler(FlowEngine engine, INexusTransport tran
         var answer = await OfferAsync(work.RealmName, operation.Endpoint, "CancelOperation", target, endpoint.Data.Worker.TaskQueue,
             new NexusTask { TaskId = Guid.CreateVersion7().ToString(), Request = request }, limit, ct);
         var (failure, retryable) = NexusFailures.ClassifyCancel(answer);
-        return await RecordAsync(failure, retryable, retryable ? OutboundResult.TargetFailed : OutboundResult.Answered);
+        return await RecordCancelAsync(failure, retryable, retryable ? OutboundResult.TargetFailed : OutboundResult.Answered);
     }
 
     private async ValueTask<NexusOfferResult> OfferAsync(string ns, string endpoint, string method, RealmId target, string taskQueue, NexusTask task,

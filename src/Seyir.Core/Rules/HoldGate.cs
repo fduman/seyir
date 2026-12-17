@@ -17,7 +17,7 @@ public static class HoldGate
 
     /// <summary>Dağıtım kaydı durduran bir kurala uyuyor mu.</summary>
     public static bool IsHeld(this WorkflowRuleBook? rules, DispatchRecord record) =>
-        rules is { HasHolds: true } && record is not null && SubjectOf(record.RealmId, record.FlowId, record.Facts) is { } subject
+        rules is { HasHolds: true } && SubjectOf(record.RealmId, record.FlowId, record.Facts) is { } subject
         && rules.HoldOf(subject) is not null;
 
     /// <summary>

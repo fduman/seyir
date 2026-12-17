@@ -2,7 +2,6 @@ using System.Security.Cryptography;
 using System.Text;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Nexus;
-using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Node;
 using Seyir.Protocol.Persistence;
@@ -345,7 +344,7 @@ public sealed partial class FlowMachine
             return FlowOpResult.Stale;
         }
         if (requestId.Length == 0 || operation.RequestId != requestId || completion.OutcomeCase == DeliverNexusCompletion.OutcomeOneofCase.None
-            || System.Text.Encoding.UTF8.GetByteCount(completion.OperationToken) > NexusOutboundHandler.MaxTokenBytes)
+            || Encoding.UTF8.GetByteCount(completion.OperationToken) > NexusOutboundHandler.MaxTokenBytes)
         {
             return FlowOpResult.Invalid;
         }

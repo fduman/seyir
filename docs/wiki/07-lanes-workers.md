@@ -276,7 +276,7 @@ elindeki her iş motorda kayıtlıdır, task token'ı geçerlidir ve tamamlanabi
 4. Yazı `false` dönerse (epoch tutmadı: başka sahip devraldı) lane sıfırlanır (`ResetIo`) ve partideki herkes
    [LaneLostException](../../src/Seyir.Core/Lanes/Lane.cs#L59) alır. `AppendAsync` istisna fırlatırsa sonucu belirsizdir:
    bütün seviyelerde `StoreMayHaveMore = true` yapılır ki yazılmış olabilecek işler sırası gelince store'dan okunsun.
-5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1548) ile belleğe
+5. Başarılı yazıdan sonra, hâlâ `_io` altında, her iş [AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1540) ile belleğe
    alınır (yalnızca işin seviyesinde `StoreMayHaveMore` yanlışsa ve bellekte yer varsa; aksi halde store'dan sırası gelince
    okunur, sıra korunur) ve iş başına bir bekleyen poller dürtülür.
 
@@ -355,9 +355,9 @@ Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L759)):
   (`TakeTaskOrWait`) aynı kurala uyar: biri "oku" deyip öbürü okunacak seviye bulamazsa poll beklemeden döner dururdu.
   Bellek sınırı bekletilen işlerle doluysa arkadakiler o işlerin yeniden denenme anına kadar bekler. Poll en çok `MaxUnavailableSkips = 3` kez sıradakine bakar, sonra istisna yukarı çıkar. Diğer istisnalar işi **başa** koyar.
   Başarılı ya da bayat iş `QueueDelete` ile silinmeye alınır; poll silmeyi beklemez.
-- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L2075) üç sonuçla biter. `Complete(started)` (sync match teklifi
+- Bekleme: [Waiter](../../src/Seyir.Core/Lanes/Lane.cs#L2067) üç sonuçla biter. `Complete(started)` (sync match teklifi
   işi verdi; `null` ise iş bayattı, boş dönülür), `Kick()` (backlog'a iş geldi, döngü başa döner), zaman aşımı.
-  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L2099): süre dolar ya da iptal olursa poller kendini listeden
+  [Waiter.WaitAsync](../../src/Seyir.Core/Lanes/Lane.cs#L2091): süre dolar ya da iptal olursa poller kendini listeden
   çıkarmayı dener; çıkaramazsa bir teklif onu almıştır ve teklifin sonucu (iptal edilmiş olsa bile) beklenir: başlatılmış
   iş kaybolmaz. Teklif `Kick` olduysa uyandırma `KickOne()` ile başka bir poller'a devredilir.
 - İptal edilmiş poller'lar `TakeWaiterLocked` sırasında atlanır, onlara iş verilmez.
@@ -366,11 +366,11 @@ Lane tarafı ([PollCoreAsync](../../src/Seyir.Core/Lanes/Lane.cs#L759)):
 belleği boş ama `StoreMayHaveMore` doğruysa önce o seviye okunur: daha öncelikli bir iş store'da dururken daha düşük
 öncelikli bir iş verilmez (Temporal: matching'in priority subqueue'ları).
 
-**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1181)): okunacak seviye
+**Backlog'dan okuma** ([EnsureBacklogLoadedAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1173)): okunacak seviye
 (`LoadTargetLocked`), belleğinde iş olan bir seviyeden önce gelen ve `StoreMayHaveMore` doğru olan ilk seviyedir; yoksa
 okunmaz. `_io` altında `ReadAsync(seviye, LoadedUpTo, BacklogReadBatch = 100)` yapılır. Store okuması
 (subqueue, pass, task_no) sırasıyla sonraki seviyelere de geçer: boş seviyeler ayrı ayrı yoklanmaz (ilk yükleme ve
-`Recheck` tek okuma). Okunan işler [AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1473) ile kendi seviyelerinin
+`Recheck` tek okuma). Okunan işler [AddLoaded](../../src/Seyir.Core/Lanes/Lane.cs#L1465) ile kendi seviyelerinin
 belleğine alınır; seviyesinin `LoadedUpTo`'sundan küçük ya da eşit olanlar (o seviyeden zaten okunmuş: bellekte, teslim
 edilmiş ya da park edilmiş) ve `_pendingDeletes` ya da `_deletedDuringLoad` içindekiler (teslim edilmiş, silinmeyi
 bekleyen ya da okuma sürerken silinmiş) atlanır. Okuma kısa kaldıysa okunan seviyeden sonuncusuna kadar hepsi, dolu
@@ -468,7 +468,7 @@ başlatır".
 
 ### 4.6 Teslim edilenlerin arka planda toplu silinmesi
 
-[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1223) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1255):
+[QueueDelete](../../src/Seyir.Core/Lanes/Lane.cs#L1215) → [DeletePendingAsync](../../src/Seyir.Core/Lanes/Lane.cs#L1247):
 
 - Silici tek bir arka plan görevidir (`_deleting` bayrağı). `_io`'yu **tutmaz**: ekleme ve yüklemeyle sıra beklemez;
   store silmeyi epoch'la korur. (Test: `Deletes_do_not_wait_for_a_slow_append`.)
@@ -513,7 +513,7 @@ başlatır".
 - Kaydın yeri: [SeyirNode.WorkerRegistryLane(realm)](../../src/Seyir.Features/Node/SeyirNode.cs#L250) =
   `LaneKey(realm, "/_sys/workers", Turn)`. Bu bir lane olarak **açılmaz**, yalnızca halkada sahip düğümü seçmek için
   kullanılır. `/_sys/` öneki kullanıcı task queue adlarında yasaktır (`LanePartitions.IsValidName`), çakışma olmaz.
-- [OnWorkerRegistryAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L153): sahip bu düğümse
+- [OnWorkerRegistryAsync](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.Workers.cs#L154): sahip bu düğümse
   yerelde, değilse (ve istek zaten iletilmemişse) sahibine iletir; sahip bilinmiyorsa `Unavailable`.
 - [Record](../../src/Seyir.Core/Workers/WorkerRegistry.cs#L46): anahtarsız heartbeat yok sayılır. Canlı kaydın yerine
   yalnızca daha yeni zamanlı heartbeat geçer; zamanlar eşit ya da yoksa kapanmış (`Shutdown`/`ShuttingDown`) bir worker
@@ -572,7 +572,7 @@ Temporal'da fairness, aynı öncelik seviyesindeki işleri `fairness_key`'ler (�
   Store seviye içinde (pass, task_no) sırasıyla okuduğu için ağırlığı 2 olan anahtar, 1 olanın iki katı sıklıkta iş
   alır; uzun süre işi olmayan anahtar sıranın başına girer ama birikmiş avans kazanmaz.
 - **Okuma konumunun altına yazma:** yeni anahtarın işi, okunmuş işlerden küçük pass alabilir. Yazı `_io` altında
-  olduğundan arada bir yükleme onu okumuş olamaz ([AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1548)): bellekte yer varsa
+  olduğundan arada bir yükleme onu okumuş olamaz ([AddAppended](../../src/Seyir.Core/Lanes/Lane.cs#L1540)): bellekte yer varsa
   sıradaki yerine konur (`InsertSortedLocked`), yoksa seviyenin konumu ona geri çekilir ve bellekteki daha büyük işler
   atılıp yeniden okunur (`RewindLocked`; yeniden okunan park edilmiş ya da başlatılmakta olan işler `ReleaseParked`'taki
   gibi bayat sayılır). Durdurulan workflow'un böyle bir işi doğrudan park edilir.

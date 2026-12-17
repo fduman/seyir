@@ -209,7 +209,7 @@ else if (_endpoints is { } endpoints)
         try
         {
             var names = (await Api.ListNamespacesAsync(_disposed.Token)).Select(n => n.Name).ToList();
-            if (_current != current || _op != op)
+            if (!ReferenceEquals(_current, current) || _op != op)
             {
                 return; // bu arada başka bir diyalog açıldı
             }

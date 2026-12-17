@@ -2,7 +2,6 @@ using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using Seyir.Core.Flows;
 using Seyir.Core.Nexus;
-using Seyir.Core.Ports;
 using Seyir.Core.Queues;
 using Seyir.Protocol.Persistence;
 using Temporalio.Api.Command.V1;
@@ -172,7 +171,8 @@ public sealed class FlowMachineNexusTests
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(alarm, T0.AddSeconds(1)));
         var second = Call(m.TakeChanges());
         Assert.Equal((2, 0), (second.Start.Attempt, second.DeferAttempt));
-        Assert.Equal((NexusOperationState.Scheduled, 2, null), (operation.State, operation.Attempt, operation.NextAttemptTime));
+        Assert.Equal((NexusOperationState.Scheduled, 2), (operation.State, operation.Attempt));
+        Assert.Null(operation.NextAttemptTime);
         Assert.Equal(FlowOpResult.Stale, m.FireAlarm(alarm, T0.AddSeconds(1)));
         Assert.Equal(FlowOpResult.Stale, m.RecordNexusOutcome(call, operation.RequestId, new NexusCallOutcome.Completed(null, []), T0)); // eski deneme
         Assert.Same(operation, m.NexusCallOf(second));
@@ -458,8 +458,8 @@ public sealed class FlowMachineNexusTests
         var (operation, _) = Scheduled(m);
         foreach (var completion in new[]
         {
-            new Seyir.Protocol.Node.DeliverNexusCompletion { ScheduledEventId = operation.ScheduledEventId, OperationToken = "tok" },
-            new Seyir.Protocol.Node.DeliverNexusCompletion
+            new Protocol.Node.DeliverNexusCompletion { ScheduledEventId = operation.ScheduledEventId, OperationToken = "tok" },
+            new Protocol.Node.DeliverNexusCompletion
             {
                 ScheduledEventId = operation.ScheduledEventId, OperationToken = new string('t', NexusOutboundHandler.MaxTokenBytes + 1), Completed = new(),
             },

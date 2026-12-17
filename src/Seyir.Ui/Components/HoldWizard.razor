@@ -134,7 +134,7 @@
     private string? _confirm;
     private long? _count;
     private string? _error;
-    private Seyir.Protocol.Admin.WorkflowRuleInfo? _rule;
+    private Protocol.Admin.WorkflowRuleInfo? _rule;
     private RuleSpread? _spread;
 
     /// <summary>Diyalog başına bir kural ve bir iş kimliği: yeniden deneme ikinci kural ya da iş yaratmaz.</summary>
@@ -199,7 +199,7 @@
     }
 
     /// <summary>Kural düğümlere yayılana kadar saniyede bir sorulur; sayı da tazelenir.</summary>
-    private void StartWatching(Seyir.Protocol.Admin.WorkflowRuleInfo rule)
+    private void StartWatching(Protocol.Admin.WorkflowRuleInfo rule)
     {
         StopWatching();
         _watch = CancellationTokenSource.CreateLinkedTokenSource(_disposed.Token);

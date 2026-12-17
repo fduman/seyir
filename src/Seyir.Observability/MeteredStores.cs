@@ -185,7 +185,7 @@ public sealed class MeteredJournalStore(IJournalStore inner, SeyirMetrics metric
 /// <summary>Kuyruk işlemleri Temporal'ın kategori adlarıyla: dispatch transfer, alarm timer, relay outbound.</summary>
 public sealed class MeteredCellQueueStore(ICellQueueStore inner, SeyirMetrics metrics) : ICellQueueStore
 {
-    private static readonly StoreOp EnqueueMessageToDLQ = new("Queue", "EnqueueMessageToDLQ");
+    private static readonly StoreOp EnqueueMessageToDlq = new("Queue", "EnqueueMessageToDLQ");
     private static readonly StoreOp[] Get = Names("Get{0}Tasks");
     private static readonly StoreOp[] RangeComplete = Names("RangeComplete{0}Tasks");
 
@@ -215,7 +215,7 @@ public sealed class MeteredCellQueueStore(ICellQueueStore inner, SeyirMetrics me
         MeteredStores.Track(metrics, SeyirMetrics.History, RangeComplete[(int)kind].Begin(), inner.RangeCompleteAsync(cell, epoch, kind, inclusiveMin, exclusiveMax, ct));
 
     public ValueTask<bool> ParkAsync(CellId cell, Epoch epoch, CellQueueKind kind, QueueKey key, CancellationToken ct) =>
-        MeteredStores.Track(metrics, SeyirMetrics.History, EnqueueMessageToDLQ.Begin(), inner.ParkAsync(cell, epoch, kind, key, ct));
+        MeteredStores.Track(metrics, SeyirMetrics.History, EnqueueMessageToDlq.Begin(), inner.ParkAsync(cell, epoch, kind, key, ct));
 }
 
 public sealed class MeteredLaneStore(ILaneStore inner, SeyirMetrics metrics) : ILaneStore

@@ -690,14 +690,14 @@ public abstract class StoreSetContract : IAsyncLifetime
     public async Task Branches_of_one_tree_are_isolated_even_with_the_same_node_ids()
     {
         // Reset çatalı: aynı ağaçta iki dal aynı düğüm numaralarını kullanır; okuma yalnızca istenen dalı görür.
-        var (tree, base_, fork) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-        await Append(tree, base_, node: 1, txn: 10, prev: 0, b: 1);
-        await Append(tree, base_, node: 4, txn: 20, prev: 10, b: 2);
+        var (tree, baseRun, fork) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await Append(tree, baseRun, node: 1, txn: 10, prev: 0, b: 1);
+        await Append(tree, baseRun, node: 4, txn: 20, prev: 10, b: 2);
         await Append(tree, fork, node: 4, txn: 30, prev: 10, b: 3);
 
         var page = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, fork, 4, 100, PageSize: 10, AnchorTxnId: 10), Ct);
         Assert.Equal(new long[] { 30 }, page.Nodes.Select(n => n.TxnId));
-        var baseTail = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, base_, 4, 100, PageSize: 10, AnchorTxnId: 10), Ct);
+        var baseTail = await Stores.Journal.ReadAsync(new JournalRead(Cell, tree, baseRun, 4, 100, PageSize: 10, AnchorTxnId: 10), Ct);
         Assert.Equal(new byte[] { 2 }, baseTail.Nodes.Single().Events.Data.ToArray());
     }
 

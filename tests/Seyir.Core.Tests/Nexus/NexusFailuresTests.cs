@@ -2,7 +2,6 @@ using Google.Protobuf;
 using Seyir.Core.Lanes;
 using Seyir.Core.Nexus;
 using Temporalio.Api.Enums.V1;
-using Temporalio.Api.Failure.V1;
 using Temporalio.Api.Nexus.V1;
 using NexusFailure = Temporalio.Api.Nexus.V1.Failure;
 using TemporalFailure = Temporalio.Api.Failure.V1.Failure;

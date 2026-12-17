@@ -310,7 +310,7 @@ public sealed class FlowMachineRetryTests
     }
 
     /// <summary>1. deneme düşer, 2. deneme geri çekilmeden sonra dağıtılır (başlamaz).</summary>
-    private static (FlowMachine Machine, long Step, DateTimeOffset Retry) WithUnstartedSecondAttempt()
+    private static (FlowMachine Machine, long Step) WithUnstartedSecondAttempt()
     {
         var (m, id) = WithActivity(a => a.ScheduleToCloseTimeout = Duration.FromTimeSpan(TimeSpan.FromSeconds(60)));
         m.RecordStepStarted(id, "p", "w", T0);
@@ -319,7 +319,7 @@ public sealed class FlowMachineRetryTests
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(new AlarmRecord { RealmId = m.Info.RealmId, FlowId = m.Info.FlowId, RunId = m.Info.RunId,
             StepRetry = new StepRetry { ScheduledEventId = id, Attempt = 2 } }, retry));
         m.TakeChanges();
-        return (m, id, retry);
+        return (m, id);
     }
 
     [Theory]
@@ -327,7 +327,7 @@ public sealed class FlowMachineRetryTests
     [InlineData(5)] // alarm geç işlendi: 2. denemenin ScheduleToStart'ı da dolmuş, ama son tarihi ScheduleToClose'dan sonra
     public void Unstarted_retry_attempt_times_out_as_schedule_to_close_even_when_the_alarm_is_late(int lateSeconds)
     {
-        var (m, id, _) = WithUnstartedSecondAttempt();
+        var (m, id) = WithUnstartedSecondAttempt();
         Assert.Equal(FlowOpResult.Ok, m.FireAlarm(SingleAlarmOf(m, id), T0.AddSeconds(60 + lateSeconds)));
         var timedOut = m.TakeChanges().Events.Single(e => e.EventType == EventType.ActivityTaskTimedOut).ActivityTaskTimedOutEventAttributes;
         Assert.Equal(TimeoutType.ScheduleToClose, timedOut.Failure.TimeoutFailureInfo.TimeoutType);

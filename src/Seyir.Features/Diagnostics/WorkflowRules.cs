@@ -142,7 +142,7 @@ public static class WorkflowRules
         // ---------------------------------------------------------------- iptal isteği
         if (d.WorkflowExtendedInfo?.CancelRequested == true)
         {
-            var requested = recentNewestFirst.FirstOrDefault(e => e.EventType == EventType.WorkflowExecutionCancelRequested);
+            var requested = recentNewestFirst.FirstOrDefault(h => h.EventType == EventType.WorkflowExecutionCancelRequested);
             var since = requested?.EventTime is { } t ? now - t.ToDateTimeOffset() : (TimeSpan?)null;
             bool stale = since > TimeSpan.FromMinutes(1);
             findings.Add(Make("workflow.cancel_requested", stale ? FindingSeverity.Warning : FindingSeverity.Info, "Workflow",

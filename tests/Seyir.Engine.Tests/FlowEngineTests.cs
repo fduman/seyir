@@ -668,11 +668,11 @@ public sealed class FlowEngineTests : IAsyncLifetime
     public async Task Retried_run_starts_with_the_input_of_the_failed_run()
     {
         var engine = NewEngine();
-        var input = new Temporalio.Api.Common.V1.Payloads { Payloads_ = { new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFromUtf8("order-42") } } };
+        var input = new Payloads { Payloads_ = { new Payload { Data = ByteString.CopyFromUtf8("order-42") } } };
         var request = Request() with
         {
             Input = input,
-            RetryPolicy = new Temporalio.Api.Common.V1.RetryPolicy { InitialInterval = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(1)), MaximumAttempts = 3 },
+            RetryPolicy = new RetryPolicy { InitialInterval = Google.Protobuf.WellKnownTypes.Duration.FromTimeSpan(TimeSpan.FromSeconds(1)), MaximumAttempts = 3 },
         };
         var first = await engine.StartAsync(request, Ct);
         var flow = new FlowRef(Realm, "order-1", first.RunId);
@@ -1179,7 +1179,6 @@ public sealed class FlowEngineTests : IAsyncLifetime
     [Fact]
     public async Task An_alarm_that_was_never_noted_is_found_after_the_idle_delay()
     {
-        var engine = NewEngine();
         var queue = new CountingQueueStore(_queue);
         var handler = new CountingAlarmHandler();
         var alarms = new AlarmProcessor(_cell, queue, handler, new QueueProcessorOptions { Time = _time, IdleDelay = TimeSpan.FromMinutes(1) });
@@ -1419,8 +1418,8 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var run = await engine.StartAsync(Request(), Ct);
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         long turn = await StartTurnAsync(engine, flow);
-        var input = new Temporalio.Api.Common.V1.Payloads();
-        input.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[4096]) });
+        var input = new Payloads();
+        input.Payloads_.Add(new Payload { Data = ByteString.CopyFrom(new byte[4096]) });
         var schedule = new Command
         {
             CommandType = CommandType.ScheduleActivityTask,
@@ -1892,10 +1891,10 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var run = await engine.StartAsync(Request(), Ct);
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         int limit = FlowMachineLimits.Default.MaxPayloadBytes;
-        var payload = new Temporalio.Api.Common.V1.Payloads();
-        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
-        var header = new Temporalio.Api.Common.V1.Header();
-        header.Fields.Add("big", new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
+        var payload = new Payloads();
+        payload.Payloads_.Add(new Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
+        var header = new Header();
+        header.Fields.Add("big", new Payload { Data = ByteString.CopyFrom(new byte[limit - 64]) });
 
         Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal("big", payload, header, "c", "r1", now), Ct)).Status);
 
@@ -1910,8 +1909,8 @@ public sealed class FlowEngineTests : IAsyncLifetime
         var run = await engine.StartAsync(Request(), Ct);
         var flow = new FlowRef(Realm, "order-1", run.RunId);
         long started = await StartTurnAsync(engine, flow);
-        var payload = new Temporalio.Api.Common.V1.Payloads();
-        payload.Payloads_.Add(new Temporalio.Api.Common.V1.Payload { Data = ByteString.CopyFrom(new byte[150]) });
+        var payload = new Payloads();
+        payload.Payloads_.Add(new Payload { Data = ByteString.CopyFrom(new byte[150]) });
         for (int i = 0; i < 6; i++)
         {
             Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, (m, now) => m.Signal($"s{i}", payload, null, "c", $"r{i}", now), Ct)).Status);

@@ -61,7 +61,7 @@ public sealed class NamespaceRegistryTests
             throw new NotSupportedException();
     }
 
-    private static readonly Dictionary<string, string> NoData = [];
+    private static readonly IReadOnlyDictionary<string, string> NoData = new Dictionary<string, string>();
 
     [Fact]
     public async Task Ids_are_derived_from_the_name_unless_already_used()

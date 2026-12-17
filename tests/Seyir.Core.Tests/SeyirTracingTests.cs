@@ -11,7 +11,7 @@ public sealed class SeyirTracingTests : IDisposable
     private readonly ActivityListener _listener = new()
     {
         ShouldListenTo = source => source.Name == SeyirTracing.Name,
-        Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+        Sample = (ref _) => ActivitySamplingResult.AllDataAndRecorded,
     };
 
     public SeyirTracingTests() => ActivitySource.AddActivityListener(_listener);

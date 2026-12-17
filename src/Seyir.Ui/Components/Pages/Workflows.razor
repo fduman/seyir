@@ -71,7 +71,7 @@
 </div>
 
 <div class="sy-chips" role="group" aria-label="Durum">
-    <a class="sy-chip @(_status is null ? "is-on" : "")" href="@Links.Workflows(Namespace, Applied, null)">
+    <a class="sy-chip @(_status is null ? "is-on" : "")" href="@Links.Workflows(Namespace, Applied)">
         Tümü @if (_counts is { } all) { <b>@all.Total</b> }
     </a>
     @foreach (var status in WorkflowQueries.Statuses)

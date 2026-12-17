@@ -46,7 +46,7 @@ public sealed class ApiMetadataTests
         Assert.False(ApiMetadata.Get("/temporal.api.workflowservice.v1.WorkflowService/NoSuchMethod").IsKnown);
         Assert.False(ApiMetadata.Get("/grpc.health.v1.Health/Watch").IsKnown);
         Assert.False(ApiMetadata.Get("").IsKnown);
-        Assert.False(ApiMetadata.Get(null!).IsKnown);
+        Assert.False(ApiMetadata.Get(null).IsKnown);
         Assert.Equal(
             [ApiMetadata.HealthCheck, ApiMetadata.WorkflowServicePrefix + "GetSystemInfo"],
             ApiMetadata.All.Where(e => e.Value.AlwaysAllowed).Select(e => e.Key).Order(StringComparer.Ordinal));
