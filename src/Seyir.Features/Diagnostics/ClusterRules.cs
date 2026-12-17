@@ -270,12 +270,16 @@ public static class ClusterRules
                 ("ortalama bekleme", Ms(x.SqliteWriteWaitAvgMs), $">= {Ms(SqliteWaitWarnMs)}"), ("yazı", Num(x.SqliteWritesPerSecond) + " /sn", "")));
         }
         long hits = w.Sum(s => s.FlowCacheHits), misses = w.Sum(s => s.FlowCacheMisses), evictions = w.Sum(s => s.FlowCacheEvictions);
+        bool forBytes = w.Sum(s => s.FlowCacheByteEvictions) * 2 > evictions; // atmaların çoğu hangi sınırdan
         if (evictions > 0 && hits + misses >= FlowCacheMinLookups && misses >= (hits + misses) * FlowCacheMissRatio)
         {
             findings.Add(Make("node.flow_cache_churn", FindingSeverity.Warning, node, "Flow önbelleği yetmiyor",
                 $"Son {Seconds(w)} içinde flow'ların %{Pct(100.0 * misses / (hits + misses))}'i önbellekte bulunamayıp veritabanından yeniden kuruldu ve "
                 + $"{evictions} flow önbellek dolduğu için atıldı. Her yeniden kurma geçmişi okur ve veritabanını yorar.",
-                "Seyir:Engine:MaxCachedFlows'u artırın (cell başına, varsayılan 2000, en çok 100000; önbellekteki flow başına ≈ 4 KB; düğümdeki toplam = değer × tuttuğu cell sayısı, "
+                forBytes
+                ? "Önbellek sayıdan önce bayt sınırına takılıyor: bekleyen activity girdileri, heartbeat ayrıntıları ya da signal'lar büyük. Seyir:Engine:MaxCachedMegabytes'ı artırın "
+                + "(cell başına, varsayılan 16; düğümdeki toplam = değer × tuttuğu cell sayısı, belleği buna göre hesaplayın) ya da büyük veriyi dışarıda saklayıp workflow'a adresini verin."
+                : "Seyir:Engine:MaxCachedFlows'u artırın (cell başına, varsayılan 2000, en çok 100000; önbellekteki flow başına ≈ 4 KB; düğümdeki toplam = değer × tuttuğu cell sayısı, "
                 + "belleği buna göre hesaplayın); bellek yetmiyorsa düğüm ekleyin.",
                 ("ıska oranı", "%" + Pct(100.0 * misses / (hits + misses)), $">= %{Pct(FlowCacheMissRatio * 100)}"), ("atılan", Int(evictions), "> 0")));
         }

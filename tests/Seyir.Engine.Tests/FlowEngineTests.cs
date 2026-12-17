@@ -212,6 +212,63 @@ public sealed class FlowEngineTests : IAsyncLifetime
         Assert.Equal(1, counting.Loads(closed)); // kapanmış olan ilk atılanlardandı
     }
 
+    private static Func<FlowMachine, DateTimeOffset, FlowOpResult> Signal(int bytes) => (m, now) => m.Signal(
+        "s", new Payloads { Payloads_ = { new Payload { Data = ByteString.CopyFrom(new byte[bytes]) } } }, null, "client", Guid.NewGuid().ToString(), now);
+
+    [Fact]
+    public async Task Cache_evicts_by_size_and_keeps_the_flow_in_use()
+    {
+        var counting = new CountingFlowStore(_flows);
+        var counters = new NodeCounters();
+        var engine = new FlowEngine(_cell, counting, _journal, new FlowEngineOptions { MaxCachedBytes = 1 << 20, Counters = counters, Time = _time });
+        var flows = new List<FlowRef>();
+        for (int i = 0; i < 12; i++)
+        {
+            var flow = new FlowRef(Realm, $"big-{i}", (await engine.StartAsync(Request($"big-{i}", $"req-{i}"), Ct)).RunId);
+            await StartTurnAsync(engine, flow); // turn çalışırken signal gelen kutusunda (bellekte) kalır
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, Signal(200_000), Ct)).Status);
+            flows.Add(flow);
+            Assert.True(engine.CachedBytes <= 1 << 20);
+        }
+        Assert.InRange(engine.CachedFlows, 2, 5);
+        var read = counters.Read();
+        Assert.True(read.FlowCacheByteEvictions > 0);
+        Assert.Equal(read.FlowCacheEvictions, read.FlowCacheByteEvictions); // sayı sınırı hiç dolmadı
+        Assert.Equal(0, counting.Loads(flows[^1]));
+        Assert.Equal(1, await engine.ReadAsync(flows[0], m => m.Inbox.Count, Ct)); // atılan flow kayıttan eksiksiz gelir
+        Assert.Equal(1, counting.Loads(flows[0]));
+
+        // Tek başına sınırdan büyük flow: ardışık işlemlerde yeniden yüklenmez, başkası kullanılınca atılır.
+        var huge = flows[0];
+        for (int i = 0; i < 8; i++)
+        {
+            Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(huge, Signal(200_000), Ct)).Status);
+        }
+        Assert.Equal(1, counting.Loads(huge));
+        Assert.Equal(1, engine.CachedFlows);
+        Assert.True(engine.CachedBytes > 1 << 20);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.StartAsync(Request("small", "req-small"), Ct)).Status);
+        Assert.True(engine.CachedBytes < 100_000);
+        Assert.Equal(1, engine.CachedFlows);
+    }
+
+    [Fact]
+    public async Task Cached_size_follows_the_flow_and_returns_to_zero()
+    {
+        var engine = NewEngine();
+        var flow = new FlowRef(Realm, "order-1", (await engine.StartAsync(Request(), Ct)).RunId);
+        long small = engine.CachedBytes;
+        Assert.InRange(small, 1, 20_000);
+        long started = await StartTurnAsync(engine, flow);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow, Signal(500_000), Ct)).Status);
+        Assert.InRange(engine.CachedBytes, 500_000, 530_000);
+        Assert.Equal(FlowCallStatus.Ok, (await engine.UpdateAsync(flow,
+            (m, now) => m.CompleteTurn(started, new TurnCompletion([], "worker"), now), Ct)).Status); // signal journal'a geçti
+        Assert.InRange(engine.CachedBytes, 1, 20_000);
+        Assert.True(await engine.CloseRealmAsync(Realm, Ct));
+        Assert.Equal(0, engine.CachedBytes);
+    }
+
     /// <summary>Store'dan flow yüklemelerini sayar (önbellekten atılan flow yeniden okunur).</summary>
     private sealed class CountingFlowStore(IFlowStore inner) : IFlowStore
     {

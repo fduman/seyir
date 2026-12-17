@@ -193,7 +193,7 @@ classDiagram
   ([SqliteCellLeaseStore.cs](../../src/Seyir.Persistence.Sqlite/SqliteCellLeaseStore.cs#L7),
   [SqliteDatabase.cs](../../src/Seyir.Persistence.Sqlite/SqliteDatabase.cs#L77)).
 - **`StateTooLargeException`:** "Durum ya da transaction veritabanı sınırını aşıyor; kısmi yazı bırakılmaz." `FlowEngine`
-  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L881)). **Kodda hiçbir
+  bunu yakalayıp `LimitExceeded` döner ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L902)). **Kodda hiçbir
   adapter bu istisnayı atmıyor** (grep ile doğrulandı); boyut sınırları bugün çekirdekte (`FlowMachineLimits`, journal
   düğümü 8 MB) uygulanıyor.
 - **`JournalConflictException`:** Aynı (düğüm, txn) farklı içerikle ikinci kez yazıldı: çağıranda mantık hatası
@@ -280,7 +280,7 @@ adapter'da da tek başına yazıyla ortaktır (`PostgresJournalWrites`, `SqliteJ
   alır (yazı biletinden, cell içinde artan; [FlowCodec.cs](../../src/Seyir.Core/Flows/FlowCodec.cs) `TxnIdOf`) ve bir
   önceki geçerli düğümün txn'ini (`PrevTxnId`) taşır. Böylece düğümler bağlı bir zincir oluşturur.
 - Motorun düğümleri **flow yazısıyla aynı transaction'da** gider (`CreateFlowRequest.Journal`, `UpdateFlowRequest.Journal`;
-  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1767)): yazı başına tek commit, başarısız
+  [FlowEngine.AddJournalAppends](../../src/Seyir.Core/Flows/FlowEngine.cs#L1791)): yazı başına tek commit, başarısız
   yazı düğüm bırakmaz. Temporal'ın SQL deposu history'yi ayrı transaction'da önce yazar ("önce history, sonra durum");
   Seyir bunu eskiden aynen yapıyordu ve her başlatma iki dayanıklı commit (PostgreSQL'de iki WAL fsync'i) ödüyordu.
   Txn kimlikleri G/Ç'den önce yazı biletinden geldiği için ayrı commit'e doğruluk açısından gerek yoktur.
@@ -637,7 +637,7 @@ istisnasıdır; sahte saatle yapılan testler bu yolları etkileyemez.
 | --- | --- |
 | `flow_run.info` | `FlowInfo` ([flow.proto:22](../../protos/seyir/persistence/v1/flow.proto#L22)): kimlikler, zaman aşımları, journal ucu (`last_journal_node_id/txn_id`), `TurnInfo`, sayaçlar, zincir (continue-as-new/retry/cron), ebeveyn/kök, update'ler, sticky, dal ataları, search attribute ve memo, standalone activity (`kind=1`), schedule (`kind=2`, `ScheduleState`) ve batch (`kind=3`, `BatchState`; sorgulu terminate'in yeniden tarama sayısı `rescans`, [16](16-batch.md)) alanları; `chain_start_time` (zincirin ilk run'ının başlangıcı, workflow kuralları için); schedule'da kuralın engellediği çalışma sayısı (`rule_blocked_count`, `last_blocking_rule`); workflow duraklatması
 (`pause` = `FlowPause`: zaman, kimlik, gerekçe, istek kimliği; [06 §10](06-flow-ozellikler.md)) |
-| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:404](../../src/Seyir.Core/Flows/FlowCodec.cs#L404)) |
+| `flow_part` kind 1 | `StepInfo` — **`scheduled` alanı boşaltılarak** yazılır ([FlowCodec.cs:404](../../src/Seyir.Core/Flows/FlowCodec.cs#L423)) |
 | `flow_part` kind 4 | `temporal.api.history.v1.ActivityTaskScheduledEventAttributes` (step'in input'u; heartbeat'te yeniden yazılmaz) |
 | `flow_part` kind 2 | `AlarmInfo` |
 | `flow_part` kind 3 | `LinkInfo` (signal/cancel/child/close/scheduled-start) |
@@ -682,7 +682,7 @@ Ayrıntılar:
 
 - `FlowEngine` adapter'dan gelen **her** beklenmeyen istisnayı "sonuç bilinmiyor" sayar (`outcomeKnown = false`, "kural 1
   delinmesin"); yalnızca `StateTooLargeException` ve `JournalConflictException` hariç (ikisinde de adapter kesin olarak
-  hiçbir şey yazmamıştır; [FlowEngine.cs:1670](../../src/Seyir.Core/Flows/FlowEngine.cs#L1730)).
+  hiçbir şey yazmamıştır; [FlowEngine.cs:1670](../../src/Seyir.Core/Flows/FlowEngine.cs#L1753)).
 - PostgreSQL'de journal düğümleri koşulların ardından, yazılarla aynı batch'te gider (güncellemede ve oluşturmada
   koşullar + düğümler + yazılar tek batch). Eklenmeyen düğüm yoksa (olağan yol) ek gidiş-dönüş yoktur.
 - PostgreSQL'de **güncelleme iki gidiş-dönüştür** (kural 8): koşullar (epoch `FOR SHARE`, run satırının sürüm koşullu
@@ -759,11 +759,11 @@ sequenceDiagram
     end
 ```
 
-Kaynaklar: açılış [SeyirHost.cs:556](../../src/Seyir.Server/SeyirHost.cs#L653), iki geçişli `MigrateAsync`
-[SeyirHost.cs:643](../../src/Seyir.Server/SeyirHost.cs#L746), izleyici [SeyirHost.cs:702](../../src/Seyir.Server/SeyirHost.cs#L805),
-`ClearTicksBeforeContract = 3` [SeyirHost.cs:775](../../src/Seyir.Server/SeyirHost.cs#L878). Ek olarak düğüm üyeliğe
+Kaynaklar: açılış [SeyirHost.cs:556](../../src/Seyir.Server/SeyirHost.cs#L660), iki geçişli `MigrateAsync`
+[SeyirHost.cs:643](../../src/Seyir.Server/SeyirHost.cs#L753), izleyici [SeyirHost.cs:702](../../src/Seyir.Server/SeyirHost.cs#L812),
+`ClearTicksBeforeContract = 3` [SeyirHost.cs:775](../../src/Seyir.Server/SeyirHost.cs#L885). Ek olarak düğüm üyeliğe
 kaydolduktan sonra, cell sahiplenmeden önce kapalı kapıyla bir doğrulama daha yapılır (`verifySchema`,
-[SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L693)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
+[SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L700)): bilinmeyen contract adımı düğümü durdurur, geçici hatalar
 geri çekilmeyle (200 ms → 10 sn) yeniden denenir.
 
 **`MigrationRunner` korumaları** ([MigrationRunner.cs:54](../../src/Seyir.Persistence/MigrationRunner.cs#L54)):
@@ -1075,7 +1075,7 @@ Gerekenler:
    `ISchemaStep`'i kodla uygulayın (`ApplyAsync(session)` istediği oturum tipine cast eder; `SqlStep` yalnızca
    `ISqlSchemaSession` ile çalışır). Checksum'ı adım içeriğinden deterministik üretin.
 3. **Composition**: `SeyirHost`'ta `Seyir:Store` dalı (`AddStores<...>`, [SeyirHost.cs:254](../../src/Seyir.Server/SeyirHost.cs#L293))
-   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:571](../../src/Seyir.Server/SeyirHost.cs#L668)). Hazırlanmış
+   ve migration oturumu açan `open` fonksiyonu ([SeyirHost.cs:571](../../src/Seyir.Server/SeyirHost.cs#L675)). Hazırlanmış
    ifade önbelleği olan sürücülerde izleyicinin `schemaChanged` geri çağrısını bağlayın.
 4. **Görünürlük filtre çevirmeni**: `CatalogFilter` ağacının bütün düğümleri (§7.4), Temporal semantiği (önek büyük/küçük
    harf duyarlı ve joker yok; olumsuz liste/metin koşulları boş sütunu kapsar; bayt sırası karşılaştırma).

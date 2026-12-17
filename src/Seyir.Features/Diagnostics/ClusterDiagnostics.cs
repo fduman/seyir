@@ -150,6 +150,7 @@ public sealed class ClusterDiagnostics(ClusterDescriber describer, PeerClients p
             FlowCacheHits = s.FlowCacheHits,
             FlowCacheMisses = s.FlowCacheMisses,
             FlowCacheEvictions = s.FlowCacheEvictions,
+            FlowCacheByteEvictions = s.FlowCacheByteEvictions,
             QueueBehindMs = s.QueueBehindMs,
             QueueBehindKind = s.QueueBehindKind,
             QueueBehindCell = s.QueueBehindCell,

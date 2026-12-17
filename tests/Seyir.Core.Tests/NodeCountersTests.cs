@@ -38,10 +38,10 @@ public sealed class NodeCountersTests
         counters.WriteTicketWaited(TimeSpan.FromMilliseconds(150));
         counters.FlowCacheLookup(hit: true);
         counters.FlowCacheLookup(hit: false);
-        counters.FlowCacheEvicted(3);
+        counters.FlowCacheEvicted(3, forBytes: 2);
         counters.SqliteWriterWaited(TimeSpan.FromMilliseconds(2));
         var interval = counters.Read() - before;
-        Assert.Equal(new NodeCountersSnapshot(1, TimeSpan.FromMilliseconds(150).Ticks, 1, 1, 1, 3, 1, TimeSpan.FromMilliseconds(2).Ticks), interval);
+        Assert.Equal(new NodeCountersSnapshot(1, TimeSpan.FromMilliseconds(150).Ticks, 1, 1, 1, 3, 1, TimeSpan.FromMilliseconds(2).Ticks, 2), interval);
     }
 
     [Fact]

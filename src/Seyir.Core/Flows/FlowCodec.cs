@@ -364,6 +364,25 @@ public static class FlowCodec
         };
     }
 
+    /// <summary>Yazının eklediği ya da değiştirdiği parçaların toplam boyutu (<see cref="FlowInfo"/> hariç).</summary>
+    internal static long PartBytes(FlowMutation mutation)
+    {
+        static long Sum<TKey>(IReadOnlyDictionary<TKey, Blob> parts)
+        {
+            long bytes = 0;
+            if (parts.Count > 0)
+            {
+                foreach (var (_, part) in parts)
+                {
+                    bytes += part.Data.Length + FlowMachine.PartRetainedBytes;
+                }
+            }
+            return bytes;
+        }
+        return Sum(mutation.UpsertSteps) + Sum(mutation.UpsertStepInputs) + Sum(mutation.UpsertAlarms) + Sum(mutation.UpsertLinks)
+            + Sum(mutation.UpsertNexusOperations) + Sum(mutation.UpsertCallbacks) + (mutation.AppendInbox?.Data.Length ?? 0);
+    }
+
     private static IReadOnlyDictionary<long, Blob> EncodeNexus(FlowMachine machine, IEnumerable<long> ids)
     {
         if (machine.NexusOperations.Count == 0)

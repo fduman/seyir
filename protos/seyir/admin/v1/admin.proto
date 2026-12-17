@@ -253,6 +253,8 @@ message LoadSample {
   string slowest_task_queue = 42;
   string slowest_task_type = 43;
   double slowest_schedule_to_start_ms = 44;
+  // flow_cache_evictions'ın, sayı değil bayt sınırı (MaxCachedMegabytes) aşıldığı için atılan kısmı.
+  int64 flow_cache_byte_evictions = 45;
 }
 
 message DiagnoseWorkflowRequest {

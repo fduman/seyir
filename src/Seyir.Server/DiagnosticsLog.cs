@@ -135,7 +135,7 @@ public sealed partial class DiagnosticsLog : IHostedService, IDisposable
         string process = string.Create(CultureInfo.InvariantCulture,
             $"cpu={s.CpuPercent:F0}% mem={s.WorkingSetMb:F0}MB gcPause={s.GcPausePercent:F1}% poolDelay={s.ThreadPoolDelayMs:F0}ms poolQueue={s.ThreadPoolQueue} threads={s.ThreadPoolThreads}");
         string node = string.Create(CultureInfo.InvariantCulture,
-            $"cells={_node?.HostedCells.Count ?? 0} members={_node?.LiveAddresses.Count ?? 0} queueBehind={s.QueueBehindMs:F0}ms({s.QueueBehindKind}/{s.QueueBehindCell}) writeWaits={s.WriteWaits} writeWaitAvg={s.WriteWaitAvgMs:F1}ms cacheHit={s.FlowCacheHits} cacheMiss={s.FlowCacheMisses} cacheEvicted={s.FlowCacheEvictions}");
+            $"cells={_node?.HostedCells.Count ?? 0} members={_node?.LiveAddresses.Count ?? 0} queueBehind={s.QueueBehindMs:F0}ms({s.QueueBehindKind}/{s.QueueBehindCell}) writeWaits={s.WriteWaits} writeWaitAvg={s.WriteWaitAvgMs:F1}ms cacheHit={s.FlowCacheHits} cacheMiss={s.FlowCacheMisses} cacheEvicted={s.FlowCacheEvictions} cacheEvictedForBytes={s.FlowCacheByteEvictions}");
         string traffic = string.Create(CultureInfo.InvariantCulture,
             $"db={Text(s.DbConnectionsUsed)}/{Text(s.DbConnectionsMax)} dbPending={Text(s.DbPendingRequests)} dbTimeouts={Text(s.DbTimeouts)} store={s.StorePerSecond:F0}/s storeP95={Text(s.StoreP95Ms)}ms rpc={s.RpcPerSecond:F0}/s rpcP95={Text(s.RpcP95Ms)}ms scheduleToStartP95={Text(s.ScheduleToStartP95Ms)}ms");
         LogLoad(process, node, traffic);

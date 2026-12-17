@@ -183,7 +183,7 @@
             ["node.queue_behind"], _ => true),
         new("Flow önbelleği", "Önbellekte bulunan flow'ların oranı (gerisi veritabanından yeniden kuruldu).",
             s => s.FlowCacheHits + s.FlowCacheMisses > 0 ? 100.0 * s.FlowCacheHits / (s.FlowCacheHits + s.FlowCacheMisses) : null, Pct,
-            s => s.FlowCacheEvictions > 0 ? $"{s.FlowCacheEvictions} atıldı" : $"{s.FlowCacheMisses} yeniden kurma", _ => 100, ["node.flow_cache_churn"], _ => true),
+            s => s.FlowCacheEvictions > 0 ? $"{s.FlowCacheEvictions} atıldı{(s.FlowCacheByteEvictions > 0 ? $" ({s.FlowCacheByteEvictions} boyuttan)" : "")}" : $"{s.FlowCacheMisses} yeniden kurma", _ => 100, ["node.flow_cache_churn"], _ => true),
         new("Yazı bileti beklemesi", "Cell yazılarının başlamadan önce (task ID ayırma, kira yenilemesi) ortalama beklemesi.",
             s => s.WriteWaitAvgMs, Ms, s => s.SlowWriteWaits > 0 ? $"{s.SlowWriteWaits} yazı > 100 ms" : "", _ => 10, ["node.write_wait"], _ => true),
         new("SQLite yazarı", "SQLite'ın tek yazar kapısında ortalama bekleme.", s => s.HasSqliteWriteWaitAvgMs ? s.SqliteWriteWaitAvgMs : null, Ms,

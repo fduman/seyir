@@ -19,6 +19,14 @@ public sealed record FlowEngineOptions
     public int MaxCachedFlows { get; init; } = 2_000;
 
     /// <summary>
+    /// Önbellekteki flow'ların tuttuğu belleğin tahmini üst sınırı (bayt, cell başına;
+    /// <see cref="FlowMachine.EstimateRetainedBytes"/>). Sıradan flow'larda önce <see cref="MaxCachedFlows"/> dolar; bu sınır
+    /// bekleyen activity girdisi, heartbeat ayrıntısı ya da signal'ı büyük flow'lar içindir (flow başına megabaytlar).
+    /// Kullanımdaki flow'lar ve en son kullanılan çalışan flow atılmaz: sınır bu kadar aşılabilir.
+    /// </summary>
+    public long MaxCachedBytes { get; init; } = 16L << 20;
+
+    /// <summary>
     /// Önbellekten atılan kapanmış run'lardan en son bu kadarının kimliği (cell başına) hatırlanır: o run'ın bayat alarmları
     /// (zaman aşımları, timer'lar) veritabanından yüklenmeden <see cref="FlowCallStatus.Closed"/> sayılır. Kayıt başına
     /// ≈ 40 bayt (16384 × 16 cell ≈ 10 MB). 0: kapalı.
@@ -217,6 +225,7 @@ public sealed partial class FlowEngine
     private readonly ClosedRunSet _closedRuns; // yalnızca _entriesLock altında
     private readonly Lock _entriesLock = new();
     private long _useClock; // yalnızca _entriesLock altında
+    private long _cachedBytes; // kayıtların CountedBytes toplamı; yalnızca _entriesLock altında
     private readonly FlowQueryBuffer _queries = new();
     private readonly FlowUpdates _updates = new();
     private readonly System.Collections.Concurrent.ConcurrentDictionary<ITimer, byte> _speculativeTimers = new();
@@ -551,6 +560,18 @@ public sealed partial class FlowEngine
             lock (_entriesLock)
             {
                 return _entries.Count;
+            }
+        }
+    }
+
+    /// <summary>Önbellekteki flow'ların tuttuğu belleğin tahmini (<see cref="FlowEngineOptions.MaxCachedBytes"/>).</summary>
+    public long CachedBytes
+    {
+        get
+        {
+            lock (_entriesLock)
+            {
+                return _cachedBytes;
             }
         }
     }
@@ -1711,6 +1732,7 @@ public sealed partial class FlowEngine
 
         FlowWriteOutcome outcome;
         bool outcomeKnown = true;
+        long written = 0;
         IReadOnlyList<QueuedTask> queued = [], nextQueued = [];
         try
         {
@@ -1725,6 +1747,7 @@ public sealed partial class FlowEngine
             long firstTask = t.Start + nodes.Count + nextNodes.Count;
             queued = FlowCodec.AssignKeys(changes.Tasks, t, firstTask);
             var mutation = FlowCodec.ToMutation(machine, changes, entry.StateVersion, queued);
+            written = FlowCodec.PartBytes(mutation);
             if (next is not null)
             {
                 nextQueued = FlowCodec.AssignKeys(nextTasks, t, firstTask + changes.Tasks.Count);
@@ -1762,6 +1785,7 @@ public sealed partial class FlowEngine
         {
             case FlowWriteOutcome.Committed:
                 entry.StateVersion++;
+                entry.Resize(written);
                 return WriteResult.Committed;
             case FlowWriteOutcome.LeaseLost when !_cell.IsFencedByOwnRenewal(t):
                 entry.Forget();
@@ -2087,8 +2111,7 @@ public sealed partial class FlowEngine
             {
                 if (_entries.TryGetValue(flow, out var entry) && entry.Users == 0)
                 {
-                    _entries.Remove(flow);
-                    entry.Dispose();
+                    RemoveLocked(entry);
                 }
             }
         }
@@ -2156,6 +2179,7 @@ public sealed partial class FlowEngine
         }
         entry.Machine = FlowCodec.Load(record, _options.MachineLimits);
         entry.StateVersion = record.Snapshot.StateVersion;
+        entry.Measure();
         return true;
     }
 
@@ -2172,6 +2196,7 @@ public sealed partial class FlowEngine
                 {
                     entry.Machine = machine;
                     entry.StateVersion = stateVersion;
+                    entry.Measure();
                 }
             }
             finally
@@ -2207,36 +2232,47 @@ public sealed partial class FlowEngine
         {
             entry.Users--;
             entry.LastUsed = ++_useClock;
-            if (entry.Users == 0 && entry.Machine is null)
+            // Boyut flow'un kilidi altında ölçüldü. Başka kullanıcı varsa o an ölçüyor olabilir: son bırakan günceller.
+            if (entry.Users == 0)
             {
-                _entries.Remove(flow); // boş kayıt tutma
-                entry.Dispose();
+                _cachedBytes += entry.Bytes - entry.CountedBytes;
+                entry.CountedBytes = entry.Bytes;
+                if (entry.Machine is null)
+                {
+                    RemoveLocked(entry); // boş kayıt tutma
+                }
             }
-            if (_entries.Count > _options.MaxCachedFlows)
+            if (_entries.Count > _options.MaxCachedFlows || _cachedBytes > _options.MaxCachedBytes)
             {
                 EvictIdleLocked();
             }
         }
     }
 
+    private void RemoveLocked(Entry entry)
+    {
+        _entries.Remove(entry.Flow);
+        _cachedBytes -= entry.CountedBytes;
+        entry.Dispose();
+    }
+
     /// <summary>
     /// Kullanılmayan kayıtların bir kısmını atar (sınırın onda biri kadar yer açar): önce kapanmış run'lar, sonra en uzun
     /// süredir kullanılmayanlar. Sözlük sırasıyla atmak, boşalan yuvaları yeni girişler doldurduğu için en sıcak flow'ları
-    /// atıp store'dan yeniden yükletiyordu. Sıralama sınırın onda biri kadar bırakmada bir kez yapılır.
+    /// atıp store'dan yeniden yükletiyordu. Sıralama sınırın onda biri kadar bırakmada bir kez yapılır. Bayt sınırı aşıldıysa
+    /// aynı sırayla bayt için de onda bir yer açılır; en son kullanılan çalışan flow bayt için atılmaz (tek başına sınırdan
+    /// büyük bir flow her işlemde yeniden yüklenmesin).
     /// </summary>
     private void EvictIdleLocked()
     {
         int target = _options.MaxCachedFlows - Math.Max(1, _options.MaxCachedFlows / 10);
-        int excess = _entries.Count - target;
-        if (excess <= 0)
-        {
-            return;
-        }
+        int excess = _entries.Count > _options.MaxCachedFlows ? _entries.Count - target : 0;
+        long bytesTarget = _cachedBytes > _options.MaxCachedBytes ? _options.MaxCachedBytes - _options.MaxCachedBytes / 10 : long.MaxValue;
         // Sıra: önce kapanmışlar, sonra en uzun süredir kullanılmayan (çalışanlar en üst bitle arkaya düşer). Dizi havuzdan:
         // binlerce kayıtlık liste her atmada LOH'a düşüyordu. Kilit altında ve eşzamanlı (await yok).
         const long runningBit = 1L << 62;
         var idle = ArrayPool<(Entry Entry, long Order)>.Shared.Rent(_entries.Count);
-        int count = 0, evicted = 0;
+        int count = 0, evicted = 0, evictedForBytes = 0;
         try
         {
             foreach (var value in _entries.Values)
@@ -2247,17 +2283,21 @@ public sealed partial class FlowEngine
                 }
             }
             idle.AsSpan(0, count).Sort(static (a, b) => a.Order.CompareTo(b.Order));
-            for (int i = 0; i < count && i < excess; i++)
+            for (int i = 0; i < count && (i < excess || _cachedBytes > bytesTarget); i++)
             {
-                if (_entries.Remove(idle[i].Entry.Flow, out var removed))
+                var removed = idle[i].Entry;
+                bool forBytes = i >= excess;
+                if (forBytes && removed.LastUsed == _useClock && removed.Machine is { IsRunning: true })
                 {
-                    if (removed.Machine is { IsRunning: false })
-                    {
-                        _closedRuns.Add(removed.Flow.RunId); // kapanmış: bayat alarmları yüklemeden düşsün (FireAlarmAsync)
-                    }
-                    removed.Dispose();
-                    evicted++;
+                    break; // sıranın sonu: geriye yalnızca bu kaldı
                 }
+                if (removed.Machine is { IsRunning: false })
+                {
+                    _closedRuns.Add(removed.Flow.RunId); // kapanmış: bayat alarmları yüklemeden düşsün (FireAlarmAsync)
+                }
+                RemoveLocked(removed);
+                evicted++;
+                evictedForBytes += forBytes ? 1 : 0;
             }
         }
         finally
@@ -2265,7 +2305,7 @@ public sealed partial class FlowEngine
             idle.AsSpan(0, count).Clear(); // havuz atılan flow'ları bellekte tutmasın
             ArrayPool<(Entry Entry, long Order)>.Shared.Return(idle);
         }
-        _options.Counters.FlowCacheEvicted(evicted);
+        _options.Counters.FlowCacheEvicted(evicted, evictedForBytes);
     }
 
     /// <summary>Kullanıcısı (<see cref="Users"/>) kalmayınca sözlükten çıkarılır ve atılır; bekleyen yoktur.</summary>
@@ -2282,6 +2322,39 @@ public sealed partial class FlowEngine
         /// <summary>Son bırakılışın sırası (önbellekten atma sırası); yalnızca sözlük kilidi altında değişir.</summary>
         public long LastUsed { get; set; }
 
+        /// <summary>Makinenin tahmini boyutu; flow'un kilidi altında ölçülür.</summary>
+        public long Bytes { get; private set; }
+
+        /// <summary><see cref="Bytes"/>'ın toplama girmiş hâli; yalnızca sözlük kilidi altında değişir.</summary>
+        public long CountedBytes { get; set; }
+
+        private int _writesSinceMeasure;
+
+        /// <summary>Boyutu bütün parçaları gezerek ölçer.</summary>
+        public void Measure()
+        {
+            Bytes = Machine!.EstimateRetainedBytes();
+            _writesSinceMeasure = 0;
+        }
+
+        /// <summary>
+        /// Yazıdan sonra boyutu günceller. Binlerce parçalı flow'da her yazıda hepsini gezmemek için tam ölçüm parça sayısıyla
+        /// orantılı seyrektir (<see cref="PartsPerWrite"/>); arada yazılan parçalar eklenir, silinenler düşülmez (tahmin yukarı sapar).
+        /// </summary>
+        public void Resize(long written)
+        {
+            if (++_writesSinceMeasure * (long)PartsPerWrite >= Machine!.PartCount)
+            {
+                Measure();
+            }
+            else
+            {
+                Bytes += written;
+            }
+        }
+
+        private const int PartsPerWrite = 64;
+
         /// <summary>İşlem başlarken makinede spekülatif turn vardı; işlem yazılamadan biterse turn kaybolur.</summary>
         public bool SpeculativeAtRisk { get; set; }
 
@@ -2294,6 +2367,7 @@ public sealed partial class FlowEngine
             SpeculativeAtRisk = false;
             Machine = null;
             StateVersion = 0;
+            Bytes = 0;
         }
 
         public void Dispose() => Lock.Dispose();

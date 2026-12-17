@@ -53,6 +53,9 @@ public sealed class NodeLoadSample
     public long FlowCacheHits { get; init; }
     public long FlowCacheMisses { get; init; }
     public long FlowCacheEvictions { get; init; }
+
+    /// <summary>Atılanlardan bayt sınırı (<c>MaxCachedBytes</c>) için olanlar.</summary>
+    public long FlowCacheByteEvictions { get; init; }
     public double? SqliteWritesPerSecond { get; init; }
     public double? SqliteWriteWaitAvgMs { get; init; }
     public double QueueBehindMs { get; init; }
@@ -493,6 +496,7 @@ public sealed class NodeLoadMonitor : IHostedService, IDisposable
                 FlowCacheHits = Math.Max(0, c.FlowCacheHits),
                 FlowCacheMisses = Math.Max(0, c.FlowCacheMisses),
                 FlowCacheEvictions = Math.Max(0, c.FlowCacheEvictions),
+                FlowCacheByteEvictions = Math.Max(0, c.FlowCacheByteEvictions),
                 SqliteWritesPerSecond = counters.SqliteWrites > 0 ? c.SqliteWrites / seconds : null,
                 SqliteWriteWaitAvgMs = counters.SqliteWrites > 0 ? (c.SqliteWrites > 0 ? TimeSpan.FromTicks(c.SqliteWaitTicks).TotalMilliseconds / c.SqliteWrites : 0) : null,
                 QueueBehindMs = lag?.Behind.TotalMilliseconds ?? 0,

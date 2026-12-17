@@ -64,11 +64,11 @@ public sealed class ClusterDiagnosticsTests
         counters.WriteTicketWaited(TimeSpan.FromMilliseconds(10));
         counters.WriteTicketWaited(TimeSpan.FromMilliseconds(30));
         counters.FlowCacheLookup(hit: false);
-        counters.FlowCacheEvicted(2);
+        counters.FlowCacheEvicted(2, forBytes: 1);
         counters.SqliteWriterWaited(TimeSpan.FromMilliseconds(4));
         var sample = monitor.Collect();
         Assert.Equal(20, sample.WriteWaitAvgMs, 3);
-        Assert.Equal((0L, 1L, 2L), (sample.FlowCacheHits, sample.FlowCacheMisses, sample.FlowCacheEvictions));
+        Assert.Equal((0L, 1L, 2L, 1L), (sample.FlowCacheHits, sample.FlowCacheMisses, sample.FlowCacheEvictions, sample.FlowCacheByteEvictions));
         Assert.Equal(4, sample.SqliteWriteWaitAvgMs!.Value, 3);
         Assert.Equal(0, monitor.Collect().SqliteWriteWaitAvgMs); // SQLite deposu: yazı olmayan aralıkta sıfır, boş değil
         Assert.Equal((0d, ""), (sample.QueueBehindMs, sample.QueueBehindKind)); // düğüm verilmedi
@@ -256,6 +256,15 @@ public sealed class ClusterDiagnosticsTests
         Assert.Empty(Evaluate(cluster, Load("a", Cache(10, 30, 0), Cache(10, 30, 0), Cache(10, 30, 0)))); // atma yok: ilk yükleme
         Assert.Empty(Evaluate(cluster, Load("a", Cache(90, 5, 1), Cache(90, 5, 1), Cache(90, 5, 1)))); // ıska az
         Assert.Equal([("node.flow_cache_churn", FindingSeverity.Warning)], Evaluate(cluster, Load("a", Cache(30, 20, 10), Cache(30, 20, 10), Cache(30, 20, 0))));
+        // Öneri, atmaların çoğunun hangi sınırdan olduğuna göre.
+        string Advice(long forBytes) => Assert.Single(ClusterRules.Evaluate(cluster, [Load("a", Enumerable.Repeat(0, 3).Select(_ =>
+        {
+            var sample = Cache(30, 20, 10);
+            sample.FlowCacheByteEvictions = forBytes;
+            return sample;
+        }).ToArray())])).Recommendation;
+        Assert.Contains("MaxCachedFlows", Advice(2), StringComparison.Ordinal);
+        Assert.Contains("MaxCachedMegabytes", Advice(8), StringComparison.Ordinal);
     }
 
     [Fact]

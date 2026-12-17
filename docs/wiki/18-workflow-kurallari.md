@@ -233,7 +233,7 @@ yazılır ve bu kopya silinir (alarm başına bir kez).
   ([`SignalFromStart`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1259)).
 - Durdurulan run'da eager activity, aynı yazıda başlatılan sonraki turn (`ReturnNewTurn`) ve eager başlatma kapalıdır.
 - `FlowEngine.Admit`, bekleyen ya da kayıtlı olmayan yeni update'i `UpdateAdmissionKind.Held` ile reddeder
-  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1391)); `PlanQuery` `NotReady` döner (#L1427).
+  ([FlowEngine.cs](../../src/Seyir.Core/Flows/FlowEngine.cs#L1412)); `PlanQuery` `NotReady` döner (#L1427).
 - `RecordStepHeartbeat` durdurulan run'da `Paused` döner: SDK denemeyi bırakır, sonuç gelmezse `StartToClose` ateşlenir.
 - Durdurulmuşken biten activity denemesi (worker hatası, SDK'nın "duraklatıldı" üzerine bıraktığı denemenin iptal hatası,
   `StartToClose` ya da `Heartbeat` zaman aşımı) deneme hakkı tüketmez
@@ -280,7 +280,7 @@ activity retry politikasına göre yeniden denenir.
 ## Yeni başlatmayı engelleme (BLOCK_START)
 
 Karar başlatma yazısından önce, motorun başlatma kararında verilir
-([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L773)): yeni bir workflow run'ı doğacaksa (kayıt yok,
+([`FlowEngine.BlockOf`](../../src/Seyir.Core/Flows/FlowEngine.cs#L794)): yeni bir workflow run'ı doğacaksa (kayıt yok,
 kapanmış run'ın yerine ya da `TerminateExisting` ile çalışanın yerine) ve bir `BLOCK_START` kuralı uyuyorsa
 `FlowCallStatus.Blocked` döner, hiçbir şey yazılmaz. Koşul başlayacak run'a sorulur: `StartTime` şimdidir. Bir run'ın
 uyup uymadığı [`WorkflowRuleBook.BlockOf`](../../src/Seyir.Core/Rules/WorkflowRuleBook.cs#L192) ile bulunur.

@@ -17,7 +17,7 @@ public sealed class NodeCounters
     /// <summary>Bu süreden uzun süren yazı bileti beklemesi "yavaş" sayılır.</summary>
     public static readonly TimeSpan SlowWriteWait = TimeSpan.FromMilliseconds(100);
 
-    /// <summary>Bir şerit: sekiz sayaç (64 bayt) ve komşu şeritle aynı satırı (ve önceden getirilen komşu satırı) paylaşmamak için dolgu.</summary>
+    /// <summary>Bir şerit: dokuz sayaç (72 bayt) ve komşu şeritle aynı satırı (ve önceden getirilen komşu satırı) paylaşmamak için dolgu.</summary>
     [StructLayout(LayoutKind.Explicit, Size = 128)]
     private struct Stripe
     {
@@ -29,6 +29,7 @@ public sealed class NodeCounters
         [FieldOffset(40)] public long CacheEvictions;
         [FieldOffset(48)] public long SqliteWrites;
         [FieldOffset(56)] public long SqliteWaitTicks;
+        [FieldOffset(64)] public long CacheByteEvictions;
     }
 
     private readonly Stripe[] _stripes = new Stripe[(int)Math.Min(64, System.Numerics.BitOperations.RoundUpToPowerOf2((uint)Environment.ProcessorCount))];
@@ -60,12 +61,16 @@ public sealed class NodeCounters
         Interlocked.Increment(ref hit ? ref s.CacheHits : ref s.CacheMisses);
     }
 
-    /// <summary>Önbellek dolduğu için boştaki flow'lar atıldı.</summary>
-    public void FlowCacheEvicted(int count)
+    /// <summary>Önbellek dolduğu için boştaki flow'lar atıldı; <paramref name="forBytes"/> tanesi sayı değil bayt sınırı için.</summary>
+    public void FlowCacheEvicted(int count, int forBytes = 0)
     {
         if (count > 0)
         {
             Interlocked.Add(ref Mine.CacheEvictions, count);
+        }
+        if (forBytes > 0)
+        {
+            Interlocked.Add(ref Mine.CacheByteEvictions, forBytes);
         }
     }
 
@@ -79,7 +84,7 @@ public sealed class NodeCounters
 
     public NodeCountersSnapshot Read()
     {
-        long a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0;
+        long a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0, k = 0;
         for (int i = 0; i < _stripes.Length; i++)
         {
             ref var s = ref _stripes[i];
@@ -91,8 +96,9 @@ public sealed class NodeCounters
             f += Volatile.Read(ref s.CacheEvictions);
             g += Volatile.Read(ref s.SqliteWrites);
             h += Volatile.Read(ref s.SqliteWaitTicks);
+            k += Volatile.Read(ref s.CacheByteEvictions);
         }
-        return new(a, b, c, d, e, f, g, h);
+        return new(a, b, c, d, e, f, g, h, k);
     }
 }
 
@@ -100,12 +106,13 @@ public sealed class NodeCounters
 public readonly record struct NodeCountersSnapshot(
     long WriteWaits, long WriteWaitTicks, long SlowWriteWaits,
     long FlowCacheHits, long FlowCacheMisses, long FlowCacheEvictions,
-    long SqliteWrites, long SqliteWaitTicks)
+    long SqliteWrites, long SqliteWaitTicks, long FlowCacheByteEvictions = 0)
 {
     public static NodeCountersSnapshot operator -(NodeCountersSnapshot a, NodeCountersSnapshot b) => Subtract(a, b);
 
     public static NodeCountersSnapshot Subtract(NodeCountersSnapshot a, NodeCountersSnapshot b) => new(
         a.WriteWaits - b.WriteWaits, a.WriteWaitTicks - b.WriteWaitTicks, a.SlowWriteWaits - b.SlowWriteWaits,
         a.FlowCacheHits - b.FlowCacheHits, a.FlowCacheMisses - b.FlowCacheMisses, a.FlowCacheEvictions - b.FlowCacheEvictions,
-        a.SqliteWrites - b.SqliteWrites, a.SqliteWaitTicks - b.SqliteWaitTicks);
+        a.SqliteWrites - b.SqliteWrites, a.SqliteWaitTicks - b.SqliteWaitTicks,
+        a.FlowCacheByteEvictions - b.FlowCacheByteEvictions);
 }

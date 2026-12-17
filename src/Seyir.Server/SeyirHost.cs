@@ -378,11 +378,18 @@ public static class SeyirHost
                     ? cells : throw new InvalidOperationException($"Seyir:CellCount must be a positive integer, not '{cellText}'.")
                 : nodeOptions.CellCount,
             // Cell başına bellekte tutulan flow sayısı (Temporal: history.cacheMaxSize); küme analizinin flow cache bulgusu bunu önerir.
-            Engine = config["Seyir:Engine:MaxCachedFlows"] is { } cachedText
-                ? int.TryParse(cachedText, NumberStyles.None, CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 100_000
-                    ? nodeOptions.Engine with { MaxCachedFlows = cached }
-                    : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
-                : nodeOptions.Engine,
+            Engine = nodeOptions.Engine with
+            {
+                MaxCachedFlows = config["Seyir:Engine:MaxCachedFlows"] is { } cachedText
+                    ? int.TryParse(cachedText, NumberStyles.None, CultureInfo.InvariantCulture, out int cached) && cached is >= 10 and <= 100_000
+                        ? cached : throw new InvalidOperationException($"Seyir:Engine:MaxCachedFlows must be an integer between 10 and 100000 (per cell), not '{cachedText}'.")
+                    : nodeOptions.Engine.MaxCachedFlows,
+                // Aynı önbelleğin bellek sınırı (Temporal: history.hostLevelCacheMaxSizeBytes; orada düğüm geneli ve varsayılan kapalı): payload'ı büyük flow'lar sayıdan önce buna takılır.
+                MaxCachedBytes = config["Seyir:Engine:MaxCachedMegabytes"] is { } megabytesText
+                    ? int.TryParse(megabytesText, NumberStyles.None, CultureInfo.InvariantCulture, out int megabytes) && megabytes is >= 1 and <= 16_384
+                        ? (long)megabytes << 20 : throw new InvalidOperationException($"Seyir:Engine:MaxCachedMegabytes must be an integer between 1 and 16384 (per cell), not '{megabytesText}'.")
+                    : nodeOptions.Engine.MaxCachedBytes,
+            },
             // Poller ölçekleme önerileri (Temporal: PollerScalingDecision) ve worker'ların otomatik katılımı.
             Lanes = nodeOptions.Lanes with
             {
