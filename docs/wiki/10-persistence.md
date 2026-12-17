@@ -252,7 +252,7 @@ Veri tipleri:
 
 **PostgreSQL: tablo taraması yasağı.** `flow_part` ve `flow_inbox`'a dokunan transaction'lar (`GetAsync`, parça ya da
 gelen kutusu yazan `UpdateAsync`, `DeleteRunAsync`, `DeleteRealmRunsAsync`) batch'lerine `SET LOCAL enable_seqscan = off`
-koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L576)). Bu tablolarda az canlı satır, çok
+koyar ([`AddIndexOnly`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L595)). Bu tablolarda az canlı satır, çok
 yazma ve silme vardır: satır sayısı tahmini sıfıra yakınken ölü kayıtlarla şişmiş indeks planlayıcıya pahalı görünür ve tam
 anahtarla yapılan silme bütün tabloyu tarar (yükte onlarca saniyelik tıkanma). Ayar transaction'la biter, havuzdaki
 bağlantıda kalmaz (test: `Run_parts_are_never_found_by_scanning_the_table`). Bu tabloların birine yeni bir sorgu ekleyen
@@ -692,7 +692,12 @@ Ayrıntılar:
   current) aynıdır; yazı başına bir ifade ve bir satır kilidi WAL kaydı (`Heap/LOCK`) eksilir. Koşul tutmazsa istemci `ROLLBACK`,
   tutarsa `COMMIT` gönderir. Yazılar koşullardan sonra çalıştığı için anlam ayrı gidiş-dönüşlerle aynıdır. Bir yazı hata
   verirse koşul sonuçları zaten okunmuştur: koşul tutmuyorsa (ör. sonucu belirsiz commit'in tekrarında ardıl run ya da
-  görev anahtarı zaten var) sonuç koşula göre döner, tutuyorsa hata yeniden atılır. `flow_current` güncellemesi `IS DISTINCT FROM` ile yalnızca durum değiştiğinde satır yazar.
+  görev anahtarı zaten var) sonuç koşula göre döner, tutuyorsa hata yeniden atılır. `flow_current` güncellemesi yalnızca
+  kapanışta (ve `IS DISTINCT FROM` ile yalnızca fark varsa satır yazarak) batch'e konur. Süren run'ın yazısı bu satırı değiştirmez: denetimde
+  kilitlenip okunan satır yazının durumuyla karşılaştırılır, beklenmedik bir fark varsa aynı transaction'da ek bir gidiş-dönüşle düzeltilir
+  (`KeepsCurrentStatus`, test: `A_running_write_still_corrects_a_current_row_that_differs`).
+  Aynı yazının parçaları ve kuyruk görevleri ayrı ifadelerdir: `unnest` dizileriyle tek ifadede birleştirmek denendi (2026-12-17), ifade sayısı
+  %7–8 daha azaldı ama yürütme süresi bu ifadelerde arttı (yazı başına 2–3 satırda dizi açmanın bedeli), işlemci, WAL ve gecikme değişmedi; alınmadı.
   **Oluşturma da iki gidiş-dönüştür**, aynı düzenle
   ([PostgresFlowStore.cs:8](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L8),
   [`CreateAsync`](../../src/Seyir.Persistence.Postgres/PostgresFlowStore.cs#L21),

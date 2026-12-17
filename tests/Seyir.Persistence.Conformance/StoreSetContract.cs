@@ -389,6 +389,37 @@ public abstract class StoreSetContract : IAsyncLifetime
     }
 
     [Fact]
+    public async Task One_write_stores_many_parts_and_tasks_together()
+    {
+        // Bir yazının çok parçası ve görevi birlikte: içerikler karışmamalı, boş ve büyük içerik korunmalı.
+        var big = new Blob(Enumerable.Range(0, 70_000).Select(i => (byte)i).ToArray(), new BlobFormat(BlobFormat.Protobuf, 1));
+        var empty = new Blob(ReadOnlyMemory<byte>.Empty, new BlobFormat(BlobFormat.Protobuf, 2));
+        var snap = Snapshot("many", steps: new() { [1] = B(1), [2] = big, [3] = empty })
+            with { StepInputs = new Dictionary<long, Blob> { [1] = B(101), [2] = B(102) } };
+        await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snap), Ct);
+        var created = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(big.Data.ToArray(), created.Steps[2].Data.ToArray());
+        Assert.Equal((0, 2), (created.Steps[3].Data.Length, created.Steps[3].Format.Version));
+
+        QueuedTask[] tasks = [.. Enumerable.Range(1, 5).Select(i => new QueuedTask(CellQueueKind.Dispatch, new QueueKey(0, 900 + i), B((byte)i))),
+            new(CellQueueKind.Alarm, new QueueKey(5_000, 906), big)];
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            Mutation(snap.Flow, 1, upsertSteps: new() { [3] = B(33), [4] = B(4) }, deleteSteps: [1, 2], tasks: tasks)
+                with { UpsertAlarms = new Dictionary<string, Blob> { ["t'1"] = B(9), ["ç,{}"] = empty } }), Ct));
+        var updated = (await Stores.Flows.GetAsync(Cell, snap.Flow, Ct))!.Snapshot;
+        Assert.Equal(new long[] { 3, 4 }, updated.Steps.Keys.Order());
+        Assert.Equal(new byte[] { 33 }, updated.Steps[3].Data.ToArray());
+        Assert.Empty(updated.StepInputs);
+        Assert.Equal(new byte[] { 9 }, updated.Alarms["t'1"].Data.ToArray());
+        Assert.Equal(0, updated.Alarms["ç,{}"].Data.Length);
+
+        var dispatch = await Stores.Queue.ReadAsync(Cell, CellQueueKind.Dispatch, new QueueKey(0, 901), new QueueKey(0, 906), 10, Ct);
+        Assert.Equal(new byte[] { 1, 2, 3, 4, 5 }, dispatch.Tasks.Select(t => t.Payload.Data.Span[0]));
+        var alarm = Assert.Single((await Stores.Queue.ReadAsync(Cell, CellQueueKind.Alarm, new QueueKey(5_000, 0), new QueueKey(5_001, 0), 10, Ct)).Tasks);
+        Assert.Equal(big.Data.ToArray(), alarm.Payload.Data.ToArray());
+    }
+
+    [Fact]
     public async Task Step_inputs_are_a_separate_part_written_once_and_deleted_with_the_step()
     {
         var snap = Snapshot("inputs", steps: new() { [1] = B(1), [2] = B(2) }) with { StepInputs = new Dictionary<long, Blob> { [1] = B(101) } };

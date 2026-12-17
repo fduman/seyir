@@ -239,6 +239,24 @@ public sealed class PostgresStoreSetTests(PostgresFixture fixture) : StoreSetCon
     }
 
     [Fact]
+    public async Task A_running_write_still_corrects_a_current_row_that_differs()
+    {
+        // Süren run'ın yazısı current'a dokunmaz; satır beklenenden farklıysa aynı transaction'da düzeltilir.
+        var one = new Blob(new byte[] { 1 }, new BlobFormat(BlobFormat.Protobuf, 1));
+        var flow = new FlowRef(Realm, "summary", Guid.NewGuid());
+        var snapshot = new FlowSnapshot(flow, "req", FlowRunStatus.Running, 1, DateTimeOffset.UnixEpoch, 1, 3, 0, one,
+            new Dictionary<long, Blob>(), new Dictionary<string, Blob>(), new Dictionary<long, Blob>(), []);
+        Assert.Equal(FlowWriteOutcome.Committed, (await Stores.Flows.CreateAsync(new(Cell, Epoch, FlowCreateMode.BrandNew, snapshot), Ct)).Outcome);
+        var mutation = new FlowMutation(flow, 1, FlowRunStatus.Running, 1, 10, 7, one, new Dictionary<long, Blob>(), [],
+            new Dictionary<string, Blob>(), [], new Dictionary<long, Blob>(), [], null, false, []);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent, mutation), Ct));
+        Assert.Equal(7, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "summary", Ct))!.LastWriteVersion);
+        Assert.Equal(FlowWriteOutcome.Committed, await Stores.Flows.UpdateAsync(new(Cell, Epoch, FlowUpdateMode.UpdateCurrent,
+            mutation with { ExpectedStateVersion = 2, Status = FlowRunStatus.Closed, ExecutionStatus = 2 }), Ct));
+        Assert.Equal(FlowRunStatus.Closed, (await Stores.Flows.GetCurrentAsync(Cell, Realm, "summary", Ct))!.Status);
+    }
+
+    [Fact]
     public async Task Run_parts_are_never_found_by_scanning_the_table()
     {
         // Planlayıcının taramayı ucuz bulduğu durum: istatistikleri güncel, birkaç satırlık tablo.

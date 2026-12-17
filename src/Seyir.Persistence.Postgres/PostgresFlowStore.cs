@@ -181,6 +181,14 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
             return outcome;
         }
         await CheckJournalAsync(conn, tx, request.Journal, journal, ct);
+        if (KeepsCurrentStatus(request) && current is { } row
+            && (row.Status, row.ExecutionStatus, row.LastWriteVersion) != (m.Status, m.ExecutionStatus, m.LastWriteVersion))
+        {
+            // Beklenmeyen (bugün olmayan) durum: run sürüyor ama current satırındaki özet farklı. Satır kilitli; aynı transaction'da düzeltilir.
+            await using var fix = new NpgsqlBatch(conn, tx);
+            AddUpdateCurrent(fix, request.Cell, m);
+            await fix.ExecuteNonQueryAsync(ct);
+        }
         // 2. gidiş-dönüş: commit.
         await CommitAsync(tx, ct);
         return FlowWriteOutcome.Committed;
@@ -204,6 +212,24 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
         AddBlob(update.Parameters, m.Info);
         update.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.ExpectedStateVersion });
+    }
+
+    /// <summary>
+    /// Süren run'ın yazısı current satırını değiştirmez (durum kapanışta, run taşımada değişir): güncelleme batch'e konmaz,
+    /// denetimde okunan satırla karşılaştırılır (<see cref="UpdateAsync"/>). Yazıların çoğu böyledir.
+    /// </summary>
+    private static bool KeepsCurrentStatus(UpdateFlowRequest request) =>
+        request is { Mode: FlowUpdateMode.UpdateCurrent, NewRun: null, Mutation.Status: FlowRunStatus.Running };
+
+    private static void AddUpdateCurrent(NpgsqlBatch batch, CellId cell, FlowMutation m)
+    {
+        var cur = Add(batch,
+            "UPDATE flow_current SET status = $5, exec_status = $6, last_write_version = $7 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 " +
+            "AND (status, exec_status, last_write_version) IS DISTINCT FROM ($5, $6, $7)");
+        AddRunKey(cur.Parameters, cell, m.Flow);
+        cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
+        cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
+        cur.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
     }
 
     /// <summary>Bir güncellemenin run satırı dışındaki yazıları (denetimlerin ardından aynı batch'te).</summary>
@@ -254,16 +280,9 @@ public sealed class PostgresFlowStore(NpgsqlDataSource db) : IFlowStore
                 AddInsertRun(batch, request.Cell, next);
                 AddMoveCurrent(batch, request.Cell, f.RunId, next);
             }
-            else
+            else if (!KeepsCurrentStatus(request))
             {
-                // Değer değişmediyse satır güncellenmez (yeni satır sürümü yok; FOR UPDATE kilidi zaten alındı); çoğu yazıda durum aynıdır.
-                var cur = Add(batch,
-                    "UPDATE flow_current SET status = $5, exec_status = $6, last_write_version = $7 WHERE cell_no = $1 AND realm_id = $2 AND flow_id = $3 AND run_id = $4 " +
-                    "AND (status, exec_status, last_write_version) IS DISTINCT FROM ($5, $6, $7)");
-                AddRunKey(cur.Parameters, request.Cell, f);
-                cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.Status });
-                cur.Parameters.Add(new NpgsqlParameter<short> { TypedValue = (short)m.ExecutionStatus });
-                cur.Parameters.Add(new NpgsqlParameter<long> { TypedValue = m.LastWriteVersion });
+                AddUpdateCurrent(batch, request.Cell, m);
             }
         }
     }
