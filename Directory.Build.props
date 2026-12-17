@@ -2,6 +2,8 @@
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
     <LangVersion>latest</LangVersion>
+    <!-- CS1573: XML belgesi yalnızca açıklama isteyen parametreleri sayar. -->
+    <NoWarn>$(NoWarn);CS1573</NoWarn>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

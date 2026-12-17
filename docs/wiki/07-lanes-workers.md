@@ -220,7 +220,7 @@ Ayrıntı: [§4.8](#48-worker-heartbeat-kaydı).
   lane'leri `Remove` ile kapatır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe gider), kalanlarda
   `Lane.Refresh()` çağırır (epoch yeniden alınır: arada başka düğüm devraldıysa o fence'lenir; backlog store'dan yeniden
   okunur). Görüntü değişmese de her 10 sn'de (`LaneRecheckInterval`,
-  [SeyirNode.cs:579](../../src/Seyir.Features/Node/SeyirNode.cs#L930)) `Lane.Recheck()` store'u epoch'a dokunmadan
+  [SeyirNode.cs:579](../../src/Seyir.Features/Node/SeyirNode.cs#L932)) `Lane.Recheck()` store'u epoch'a dokunmadan
   yeniden okutur: bayat halkalı bir düğümün o arada yazdığı iş boşta beklemesin.
 
 ### 4.2 Teklif: sync match ya da backlog
@@ -296,7 +296,7 @@ erteler (`_defer`, run'ın kaydına alarm) ve task queue'yu bekleme süresine (c
 Kapsadığı: yazarda `_io` beklemesi + epoch alma + `AppendAsync`; silicide `CompleteAsync` ve epoch tutmayınca sıfırlamak
 için `_io` beklemesi. Kapsamadığı: işin `_appends` kuyruğundaki beklemesi. Süre dolarsa partideki çağıranlar
 `OperationCanceledException` alır; dispatch bunu geçici sayar ve yeniden dener
-([QueueProcessors.cs:854](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1372)). Yazı aslında commit olmuşsa iş iki kez
+([QueueProcessors.cs:854](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1374)). Yazı aslında commit olmuşsa iş iki kez
 backlog'a girebilir; ikinci teslim flow'da bayat çıkar ve silinir (aşağıda §4.5).
 
 ### 4.4 Poll: bekleme, backlog'dan okuma ve teslim
@@ -522,7 +522,7 @@ başlatır".
 - Süre: 5 dk heartbeat gelmeyen kayıt okumada görünmez. Süpürme (`SweepIfDue`) `Record` çağrısında, en çok 30 sn'de bir,
   `Interlocked.CompareExchange` ile tek iş parçacığında çalışır; boşalan namespace'i kaldırır. Kaldırılan `Realm` nesnesi
   `Removed` olarak işaretlenir; aynı anda `Record` yapan iş parçacığı bunu görüp yeni nesneyle yeniden dener.
-- Sorgu ([WorkerQuery](../../src/Seyir.Core/Workers/WorkerRegistry.cs#L183)): görünürlük sorgu dilinin ayrıştırıcısı
+- Sorgu ([WorkerQuery](../../src/Seyir.Core/Workers/WorkerRegistry.cs#L184)): görünürlük sorgu dilinin ayrıştırıcısı
   (`QueryParser`, bkz. [08](08-gorunurluk-namespace.md)) kullanılır, sonuç bellekte değerlendirilir. Alanlar:
   `WorkerInstanceKey`, `WorkerIdentity`, `HostName`, `TaskQueue`, `DeploymentName`, `BuildId`, `SdkName`, `SdkVersion`,
   `Status` (metin), `StartTime`, `HeartbeatTime` (RFC 3339). `GROUP BY`, `ORDER BY`, `LIMIT`, `LIKE` reddedilir. Alan yoksa

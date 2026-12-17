@@ -17,7 +17,8 @@ var options = config.Get<LoadOptions>() ?? new LoadOptions();
 options.Validate();
 
 // İlk Ctrl+C yükü durdurur (uçuştakiler drain süresince beklenir, rapor yazılır); ikincisi hemen çıkar.
-using var stopLoad = new CancellationTokenSource();
+// Dispose edilmez: işleyici süreç kapanırken de çağrılabilir, o sırada Cancel hata atmasın.
+var stopLoad = new CancellationTokenSource();
 Console.CancelKeyPress += (_, e) =>
 {
     if (stopLoad.IsCancellationRequested)
@@ -105,6 +106,7 @@ else
 {
     var outcomes = meter.CreateCounter<long>("seyir_loadgen.workflows", null, "Sonuçlanan workflow iterasyonları (outcome, scenario)");
     LoadRunner? current = null;
+    // ReSharper disable once AccessToModifiedClosure // ölçer her okumada o anki basamağı görmeli
     meter.CreateObservableGauge("seyir_loadgen.in_flight", () => current?.InFlight ?? 0, null, "Bitmesi beklenen workflow'lar");
     var iterations = clients.Select(c => (c.Options.Namespace, Scenarios.Iteration(c, options, recorder))).ToList();
     var reports = new List<LoadReport>();

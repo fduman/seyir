@@ -11,7 +11,7 @@ namespace Seyir.Persistence.Mongo;
 /// beklemesiyle aynıdır.
 /// </summary>
 /// <remarks>
-/// Gövde bir koşul tutmadığında <see cref="IClientSessionHandle.AbortTransactionAsync"/> çağırıp sonucunu döndürür; sürücü
+/// Gövde bir koşul tutmadığında <see cref="IClientSession.AbortTransactionAsync"/> çağırıp sonucunu döndürür; sürücü
 /// transaction artık açık olmadığı için commit etmez. Commit aşamasında (gövde başarıyla döndükten sonra) gelen ve
 /// <c>TransientTransactionError</c> taşımayan her hata <see cref="CommitOutcomeUnknownException"/> olur: yazı işlenmiş
 /// olabilir. Gövdeden gelen hatalar kesin reddir ve olduğu gibi yayılır.

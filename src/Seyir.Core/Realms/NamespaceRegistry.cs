@@ -610,7 +610,8 @@ public sealed class NamespaceRegistry(ICatalogStore? store, TimeProvider? time =
             {
                 _loading = null;
                 _failedAt = _time.GetTimestamp();
-                _snapshot = _snapshot ?? previous; // geçersizleştirmeden sonra da eski liste kısa süre kullanılır
+                // ReSharper disable once NonAtomicCompoundOperator // bütün yazmalar _sync altında
+                _snapshot ??= previous; // geçersizleştirmeden sonra da eski liste kısa süre kullanılır
             }
             return previous; // depo geçici olarak okunamıyor: kısa süre eski listeyle devam
         }

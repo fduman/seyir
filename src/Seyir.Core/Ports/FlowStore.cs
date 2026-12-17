@@ -88,7 +88,7 @@ public sealed record DeleteRunRequest(CellId Cell, Epoch Epoch, FlowRef Flow, lo
 /// Silinecek realm'in bir cell'deki run'ları: bir transaction'da en fazla <see cref="Limit"/> run ve
 /// <see cref="JournalNodeLimit"/> journal düğümü (uzun geçmişli run'lar kira yenilemesini bekletmesin).
 /// </summary>
-public sealed record DeleteRealmRunsRequest(CellId Cell, Epoch Epoch, RealmId Realm, int Limit, int JournalNodeLimit = 1000);
+public sealed record DeleteRealmRunsRequest(CellId Cell, Epoch Epoch, RealmId Realm, int Limit, int JournalNodeLimit);
 
 /// <summary>Taramada dönen run özeti: kimlik, kalıcı durum sürümü, sonraki olay kimliği ve kodlanmış FlowInfo.</summary>
 public sealed record FlowRunSummary(FlowRef Flow, long StateVersion, long NextEntryId, Blob Info);

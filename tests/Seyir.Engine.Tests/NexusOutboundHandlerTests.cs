@@ -250,6 +250,7 @@ public sealed class NexusOutboundHandlerTests : IAsyncLifetime, INexusTransport
     {
         var (flow, call) = await ScheduleAsync();
         var flows = System.Reflection.DispatchProxy.Create<IFlowStore, FlakyFlows>();
+        // ReSharper disable once SuspiciousTypeConversion.Global // DispatchProxy örneği bu tipten türer
         var flaky = (FlakyFlows)flows;
         (flaky.Inner, flaky.Failures) = (new SqliteFlowStore(_db), 3);
         Reload(flows);

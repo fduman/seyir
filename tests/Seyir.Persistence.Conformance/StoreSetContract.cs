@@ -225,7 +225,7 @@ public abstract class StoreSetContract : IAsyncLifetime
 
         // Eski sahip silemez.
         Assert.Equal((FlowWriteOutcome.LeaseLost, 0),
-            await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, new Epoch(Epoch.Value - 1), Realm, 10), Ct));
+            await Stores.Flows.DeleteRealmRunsAsync(new DeleteRealmRunsRequest(Cell, new Epoch(Epoch.Value - 1), Realm, 10, JournalNodeLimit: 1000), Ct));
         Assert.NotNull(await Stores.Flows.GetAsync(Cell, a.Flow, Ct));
 
         // Parça parça: bir çağrı en fazla bir journal düğümü siler; run satırı ağacı bitince silinir. 3 düğüm + 2 run.

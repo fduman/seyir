@@ -61,13 +61,13 @@ sequenceDiagram
 | --- | --- |
 | Giriş | [Program.cs:3](../../src/Seyir.Server/Program.cs#L3) → [`SeyirHost.BuildAsync`](../../src/Seyir.Server/SeyirHost.cs#L230) |
 | Store seçimi | [SeyirHost.cs:243](../../src/Seyir.Server/SeyirHost.cs#L278) (`Seyir:Store`: `sqlite` / `postgres` / `mongodb`; ya da dışarıdan `StoreRegistration`) |
-| Migration | [SeyirHost.cs:436](../../src/Seyir.Server/SeyirHost.cs#L519) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L648), iki geçiş: [SeyirHost.cs:576–611](../../src/Seyir.Server/SeyirHost.cs#L741) |
-| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L634) (şema doğrulama temsilcisi [SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L688)) |
-| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:439](../../src/Seyir.Server/SeyirHost.cs#L522)) |
-| Default namespace | [SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L533) |
-| Servis eşlemeleri | [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L542) |
+| Migration | [SeyirHost.cs:436](../../src/Seyir.Server/SeyirHost.cs#L520) → [`StartMigrationAsync`](../../src/Seyir.Server/SeyirHost.cs#L649), iki geçiş: [SeyirHost.cs:576–611](../../src/Seyir.Server/SeyirHost.cs#L742) |
+| Üyelik, şema doğrulama, cell sahiplenme | `BuildAsync` döndükten sonra, `app.RunAsync` ile başlayan hosted service'te: [`SeyirNode.ExecuteAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L634) (şema doğrulama temsilcisi [SeyirHost.cs:596](../../src/Seyir.Server/SeyirHost.cs#L689)) |
+| Kapanışta boşaltma | `BeginDrain` → `ApplicationStopping` ([SeyirHost.cs:439](../../src/Seyir.Server/SeyirHost.cs#L523)) |
+| Default namespace | [SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L534) |
+| Servis eşlemeleri | [SeyirHost.cs:403–392](../../src/Seyir.Server/SeyirHost.cs#L543) |
 
-Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:227](../../src/Seyir.Server/SeyirHost.cs#L262), [L425](../../src/Seyir.Server/SeyirHost.cs#L513)).
+Dışarıdan verilen depo (`StoreRegistration`) yalnızca test ve yük sunucuları içindir; üretim `Program.cs` vermez. Tek kullanıcısı `bench/Seyir.MemoryServer`: bellek içi depo, tek düğüm (`Seyir:Address` reddedilir), veriler süreç bitince kaybolur. Bu yolda migration ve şema izleyicisi çalışmaz, `ClusterFormat` kaydın bildirdiği şema sürümüyle (PostgreSQL şemasının son sürümü) açılır, üyelik sonrası doğrulama hemen tamamlanır; diğer açılış adımları aynıdır ([SeyirHost.cs:227](../../src/Seyir.Server/SeyirHost.cs#L262), [L425](../../src/Seyir.Server/SeyirHost.cs#L514)).
 
 ## 2. Her RPC'nin ortak girişi ve yönlendirme
 
@@ -311,7 +311,7 @@ Ayrıntı: [04](04-cell-kuyruklar.md), [05 §4.7](05-flow-cekirdek.md).
 | --- | --- |
 | Komut | [`StartTimer`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3931) → `TimerStarted` + Alarm görevi (`fire_at`) |
 | İşleyici | [`AlarmProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L577): zamanı gelen alarmları `(fire_at, task_id)` sırasıyla okur. Sıradaki alarmın zamanını bellekte izler; o zamana kadar veritabanına bakmaz ([04](04-cell-kuyruklar.md)) |
-| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1554) → `engine.UpdateAsync(machine.FireAlarm)` |
+| Handler | [`FlowAlarmHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1556) → `engine.UpdateAsync(machine.FireAlarm)` |
 | Makine | [`FireAlarm`](../../src/Seyir.Core/Flows/FlowMachine.cs#L1368) → `FireUserTimer` → `AddExternal` → `TimerFired` + yeni turn |
 
 İptal edilen timer'ın alarmı kuyruktan silinmez. Ateşlendiğinde kendini bayat bulur (olay kimliği/zaman karşılaştırması)
@@ -344,7 +344,7 @@ Ayrıntı: [08](08-gorunurluk-namespace.md), [10](10-persistence.md).
 1. Görünürlüğü etkileyen her değişiklikte (başlama, kapanma, search attribute ya da memo değişimi) makine
    `_catalogChanged` işaretini koyar ([FlowMachine.cs:686](../../src/Seyir.Core/Flows/FlowMachine.cs#L703)).
 2. `TakeChanges` yazıya **veri taşımayan** tek bir Catalog görevi ekler ([FlowMachine.cs:1374](../../src/Seyir.Core/Flows/FlowMachine.cs#L1412)).
-3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L383) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2230)
+3. [`CatalogProcessor`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L383) → [`FlowCatalogHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2232)
    run'ın **o anki** durumunu okur, `CatalogEntries.Of` ile kayıt üretir ve sürüm korumalı yazar. Sayfanın farklı run'ları
    önce `PrepareAsync`'te tek commit'te yazılır (`ICatalogStore.UpsertManyAsync`); task başına yol yalnızca yazılmamış
    sürümü `UpsertAsync` ile yazar. Okuma bildirimden sonra 150 ms bekler (`CatalogLinger`). Geç işlenen eski bir görev
@@ -387,7 +387,7 @@ sequenceDiagram
 | Adım | Kod |
 | --- | --- |
 | Komut | `SignalExternal` ([FlowMachine.cs:1897](../../src/Seyir.Core/Flows/FlowMachine.cs#L1941)) → `AddLink` (L1953) |
-| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1702) |
+| Handler | [`FlowRelayHandler.HandleAsync`](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1704) |
 | Taşıma | [`SeyirNode.DeliverAsync`](../../src/Seyir.Features/Node/SeyirNode.cs#L678) → `PeerClients.DeliverAsync` → [`NodeServiceEndpoint.Deliver`](../../src/Seyir.Features/WorkflowApi/NodeServiceEndpoint.cs#L111) |
 | Hedef | [`RelayTarget.ApplyAsync`](../../src/Seyir.Core/Flows/FlowRelay.cs#L39) |
 | Sonuç | `RecordLinkOutcome` ([FlowMachine.cs:1941](../../src/Seyir.Core/Flows/FlowMachine.cs#L1987)) |

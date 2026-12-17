@@ -351,7 +351,7 @@ sequenceDiagram
 - **Search attribute JSON'u** ([SearchAttributeSchema.ToCatalogJson](../../src/Seyir.Core/Visibility/SearchAttributes.cs#L232)):
   değerler olayda ve durumda takma adla durur; satıra o anki eşlemeyle sütun adıyla yazılır. Datetime Unix mikrosaniye,
   KeywordList her zaman dizi. Sütunu olmayan, kaydı silinmiş ya da çözülemeyen değerler atlanır.
-- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2119)): kapanmış
+- **Silinen run'ı geri getirmeme** ([FlowCatalogHandler](../../src/Seyir.Core/Queues/QueueProcessors.cs#L2121)): kapanmış
   bir run'ın kaydı yazıldıktan sonra, ya da okuma ile yazı arasında cell el değiştirdiyse, run'ın hâlâ saklandığı sorulur
   (`IFlowStore.FindStoredAsync`: yalnızca varlık, durum yüklenmez); yoksa satır silinir. Sayfadaki kapanmış run'lar toplu
   yazıdan sonra tek sorguda sorulur; bu sorgu başarısız olursa görev başına sorulur. Sorunun yazıdan **sonra** olması
@@ -364,14 +364,14 @@ sequenceDiagram
 
 ### 4.6 Search attribute kaydı, doğrulama ve kaldırma
 
-- **Ekleme** ([SearchAttributeRegistry.AddAsync](../../src/Seyir.Core/Visibility/SearchAttributeRegistry.cs#L132)):
+- **Ekleme** ([SearchAttributeRegistry.AddAsync](../../src/Seyir.Core/Visibility/SearchAttributeRegistry.cs#L136)):
   uç nokta ([OperatorServiceEndpoint.cs:20](../../src/Seyir.Features/WorkflowApi/OperatorServiceEndpoint.cs#L20)) adı
   denetler (boş değil, ≤255, ters tırnak ve kontrol karakteri yok: sorgu dilinde yazılamazdı; ayrılmış değil). Kayıt en çok
   5 denemede yapılır: mevcut eşleme ve temizlenmeyi bekleyen sütunlar okunur; aynı ad aynı tiple kayıtlıysa atlanır, başka
   tiple kayıtlıysa reddedilir; aynı ad ve tiple kaldırılıp temizlenmekte olan sütun geri alınır; yoksa tipin ilk boş
   ayrılmış sütunu (ada göre sıralı) verilir. Tip başına sütun: Keyword 10, diğerleri 3'er. `AddSearchAttributesAsync`
   hepsini birlikte ekler, eşzamanlı kayıtla çakışırsa `false` döner ve yeniden denenir; tükenirse `Unavailable`.
-- **Kaldırma** ([RemoveAsync](../../src/Seyir.Core/Visibility/SearchAttributeRegistry.cs#L197)): sistem ve önceden tanımlı
+- **Kaldırma** ([RemoveAsync](../../src/Seyir.Core/Visibility/SearchAttributeRegistry.cs#L201)): sistem ve önceden tanımlı
   adlar reddedilir, kayıtlı olmayanlar sessizce geçilir. Kayıt silinir ve sütun aynı transaction'da "temizlenecek" diye
   işaretlenir. `NamespacePurger` (1. cell'in sahibi) sütundaki değerleri 2000'lik partilerle siler; işaret ancak değer
   kalmayınca **ve** kaldırmadan `ScrubSettle` (10 + 60 + 10 = 80 sn) geçince silinir (eski şemalı düğümler o arada sütuna
@@ -467,7 +467,7 @@ dispatch yok); (2) run'lar namespace ve cell başına en çok 20 transaction'lı
 eşlemesini ve lane işlerini 2000'lik partilerle siler ve `PurgedAt` yazar. Bütün adımlar tekrarlanabilir.
 
 **Açılış:** küme açılışında [EnsureDefaultAsync](../../src/Seyir.Core/Realms/NamespaceRegistry.cs#L445) `default` hiç
-kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L533)); silinmişse yeniden açmaz.
+kaydedilmemişse kaydeder ([SeyirHost.cs:447](../../src/Seyir.Server/SeyirHost.cs#L534)); silinmişse yeniden açmaz.
 
 ### 4.8 Retention (saklama süresi)
 

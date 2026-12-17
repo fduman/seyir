@@ -81,6 +81,7 @@ public sealed class CellHostTests : IAsyncLifetime, IDispatchSink, IRelayTranspo
     public async Task A_processor_that_ends_while_the_cell_is_owned_makes_the_host_take_the_cell_again()
     {
         var queue = DispatchProxy.Create<ICellQueueStore, MisleadingQueue>();
+        // ReSharper disable once SuspiciousTypeConversion.Global // DispatchProxy örneği bu tipten türer
         ((MisleadingQueue)queue).Inner = new SqliteCellQueueStore(_db);
         var events = new Events();
         using var gate = new SemaphoreSlim(1);

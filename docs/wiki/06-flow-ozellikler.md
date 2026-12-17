@@ -54,7 +54,7 @@ sayfada ayrıca işaretlenmiştir; kalıcılık sınırının nerede olduğu bu 
 | [WorkflowCron.cs](../../src/Seyir.Core/Flows/WorkflowCron.cs) | 184 | Workflow `CronSchedule` ifadesinin (robfig kuralları) Cronos üzerinde ayrıştırılması ve sonraki zamanın hesabı |
 
 Bu sayfayı anlamak için gereken ama başka sayfalarda ayrıntılanan yerler: relay'in **gönderen** tarafı
-`FlowRelayHandler` ([QueueProcessors.cs:1332](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1681)) ve dispatch
+`FlowRelayHandler` ([QueueProcessors.cs:1332](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1683)) ve dispatch
 işleyicisi `DispatchProcessor` ([QueueProcessors.cs:148](../../src/Seyir.Core/Queues/QueueProcessors.cs#L171)) →
 [04-cell-kuyruklar.md](04-cell-kuyruklar.md); turn'ü worker'a veren `FlowTaskStarter` → [07-lanes-workers.md](07-lanes-workers.md);
 API uçları (`WorkflowServiceEndpoint.Update/ActivityOperations/StandaloneActivity`) → [11-api.md](11-api.md);
@@ -658,7 +658,7 @@ döner (`ExternalWorkflowExecutionSignaled`, `ChildWorkflowExecutionStarted`, �
   ([FlowMachine.cs:2045](../../src/Seyir.Core/Flows/FlowMachine.cs#L2089)) bir `LinkInfo` (flow parçası) ve relay kuyruğuna
   bir `RelayRecord` ekler — ikisi aynı yazıda. Run kapanınca `AddCloseLink` ([FlowMachine.cs:2365](../../src/Seyir.Core/Flows/FlowMachine.cs#L2413))
   `LinkKind.Close` kaydı ekler (ebeveyne bildirim, close watcher'a bildirim, child'lara kapanış politikası).
-- **İşleyici:** `FlowRelayHandler.HandleAsync` ([QueueProcessors.cs:1332](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1681))
+- **İşleyici:** `FlowRelayHandler.HandleAsync` ([QueueProcessors.cs:1332](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1683))
   kaynak run'dan kilit altında anlık görüntü (`Work`) alır; kaynak kapandıysa Close dışındaki işleri atar; başlatan olayı
   journal'dan okur (aynı yazının diğer işleri için önbellek); `Delivery` kurup `IRelayTransport.DeliverAsync` ile gönderir;
   sonucu kaynak run'a yazar (`RecordLinkOutcome`, `RecordChildStarted`).
@@ -708,7 +708,7 @@ child için `started_run_id`, `started_event_id`, `parent_close_policy`; close i
   teslim edilmiş signal'ın tekrarı hedef kapandıktan sonra da `Delivered` döner, "bulunamadı"ya dönmez
   ([FlowMachine.cs:1120](../../src/Seyir.Core/Flows/FlowMachine.cs#L1145)).
 - **Kimlik silinmez:** Temporal teslim yazıldıktan sonra hedefteki kimliği siler (`RemoveSignalMutableState`). Seyir
-  silmez ([QueueProcessors.cs:1452](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1780)): kira kaybını geç fark eden eski
+  silmez ([QueueProcessors.cs:1452](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1782)): kira kaybını geç fark eden eski
   sahip kaydı bayat önbellekten okuyup sonradan teslim edebilir; kimlik silinmiş olsaydı signal ikinci kez yazılırdı. Eski
   sürüm göndericilerin `ForgetSignal` isteği yok sayılır. Kimlikler run başına signal sınırıyla (10 000) sınırlıdır.
 - **İptal:** hedefte `CancelRequested` zaten doğruysa ikinci istek olay yazmaz; kapanmış hedefe iptal/sonlandırma
@@ -751,7 +751,7 @@ Tarama yalnızca `Signal` türünde ve `SourceEventTime` taşıyan teslimlerde y
   başlatılmışsa, kapanış aynı soydan güncel run'a yönlendirilir ([FlowRelay.cs:132](../../src/Seyir.Core/Flows/FlowRelay.cs#L132)).
 - **Reset run'ının devraldığı başlamış child:** `VerifyChild` teslimi zincirin durumunu sorar, kapandıysa kapanış olayını
   döner ve yeni run'a yazılır (`VerifyChildAsync`, [FlowRelay.cs:372](../../src/Seyir.Core/Flows/FlowRelay.cs#L375) ve
-  [QueueProcessors.cs:1462](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1861)).
+  [QueueProcessors.cs:1462](../../src/Seyir.Core/Queues/QueueProcessors.cs#L1863)).
 - **Sonuç eşlemesi:** hedefte `Invalid` signal için `SignalLimitExceeded` (Temporal: `SignalCountLimitExceeded`),
   diğerleri için `NotFound`; `LimitExceeded`/`CellLost`/`Conflict` geçici → `RelayUnavailableException` → `DeferLink`
   (1 sn → 1 dk, `RelayBackoff`, [FlowMachine.cs:2449](../../src/Seyir.Core/Flows/FlowMachine.cs#L2497)). Kaynak run'a

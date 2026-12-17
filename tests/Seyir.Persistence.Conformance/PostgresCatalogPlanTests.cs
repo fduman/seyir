@@ -99,7 +99,8 @@ public sealed class PostgresCatalogPlanTests(PostgresFixture fixture) : IAsyncLi
         {
             await set.ExecuteNonQueryAsync(Ct);
         }
-        await using var explain = new NpgsqlCommand { Connection = conn };
+        await using var explain = new NpgsqlCommand();
+        explain.Connection = conn;
         prepare(explain);
         explain.CommandText = "EXPLAIN " + explain.CommandText;
         var lines = new List<string>();

@@ -87,7 +87,11 @@ public sealed class SearchAttributeRegistry(ICatalogStore? store, TimeProvider? 
 
     private async ValueTask<SearchAttributeSchema> LoadAsync(RealmId realm, Entry? cached, CancellationToken ct)
     {
-        long generation = _generations.GetValueOrDefault(realm);
+        long generation;
+        lock (_sync)
+        {
+            generation = _generations.GetValueOrDefault(realm);
+        }
         IReadOnlyList<SearchAttributeAlias> aliases;
         try
         {

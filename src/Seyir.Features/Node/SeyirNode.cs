@@ -734,6 +734,7 @@ public sealed class SeyirNode(
             // Ayrılma: önce heartbeat ve denetim (üyelikten çıktıktan sonra kaydı yeniden yazmasın, bırakılan cell'leri
             // yeniden kurmasın), temizlik, sticky teslim, cell'ler, sonra üyelik; en son diğerlerine haber. İstek yolları
             // (_runtime) açık kalır: bırakılmış cell'e gelen istek halkadaki yeni sahibe iletilir.
+            // ReSharper disable AccessToModifiedClosure, AccessToDisposedClosure // görevler atandıktan sonra yayımlanır, finally bitmesini bekler
             async Task ReleaseAsync()
             {
                 _released = true;
@@ -756,8 +757,8 @@ public sealed class SeyirNode(
                 await agent.LeaveAsync();   // ...sonra üyelikten çıkılır: diğerleri boşaltma bitmeden devralmaz
                 await NotifyPeersAsync(agent.View);
             }
+            // ReSharper restore AccessToModifiedClosure, AccessToDisposedClosure
             var release = new Lazy<Task>(ReleaseAsync, LazyThreadSafetyMode.ExecutionAndPublication);
-            _release = release;
             try
             {
                 heartbeat = agent.RunAsync(runStop.Token);
@@ -771,6 +772,7 @@ public sealed class SeyirNode(
                     : Task.CompletedTask;
                 announce = AnnounceJoinAsync(agent, runStop.Token);
                 rules = WatchRulesAsync(runStop.Token);
+                _release = release; // görevler atanmadan yayımlanmaz: HandOffAsync onları beklemeden ayrılmasın
                 var first = await Task.WhenAny(heartbeat, control, FailureOf(verify, runStop.Token));
                 await first; // istisnayı yüzeye çıkar
                 if (_released && !stoppingToken.IsCancellationRequested)

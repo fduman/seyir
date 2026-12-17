@@ -113,6 +113,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
             bool last;
             string? failure = null;
             int rescans = state.Rescans;
+            bool rescanning = rescans > 0;
             if (request.VisibilityQuery.Length > 0)
             {
                 var page = await ListAsync(api, request, RescanQueryOf(QueryOf(request), rescans), state.PageToken, pageSize, ct);
@@ -191,7 +192,7 @@ public sealed class BatchRunner(Func<WorkflowService.WorkflowServiceClient> clie
                     {
                         succeeded++;
                     }
-                    else if (rescans > 0 && outcome.Code == StatusCode.NotFound)
+                    else if (rescanning && outcome.Code == StatusCode.NotFound)
                     {
                         // Yeniden taramada görünürlüğün henüz kapanmış görmediği hedef: ilk geçişte sayıldı.
                     }

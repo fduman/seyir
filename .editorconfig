@@ -23,25 +23,14 @@ resharper_invert_if_highlighting = none
 resharper_loop_can_be_converted_to_query_highlighting = none
 resharper_move_local_function_after_jump_statement_highlighting = none
 resharper_arrange_redundant_parentheses_highlighting = none
-# Açık yazılan varsayılan argümanlar bilinçli (çağrı yeri kendini anlatır); XML belgesi yalnızca açıklama isteyen
-# parametreleri sayar (CS1573); bayrakla hata fırlatan callback parametresi ayrıştırılmaz.
-resharper_redundant_argument_default_value_highlighting = none
-resharper_invalid_xml_doc_comment_highlighting = none
-resharper_parameter_only_used_for_precondition_check_local_highlighting = none
 
 # Razor kodunda da aynı stil: yukarıdaki bölüm yalnızca .cs dosyalarını kapsar.
 [*.razor]
 csharp_style_var_for_built_in_types = false:silent
 resharper_trailing_comma_in_multiline_lists = true
 resharper_arrange_redundant_parentheses_highlighting = none
-resharper_redundant_argument_default_value_highlighting = none
 
-# İncelenmiş yanlış alarmlar, yalnızca bu dosyalarda kapalı. Yakalanan değişkenler: yerel işlevler aynı akışta çalışır ve
-# kaynaklar bırakılmadan beklenir (ReleaseAsync, RunWindowAsync, ApplyTimedAsync, VerifySchemaAfterJoin).
-[{src/Seyir.Features/Node/SeyirNode.cs,src/Seyir.Core/Queues/QueueProcessors.cs,src/Seyir.Features/Batch/BatchRunner.cs,src/Seyir.Server/SeyirHost.cs,bench/Seyir.LoadGen/Program.cs}]
-resharper_access_to_disposed_closure_highlighting = none
-resharper_access_to_modified_closure_highlighting = none
-
+# İncelenmiş yanlış alarmlar: bütün dosyanın işi olanlar burada, tek yere özgü olanlar kodda "ReSharper disable" ile kapalı.
 # Mesaj tipi başına önbellek: alanların generic tip başına ayrı olması isteniyor.
 [src/Seyir.Server/TelemetryInterceptor.cs]
 resharper_static_member_in_generic_type_highlighting = none
@@ -54,24 +43,23 @@ resharper_compare_of_floats_by_equality_operator_highlighting = none
 [src/Seyir.Core/Schedules/FarmHash.cs]
 resharper_int_variable_overflow_in_unchecked_context_highlighting = none
 
-# Kilitsiz okuma bilinçli: üretim numarası kilit altında yeniden denetlenir, süpürme zamanı Interlocked ile alınır.
-[{src/Seyir.Core/Visibility/SearchAttributeRegistry.cs,src/Seyir.Core/Workers/WorkerRegistry.cs}]
-resharper_inconsistently_synchronized_field_highlighting = none
-
 [{tests,bench}/**.cs]
 dotnet_diagnostic.CA2007.severity = none
 dotnet_diagnostic.CA1707.severity = none    # test adlarında alt çizgi
 dotnet_diagnostic.CA1861.severity = none    # testlerde sabit dizi argümanları okunaklılık için
 dotnet_diagnostic.CA1711.severity = none    # xunit [CollectionDefinition] sınıfları ...Collection adını taşır
 dotnet_diagnostic.CA1816.severity = none    # xunit v3 IAsyncLifetime.DisposeAsync: test sınıflarında finalizer yok
-# Testler arka plan döngüsünü bitirmeden kaynağı bırakmaz, düğümü test ortasında elle kapatır (ikinci dispose etkisizdir)
-# ve DispatchProxy örneğini kendi tipine çevirir.
+
+[tests/**.cs]
+# Arka plan döngüsü test bitmeden beklenir, testler davranışı yakalanan bir bayrakla ortada değiştirir.
 resharper_access_to_disposed_closure_highlighting = none
 resharper_access_to_modified_closure_highlighting = none
+# Varsayılanla aynı argüman testte okunaklılık için yazılır (Activity("a1", "Charge")).
+resharper_redundant_argument_default_value_highlighting = none
+
+# Düğüm test ortasında elle kapatılır; TestServer.DisposeAsync ikinci çağrıda bir şey yapmaz.
+[tests/Seyir.Sdk.Tests/MultiNodeTests.cs]
 resharper_dispose_on_using_variable_highlighting = none
-resharper_suspicious_type_conversion_global_highlighting = none
-resharper_using_statement_resource_initialization_highlighting = none
-resharper_explicit_caller_info_argument_highlighting = none
 
 # Temporal workflow sınıflarının run metotları örnek metodu olmak zorunda (SDK örnek oluşturur).
 [tests/Seyir.Sdk.Tests/**.cs]

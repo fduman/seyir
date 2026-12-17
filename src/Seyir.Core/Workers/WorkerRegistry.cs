@@ -155,6 +155,7 @@ public sealed class WorkerRegistry(WorkerRegistryOptions? options = null, TimePr
     private void SweepIfDue(DateTimeOffset now)
     {
         long due = Interlocked.Read(ref _nextSweepTicks);
+        // ReSharper disable once InconsistentlySynchronizedField // _options salt okunur, kilit gerektirmez
         if (now.UtcTicks < due || Interlocked.CompareExchange(ref _nextSweepTicks, (now + _options.Sweep).UtcTicks, due) != due)
         {
             return;

@@ -773,7 +773,7 @@ Sonucu belirsiz yazının gözlemleri **bildirilmez** (eksik sayılır, iki kez 
 ### 5.5 Diğer invariant'lar
 
 - Bir run'ın olay ID'leri boşluksuz ve artandır; `JournalReader` bunu doğrular, beklenmeyen ID'de
-  `InvalidOperationException` ([JournalReader.cs:188-205](../../src/Seyir.Core/Flows/JournalReader.cs#L188)).
+  `InvalidOperationException` ([JournalReader.cs:188-205](../../src/Seyir.Core/Flows/JournalReader.cs#L189)).
 - Journal okumaları `NextEventId`'de biter: commit edilmemiş (sahipsiz) bir sonraki düğüm okunmaz.
 - Turn-kapatan olay her zaman düğüm başıdır (reset çatal noktası).
 - Spekülatif turn hiçbir zaman kalıcı yazılmaz (`FlowCodec.ThrowIfSpeculative`); `Append`/`TakeChanges` önce

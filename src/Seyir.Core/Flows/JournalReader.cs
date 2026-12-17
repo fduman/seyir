@@ -93,6 +93,7 @@ public static class JournalReader
         JournalLocation location, long exclusiveMaxEventId, CancellationToken ct, int pageSize = 100)
     {
         var nodes = new List<JournalNode>();
+        // ReSharper disable once ParameterOnlyUsedForPreconditionCheck.Local
         long? lastTxn = await ReadNodesCoreAsync(journal, cell, location, 1, exclusiveMaxEventId, pageSize, (kept, overflow, _) =>
         {
             if (overflow)

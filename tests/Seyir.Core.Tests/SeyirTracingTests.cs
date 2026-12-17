@@ -21,6 +21,7 @@ public sealed class SeyirTracingTests : IDisposable
     /// <summary>Bağlamında durmuş bir span bulunan yürütme bağlamı (span bittikten sonra çalışan zamanlayıcı gibi).</summary>
     private static (Activity Stopped, ExecutionContext Context) StaleContext()
     {
+        // ReSharper disable once ExplicitCallerInfoArgument // span adı bilerek veriliyor
         var finished = SeyirTracing.Source.StartActivity("finished")!;
         var context = ExecutionContext.Capture()!;
         finished.Stop();

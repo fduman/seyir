@@ -61,7 +61,9 @@ public sealed class ChaosClockTests
     private static async Task<string> SendAsync(HttpClient http, HttpMethod method, string path, HttpStatusCode expected)
     {
         // Elle kurulan istek DefaultRequestVersion'ı almaz: sunucu yalnızca HTTP/2 (h2c) konuşur.
-        using var request = new HttpRequestMessage(method, path) { Version = HttpVersion.Version20, VersionPolicy = HttpVersionPolicy.RequestVersionExact };
+        using var request = new HttpRequestMessage(method, path);
+        request.Version = HttpVersion.Version20;
+        request.VersionPolicy = HttpVersionPolicy.RequestVersionExact;
         using var response = await http.SendAsync(request, Ct);
         Assert.Equal(expected, response.StatusCode);
         return await response.Content.ReadAsStringAsync(Ct);

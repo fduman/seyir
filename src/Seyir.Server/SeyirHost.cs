@@ -455,6 +455,7 @@ public static class SeyirHost
             Engine = nodeOptions.Engine with { Observer = sp.GetRequiredService<SeyirMetrics>(), Counters = sp.GetRequiredService<Core.NodeCounters>() },
             // Lane öncelik sırası bütün düğümler onu tanıyana kadar kapalı: eski düğümler yeni biçimli lane işlerini okuyamaz.
             Lanes = nodeOptions.Lanes with { PriorityEnabled = () => format.Supports(Core.Queues.RecordFormats.LanePriority) },
+            // ReSharper disable once AccessToModifiedClosure // aşağıda, host başlamadan önce atanır
             VerifySchemaAfterJoin = ct => verifySchema is { } verify ? verify(ct) : ValueTask.CompletedTask,
             BatchWakes = sp.GetRequiredService<Features.Batch.BatchRunner>(),
         });

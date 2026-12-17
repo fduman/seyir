@@ -6,7 +6,7 @@ namespace Seyir.Core.Lanes;
 
 /// <summary>
 /// Düğümdeki lane'ler (Temporal: matching engine). Lane ilk kullanımda oluşturulur; sahipliği başka düğüme geçen
-/// lane <see cref="Remove"/> ile kapatılır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe yönlenir).
+/// lane <see cref="Remove(LaneKey)"/> ile kapatılır (bekleyen poller'lar boş döner, yeniden poll yeni sahibe yönlenir).
 /// </summary>
 public sealed class LaneRegistry(ILaneStore store, ITaskStarter starter, LaneOptions? options = null) : IDisposable
 {

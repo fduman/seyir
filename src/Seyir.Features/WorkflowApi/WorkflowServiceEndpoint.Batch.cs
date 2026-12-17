@@ -89,7 +89,7 @@ public sealed partial class WorkflowServiceEndpoint
                 query = await ParseQueryAsync(narrowed, realm, context.CancellationToken);
             }
             Require(query.GroupBy is null, "invalid query: 'GROUP BY' clause is not supported by batch operations");
-            total = (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter, null), context.CancellationToken)).Count;
+            total = (await catalog.CountAsync(new CatalogCountRequest(realm, query.Filter), context.CancellationToken)).Count;
         }
         // Aynı iş kimliği önce: yeniden deneme (yanıtı kaybolmuş başlatma) eşzamanlılık sınırına değil AlreadyExists'e takılsın.
         if (await engine.GetCurrentAsync(realm, flowId, context.CancellationToken) is { } existing)
@@ -98,7 +98,7 @@ public sealed partial class WorkflowServiceEndpoint
                 new WorkflowExecutionAlreadyStartedFailure { RunId = existing.RunId.ToString() });
         }
         // Temporal: frontend.MaxConcurrentBatchOperationPerNamespace (görünürlükten sayılır; kısa gecikmeyle).
-        long running = (await catalog.CountAsync(new CatalogCountRequest(realm, VisibilityQueries.BatchFilter(runningOnly: true), null),
+        long running = (await catalog.CountAsync(new CatalogCountRequest(realm, VisibilityQueries.BatchFilter(runningOnly: true)),
             context.CancellationToken)).Count;
         if (running >= options.MaxConcurrentPerNamespace)
         {

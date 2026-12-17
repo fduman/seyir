@@ -1252,6 +1252,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
                 : _othersWorkedWhileFailing || othersWork;
         }
 
+        // ReSharper disable AccessToModifiedClosure // yalnızca await ile çağrılır: değişkenlere aynı anda dışarıdan dokunulmaz
         async Task RunWindowAsync(Func<int, bool> eligible)
         {
             while (true)
@@ -1320,6 +1321,7 @@ internal sealed class PageProcessor(CellContext cell, ICellQueueStore queue, Cel
                 AdvancePrefix(tasks, state, ref prefix, ref done);
             }
         }
+        // ReSharper restore AccessToModifiedClosure
 
         async Task<(int Index, bool KeepGoing, Exception? Error)> RunAsync(int i)
         {
