@@ -665,6 +665,49 @@ public sealed class FlowMachineTests
     }
 
     [Fact]
+    public void Step_scheduled_and_canceled_in_the_same_turn_is_canceled()
+    {
+        // Go SDK aynı turn'de zamanlayıp iptal edince iki komutu birlikte gönderir; iptal, kimliği tahmin edilen olayı gösterir.
+        var m = Started();
+        long turn = StartTurn(m);
+        m.TakeChanges();
+        long scheduledId = turn + 2; // WorkflowTaskCompleted'dan sonraki ilk komut olayı
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(turn, Turn(ScheduleActivity("a1"), CancelActivity(scheduledId)), T0));
+        var c = m.TakeChanges();
+        Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskScheduled, EventType.ActivityTaskCancelRequested,
+            EventType.ActivityTaskCanceled, EventType.WorkflowTaskScheduled }, Types(c));
+        Assert.Equal(scheduledId, c.Events[1].EventId);
+        Assert.Empty(m.Steps);
+    }
+
+    [Fact]
+    public void Cancel_of_a_step_not_scheduled_before_it_in_the_turn_is_rejected()
+    {
+        var m = Started();
+        long turn = StartTurn(m);
+        // İptal, zamanlamadan önce geliyor: Temporal da reddeder.
+        Assert.Equal(FlowOpResult.Rejected, m.CompleteTurn(turn, Turn(CancelActivity(turn + 3), ScheduleActivity("a1")), T0));
+    }
+
+    [Fact]
+    public void Cancellation_of_an_unstarted_step_comes_after_the_turns_commands()
+    {
+        // Komut olaylarının kimlikleri ardışık kalmalı: worker sonraki komutların kimliğini önceden hesaplar.
+        var m = Started();
+        long first = StartTurn(m);
+        m.CompleteTurn(first, Turn(ScheduleActivity("a1")), T0);
+        long id = m.Steps.Keys.Single();
+        long second = StartTurn(ScheduleBySignal(m), "poll-2");
+        m.TakeChanges();
+
+        Assert.Equal(FlowOpResult.Ok, m.CompleteTurn(second, Turn(CancelActivity(id), StartTimer("t1")), T0));
+        var c = m.TakeChanges();
+        Assert.Equal(new[] { EventType.WorkflowTaskCompleted, EventType.ActivityTaskCancelRequested, EventType.TimerStarted,
+            EventType.ActivityTaskCanceled, EventType.WorkflowTaskScheduled }, Types(c));
+        Assert.Equal(second + 3, c.Events[2].EventId);
+    }
+
+    [Fact]
     public void Canceling_a_started_step_waits_for_the_runner()
     {
         var m = Started();

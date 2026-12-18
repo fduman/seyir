@@ -54,6 +54,7 @@ public sealed class StandaloneActivityTests
             Assert.Equal(id, task.ActivityId);
             Assert.Equal(started.RunId, task.ActivityRunId);
             Assert.Null(task.WorkflowExecution);
+            Assert.NotNull(task.ScheduleToCloseTimeout); // yalnızca StartToClose verildi; TypeScript SDK boşunu kabul etmez
 
             var described = await service.DescribeActivityExecutionAsync(new DescribeActivityExecutionRequest
             {

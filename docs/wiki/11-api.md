@@ -434,7 +434,7 @@ başına, **—** = iletilmez (paylaşılan depo / yerel). Satır numaraları `p
 
 | RPC | İşleyici | Core API | Yön. | Not |
 | --- | --- | --- | --- | --- |
-| `PollActivityTaskQueue` | [:801](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L810) | `Lane.PollAsync` → `StartedStep` | L | `MaxTasksPerSecond` lane'e iletilir; standalone'da `ActivityRunId`. Yanıtın `priority`'si run'ınkiyle birleşmiş öncelik (`StartedStep.Priority`, Temporal: `RecordActivityTaskStarted`'ta `Merge(run, activity)`); eager activity'lerde de. |
+| `PollActivityTaskQueue` | [:801](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L810) | `Lane.PollAsync` → `StartedStep` | L | `MaxTasksPerSecond` lane'e iletilir; standalone'da `ActivityRunId`. Yanıtın `priority`'si run'ınkiyle birleşmiş öncelik (`StartedStep.Priority`, Temporal: `RecordActivityTaskStarted`'ta `Merge(run, activity)`); eager activity'lerde de. `schedule_to_close_timeout` ve `start_to_close_timeout` boşsa 0 süre döner: TypeScript SDK boş alanla activity'yi çalıştıramaz (Temporal boşsa 0 ya da run süresini yazar). |
 | `RespondActivityTaskCompleted` | [:852](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L861) | `FlowMachine.CompleteStep` | C | |
 | `RespondActivityTaskFailed` | [:865](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L874) | `FlowMachine.FailStep` | C | |
 | `RespondActivityTaskCanceled` | [:879](../../src/Seyir.Features/WorkflowApi/WorkflowServiceEndpoint.cs#L888) | `FlowMachine.CancelStep` | C | |

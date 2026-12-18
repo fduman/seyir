@@ -531,7 +531,8 @@ public sealed partial class FlowMachine
 
     // ------------------------------------------------------------------ iptal
 
-    private TurnRejection? ValidateNexusCancellation(RequestCancelNexusOperationCommandAttributes? a, HashSet<long> cancelRequested)
+    private TurnRejection? ValidateNexusCancellation(RequestCancelNexusOperationCommandAttributes? a, HashSet<long> cancelRequested,
+        Func<long, CommandType, bool> scheduledEarlierInTurn)
     {
         static TurnRejection Bad(string message) => new(WorkflowTaskFailedCause.BadRequestCancelNexusOperationAttributes, message);
 
@@ -543,6 +544,7 @@ public sealed partial class FlowMachine
         {
             // Sonucu gelen kutusunda bekleyen işlem: worker bittiğini henüz bilemez, iptal etkisizdir.
             return HasBufferedNexusOutcome(a.ScheduledEventId)
+                || (scheduledEarlierInTurn(a.ScheduledEventId, CommandType.ScheduleNexusOperation) && cancelRequested.Add(a.ScheduledEventId))
                 ? null
                 : Bad($"requested cancelation for a non-existing or already completed operation with scheduled event ID of {a.ScheduledEventId}");
         }

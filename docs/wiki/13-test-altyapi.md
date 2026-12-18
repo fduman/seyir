@@ -50,7 +50,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 
 | Dosya | Satır | Kapsam |
 | --- | ---: | --- |
-| `FlowMachineTests.cs` | 930 | Durum makinesinin olay ve task üretimi; saf, saat dışarıdan. |
+| `FlowMachineTests.cs` | 975 | Durum makinesinin olay ve task üretimi; saf, saat dışarıdan. |
 | `FlowMachineRetryTests.cs` | 513 | Activity yeniden denemeleri ve dört zaman aşımı; denemeler journal'a yazılmaz. |
 | `FlowMachineStepOperationTests.cs` | 427 | Pause/Unpause/Reset/UpdateActivityOptions (öncelik değişince yeniden dağıtım, geçersiz activity önceliğinin turn'ü reddetmesi dahil). |
 | `PrioritiesTests.cs` | 32 | Öncelik birleştirme (`Priorities.Merge`) ve Temporal'ın doğrulama mesajları. |
@@ -75,7 +75,7 @@ Her test projesinde ayrıca bir `TestCancellation.cs` var: `global using static 
 | `FlowInfoEncodingTests.cs` | 169 | Run bilgisinin kaydı (`FlowCodec.EncodeInfo`): bütün alanlar doldurulmuşken geri okuma ve sıra (kararlı alanlar sonda), bilinmeyen alanın korunması, değişen alanlar değişince kararlı sonun bayt bayt aynı kalması. |
 | `CellRouterTests.cs`, `QueueRangeTests.cs`, `CatalogEntriesTests.cs`, `SeyirTracingTests.cs` | 96 / 26 / 64 / 70 | Yönlendirme, sınırsız aralık silme reddi, görünürlük kaydı üretimi, span bağlamı. |
 | `Realms/NamespaceRegistryTests.cs` | 280 | Namespace kaydı ve önbelleği (FakeTimeProvider). |
-| `FlowMachineNexusTests.cs` | 473 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal, duraklatma, gözlem. |
+| `FlowMachineNexusTests.cs` | 486 | Nexus işlemleri: komut, sonuç, yeniden deneme, süreler, iptal, duraklatma, gözlem. |
 | `Nexus/NexusFailuresTests.cs` | 172 | Worker cevabının sınıflandırılması, hata ve link çevirisi. |
 | `Nexus/NexusEndpointRegistryTests.cs` | 150 | Nexus endpoint önbelleği (FakeTimeProvider, sayan sahte depo). |
 | `Schedules/ScheduleSpecTests.cs` | 524 | Temporal'ın `spec_test.go`/`calendar_test.go` vakalarının portu. |

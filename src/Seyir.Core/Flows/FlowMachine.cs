@@ -481,7 +481,6 @@ public sealed partial class FlowMachine
     public const string TaskTypeWorkflow = "Workflow";
     public const string TaskTypeActivity = "Activity";
     private bool _closedNow;         // run bu işlemde kapandı: kapanış işleri (ebeveyne bildirim, kapanış politikası) eklenecek
-    private bool _turnNeededAfterCommands;
 
     private FlowMachine(FlowInfo info, long nextEventId, Dictionary<long, StepInfo> steps, Dictionary<string, AlarmInfo> alarms,
         Dictionary<long, LinkInfo> links, List<HistoryEvent> inbox, FlowMachineLimits limits, Func<long, bool>? storedInput = null)
@@ -858,7 +857,7 @@ public sealed partial class FlowMachine
         _turnSchema = completion.SearchAttributeSchema;
         _turnTargets = completion.TargetRealms;
         _turnNexusEndpoints = completion.NexusEndpoints;
-        var validation = ValidateCommands(commands, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
+        var validation = ValidateCommands(turn, completion, out int canceledBufferedTimers) ?? ValidateMessages(commands, completion);
         _turnSchema = null; // makine önbellekte kalır; şema yalnızca bu doğrulama için
         if (validation is { } error)
         {
@@ -911,7 +910,6 @@ public sealed partial class FlowMachine
         Info.Turn = null;
         SetSticky(completion.StickyQueue, completion.StickyScheduleToStart); // sonraki turn bu worker'a
 
-        _turnNeededAfterCommands = false;
         // Durdurulan run: eager activity ve aynı yazıda başlatılan turn yok (işleri kuyrukta bekler).
         bool held = HeldBy is not null || IsPaused; // duraklatılmış run da aynı: işler duraklatma kalkınca dağıtılır
         _eagerTurn = completion.EagerActivities && !held;
@@ -937,7 +935,7 @@ public sealed partial class FlowMachine
         }
 
         bool hadBuffered = FlushInbox();
-        if (IsRunning && (hadBuffered || _turnNeededAfterCommands || completion.ForceNewTurn))
+        if (IsRunning && (hadBuffered || completion.ForceNewTurn))
         {
             // Heartbeat zinciri sürüyorsa ilk zamanı taşınır.
             bool inline = completion.ReturnNewTurn && !held;
@@ -953,7 +951,6 @@ public sealed partial class FlowMachine
             // cevapta döner; burada kuyruktan (sticky'de doğrudan) gider: bir gidiş-dönüş fazla.
             _speculativeAfterCommit = true;
         }
-        _turnNeededAfterCommands = false;
         UpdateWaitReasons(now);
         return FlowOpResult.Ok;
     }
@@ -2974,8 +2971,9 @@ public sealed partial class FlowMachine
     /// Komutları sırayla doğrular: aynı turn içindeki önceki komutların etkisi de hesaba katılır (ör. aynı turn'de kurulan
     /// bir timer'ın iptali geçerlidir, aynı activity ID'sinin iki kez zamanlanması geçersizdir). Kapatma komutu son olmalı.
     /// </summary>
-    private TurnRejection? ValidateCommands(IReadOnlyList<Command> commands, out int canceledBufferedTimers)
+    private TurnRejection? ValidateCommands(TurnInfo turn, TurnCompletion completion, out int canceledBufferedTimers)
     {
+        var commands = completion.Commands;
         canceledBufferedTimers = 0;
         if (commands.Count == 0)
         {
@@ -3013,7 +3011,8 @@ public sealed partial class FlowMachine
                 return new TurnRejection(cause, $"{command.CommandType} must be the last command.");
             }
             int firedBefore = firedBuffered?.Count ?? 0;
-            if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested, childrenInBatch) is { } error)
+            if (ValidateCommand(command, activities, timers, firedBuffered, cancelRequested, childrenInBatch,
+                (id, type) => ScheduledEarlierInTurn(turn, completion, command, id, type)) is { } error)
             {
                 return error;
             }
@@ -3048,6 +3047,36 @@ public sealed partial class FlowMachine
         return null;
     }
 
+    /// <summary>
+    /// <paramref name="id"/>, bu turn'de <paramref name="before"/> komutundan önceki bir <paramref name="type"/> komutunun yazacağı
+    /// olayın kimliği mi? Worker kimliği aynı kuralla tahmin eder: WorkflowTaskCompleted, ardından her komuta bir olay.
+    /// </summary>
+    private static bool ScheduledEarlierInTurn(TurnInfo turn, TurnCompletion completion, Command before, long id, CommandType type)
+    {
+        long next = turn.StartedEventId + 2;
+        foreach (var command in completion.Commands)
+        {
+            if (ReferenceEquals(command, before) || next > id)
+            {
+                return false;
+            }
+            if (command.CommandType == CommandType.ProtocolMessage)
+            {
+                string? messageId = command.ProtocolMessageCommandAttributes?.MessageId;
+                if (completion.Messages.FirstOrDefault(m => m.Id == messageId)?.Body?.Is(Temporalio.Api.Update.V1.Rejection.Descriptor) == true)
+                {
+                    continue; // ret olay yazmaz
+                }
+            }
+            else if (next == id && command.CommandType == type)
+            {
+                return true;
+            }
+            next++;
+        }
+        return false;
+    }
+
     private int PendingLinks(LinkKind kind)
     {
         int count = 0;
@@ -3062,7 +3091,8 @@ public sealed partial class FlowMachine
     }
 
     private TurnRejection? ValidateCommand(Command command, HashSet<string> activities, HashSet<string> timers,
-        HashSet<string>? firedBuffered, HashSet<long> cancelRequested, HashSet<string> childrenInBatch)
+        HashSet<string>? firedBuffered, HashSet<long> cancelRequested, HashSet<string> childrenInBatch,
+        Func<long, CommandType, bool> scheduledEarlierInTurn)
     {
         switch (command.CommandType)
         {
@@ -3105,7 +3135,9 @@ public sealed partial class FlowMachine
                 if (!_steps.TryGetValue(r.ScheduledEventId, out var target))
                 {
                     // Sonucu gelen kutusunda bekleyen bir step: iptal etkisiz (sonuç olayı turn'den sonra yazılır).
+                    // Aynı turn'de zamanlanan step de iptal edilebilir (Go SDK iki komutu birlikte gönderir).
                     return HasBufferedResult(r.ScheduledEventId)
+                        || (scheduledEarlierInTurn(r.ScheduledEventId, CommandType.ScheduleActivityTask) && cancelRequested.Add(r.ScheduledEventId))
                         ? null
                         : new(WorkflowTaskFailedCause.BadRequestCancelActivityAttributes, $"Activity {r.ScheduledEventId} is not pending.");
                 }
@@ -3248,7 +3280,7 @@ public sealed partial class FlowMachine
                 return ValidateNexusOperation(command.ScheduleNexusOperationCommandAttributes);
 
             case CommandType.RequestCancelNexusOperation:
-                return ValidateNexusCancellation(command.RequestCancelNexusOperationCommandAttributes, cancelRequested);
+                return ValidateNexusCancellation(command.RequestCancelNexusOperationCommandAttributes, cancelRequested, scheduledEarlierInTurn);
 
             default:
                 // Kapsam dışındaki komutlar: ayrı neden (FeatureDisabled) ve açık mesaj; SDK bunu uyarıyla loglar,
@@ -3725,7 +3757,7 @@ public sealed partial class FlowMachine
         {
             if (!_steps.TryGetValue(id, out var step) || step.StartedTime is not null)
             {
-                continue; // olmamalı: aynı turn'de zamanlanan step o turn'de iptal edilemez (doğrulama reddeder)
+                continue; // aynı turn'de iptal edildi
             }
             if (RecordStepStarted(id, EagerStepRequestId, identity, now) == FlowOpResult.Ok && step.StartedTime is not null)
             {
@@ -3905,8 +3937,9 @@ public sealed partial class FlowMachine
                 LatestCancelRequestedEventId = requested.EventId,
                 ScheduledEventId = scheduledEventId,
             };
-            Append(canceled);
-            _turnNeededAfterCommands = true; // workflow iptal sonucunu görmeli (Temporal: yeni workflow task)
+            // Komut olaylarının kimlikleri ardışık kalır (worker onları önceden hesaplar): sonuç, turn'ün bütün komutlarından
+            // sonra yazılır ve yeni turn açar (Temporal: ActivityTaskCanceled arabelleğe alınır).
+            Pending.NewInbox.Add(canceled);
         }
         else
         {

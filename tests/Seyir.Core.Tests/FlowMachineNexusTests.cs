@@ -300,6 +300,19 @@ public sealed class FlowMachineNexusTests
         RequestCancelNexusOperationCommandAttributes = new() { ScheduledEventId = scheduledEventId },
     };
 
+    [Fact]
+    public void Operation_scheduled_and_canceled_in_the_same_turn_records_the_request()
+    {
+        var m = Running();
+        long scheduledId = m.Info.Turn.StartedEventId + 2;
+        Assert.Equal(FlowOpResult.Ok, Complete(m, Schedule(), Cancel(scheduledId)));
+        var changes = m.TakeChanges();
+        Assert.Equal([EventType.WorkflowTaskCompleted, EventType.NexusOperationScheduled, EventType.NexusOperationCancelRequested],
+            changes.Events.Select(e => e.EventType));
+        Assert.Equal(scheduledId, changes.Events[1].EventId);
+        Assert.NotNull(m.NexusOperations[scheduledId].Cancellation);
+    }
+
     /// <summary>Başlamış işlem; sıradaki turn de başlamıştır.</summary>
     private static (FlowMachine Machine, NexusOperationInfo Operation) StartedOperation()
     {

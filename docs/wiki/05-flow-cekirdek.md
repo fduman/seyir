@@ -467,7 +467,7 @@ Update-with-start (`StartWithUpdateAsync`; `OnConflict`'i uygulamaz, Temporal gi
    hiçbiri başlatılmaz. Böylece activity başına bir poll eşleşmesi yazısı (lane_task + `RecordStepStarted` yazısı)
    kalkar. Temporal karşılığı: `system.enableActivityEagerExecution` (orada da varsayılan açık).
 9. Gelen kutusu journal'a boşaltılır (`FlushInbox`).
-10. Run sürüyorsa ve (flush edilen olay, iptal edilen başlamamış step ya da `ForceNewTurn`) varsa yeni turn; worker
+10. Run sürüyorsa ve (flush edilen olay ya da `ForceNewTurn`) varsa yeni turn (iptal edilen başlamamış step'in sonucu da gelen kutusundan gelir); worker
    `ReturnNewTurn` istediyse turn aynı yazıda başlatılır (`StartTurnInline`, istek kimliği
    `request-from-RespondWorkflowTaskCompleted`) ve cevapta döner (`InlineTurn`). Yalnızca gönderilmemiş update varsa
    yazıdan sonra spekülatif turn açılır.
@@ -490,7 +490,7 @@ Doğrulama `ValidateCommand` ([FlowMachine.cs:2943-3132](../../src/Seyir.Core/Fl
 | Komut | Doğrulama | Uygulayan | Olay(lar) ve yan etkiler |
 | --- | --- | --- | --- |
 | `ScheduleActivityTask` | [2858](../../src/Seyir.Core/Flows/FlowMachine.cs#L3017): ID+tip zorunlu, süreler aralıkta, StartToClose ya da ScheduleToClose şart, retry politikası, payload (aşarsa run sonlanır), aynı turn'de/bekleyenlerde yinelenen activity ID | `ScheduleStep` [3411](../../src/Seyir.Core/Flows/FlowMachine.cs#L3592) | `ActivityTaskScheduled` (süreler ve retry politikası **normalize hâliyle**); `StepInfo`; `Dispatch` task'ı; `StepTimeout` alarmları (ScheduleToStart, ScheduleToClose). Eager istenen ve kendi lane'ine giden step'te yalnızca ScheduleToClose alarmı; step turn sonunda başlatılır (bkz. `CompleteTurn` adım 8) |
-| `RequestCancelActivityTask` | [2884](../../src/Seyir.Core/Flows/FlowMachine.cs#L3048): step bekliyor olmalı (sonucu gelen kutusundaysa geçerli ama etkisiz) | `RequestCancelStep` [3621](../../src/Seyir.Core/Flows/FlowMachine.cs#L3805) | `ActivityTaskCancelRequested` her durumda; başlamamışsa hemen `ActivityTaskCanceled` + yeni turn; başlamışsa yalnızca `CancelRequestedEventId` (runner heartbeat'te öğrenir) |
+| `RequestCancelActivityTask` | [3129](../../src/Seyir.Core/Flows/FlowMachine.cs#L3129): step bekliyor olmalı (sonucu gelen kutusundaysa geçerli ama etkisiz) ya da aynı turn'de daha önceki bir komutla zamanlanmış olmalı ([`ScheduledEarlierInTurn`](../../src/Seyir.Core/Flows/FlowMachine.cs#L3054)) | `RequestCancelStep` [3900](../../src/Seyir.Core/Flows/FlowMachine.cs#L3900) | `ActivityTaskCancelRequested` her durumda; başlamamışsa `ActivityTaskCanceled` gelen kutusuna konur, turn'ün bütün komut olaylarından sonra yazılır ve yeni turn açar; başlamışsa yalnızca `CancelRequestedEventId` (runner heartbeat'te öğrenir) |
 | `StartTimer` | [2901](../../src/Seyir.Core/Flows/FlowMachine.cs#L3065): sıfır süre geçerli, negatif değil, yinelenen ID yok | `StartTimer` [3689](../../src/Seyir.Core/Flows/FlowMachine.cs#L3873) | `TimerStarted`; `AlarmInfo`; `Timer` alarmı |
 | `CancelTimer` | [2913](../../src/Seyir.Core/Flows/FlowMachine.cs#L3077): bekleyen ya da turn sırasında ateşlenmiş (gelen kutusunda) timer | `CancelTimer` [3721](../../src/Seyir.Core/Flows/FlowMachine.cs#L3909) | `TimerCanceled`; ateşlenmişse gelen kutusundaki `TimerFired` atılır |
 | `RecordMarker` | [2919](../../src/Seyir.Core/Flows/FlowMachine.cs#L3083): ad zorunlu, yalnızca ayrıntılar ölçülür | `ApplyCommandCore` [3218](../../src/Seyir.Core/Flows/FlowMachine.cs#L3392) | `MarkerRecorded` (local activity, `Workflow.Patched` vb.) |
@@ -505,7 +505,7 @@ Doğrulama `ValidateCommand` ([FlowMachine.cs:2943-3132](../../src/Seyir.Core/Fl
 | `StartChildWorkflowExecution` | `ValidateStartChild` [2002](../../src/Seyir.Core/Flows/FlowMachine.cs#L2144) | `StartChild` [2068](../../src/Seyir.Core/Flows/FlowMachine.cs#L2210) | `StartChildWorkflowExecutionInitiated` (task queue/süre/kapanış politikası varsayılanlarıyla); `LinkInfo(Child)`; `Relay` task'ı |
 | `ProtocolMessage` (update) | [2999](../../src/Seyir.Core/Flows/FlowMachine.cs#L3167) + `ValidateMessages` (Updates.cs) | `ApplyMessage` (Updates.cs), `CompleteTurn` döngüsünden [820](../../src/Seyir.Core/Flows/FlowMachine.cs#L907) | `WorkflowExecutionUpdateAccepted` / `Completed`; ret olay yazmaz ([06](06-flow-ozellikler.md)) |
 | `ScheduleNexusOperation` | `ValidateNexusOperation` ([Nexus.cs](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs)) | `ScheduleNexusOperation` (Nexus.cs) | `NexusOperationScheduled`; `NexusOperationInfo`; `Outbound` task'ı; `NexusTimeout` alarmları ([19](19-nexus.md) §4) |
-| `RequestCancelNexusOperation` | `ValidateNexusCancellation` ([Nexus.cs](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs)) | `RequestNexusCancellation` (Nexus.cs) | `NexusOperationCancelRequested`; başlamış işlemde `Outbound` task'ı ([19](19-nexus.md) §4.6) |
+| `RequestCancelNexusOperation` | `ValidateNexusCancellation` ([Nexus.cs](../../src/Seyir.Core/Flows/FlowMachine.Nexus.cs)): işlem bekliyor, sonucu gelen kutusunda ya da aynı turn'de daha önce zamanlanmış olmalı | `RequestNexusCancellation` (Nexus.cs) | `NexusOperationCancelRequested`; başlamış işlemde `Outbound` task'ı ([19](19-nexus.md) §4.6) |
 | Diğerleri (bilinmeyen komut türü) | `default` [3032-3035](../../src/Seyir.Core/Flows/FlowMachine.cs#L3200) | — | Turn `FeatureDisabled` nedeniyle, komut adını içeren mesajla reddedilir |
 
 Toplu sınırlar komutlar bittikten sonra denetlenir: bekleyen activity, timer, dış signal, dış iptal, child ve Nexus işlemi sayıları
@@ -915,6 +915,11 @@ kullanılabilir; bu ortamda `dotnet` olmadığından komutlar çalıştırılara
 - **Olay biçimi kutsaldır.** SDK'lar replay'de olay sırasını, ID'leri ve alanları birebir bekler; `eng/features`
   koşusu üretilen history'yi Temporal'ın referans geçmişleriyle karşılaştırır. Yeni bir olay/alan eklerken
   Temporal'ın aynı durumda ne yazdığını kontrol edin (koddaki "Temporal: …" yorumları kaynak gösterir).
+- **Komut olaylarının kimlikleri ardışıktır.** Worker (Go SDK) bir komutun olay kimliğini önceden hesaplar:
+  `WorkflowTaskCompleted`'ın ardından her komuta bir olay (update reddi olay yazmaz), ve aynı turn'deki iptal komutu bu
+  tahmini kimliği gösterir (`ScheduledEarlierInTurn` aynı kuralı kullanır). Komutun yan sonucu olan olaylar
+  (ör. başlamamış step'in `ActivityTaskCanceled`'ı) komutların arasına `Append` edilmez, `Pending.NewInbox`'a konur;
+  Temporal da onları arabelleğe alıp sona yazar. Yeni bir komut ya da komut başına ikinci bir olay eklerken bu kural korunmalı.
 - **`UpdateAsync` lambdaları saf olmalı.** Koşul hatasında yeniden çağrılırlar; dış durumu değiştiren bir lambda
   (sayaç, liste) iki kez etki eder. Commit sonrası iş gerekiyorsa `committed` geri çağrısını kullanın
   (`CompleteTurnAsync` örneği, [FlowEngine.cs:1207-1200](../../src/Seyir.Core/Flows/FlowEngine.cs#L1286)).

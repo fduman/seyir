@@ -852,8 +852,8 @@ public sealed partial class WorkflowServiceEndpoint(SeyirNode node, PeerClients 
             HeartbeatDetails = step.Step.HeartbeatDetails, // önceki denemenin son heartbeat'i (ilerlemeden devam)
             StartedTime = Timestamp.FromDateTimeOffset(step.StartedTime),
             Attempt = step.Step.Attempt,
-            ScheduleToCloseTimeout = scheduled.ScheduleToCloseTimeout,
-            StartToCloseTimeout = scheduled.StartToCloseTimeout,
+            ScheduleToCloseTimeout = scheduled.ScheduleToCloseTimeout ?? new Duration(), // TypeScript SDK boş süreyi kabul etmez (Temporal boşsa 0 ya da run süresi yazar)
+            StartToCloseTimeout = scheduled.StartToCloseTimeout ?? new Duration(),
             HeartbeatTimeout = scheduled.HeartbeatTimeout,
             RetryPolicy = scheduled.RetryPolicy,
             Priority = step.Priority ?? scheduled.Priority, // Temporal: Merge(run, activity)
